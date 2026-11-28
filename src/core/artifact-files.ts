@@ -3,6 +3,7 @@ import { relative, resolve, sep } from "node:path";
 
 const FLAGS = (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 const CHUNK = 64 * 1024;
+export const MAX_FILE_BYTES = (80 * 1024 * 1024 / 4) * 3;
 const scratch = Buffer.allocUnsafe(CHUNK);
 
 const refuse = (resource: string, name: string, error: unknown): Error => {
@@ -20,7 +21,9 @@ function openRegular(path: string, flags: number, resource: string, name: string
     throw refuse(resource, name, error);
   }
   try {
-    if (!fstatSync(fd).isFile()) throw new Error(`${resource} destination is not a regular file: ${name}`);
+    const found = fstatSync(fd);
+    if (!found.isFile()) throw new Error(`${resource} destination is not a regular file: ${name}`);
+    if (found.nlink !== 1) throw new Error(`${resource} destination has other hard links: ${name}`);
   } catch (error) {
     closeSync(fd);
     throw error;
@@ -46,7 +49,9 @@ export function readRegularFile(path: string, resource: string, name: string): B
   const fd = openRegular(path, constants.O_RDONLY, resource, name);
   if (fd === null) return null;
   try {
-    const bytes = Buffer.alloc(fstatSync(fd).size);
+    const size = fstatSync(fd).size;
+    if (size > MAX_FILE_BYTES) throw new Error(`${resource} file is larger than ${MAX_FILE_BYTES} bytes: ${name}`);
+    const bytes = Buffer.alloc(size);
     let done = 0;
     while (done < bytes.length) {
       const read = readSync(fd, bytes, done, bytes.length - done, done);

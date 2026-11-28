@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, closeSync, constants, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { ensureDirectory, readRegularFile, syncRegularFile } from "./artifact-files.js";
+import { ensureDirectory, MAX_FILE_BYTES, readRegularFile, syncRegularFile } from "./artifact-files.js";
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -44,6 +44,32 @@ describe.skipIf(process.platform === "win32")("a destination that is not a plain
     try { expect(() => readRegularFile(path, "media", "leaf")).toThrow(/symlink|not a regular file/); }
     finally { release(); }
     expect(readFileSync(outside, "utf8")).toBe("outside");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("a file with other hard links", () => {
+  it("is refused on write and read, leaving the other file's mode and contents alone", () => {
+    const dir = folder();
+    const outside = join(dir, "outside");
+    writeFileSync(outside, "outside", { mode: 0o644 });
+    chmodSync(outside, 0o644);
+    const path = join(dir, "leaf");
+    linkSync(outside, path);
+    expect(() => syncRegularFile(path, BYTES, "media", "leaf")).toThrow("other hard links");
+    expect(() => readRegularFile(path, "media", "leaf")).toThrow("other hard links");
+    expect(readFileSync(outside, "utf8")).toBe("outside");
+    expect(statSync(outside).mode & 0o777).toBe(0o644);
+  });
+});
+
+describe("readRegularFile size", () => {
+  it("refuses a sparse file one byte over the limit before allocating, and reads one at the limit's edge", () => {
+    const path = join(folder(), "leaf");
+    writeFileSync(path, "");
+    truncateSync(path, MAX_FILE_BYTES + 1);
+    expect(() => readRegularFile(path, "media", "leaf")).toThrow("is larger than");
+    writeFileSync(path, "small");
+    expect(readRegularFile(path, "media", "leaf")?.toString()).toBe("small");
   });
 });
 
