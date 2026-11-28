@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { MAX_FILE_BYTES } from "./artifact-files.js";
 import { artifacts, clearOwnUploads, resolveArtifacts, ownUploads, MAX_AV_BYTES, MEDIA_TYPES, mediaDigest as digest, saveMedia, writeArtifactFiles, materializeArtifacts, AV_CAP, MEDIA_FILES } from "./artifacts.js";
 import type { CliResult } from "./cli.js";
 import { AUDIO, FILES, VIDEO } from "../../test/fixtures/mcp/server.mjs";
@@ -120,6 +121,14 @@ it.each([
   symlinkSync(elsewhere, join(dir, ".pi-state/media"));
   expect(saveMedia(dir, mimeType, bytes.toString("base64"))).toBe(`[${mimeType} ${kind} omitted: could not save it]`);
   expect(readdirSync(elsewhere)).toEqual([]);
+});
+
+it("refuses a zip over the shared byte limit at capture and issues no handle", () => {
+  const dir = agentDir();
+  const zip = Buffer.alloc(MAX_FILE_BYTES + 1);
+  zip.write("PK\x03\x04");
+  expect(saveMedia(dir, "application/zip", zip.toString("base64"))).toBe("[application/zip archive omitted: larger than 60 MiB]");
+  expect(existsSync(join(dir, ".pi-state"))).toBe(false);
 });
 
 const T = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";

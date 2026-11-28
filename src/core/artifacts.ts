@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { ensureDirectory, readRegularFile, syncRegularFile } from "./artifact-files.js";
+import { ensureDirectory, MAX_FILE_BYTES, readRegularFile, syncRegularFile } from "./artifact-files.js";
 import { dirname } from "node:path";
 import { folderFile } from "./folder.js";
 
@@ -71,6 +71,7 @@ export function saveMedia(agentDir: string, mimeType: string, data: string): str
   if (!type) return omittedLine(mimeType);
   const tooLarge = omittedLine(mimeType, `: larger than ${AV_CAP}`);
   const capped = type.kind === "video" || type.kind === "audio";
+  if (data.length > Math.ceil(MAX_FILE_BYTES / 3) * 4) return omittedLine(mimeType, `: larger than ${MAX_FILE_BYTES / 1024 / 1024} MiB`);
   if (capped && data.length > Math.ceil(MAX_AV_BYTES / 3) * 4) return tooLarge;
   // Node decodes base64 leniently, skipping bad characters; only exact padded base64
   // re-encodes to the same text. A regex here could overflow on a large image.

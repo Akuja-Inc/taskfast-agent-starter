@@ -105,7 +105,7 @@ describe("agentHost", () => {
     expect(sent.map((body) => body.args.slice(2, 4))).toEqual([["me"], ["bid", "create"]]);
   });
 
-  it("runs a bond turn through the Container: the quote is reserved before the paid bond post goes out once", async () => {
+  it("adapter coverage with a stand-in Container, not a real Container run: a bond turn reserves the quote before the paid bond post goes out once", async () => {
     const capture = (name: string) => readFileSync(join(import.meta.dirname, "../../test/fixtures/cli/gh70", name), "utf8");
     const sent: ContainerCall[] = [];
     let reservedWhenPaid: unknown;
