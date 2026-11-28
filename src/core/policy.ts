@@ -110,7 +110,10 @@ export function marketplacePolicy(o: PolicyOptions) {
       if (prior && prior.status !== "failed") return skipped(prior);
       let resolved: ResolvedFile[] = [];
       if (files.length) {
-        try { resolved = resolveArtifacts(agentDirectory(o.runtime), files); }
+        try {
+          resolved = resolveArtifacts(agentDirectory(o.runtime), files);
+          command.stage?.(o.runtime, resolved);
+        }
         catch (error) { return { refused: `could not write the artifact files: ${error instanceof Error ? error.message : String(error)}` }; }
       }
       // A submit can upload and then be refused (criteria unmet), and the CLI reports a

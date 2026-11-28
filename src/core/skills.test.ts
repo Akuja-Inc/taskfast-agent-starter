@@ -124,7 +124,6 @@ it("maps or refuses every taskfast command the real bundle mentions", () => {
   expect(Object.keys(SKILL_COMMANDS).filter((command) => UNSUPPORTED_COMMANDS.includes(command))).toEqual([]);
 });
 
-// test/cli-parity.ts says why each of these has no tool; the prompt must say none runs it.
 it("tells the model every command the parity test excludes is unsupported", () => {
   expect(Object.keys(EXCLUDED).filter((command) => !UNSUPPORTED_COMMANDS.includes(command))).toEqual([]);
 });

@@ -114,7 +114,6 @@ describe("containerCommand", () => {
   it("keeps a captured refusal a known refusal", async () => {
     const { sent, run } = command(async () => Response.json({ stdout: capture("gh70/claim-bond-pending.json"), stderr: "", failure: "exit 7" }));
     const result = await run(runtime, ["task", "claim", "--", TASK]);
-    // It reached the mock Container, and cliOutcome mapped the captured refusal.
     expect(sent).toHaveLength(1);
     expect(result.outcome).toBe("failed");
     expect(result.error).toMatch(/^validation: /);

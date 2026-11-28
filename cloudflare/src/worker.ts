@@ -35,9 +35,6 @@ interface Env {
   WEBHOOK_SECRET?: string;
 }
 
-// Stands in for the agent's folder: the models' agentDir and the store path. Policy
-// writes no files here; it passes a submit's resolved bytes to the Command adapter, which
-// sends them to the Container.
 const FOLDER = "/tmp/agent";
 
 export class Cli extends Container {

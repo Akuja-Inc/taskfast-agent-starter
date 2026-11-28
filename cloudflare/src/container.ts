@@ -4,8 +4,6 @@
 import { cliOutcome, commandPath, signs, type CliResult, type Command } from "../../src/core/cli.js";
 import { KIT_COMMANDS } from "../../src/core/tools.js";
 
-// The command paths the kit sends: every tool's and the internal ones (src/core/tools.ts).
-// Anything else is refused here, before it leaves the Durable Object.
 export const COMMANDS = KIT_COMMANDS;
 
 // What the DO posts to the Container: the argv after `taskfast`, the agent's TaskFast

@@ -38,7 +38,6 @@ it.each(["submit", "remedy"] as const)("dispatches the pre-reservation bytes for
           expect(files).toBeUndefined();
           steps.push(args[1]!);
           if (args[1] === "list") {
-            // Policy resolved the bytes in memory; nothing is on disk for cleanup to change.
             expect(existsSync(join(dir, plan[0]!.path))).toBe(false);
             writeFileSync(join(dir, ".pi-state/media", `${mediaDigest(bytes)}.pdf`), "changed source");
             return { outcome: "ok", data: { artifacts: [{ id: uploadId, uploaded_by_id: agentId }] } };

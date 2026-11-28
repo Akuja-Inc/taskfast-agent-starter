@@ -16,10 +16,6 @@ export type ToolKind = "read" | "write" | "money" | "memory";
 // requires.
 export type AmountSource = "bidPrice" | "submissionFee" | "bondStake";
 type Schema = { type: "object"; properties: Record<string, { type: string; description?: string; enum?: string[]; items?: Schema }>; required: string[]; additionalProperties: false };
-// The taskfast command each tool runs, declared once ("task submit"): the skill prompt,
-// the Container's allow list and signing all derive from it. `signs` marks a command that
-// decrypts the wallet, a dry run included (`bond post --dry-run` still needs the keystore).
-// `files` is what prepare() already resolved, so a builder never validates artifacts again.
 interface ToolBase {
   description: string;
   schema: Schema;
@@ -463,15 +459,10 @@ export function prepare(tool: string, input: unknown): { spec: ToolSpec; args: s
     // and the policy reads, so a fresh model call cannot vary casing to run twice.
     if (k.endsWith("_id")) i[k] = uuid(i[k], k).toLowerCase();
   }
-  // Artifacts are validated and hashed once per call, then shared by args and key.
   const files = spec.files ? spec.files(i) : [];
   return { spec, args: spec.args(i, files), key: spec.key ? spec.key(i, files) : null, files, input: i };
 }
 
-// Commands the kit runs that no tool names: policy's cleanup before a submit with files,
-// and the bond token's decimals read in money.ts.
 export const INTERNAL_COMMANDS = ["artifact delete", "cast call"];
-// Every command path the kit sends, from the tools' own declarations.
 export const KIT_COMMANDS = new Set([...Object.values(TOOLS).flatMap((tool) => tool.command ? [tool.command] : []), ...INTERNAL_COMMANDS]);
-// The commands that decrypt the wallet, and so the only ones that get its unlock.
 export const SIGNING_COMMANDS = new Set(Object.values(TOOLS).flatMap((tool) => tool.signs ? [tool.command] : []));
