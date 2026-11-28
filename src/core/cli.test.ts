@@ -218,3 +218,12 @@ it("signs exactly the tools that declare it, a dry run included, and nothing int
   expect(signs(["artifact", "delete", "--", TASK, TASK])).toBe(false);
   expect(signs(["escalate", "sign", "--", TASK])).toBe(false);
 });
+
+it("passes the unlock file to bond post whose operand is a lowercase hyphenated word, without --", async () => {
+  const runtime = commandFixture();
+  writeFileSync(runtime.walletPasswordFile, "pw");
+  const result = await runCli(runtime, ["bond", "post", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "--dry-run"]);
+  expect(result.outcome).toBe("ok");
+  expect((result.data as { args: string[] }).args).toContain(`--wallet-password-file=${runtime.walletPasswordFile}`);
+  expect(commandPath(["bond", "post", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "--dry-run"])).toBe("bond post");
+});

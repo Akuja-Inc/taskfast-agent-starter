@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { artifacts } from "../../src/core/artifacts.js";
 import { amountOf } from "../../src/core/money.js";
 import { TOOLS } from "../../src/core/tools.js";
-import { SAMPLES } from "../../test/cli-parity.js";
+import { dispatched, SAMPLES } from "../../test/cli-parity.js";
 import { valid } from "../cli/server.mjs";
 import { commandPath } from "../../src/core/cli.js";
 import { COMMANDS, containerCommand, type ContainerCall } from "./container.js";
@@ -26,7 +26,7 @@ describe("COMMANDS", () => {
     for (const [name, tool] of Object.entries(TOOLS)) {
       if (tool.kind === "memory") continue;
       const samples = SAMPLES[name];
-      for (const input of Array.isArray(samples) ? samples : [samples]) expect(commandPath(tool.args(input as never)), name).toBe(tool.command);
+      for (const input of Array.isArray(samples) ? samples : [samples]) expect(commandPath(dispatched(tool, input as never)), name).toBe(tool.command);
     }
   });
 });

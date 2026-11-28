@@ -70,7 +70,17 @@ function holds(fd: number, bytes: Buffer): boolean {
   return readSync(fd, scratch, 0, 1, bytes.length) === 0;
 }
 
+function reusable(path: string, bytes: Buffer, resource: string, name: string): boolean {
+  const fd = openRegular(path, constants.O_RDONLY, resource, name);
+  if (fd === null) return false;
+  try {
+    const found = fstatSync(fd);
+    return (found.mode & 0o077) === 0 && found.size === bytes.length && holds(fd, bytes);
+  } finally { closeSync(fd); }
+}
+
 export function syncRegularFile(path: string, bytes: Buffer, resource: string, name: string): "unchanged" | "written" {
+  if (reusable(path, bytes, resource, name)) return "unchanged";
   const fd = openRegular(path, constants.O_RDWR | constants.O_CREAT, resource, name)!;
   try {
     const found = fstatSync(fd);

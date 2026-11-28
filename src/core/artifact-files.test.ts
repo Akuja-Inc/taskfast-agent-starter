@@ -89,6 +89,13 @@ describe("syncRegularFile", () => {
     expect(readFileSync(path, "utf8")).toBe("other!!!");
     expect(statSync(path).mode & 0o777).toBe(0o600);
   });
+  it("reuses an identical private file that is read-only", () => {
+    const path = join(folder(), "leaf");
+    writeFileSync(path, BYTES, { mode: 0o400 });
+    chmodSync(path, 0o400);
+    expect(syncRegularFile(path, BYTES, "media", "leaf")).toBe("unchanged");
+    expect(statSync(path).mode & 0o777).toBe(0o400);
+  });
   it("notices a difference only in the last byte of a file larger than one chunk", () => {
     const path = join(folder(), "leaf");
     const big = Buffer.alloc(200 * 1024, 7);

@@ -3,7 +3,7 @@ import { isAbsolute } from "node:path";
 import type { Json, Runtime } from "./types.js";
 import { agentDirectory } from "./folder.js";
 import { writeArtifactFiles, type ResolvedFile } from "./artifacts.js";
-import { SIGNING_COMMANDS } from "./tools.js";
+import { KIT_COMMANDS, SIGNING_COMMANDS } from "./tools.js";
 
 // How a command ended, from the agent's side:
 // - ok: the CLI reported success.
@@ -37,6 +37,10 @@ export type Command = ((runtime: Runtime, args: string[], files?: ResolvedFile[]
 export const commandPath = (args: string[]): string => {
   const words: string[] = [];
   for (const arg of args) { if (!/^[a-z][a-z-]*$/.test(arg)) break; words.push(arg); }
+  for (let length = words.length; length > 0; length--) {
+    const known = words.slice(0, length).join(" ");
+    if (KIT_COMMANDS.has(known)) return known;
+  }
   return words.join(" ");
 };
 
