@@ -2,7 +2,9 @@ import { existsSync, readdirSync, symlinkSync, mkdirSync, mkdtempSync, renameSyn
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
-import { cliOutcome, runCli } from "./cli.js";
+import { cliOutcome, commandPath, runCli, signs } from "./cli.js";
+import { SAMPLES } from "../../test/cli-parity.js";
+import { TOOLS } from "./tools.js";
 import type { Env } from "./types.js";
 
 const directories: string[] = [];
@@ -111,4 +113,28 @@ it("masks a claim token in an error before it can reach the model", () => {
     expect(JSON.stringify(result)).toContain("claim_token=***");
   }
   expect(fromEnvelope.outcome).toBe("failed");
+});
+
+const TASK = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
+it.each([
+  [["task", "claim", "--", TASK], "task claim"],
+  [["bond", "post", "--dry-run", "--", TASK], "bond post"],
+  [["cast", "call", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"], "cast call"],
+  [["post", "--title=Edit"], "post"],
+  [["me"], "me"],
+])("reads the command path of %j as %s", (args, path) => {
+  expect(commandPath(args)).toBe(path);
+});
+
+it("signs exactly the tools that declare it, a dry run included, and nothing internal", () => {
+  for (const [name, tool] of Object.entries(TOOLS)) {
+    if (tool.kind === "memory") continue;
+    for (const input of [SAMPLES[name]].flat()) expect(signs(tool.args(input as never)), name).toBe(tool.signs === true);
+  }
+  expect(Object.entries(TOOLS).filter(([, tool]) => tool.signs).map(([name]) => name).sort()).toEqual(["bond_post", "escrow_sign", "post_task", "settle"]);
+  // `bond post --dry-run` quotes the stake but still decrypts the keystore (gh70 README).
+  expect(signs(["bond", "post", "--dry-run", "--", TASK])).toBe(true);
+  expect(signs(["cast", "call", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"])).toBe(false);
+  expect(signs(["artifact", "delete", "--", TASK, TASK])).toBe(false);
+  expect(signs(["escalate", "sign", "--", TASK])).toBe(false);
 });

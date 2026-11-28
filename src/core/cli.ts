@@ -3,6 +3,7 @@ import { isAbsolute } from "node:path";
 import type { Json, Runtime } from "./types.js";
 import { agentDirectory } from "./folder.js";
 import { writeArtifactFiles, type ResolvedFile } from "./artifacts.js";
+import { SIGNING_COMMANDS } from "./tools.js";
 
 // How a command ended, from the agent's side:
 // - ok: the CLI reported success.
@@ -31,9 +32,23 @@ export function parseWalletPasswordFile(value: unknown): string {
   return value;
 }
 
-// The commands that decrypt the wallet, and so the only ones that get its unlock.
-export const signs = (args: string[]): boolean =>
-  args[0] === "post" || args[0] === "settle" || (args[0] === "escrow" && args[1] === "sign") || (args[0] === "bond" && args[1] === "post");
+// How the kit runs one taskfast command: the argv after `taskfast`, and the files a
+// delivery needs, already resolved to bytes. Two adapters implement it: `runCli` here
+// and `containerCommand` in cloudflare/src/container.ts.
+export type Command = (runtime: Runtime, args: string[], files?: ResolvedFile[]) => Promise<CliResult>;
+
+// The command words at the head of an argv, such as "task submit" or "cast call": it
+// stops at the first flag, the `--` delimiter or a positional that is not a lowercase word
+// (a UUID, an address, `decimals()(uint8)`).
+export const commandPath = (args: string[]): string => {
+  const words: string[] = [];
+  for (const arg of args) { if (!/^[a-z][a-z-]*$/.test(arg)) break; words.push(arg); }
+  return words.join(" ");
+};
+
+// Whether the command decrypts the wallet, as its tool declares in tools.ts. A flag such
+// as --dry-run changes nothing: `bond post --dry-run` still needs the keystore.
+export const signs = (args: string[]): boolean => SIGNING_COMMANDS.has(commandPath(args));
 
 // Runs one command with the agent's env before the subcommand, its own TaskFast
 // config, and a clean environment. Only signing commands receive the host's file

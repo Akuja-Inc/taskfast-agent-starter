@@ -1,6 +1,6 @@
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -10,7 +10,7 @@ import { artifacts, mediaDigest, saveMedia } from "./artifacts.js";
 import type { CliResult } from "./cli.js";
 import { parseAgentSpec } from "./spec.js";
 
-it.each(["submit", "remedy"] as const)("dispatches the pre-reservation bytes for a %s even when disk changes during cleanup", async (kind) => {
+it.each(["submit", "remedy"] as const)("dispatches the pre-reservation bytes for a %s even when the media file changes during cleanup", async (kind) => {
   const dir = mkdtempSync(join(tmpdir(), "artifact-delivery-"));
   const task = "11111111-1111-4111-8111-111111111111";
   const agentId = "33333333-3333-4333-8333-333333333333";
@@ -38,8 +38,8 @@ it.each(["submit", "remedy"] as const)("dispatches the pre-reservation bytes for
           expect(files).toBeUndefined();
           steps.push(args[1]!);
           if (args[1] === "list") {
-            expect(readFileSync(join(dir, plan[0]!.path))).toEqual(bytes);
-            writeFileSync(join(dir, plan[0]!.path), "changed artifact");
+            // Policy resolved the bytes in memory; nothing is on disk for cleanup to change.
+            expect(existsSync(join(dir, plan[0]!.path))).toBe(false);
             writeFileSync(join(dir, ".pi-state/media", `${mediaDigest(bytes)}.pdf`), "changed source");
             return { outcome: "ok", data: { artifacts: [{ id: uploadId, uploaded_by_id: agentId }] } };
           }

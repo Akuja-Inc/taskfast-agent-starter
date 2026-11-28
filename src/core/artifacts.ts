@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { folderFile } from "./folder.js";
-import type { Command } from "./policy.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const bad = (why: string): never => { throw new Error(why); };
@@ -151,7 +150,10 @@ export function writeArtifactFiles(agentDir: string, files: ResolvedFile[]): voi
   }
 }
 
-export function materializeArtifacts(agentDir: string, files: ArtifactFile[]): ResolvedFile[] {
+// Reads and checks each file and returns its bytes. It writes nothing: the command adapter
+// that needs the files on disk (`runCli`) writes them, and the Container adapter ships the
+// bytes. A symlinked or escaping destination is refused here too, before any reservation.
+export function resolveArtifacts(agentDir: string, files: ArtifactFile[]): ResolvedFile[] {
   const resolved = files.map((file) => {
     if ("content" in file) return { path: file.path, bytes: Buffer.from(file.content) };
     const source = folderFile({ agentDir, path: file.media, resource: "media" });
@@ -160,13 +162,14 @@ export function materializeArtifacts(agentDir: string, files: ArtifactFile[]): R
     if (mediaDigest(bytes) !== file.digest) throw new Error(`media file changed since it was saved: ${file.media}`);
     return { path: file.path, bytes };
   });
-  writeArtifactFiles(agentDir, resolved);
+  for (const file of resolved) folderFile({ agentDir, path: file.path, resource: "artifact" });
   return resolved;
 }
 
 // Each delete is repeat-safe. Policy supplies the runtime-bound, cancellation-gated command.
 // shortcut: one page of 100 uploads, page with --cursor if a task ever holds more.
-export async function clearOwnUploads(task: string, agentId: string, command: (args: string[]) => ReturnType<Command>): Promise<string | null> {
+// artifacts.ts imports nothing from cli.ts, so `command` takes the shape of a result.
+export async function clearOwnUploads(task: string, agentId: string, command: (args: string[]) => Promise<{ outcome: string; data?: unknown; error?: string }>): Promise<string | null> {
   const list = await command(["artifact", "list", "--limit=100", "--", task]);
   const ids = list.outcome === "ok" ? ownUploads(list.data, agentId) : null;
   if (!ids) return `could not list earlier uploads: ${list.error ?? "unreadable artifact list"}`;

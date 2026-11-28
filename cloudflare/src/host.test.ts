@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Command } from "../../src/core/policy.js";
+import type { Command } from "../../src/core/cli.js";
 import { parseAgentSpec } from "../../src/core/spec.js";
 import { openAgentStorage } from "../../src/core/storage.js";
 import { example } from "../../test/example.js";

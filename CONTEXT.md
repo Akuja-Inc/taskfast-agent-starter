@@ -114,7 +114,7 @@ An entry in `tools.ts`:
 - **memory:** changes only notes; also registered unsafe to replay.
 
 **Artifact:**
-A file the kit writes: captured media with its issued `media:` handle, or a text file the model wrote in a tool call. `artifacts.ts` owns capture, handles, validation, content-addressed file plans, materialization and upload cleanup. Policy materializes files and verifies media digests before reservation, then passes the resolved `{ path, bytes }` files explicitly through `Command`.
+A file the kit writes: captured media with its issued `media:` handle, or a text file the model wrote in a tool call. `artifacts.ts` owns capture, handles, validation, content-addressed file plans, in-memory resolution, the disk write the local adapter uses and upload cleanup. Policy resolves files in memory and verifies media digests before reservation, then passes the resolved `{ path, bytes }` files explicitly through `Command`.
 
 **Upload:**
 A copy of an artifact already on the TaskFast server. A refused delivery can leave uploads behind. Before a submit with files, policy asks the artifact module to clear only this agent's earlier uploads on the task. Remedies never clear the original delivery.

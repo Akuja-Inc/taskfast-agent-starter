@@ -12,7 +12,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { failingStorage } from "../../test/failing-storage.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import type { CliResult } from "./cli.js";
-import { MEDIA_TYPES, mediaDigest } from "./artifacts.js";
+import { MEDIA_TYPES, mediaDigest, type ResolvedFile } from "./artifacts.js";
 import type { OperatorState } from "./operator.js";
 import type { AgentSpec } from "./types.js";
 import { parseAgentSpec } from "./spec.js";
@@ -450,17 +450,20 @@ const mine = "550e8400-e29b-41d4-a716-446655440001";
 const theirs = "550e8400-e29b-41d4-a716-446655440002";
 const toolResults = async (agent: MarketplaceAgent) => (await agent.conversation.context(context)).messages.filter((message) => message.role === "toolResult").flatMap((message) => message.content).filter((part) => part.type === "text").map((part) => part.text);
 
-it("writes each artifact in the agent folder, then submits it", async () => {
-  const kit = await open({ command: async (_rt, args): Promise<CliResult> => {
+it("dispatches each artifact's resolved bytes without writing them in the agent folder", async () => {
+  let sent: ResolvedFile[] | undefined;
+  const kit = await open({ command: async (_rt, args, files): Promise<CliResult> => {
     if (args[0] === "me") return me;
     if (args[0] === "artifact") return { outcome: "ok", data: { artifacts: [] } };
+    sent = files;
     return { outcome: "ok", data: { submission: { status: "under_review" } } };
   } });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
   await run(kit.agent);
   const path = `.pi-state/artifacts/${task}/${createHash("sha256").update(results.content).digest("hex").slice(0, 16)}/results.json`;
-  expect(readFileSync(join(kit.dir, path), "utf8")).toBe(results.content);
-  expect(statSync(join(kit.dir, path)).mode & 0o777).toBe(0o600);
+  expect(sent).toEqual([{ path, bytes: Buffer.from(results.content) }]);
+  // runCli is the one writer; policy alone leaves nothing in the folder.
+  expect(existsSync(join(kit.dir, ".pi-state/artifacts"))).toBe(false);
   expect((await kit.agent.status()).actions[`submit:${task}`]!.status).toBe("done");
 });
 
@@ -919,7 +922,7 @@ it("delivers an image an approved MCP tool returned by its media handle, also af
   await run(first.agent);
   expect((await toolResults(first.agent))[0]).toContain(`saved as media:${hash}.png`);
   const path = `.pi-state/artifacts/${task}/${hash}/logo.png`;
-  expect(readFileSync(join(dir, path)).equals(png)).toBe(true);
+  expect(existsSync(join(dir, path))).toBe(false);
   expect(commands.filter((args) => args[0] === "task")).toEqual([["task", "submit", "--summary=Logo", `--artifact=${path}`, "--", task]]);
   await first.agent.close();
   // The handle the model read before the restart still names its file.
@@ -953,8 +956,7 @@ it.each(Object.entries({ ...VIDEO, "application/pdf": FILES["application/pdf"], 
   second.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", input)], { stopReason: "toolUse" }), fauxAssistantMessage("Unknown")]);
   await run(second.agent);
   const path = `.pi-state/artifacts/${task}/${hash}/report.${ext}`;
-  expect(readFileSync(join(dir, path))).toEqual(bytes);
-  expect(statSync(join(dir, path)).mode & 0o777).toBe(0o600);
+  expect(existsSync(join(dir, path))).toBe(false);
   const submit = commands.find((args) => args[0] === "task");
   expect(submit).toContain(`--artifact=${path}`);
   expect((await second.agent.status()).actions[`submit:${task}`]!.status).toBe("uncertain");

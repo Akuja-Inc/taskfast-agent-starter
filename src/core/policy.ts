@@ -1,8 +1,8 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc, ROOT_CONVERSATION_ID, type Conversation, type DocumentReader, type Tx } from "@earendil-works/pi-durable";
-import { runCli, type CliResult, type Outcome } from "./cli.js";
+import { runCli, type CliResult, type Command, type Outcome } from "./cli.js";
 import { agentDirectory } from "./folder.js";
-import { clearOwnUploads, materializeArtifacts, type ResolvedFile } from "./artifacts.js";
+import { clearOwnUploads, resolveArtifacts, type ResolvedFile } from "./artifacts.js";
 import { amountOf, reserve, recheck, settle, today, type Action, type Ledger } from "./money.js";
 import { addNote, removeNote } from "./notes.js";
 import { FROZEN, Operator } from "./operator.js";
@@ -22,7 +22,6 @@ export const Policy = defineDoc<PolicyState>({
   initial: () => ({ identity: null, actions: {}, spend: {}, memory: [] }),
 });
 const context = BACKGROUND_CONTEXT;
-export type Command = (runtime: Runtime, args: string[], files?: ResolvedFile[]) => Promise<CliResult>;
 export interface PolicyOptions {
   conversation: Conversation;
   read: DocumentReader;
@@ -111,7 +110,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       if (prior && prior.status !== "failed") return skipped(prior);
       let resolved: ResolvedFile[] = [];
       if (files.length) {
-        try { resolved = materializeArtifacts(agentDirectory(o.runtime), files); }
+        try { resolved = resolveArtifacts(agentDirectory(o.runtime), files); }
         catch (error) { return { refused: `could not write the artifact files: ${error instanceof Error ? error.message : String(error)}` }; }
       }
       // A submit can upload and then be refused (criteria unmet), and the CLI reports a

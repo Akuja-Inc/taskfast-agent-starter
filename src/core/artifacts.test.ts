@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { artifacts, clearOwnUploads, materializeArtifacts, ownUploads, MAX_AV_BYTES, MEDIA_TYPES, mediaDigest as digest, saveMedia, AV_CAP, MEDIA_FILES } from "./artifacts.js";
+import { artifacts, clearOwnUploads, resolveArtifacts, ownUploads, MAX_AV_BYTES, MEDIA_TYPES, mediaDigest as digest, saveMedia, writeArtifactFiles, AV_CAP, MEDIA_FILES } from "./artifacts.js";
 import type { CliResult } from "./cli.js";
 import { AUDIO, FILES, VIDEO } from "../../test/fixtures/mcp/server.mjs";
 
@@ -130,7 +130,7 @@ describe("artifact validation", () => {
     const content = "é".repeat(131072);
     const files = artifacts(Array.from({ length: 5 }, (_, i) => ({ name: `part${i}.txt`, content })), T);
     expect(files).toHaveLength(5);
-    expect(materializeArtifacts(agentDir(), files).every((file) => file.bytes.length === 262144)).toBe(true);
+    expect(resolveArtifacts(agentDir(), files).every((file) => file.bytes.length === 262144)).toBe(true);
     expect(artifacts(undefined, T)).toEqual([]);
   });
   it.each([
@@ -196,14 +196,21 @@ describe("artifact validation", () => {
   });
 });
 
-describe("materializeArtifacts", () => {
-  it("resolves exact bytes, writes private files, and tolerates repeated writes", () => {
+describe("resolveArtifacts", () => {
+  it("resolves exact bytes, repeatably, and writes nothing", () => {
     const dir = agentDir();
     saveMedia(dir, "image/png", PNG.toString("base64"));
     const plan = artifacts([{ name: "logo.png", media: `media:${digest(PNG)}.png` }, { name: "notes.txt", content: "héllo\n" }], T);
-    const files = materializeArtifacts(dir, plan);
+    const files = resolveArtifacts(dir, plan);
     expect(files.map((file) => file.bytes)).toEqual([PNG, Buffer.from("héllo\n")]);
-    expect(materializeArtifacts(dir, plan)).toEqual(files);
+    expect(resolveArtifacts(dir, plan)).toEqual(files);
+    for (const file of files) expect(existsSync(join(dir, file.path))).toBe(false);
+  });
+  it("writes private files, once per path, through writeArtifactFiles", () => {
+    const dir = agentDir();
+    const files = resolveArtifacts(dir, artifacts([{ name: "notes.txt", content: "héllo\n" }], T));
+    writeArtifactFiles(dir, files);
+    writeArtifactFiles(dir, files);
     for (const file of files) {
       expect(readFileSync(join(dir, file.path))).toEqual(file.bytes);
       expect(statSync(join(dir, file.path)).mode & 0o777).toBe(0o600);
@@ -215,10 +222,10 @@ describe("materializeArtifacts", () => {
     const dir = agentDir();
     const media = `.pi-state/media/${digest(PNG)}.png`;
     const plan = artifacts([{ name: "logo.png", media: `media:${digest(PNG)}.png` }], T);
-    expect(() => materializeArtifacts(dir, plan)).toThrow(`media file not found: ${media}`);
+    expect(() => resolveArtifacts(dir, plan)).toThrow(`media file not found: ${media}`);
     saveMedia(dir, "image/png", PNG.toString("base64"));
     writeFileSync(join(dir, media), "changed");
-    expect(() => materializeArtifacts(dir, plan)).toThrow(`media file changed since it was saved: ${media}`);
+    expect(() => resolveArtifacts(dir, plan)).toThrow(`media file changed since it was saved: ${media}`);
     expect(existsSync(join(dir, plan[0]!.path))).toBe(false);
   });
 
@@ -227,12 +234,12 @@ describe("materializeArtifacts", () => {
     mkdirSync(join(dir, ".pi-state"));
     symlinkSync(outside, join(dir, ".pi-state/media"));
     const plan = artifacts([{ name: "logo.png", media: `media:${digest(PNG)}.png` }], T);
-    expect(() => materializeArtifacts(dir, plan)).toThrow("media must not use a symlink");
+    expect(() => resolveArtifacts(dir, plan)).toThrow("media must not use a symlink");
     for (const path of ["../escape.txt", join(outside, "escape.txt")]) {
-      expect(() => materializeArtifacts(dir, [{ path, content: "no" }])).toThrow("artifact must refer to a file inside the agent folder");
+      expect(() => resolveArtifacts(dir, [{ path, content: "no" }])).toThrow("artifact must refer to a file inside the agent folder");
     }
     symlinkSync(outside, join(dir, ".pi-state/artifacts"));
-    expect(() => materializeArtifacts(dir, artifacts([{ name: "a.txt", content: "no" }], T))).toThrow("artifact must not use a symlink");
+    expect(() => resolveArtifacts(dir, artifacts([{ name: "a.txt", content: "no" }], T))).toThrow("artifact must not use a symlink");
     expect(readdirSync(outside)).toEqual([]);
   });
 });

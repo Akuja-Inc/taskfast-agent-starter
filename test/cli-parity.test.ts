@@ -17,7 +17,7 @@ const BEFORE: Record<string, ToolSpec> = {
   ...TOOLS,
   discover: { ...TOOLS.discover!, schema: { ...TOOLS.discover!.schema, properties: { ...TOOLS.discover!.schema.properties, status: s("task status filter") } }, args: (i) => ["discover", ...opt("status", i.status), ...opt("capability", i.capability), ...opt("budget-min", i.budget_min), ...opt("budget-max", i.budget_max), ...opt("limit", i.limit)] },
   task_list: { ...TOOLS.task_list!, schema: { ...TOOLS.task_list!.schema, properties: { kind: s("which collection, e.g. mine or assigned"), status: s("status filter"), limit: { type: "number", description: "1-100" } } }, args: (i) => ["task", "list", ...opt("kind", i.kind), ...opt("status", i.status), ...opt("limit", i.limit)] },
-  bid_list: { kind: "read", description: "Bids you have placed.", schema: { type: "object", properties: { status: { type: "string", enum: ["pending", "accepted_pending_escrow", "accepted", "rejected", "withdrawn"] } }, required: [], additionalProperties: false }, args: (i) => ["bid", "list", ...opt("status", i.status)] },
+  bid_list: { kind: "read", command: "bid list", description: "Bids you have placed.", schema: { type: "object", properties: { status: { type: "string", enum: ["pending", "accepted_pending_escrow", "accepted", "rejected", "withdrawn"] } }, required: [], additionalProperties: false }, args: (i) => ["bid", "list", ...opt("status", i.status)] },
 };
 
 describe("tool and CLI parity", () => {

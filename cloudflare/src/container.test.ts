@@ -2,10 +2,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { artifacts } from "../../src/core/artifacts.js";
+import { amountOf } from "../../src/core/money.js";
 import { TOOLS } from "../../src/core/tools.js";
 import { SAMPLES } from "../../test/cli-parity.js";
 import { valid } from "../cli/server.mjs";
-import { commandPath, COMMANDS, containerCommand, type ContainerCall } from "./container.js";
+import { commandPath } from "../../src/core/cli.js";
+import { COMMANDS, containerCommand, type ContainerCall } from "./container.js";
 
 const runtime = { env: "staging" as const, configPath: "/bundle/agent/.taskfast/config.json" };
 const capture = (path: string) => readFileSync(join(import.meta.dirname, "../../test/fixtures/cli", path), "utf8");
@@ -16,12 +18,16 @@ const ARTIFACT = `.pi-state/artifacts/${TASK}/abc123/results.json`;
 describe("COMMANDS", () => {
   // Policy and money.ts send these themselves (cleanup and the bond token's decimals).
   const internal = ["artifact delete", "cast call"];
-  const toolPaths = new Set(Object.entries(TOOLS).filter(([, tool]) => tool.kind !== "memory").flatMap(([name, tool]) => {
-    const samples = SAMPLES[name];
-    return (Array.isArray(samples) ? samples : [samples]).map((input) => commandPath(tool.args(input as never)));
-  }));
   it("holds exactly every tool's command and policy's own", () => {
+    const toolPaths = new Set(Object.entries(TOOLS).filter(([, tool]) => tool.kind !== "memory").map(([, tool]) => tool.command));
     expect([...COMMANDS].sort()).toEqual([...new Set([...toolPaths, ...internal])].sort());
+  });
+  it("is what each tool's arguments actually run", () => {
+    for (const [name, tool] of Object.entries(TOOLS)) {
+      if (tool.kind === "memory") continue;
+      const samples = SAMPLES[name];
+      for (const input of Array.isArray(samples) ? samples : [samples]) expect(commandPath(tool.args(input as never)), name).toBe(tool.command);
+    }
   });
 });
 
@@ -57,9 +63,14 @@ describe("containerCommand", () => {
     await run(runtime, [...head, "--", TASK]);
     expect(sent[0]).toMatchObject({ keystore: wallet.keystore, password: wallet.password });
   });
+  it("sends the wallet with a bond stake dry run, which still decrypts the keystore", async () => {
+    const { sent, run } = command(ok);
+    await run(runtime, ["bond", "post", "--dry-run", "--", TASK]);
+    expect(sent[0]).toMatchObject({ keystore: wallet.keystore, password: wallet.password });
+  });
   it("refuses a signing command before anything leaves the DO when no wallet is set", async () => {
     const { sent, run, checks } = command(ok, { wallet: null });
-    expect(await run(runtime, ["bond", "post", "--dry-run", "--", TASK])).toEqual({ outcome: "failed", error: "keystore: the WALLET_KEYSTORE and WALLET_PASSWORD secrets are not set" });
+    expect(await run(runtime, ["bond", "post", "--", TASK])).toEqual({ outcome: "failed", error: "keystore: the WALLET_KEYSTORE and WALLET_PASSWORD secrets are not set" });
     expect([sent.length, checks()]).toEqual([0, 0]);
   });
   it.each(["submit", "remedy"])("ships only explicit bytes for %s, without reading a folder or parsing argv", async (kind) => {
@@ -101,8 +112,26 @@ describe("containerCommand", () => {
     expect(sent).toEqual([]);
   });
   it("keeps a captured refusal a known refusal", async () => {
-    const { run } = command(async () => Response.json({ stdout: capture("gh70/claim-bond-pending.json"), stderr: "", failure: "exit 7" }));
-    expect((await run(runtime, ["task", "claim", TASK])).outcome).toBe("failed");
+    const { sent, run } = command(async () => Response.json({ stdout: capture("gh70/claim-bond-pending.json"), stderr: "", failure: "exit 7" }));
+    const result = await run(runtime, ["task", "claim", "--", TASK]);
+    // It reached the mock Container, and cliOutcome mapped the captured refusal.
+    expect(sent).toHaveLength(1);
+    expect(result.outcome).toBe("failed");
+    expect(result.error).toMatch(/^validation: /);
+  });
+  it("dispatches the bond token's decimals read, without the wallet", async () => {
+    const { sent, run } = command(async () => Response.json({ stdout: capture("gh70/cast-decimals.json"), stderr: "" }));
+    const result = await run(runtime, ["cast", "call", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"]);
+    expect(result.outcome).toBe("ok");
+    expect(sent).toHaveLength(1);
+    expect(Object.keys(sent[0]!).sort()).toEqual(["args", "config"]);
+  });
+  it("prices bond_post end to end: the dry run quote with the wallet, then the decimals without it", async () => {
+    const { sent, run } = command(async () => Response.json({ stdout: capture(sent.at(-1)!.args.includes("cast") ? "gh70/cast-decimals.json" : "gh70/bond-dry-run.json"), stderr: "" }));
+    const stake = TOOLS.bond_post!;
+    expect(await amountOf(stake.amount as "bondStake", { task_id: TASK }, (args) => run(runtime, args))).toBe(2.5);
+    expect(sent.map((call) => call.args.slice(2, 4).join(" "))).toEqual(["bond post", "cast call"]);
+    expect(sent.map((call) => call.keystore !== undefined)).toEqual([true, false]);
   });
   it.each([
     ["the request fails after the health check", async () => { throw new Error("connection reset"); }],
