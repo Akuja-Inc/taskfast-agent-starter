@@ -19,7 +19,6 @@ const TOPOLOGIES: Topology[] = [
     const reader = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
     return () => closeSync(reader);
   } },
-  { name: "a read-only file", read: false, make: (path) => { writeFileSync(path, "locked", { mode: 0o400 }); return () => {}; } },
 ];
 
 describe.skipIf(process.platform === "win32")("a destination that is not a plain writable file", () => {
@@ -30,10 +29,15 @@ describe.skipIf(process.platform === "win32")("a destination that is not a plain
     const path = join(dir, "leaf");
     const release = make(path, outside);
     try {
-      if (process.getuid?.() === 0 && statSync(path).isFile()) return;
       expect(() => syncRegularFile(path, BYTES, "artifact", "leaf")).toThrow(/symlink|not a regular file|EACCES/);
     } finally { release(); }
     expect(readFileSync(outside, "utf8")).toBe("outside");
+  });
+  it.skipIf(process.getuid?.() === 0)("is refused on write when it is a read-only file", () => {
+    const path = join(folder(), "leaf");
+    writeFileSync(path, "locked", { mode: 0o400 });
+    expect(() => syncRegularFile(path, BYTES, "artifact", "leaf")).toThrow(/EACCES/);
+    expect(readFileSync(path, "utf8")).toBe("locked");
   });
   it.each(TOPOLOGIES.filter((topology) => topology.read))("is refused on read when it is $name", ({ make }) => {
     const dir = folder();

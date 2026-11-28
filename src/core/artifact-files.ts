@@ -75,11 +75,11 @@ export function syncRegularFile(path: string, bytes: Buffer, resource: string, n
   try {
     const found = fstatSync(fd);
     const unchanged = found.size === bytes.length && holds(fd, bytes);
+    if ((found.mode & 0o777) !== 0o600) fchmodSync(fd, 0o600);
     if (!unchanged) {
       ftruncateSync(fd, 0);
       for (let done = 0; done < bytes.length;) done += writeSync(fd, bytes, done, bytes.length - done, done);
     }
-    if ((found.mode & 0o777) !== 0o600) fchmodSync(fd, 0o600);
     return unchanged ? "unchanged" : "written";
   } finally { closeSync(fd); }
 }
