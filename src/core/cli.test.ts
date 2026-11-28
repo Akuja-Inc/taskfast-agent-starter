@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, readFileSync, truncateSync, symlinkSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync, truncateSync, utimesSync, symlinkSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
@@ -132,6 +133,33 @@ it("restores the original bytes without reading a large file that replaced a sta
   stageArtifacts(runtime, files);
   truncateSync(join(dir, staged), 3 * 1024 ** 3);
   expect(await runCli(runtime, ["task", "submit", `--artifact=${staged}`], files)).toEqual({ outcome: "ok", data: { sent: "verified" } });
+});
+
+it("does not rewrite or touch a staged file that is unchanged", async () => {
+  const runtime = commandFixture();
+  const dir = dirname(runtime.configPath);
+  writeFileSync(join(dir, "taskfast"), reader, { mode: 0o700 });
+  const files = [{ path: staged, bytes: Buffer.from("verified") }];
+  stageArtifacts(runtime, files);
+  const known = new Date(1_000_000_000_000);
+  utimesSync(join(dir, staged), known, known);
+  expect(await runCli(runtime, ["task", "submit", `--artifact=${staged}`], files)).toEqual({ outcome: "ok", data: { sent: "verified" } });
+  expect(statSync(join(dir, staged)).mtimeMs).toBe(known.getTime());
+});
+
+it.skipIf(process.platform === "win32")("refuses a staged file swapped for a named pipe without hanging or spawning", async () => {
+  const runtime = commandFixture();
+  const dir = dirname(runtime.configPath);
+  const marker = join(dir, "spawned");
+  writeFileSync(join(dir, "taskfast"), `#!${process.execPath}\nimport {writeFileSync} from "node:fs";writeFileSync(${JSON.stringify(marker)}, "spawned");\n`, { mode: 0o700 });
+  const files = [{ path: staged, bytes: Buffer.from("verified") }];
+  stageArtifacts(runtime, files);
+  rmSync(join(dir, staged));
+  execFileSync("mkfifo", [join(dir, staged)]);
+  const result = await runCli(runtime, ["task", "submit", `--artifact=${staged}`], files);
+  expect(result.outcome).toBe("failed");
+  expect(result.error).toContain("not a regular file");
+  expect(existsSync(marker)).toBe(false);
 });
 
 it.each([
