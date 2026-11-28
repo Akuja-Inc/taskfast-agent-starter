@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, symlinkSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, truncateSync, symlinkSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
@@ -121,6 +121,16 @@ it.each([
   const files = [{ path: staged, bytes: Buffer.from("verified") }];
   stageArtifacts(runtime, files);
   change(join(dir, staged));
+  expect(await runCli(runtime, ["task", "submit", `--artifact=${staged}`], files)).toEqual({ outcome: "ok", data: { sent: "verified" } });
+});
+
+it("restores the original bytes without reading a large file that replaced a staged one", async () => {
+  const runtime = commandFixture();
+  const dir = dirname(runtime.configPath);
+  writeFileSync(join(dir, "taskfast"), reader, { mode: 0o700 });
+  const files = [{ path: staged, bytes: Buffer.from("verified") }];
+  stageArtifacts(runtime, files);
+  truncateSync(join(dir, staged), 3 * 1024 ** 3);
   expect(await runCli(runtime, ["task", "submit", `--artifact=${staged}`], files)).toEqual({ outcome: "ok", data: { sent: "verified" } });
 });
 

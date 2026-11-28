@@ -291,7 +291,13 @@ describe("one command table", () => {
   it("builds args and key from supplied files, or validates them itself without any", () => {
     const input = { task_id: task, summary: "Fixed", artifacts: [{ name: "results.json", content: "{}" }] };
     const files = prepare("task_remedy", input).files;
-    expect(TOOLS.task_remedy!.args(input)).toEqual(TOOLS.task_remedy!.args(input, files));
-    expect(TOOLS.task_remedy!.key!(input)).toEqual(TOOLS.task_remedy!.key!(input, files));
+    expect(TOOLS.task_remedy!.args(input)).toEqual(TOOLS.task_remedy!.argsWith!(input, files));
+    expect(TOOLS.task_remedy!.key!(input)).toEqual(TOOLS.task_remedy!.keyWith!(input, files));
+  });
+  it("keeps one-argument builders that Array.map can call directly", () => {
+    const input = { task_id: task, summary: "Fixed", artifacts: [{ name: "results.json", content: "{}" }] };
+    expect([input].map(TOOLS.task_remedy!.args)).toEqual([TOOLS.task_remedy!.args(input)]);
+    expect([input].map(TOOLS.task_submit!.args)).toEqual([TOOLS.task_submit!.args(input)]);
+    expect([input].map(TOOLS.task_remedy!.key!)).toEqual([TOOLS.task_remedy!.key!(input)]);
   });
 });

@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -205,6 +206,20 @@ describe("resolveArtifacts", () => {
     expect(files.map((file) => file.bytes)).toEqual([PNG, Buffer.from("héllo\n")]);
     expect(resolveArtifacts(dir, plan)).toEqual(files);
     for (const file of files) expect(existsSync(join(dir, file.path))).toBe(false);
+  });
+  it.skipIf(process.platform === "win32")("refuses a destination that is a named pipe, a directory or a symlink, without writing", () => {
+    const dir = agentDir();
+    const [file] = resolveArtifacts(dir, artifacts([{ name: "notes.txt", content: "x" }], T));
+    const path = join(dir, file!.path);
+    mkdirSync(join(path, ".."), { recursive: true });
+    execFileSync("mkfifo", [path]);
+    const reader = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      expect(() => writeArtifactFiles(dir, [file!])).toThrow("artifact destination is not a regular file");
+    } finally { closeSync(reader); }
+    rmSync(path);
+    mkdirSync(path);
+    expect(() => writeArtifactFiles(dir, [file!])).toThrow("artifact destination is not a regular file");
   });
   it("materializes resolved files as private files and tolerates repeated calls", () => {
     const dir = agentDir();

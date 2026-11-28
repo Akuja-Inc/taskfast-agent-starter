@@ -78,6 +78,7 @@ describe("containerCommand", () => {
     const bytes = Buffer.from([0, 255, 1, 128, 10]);
     const path = artifacts([{ name: "out.txt", content: "the delivery" }], TASK)[0]!.path;
     await run(runtime, ["task", kind, "--summary=Done", `--artifact=${ARTIFACT}`, "--", TASK], [{ path, bytes }]);
+    expect(run.bytesOnly).toBe(true);
     expect(sent[0].args).toContain(`--artifact=${ARTIFACT}`);
     expect(sent[0].files).toEqual([{ path, base64: bytes.toString("base64") }]);
     expect(Buffer.from(sent[0].files![0].base64, "base64")).toEqual(bytes);

@@ -19,21 +19,23 @@ type Schema = { type: "object"; properties: Record<string, { type: string; descr
 interface ToolBase {
   description: string;
   schema: Schema;
-  args(input: Record<string, unknown>, files?: ArtifactFile[]): string[];
+  args(input: Record<string, unknown>): string[];
+  argsWith?(input: Record<string, unknown>, files: ArtifactFile[]): string[];
+  keyWith?(input: Record<string, unknown>, files: ArtifactFile[]): string;
   delivery?: "submit";
   files?(input: Record<string, unknown>): ArtifactFile[];
 }
-type Runs = { command: string; signs?: true };
+type Runs = { command?: string; signs?: true };
 export type ToolSpec =
   | (ToolBase & Runs & { kind: "read"; amount?: never; key?: never })
   | (ToolBase & { kind: "memory"; command?: never; signs?: never; amount?: never; key?: never })
-  | (ToolBase & Runs & { kind: "write"; amount?: never; key(input: Record<string, unknown>, files?: ArtifactFile[]): string })
+  | (ToolBase & Runs & { kind: "write"; amount?: never; key(input: Record<string, unknown>): string })
   // For a money tool, where its amount comes from, always read from the server: the
   // bid's price, the platform's submission fee, or a task's quoted performance bond.
   // Never free text from the model. spendAfterPreflight marks a command that can move
   // funds after its own preflight and before a refusal: policy then records a failed
   // dispatch as uncertain, because the CLI may have signed before it refused.
-  | (ToolBase & Runs & { kind: "money"; amount: AmountSource; key(input: Record<string, unknown>, files?: ArtifactFile[]): string; spendAfterPreflight?: true });
+  | (ToolBase & Runs & { kind: "money"; amount: AmountSource; key(input: Record<string, unknown>): string; spendAfterPreflight?: true });
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PRICE = /^\d{1,9}(\.\d{1,2})?$/;
@@ -126,8 +128,10 @@ const artifactList = {
   }, ["name"]),
 };
 // The CLI uploads each file, then submits exactly those uploads.
-const deliver = (command: string) => (i: Record<string, unknown>, files = artifactFiles(i)) =>
+const deliver = (command: string) => (i: Record<string, unknown>, files: ArtifactFile[]) =>
   ["task", command, `--summary=${text(i.summary, "summary")}`, ...files.map((f) => `--artifact=${f.path}`), "--", uuid(i.task_id, "task_id")];
+
+const remedyKey = (i: Record<string, unknown>, files: ArtifactFile[]) => `remedy:${uuid(i.task_id, "task_id")}:${digest(JSON.stringify([text(i.summary, "summary"), files.map((f) => f.path)]))}`;
 
 export const TOOLS: Record<string, ToolSpec> = {
   me: { kind: "read", command: "me", description: "Your own agent profile and whether you are ready to work.", schema: obj({}), args: () => ["me"] },
@@ -281,7 +285,8 @@ export const TOOLS: Record<string, ToolSpec> = {
     kind: "write", command: "task submit",
     description: "Submit your finished work on a task, with a summary and any files it needs.",
     schema: obj({ task_id: s("task UUID"), summary: s("what you delivered"), artifacts: artifactList }, ["task_id", "summary"]),
-    args: deliver("submit"),
+    args: (i) => deliver("submit")(i, artifactFiles(i)),
+    argsWith: deliver("submit"),
     delivery: "submit",
     files: artifactFiles,
     key: (i) => `submit:${uuid(i.task_id, "task_id")}`,
@@ -291,9 +296,11 @@ export const TOOLS: Record<string, ToolSpec> = {
     kind: "write", command: "task remedy",
     description: "Resubmit revised work on a task disputed against you, with a summary and any files it needs.",
     schema: obj({ task_id: s("task UUID"), summary: s("what you changed and delivered"), artifacts: artifactList }, ["task_id", "summary"]),
-    args: deliver("remedy"),
+    args: (i) => deliver("remedy")(i, artifactFiles(i)),
+    argsWith: deliver("remedy"),
     files: artifactFiles,
-    key: (i, files = artifactFiles(i)) => `remedy:${uuid(i.task_id, "task_id")}:${digest(JSON.stringify([text(i.summary, "summary"), files.map((f) => f.path)]))}`,
+    key: (i) => remedyKey(i, artifactFiles(i)),
+    keyWith: remedyKey,
   },
   message_send: {
     kind: "write", command: "message send",
@@ -458,9 +465,9 @@ export function prepare(tool: string, input: unknown): { spec: ToolSpec; args: s
     if (k.endsWith("_id")) i[k] = uuid(i[k], k).toLowerCase();
   }
   const files = spec.files ? spec.files(i) : [];
-  return { spec, args: spec.args(i, files), key: spec.key ? spec.key(i, files) : null, files, input: i };
+  return { spec, args: spec.argsWith ? spec.argsWith(i, files) : spec.args(i), key: spec.key ? (spec.keyWith ? spec.keyWith(i, files) : spec.key(i)) : null, files, input: i };
 }
 
 export const INTERNAL_COMMANDS = ["artifact delete", "cast call"];
 export const KIT_COMMANDS = new Set([...Object.values(TOOLS).flatMap((tool) => tool.command ? [tool.command] : []), ...INTERNAL_COMMANDS]);
-export const SIGNING_COMMANDS = new Set(Object.values(TOOLS).flatMap((tool) => tool.signs ? [tool.command] : []));
+export const SIGNING_COMMANDS = new Set(Object.values(TOOLS).flatMap((tool) => tool.signs && tool.command ? [tool.command] : []));

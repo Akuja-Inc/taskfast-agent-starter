@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstatSync, readFileSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type { Json, Runtime } from "./types.js";
 import { agentDirectory, folderFile } from "./folder.js";
@@ -72,12 +72,20 @@ export function stageArtifacts(rt: Runtime, files: ResolvedFile[]): void {
   writeArtifactFiles(agentDirectory(rt), files);
   for (const file of files) staged.add(file);
 }
+function holds(path: string, bytes: Buffer): boolean {
+  const fd = openSync(path, "r");
+  try {
+    const read = Buffer.alloc(bytes.length + 1);
+    const length = readSync(fd, read, 0, read.length, 0);
+    return length === bytes.length && read.subarray(0, length).equals(bytes);
+  } finally { closeSync(fd); }
+}
 function restoreFiles(agentDir: string, files: ResolvedFile[]): void {
   for (const file of files) {
     const path = folderFile({ agentDir, path: file.path, resource: "artifact" });
     const found = lstatSync(path, { throwIfNoEntry: false });
     if (found && !found.isFile()) throw new Error(`artifact destination is not a regular file: ${file.path}`);
-    if (!staged.has(file) || !found || !readFileSync(path).equals(file.bytes)) writeArtifactFiles(agentDir, [file]);
+    if (!staged.has(file) || found?.size !== file.bytes.length || !holds(path, file.bytes)) writeArtifactFiles(agentDir, [file]);
   }
 }
 

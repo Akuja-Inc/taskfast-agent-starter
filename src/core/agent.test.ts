@@ -476,7 +476,7 @@ it("refuses a submit whose local destination cannot be written before it clears 
   mkdirSync(join(kit.dir, path), { recursive: true });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
   await run(kit.agent);
-  expect((await toolResults(kit.agent))[0]).toMatch(/^\{"refused":"could not write the artifact files: EISDIR/);
+  expect((await toolResults(kit.agent))[0]).toMatch(/^\{"refused":"could not write the artifact files: artifact destination is not a regular file/);
   expect(commands.filter((args) => args[0] !== "me")).toEqual([]);
   expect((await kit.agent.status()).actions).toEqual({});
 });
@@ -499,7 +499,9 @@ it.skipIf(process.getuid?.() === 0)("refuses a submit through a plain runCli wra
 });
 
 it("sends the original bytes when the staged destination changes during upload cleanup", async () => {
-  const bin = join(mkdtempSync(join(tmpdir(), "agent-bin-")), "taskfast");
+  const binDir = mkdtempSync(join(tmpdir(), "agent-bin-"));
+  dirs.push(binDir);
+  const bin = join(binDir, "taskfast");
   writeFileSync(bin, `#!${process.execPath}\nimport {readFileSync} from "node:fs";\nconst path = process.argv.find((arg) => arg.startsWith("--artifact=")).slice("--artifact=".length);\nprocess.stdout.write(JSON.stringify({ok:true,data:{sent:readFileSync(path,"utf8")}}));\n`, { mode: 0o700 });
   const before = process.env.TASKFAST_BIN;
   process.env.TASKFAST_BIN = bin;

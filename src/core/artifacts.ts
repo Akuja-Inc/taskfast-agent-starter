@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { folderFile } from "./folder.js";
 
@@ -146,6 +146,7 @@ export function writeArtifactFiles(agentDir: string, files: ResolvedFile[]): voi
   for (const file of files) {
     const path = folderFile({ agentDir, path: file.path, resource: "artifact" });
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    if (lstatSync(path, { throwIfNoEntry: false })?.isFile() === false) throw new Error(`artifact destination is not a regular file: ${file.path}`);
     writeFileSync(path, file.bytes, { mode: 0o600 });
   }
 }
