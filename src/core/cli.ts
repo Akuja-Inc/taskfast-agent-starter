@@ -1,8 +1,7 @@
 import { execFile } from "node:child_process";
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type { Json, Runtime } from "./types.js";
-import { agentDirectory, folderFile } from "./folder.js";
+import { agentDirectory } from "./folder.js";
 import { writeArtifactFiles, type ResolvedFile } from "./artifacts.js";
 import { SIGNING_COMMANDS } from "./tools.js";
 
@@ -58,7 +57,7 @@ export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], 
       commandArgs = [...args.slice(0, at), `--wallet-password-file=${file}`, ...args.slice(at)];
     }
   }
-  try { restoreFiles(agentDirectory(rt), files); }
+  try { writeArtifactFiles(agentDirectory(rt), files); }
   catch (error) { return Promise.resolve({ outcome: "failed", error: `could not write the artifact files: ${error instanceof Error ? error.message : String(error)}` }); }
   return new Promise((resolve) => {
     execFile(taskfastBin(), ["--env", rt.env, ...commandArgs], { env: cliEnv(rt), cwd: agentDirectory(rt), timeout: timeoutMs, maxBuffer: 8 << 20 }, (err, stdout, stderr) => {
@@ -67,33 +66,7 @@ export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], 
   });
 }
 
-const staged = new WeakSet<ResolvedFile>();
-export function stageArtifacts(rt: Runtime, files: ResolvedFile[]): void {
-  writeArtifactFiles(agentDirectory(rt), files);
-  for (const file of files) staged.add(file);
-}
-function holds(path: string, bytes: Buffer, name: string): boolean {
-  let fd: number;
-  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw error;
-  }
-  try {
-    const opened = fstatSync(fd);
-    if (!opened.isFile()) throw new Error(`artifact destination is not a regular file: ${name}`);
-    if (opened.size !== bytes.length) return false;
-    const read = Buffer.alloc(bytes.length + 1);
-    const length = readSync(fd, read, 0, read.length, 0);
-    return length === bytes.length && read.subarray(0, length).equals(bytes);
-  } finally { closeSync(fd); }
-}
-function restoreFiles(agentDir: string, files: ResolvedFile[]): void {
-  for (const file of files) {
-    const path = folderFile({ agentDir, path: file.path, resource: "artifact" });
-    if (!staged.has(file) || !holds(path, file.bytes, file.path)) writeArtifactFiles(agentDir, [file]);
-  }
-}
+export const stageArtifacts = (rt: Runtime, files: ResolvedFile[]): void => writeArtifactFiles(agentDirectory(rt), files);
 
 // One finished command's stdout as an outcome. `failure` is set when the process
 // did not exit 0 (or never ran); only a known refusal code becomes `failed`.

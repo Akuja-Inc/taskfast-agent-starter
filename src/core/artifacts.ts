@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { ensureDirectory, readRegularFile, syncRegularFile } from "./artifact-files.js";
 import { dirname } from "node:path";
 import { folderFile } from "./folder.js";
 
@@ -80,9 +80,8 @@ export function saveMedia(agentDir: string, mimeType: string, data: string): str
   const handle = `${mediaDigest(bytes)}.${type.ext}`;
   try {
     const path = folderFile({ agentDir, path: `${MEDIA_PATH}/${handle}`, resource: "media" });
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    // Content-addressed, so a file already there holds these bytes.
-    if (!existsSync(path)) writeFileSync(path, bytes, { mode: 0o600 });
+    ensureDirectory(agentDir, dirname(path), "media");
+    syncRegularFile(path, bytes, "media", handle);
   } catch {
     return omittedLine(mimeType, ": could not save it");
   }
@@ -145,9 +144,8 @@ export type ResolvedFile = { path: string; bytes: Buffer };
 export function writeArtifactFiles(agentDir: string, files: ResolvedFile[]): void {
   for (const file of files) {
     const path = folderFile({ agentDir, path: file.path, resource: "artifact" });
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    if (lstatSync(path, { throwIfNoEntry: false })?.isFile() === false) throw new Error(`artifact destination is not a regular file: ${file.path}`);
-    writeFileSync(path, file.bytes, { mode: 0o600 });
+    ensureDirectory(agentDir, dirname(path), "artifact");
+    syncRegularFile(path, file.bytes, "artifact", file.path);
   }
 }
 
@@ -155,8 +153,8 @@ export function resolveArtifacts(agentDir: string, files: ArtifactFile[]): Resol
   const resolved = files.map((file) => {
     if ("content" in file) return { path: file.path, bytes: Buffer.from(file.content) };
     const source = folderFile({ agentDir, path: file.media, resource: "media" });
-    if (!existsSync(source)) throw new Error(`media file not found: ${file.media}`);
-    const bytes = readFileSync(source);
+    const bytes = readRegularFile(source, "media", file.media);
+    if (!bytes) throw new Error(`media file not found: ${file.media}`);
     if (mediaDigest(bytes) !== file.digest) throw new Error(`media file changed since it was saved: ${file.media}`);
     return { path: file.path, bytes };
   });
