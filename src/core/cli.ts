@@ -58,10 +58,7 @@ export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], 
       commandArgs = [...args.slice(0, at), `--wallet-password-file=${file}`, ...args.slice(at)];
     }
   }
-  try {
-    writeArtifactFiles(agentDirectory(rt), files.filter((file) => !staged.has(file)));
-    verifyStaged(agentDirectory(rt), files.filter((file) => staged.has(file)));
-  }
+  try { restoreFiles(agentDirectory(rt), files); }
   catch (error) { return Promise.resolve({ outcome: "failed", error: `could not write the artifact files: ${error instanceof Error ? error.message : String(error)}` }); }
   return new Promise((resolve) => {
     execFile(taskfastBin(), ["--env", rt.env, ...commandArgs], { env: cliEnv(rt), cwd: agentDirectory(rt), timeout: timeoutMs, maxBuffer: 8 << 20 }, (err, stdout, stderr) => {
@@ -75,10 +72,12 @@ export function stageArtifacts(rt: Runtime, files: ResolvedFile[]): void {
   writeArtifactFiles(agentDirectory(rt), files);
   for (const file of files) staged.add(file);
 }
-function verifyStaged(agentDir: string, files: ResolvedFile[]): void {
+function restoreFiles(agentDir: string, files: ResolvedFile[]): void {
   for (const file of files) {
     const path = folderFile({ agentDir, path: file.path, resource: "artifact" });
-    if (!lstatSync(path).isFile() || !readFileSync(path).equals(file.bytes)) throw new Error(`artifact file changed after it was written: ${file.path}`);
+    const found = lstatSync(path, { throwIfNoEntry: false });
+    if (found && !found.isFile()) throw new Error(`artifact destination is not a regular file: ${file.path}`);
+    if (!staged.has(file) || !found || !readFileSync(path).equals(file.bytes)) writeArtifactFiles(agentDir, [file]);
   }
 }
 

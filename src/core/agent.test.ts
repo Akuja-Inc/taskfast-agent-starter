@@ -498,6 +498,31 @@ it.skipIf(process.getuid?.() === 0)("refuses a submit through a plain runCli wra
   expect((await kit.agent.status()).actions).toEqual({});
 });
 
+it("sends the original bytes when the staged destination changes during upload cleanup", async () => {
+  const bin = join(mkdtempSync(join(tmpdir(), "agent-bin-")), "taskfast");
+  writeFileSync(bin, `#!${process.execPath}\nimport {readFileSync} from "node:fs";\nconst path = process.argv.find((arg) => arg.startsWith("--artifact=")).slice("--artifact=".length);\nprocess.stdout.write(JSON.stringify({ok:true,data:{sent:readFileSync(path,"utf8")}}));\n`, { mode: 0o700 });
+  const before = process.env.TASKFAST_BIN;
+  process.env.TASKFAST_BIN = bin;
+  try {
+    let destination = "";
+    const kit = await open({ command: (rt, args, files) => {
+      if (args[0] === "me") return Promise.resolve(me);
+      if (args[0] === "artifact") {
+        if (args[1] === "list") writeFileSync(destination, "tampered");
+        return Promise.resolve({ outcome: "ok", data: { artifacts: [] } });
+      }
+      return runCli(rt, args, files);
+    } });
+    destination = join(kit.dir, `.pi-state/artifacts/${task}/${createHash("sha256").update(results.content).digest("hex").slice(0, 16)}/results.json`);
+    kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
+    await run(kit.agent);
+    expect(JSON.parse((await toolResults(kit.agent))[0]!)).toEqual({ sent: results.content });
+    expect((await kit.agent.status()).actions[`submit:${task}`]!.status).toBe("done");
+  } finally {
+    if (before === undefined) delete process.env.TASKFAST_BIN; else process.env.TASKFAST_BIN = before;
+  }
+});
+
 it("clears its own uploads from a failed submit before it submits again", async () => {
   const commands: string[][] = [];
   let submits = 0;

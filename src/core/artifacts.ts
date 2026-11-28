@@ -163,6 +163,12 @@ export function resolveArtifacts(agentDir: string, files: ArtifactFile[]): Resol
   return resolved;
 }
 
+export function materializeArtifacts(agentDir: string, files: ArtifactFile[]): ResolvedFile[] {
+  const resolved = resolveArtifacts(agentDir, files);
+  writeArtifactFiles(agentDir, resolved);
+  return resolved;
+}
+
 // Each delete is repeat-safe. Policy supplies the runtime-bound, cancellation-gated command.
 // shortcut: one page of 100 uploads, page with --cursor if a task ever holds more.
 export async function clearOwnUploads(task: string, agentId: string, command: (args: string[]) => Promise<{ outcome: string; data?: unknown; error?: string }>): Promise<string | null> {

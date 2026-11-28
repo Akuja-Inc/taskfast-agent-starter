@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { artifacts, clearOwnUploads, resolveArtifacts, ownUploads, MAX_AV_BYTES, MEDIA_TYPES, mediaDigest as digest, saveMedia, writeArtifactFiles, AV_CAP, MEDIA_FILES } from "./artifacts.js";
+import { artifacts, clearOwnUploads, resolveArtifacts, ownUploads, MAX_AV_BYTES, MEDIA_TYPES, mediaDigest as digest, saveMedia, writeArtifactFiles, materializeArtifacts, AV_CAP, MEDIA_FILES } from "./artifacts.js";
 import type { CliResult } from "./cli.js";
 import { AUDIO, FILES, VIDEO } from "../../test/fixtures/mcp/server.mjs";
 
@@ -205,6 +205,16 @@ describe("resolveArtifacts", () => {
     expect(files.map((file) => file.bytes)).toEqual([PNG, Buffer.from("héllo\n")]);
     expect(resolveArtifacts(dir, plan)).toEqual(files);
     for (const file of files) expect(existsSync(join(dir, file.path))).toBe(false);
+  });
+  it("materializes resolved files as private files and tolerates repeated calls", () => {
+    const dir = agentDir();
+    const plan = artifacts([{ name: "notes.txt", content: "héllo\n" }], T);
+    const files = materializeArtifacts(dir, plan);
+    expect(materializeArtifacts(dir, plan)).toEqual(files);
+    for (const file of files) {
+      expect(readFileSync(join(dir, file.path))).toEqual(file.bytes);
+      expect(statSync(join(dir, file.path)).mode & 0o777).toBe(0o600);
+    }
   });
   it("writes private files, once per path, through writeArtifactFiles", () => {
     const dir = agentDir();

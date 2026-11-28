@@ -21,6 +21,7 @@ export const Policy = defineDoc<PolicyState>({
   kind: "taskfast.policy", version: 2, scope: "session",
   initial: () => ({ identity: null, actions: {}, spend: {}, memory: [] }),
 });
+export type { Command } from "./cli.js";
 const context = BACKGROUND_CONTEXT;
 export interface PolicyOptions {
   conversation: Conversation;
