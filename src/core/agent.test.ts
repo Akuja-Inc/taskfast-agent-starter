@@ -476,7 +476,23 @@ it("refuses a submit whose local destination cannot be written before it clears 
   mkdirSync(join(kit.dir, path), { recursive: true });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
   await run(kit.agent);
-  expect((await toolResults(kit.agent))[0]).toMatch(/^\{"refused":"could not write the artifact files: artifact destination is not a file/);
+  expect((await toolResults(kit.agent))[0]).toMatch(/^\{"refused":"could not write the artifact files: EISDIR/);
+  expect(commands.filter((args) => args[0] !== "me")).toEqual([]);
+  expect((await kit.agent.status()).actions).toEqual({});
+});
+
+it.skipIf(process.getuid?.() === 0)("refuses a submit whose destination file is read-only before it clears uploads or reserves", async () => {
+  const commands: string[][] = [];
+  const kit = await open({ command: Object.assign(async (_rt: unknown, args: string[]): Promise<CliResult> => {
+    commands.push(args);
+    return args[0] === "me" ? me : { outcome: "ok", data: { artifacts: [{ id: mine, uploaded_by_id: agentId }] } };
+  }, { stage: runCli.stage }) });
+  const path = join(kit.dir, `.pi-state/artifacts/${task}/${createHash("sha256").update(results.content).digest("hex").slice(0, 16)}/results.json`);
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, "locked", { mode: 0o400 });
+  kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
+  await run(kit.agent);
+  expect((await toolResults(kit.agent))[0]).toMatch(/^\{"refused":"could not write the artifact files: EACCES/);
   expect(commands.filter((args) => args[0] !== "me")).toEqual([]);
   expect((await kit.agent.status()).actions).toEqual({});
 });

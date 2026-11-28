@@ -21,8 +21,6 @@ interface ToolBase {
   schema: Schema;
   args(input: Record<string, unknown>, files?: ArtifactFile[]): string[];
   delivery?: "submit";
-  // Files policy writes inside the agent folder before dispatch: folder-relative paths
-  // code builds, with the model's text or the bytes of a media file code saved.
   files?(input: Record<string, unknown>): ArtifactFile[];
 }
 type Runs = { command: string; signs?: true };

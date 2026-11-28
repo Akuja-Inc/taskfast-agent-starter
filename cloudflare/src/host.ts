@@ -19,8 +19,6 @@ export interface HostOptions {
   load(): Promise<{ spec: AgentSpec; models: Models }>;
   storage(): Promise<Storage>;
   command: Command;
-  // An existing, writable folder that stands in for the agent's folder. Policy writes
-  // a submit's files here just before it dispatches; nothing else is kept in it.
   folder: string;
   log?: (line: string) => void;
 }

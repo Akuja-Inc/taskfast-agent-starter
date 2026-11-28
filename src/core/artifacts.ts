@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { folderFile } from "./folder.js";
 
@@ -142,13 +142,6 @@ export function ownUploads(data: unknown, agentId: string): string[] | null {
 
 // Paths are content-addressed. Resolve once before reservation and dispatch these bytes.
 export type ResolvedFile = { path: string; bytes: Buffer };
-export function checkArtifactFiles(agentDir: string, files: ResolvedFile[]): void {
-  for (const file of files) {
-    const path = folderFile({ agentDir, path: file.path, resource: "artifact" });
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    if (lstatSync(path, { throwIfNoEntry: false })?.isFile() === false) throw new Error(`artifact destination is not a file: ${file.path}`);
-  }
-}
 export function writeArtifactFiles(agentDir: string, files: ResolvedFile[]): void {
   for (const file of files) {
     const path = folderFile({ agentDir, path: file.path, resource: "artifact" });
