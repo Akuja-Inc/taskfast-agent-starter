@@ -2,7 +2,9 @@
 // command in a stateless Container that only this DO can reach. The Container
 // returns the CLI's stdout unchanged, so `cliOutcome` and REFUSED keep their meaning.
 import { cliOutcome, commandPath, signs, type CliResult, type Command } from "../../src/core/cli.js";
+import type { ResolvedFile } from "../../src/core/artifacts.js";
 import { KIT_COMMANDS } from "../../src/core/tools.js";
+import type { Runtime } from "../../src/core/types.js";
 
 export const COMMANDS = KIT_COMMANDS;
 
@@ -14,7 +16,7 @@ export interface ContainerReply { stdout: string; stderr: string; failure?: stri
 export interface Wallet { keystore: string; password: string }
 
 export function containerCommand(o: { ready(): Promise<boolean>; call(body: ContainerCall): Promise<Response>; config: string; wallet?: Wallet }): Command {
-  return async (runtime, args, suppliedFiles): Promise<CliResult> => {
+  return Object.assign(async (runtime: Runtime, args: string[], suppliedFiles?: ResolvedFile[]): Promise<CliResult> => {
     if (!COMMANDS.has(commandPath(args))) return { outcome: "failed", error: `unsupported: the kit does not send "${commandPath(args)}"` };
     const signing = signs(args);
     if (signing && !o.wallet) return { outcome: "failed", error: "keystore: the WALLET_KEYSTORE and WALLET_PASSWORD secrets are not set" };
@@ -33,5 +35,5 @@ export function containerCommand(o: { ready(): Promise<boolean>; call(body: Cont
     try { reply = await response.json() as ContainerReply; }
     catch { return { outcome: "uncertain", error: "container gave no readable reply" }; }
     return cliOutcome(String(reply.stdout ?? ""), reply.failure, String(reply.stderr ?? ""));
-  };
+  }, { bytesOnly: true as const });
 }

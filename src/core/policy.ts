@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc, ROOT_CONVERSATION_ID, type Conversation, type DocumentReader, type Tx } from "@earendil-works/pi-durable";
-import { runCli, type CliResult, type Command, type Outcome } from "./cli.js";
+import { runCli, stageArtifacts, type CliResult, type Command, type Outcome } from "./cli.js";
 import { agentDirectory } from "./folder.js";
 import { clearOwnUploads, resolveArtifacts, type ResolvedFile } from "./artifacts.js";
 import { amountOf, reserve, recheck, settle, today, type Action, type Ledger } from "./money.js";
@@ -47,7 +47,7 @@ function skipped(prior: Action): Json {
 }
 
 export function marketplacePolicy(o: PolicyOptions) {
-  const command = o.command ?? runCli;
+  const command: Command = o.command ?? runCli;
   const now = o.now ?? (() => new Date());
   const commit = <T>(change: (tx: Tx) => Promise<T>) => o.conversation.commit(change, context);
   // Pi serializes a tool round, not all conversations. Keep admission and dispatch
@@ -112,7 +112,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       if (files.length) {
         try {
           resolved = resolveArtifacts(agentDirectory(o.runtime), files);
-          command.stage?.(o.runtime, resolved);
+          if (!command.bytesOnly) stageArtifacts(o.runtime, resolved);
         }
         catch (error) { return { refused: `could not write the artifact files: ${error instanceof Error ? error.message : String(error)}` }; }
       }

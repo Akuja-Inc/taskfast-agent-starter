@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
+import { lstatSync, readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type { Json, Runtime } from "./types.js";
-import { agentDirectory } from "./folder.js";
+import { agentDirectory, folderFile } from "./folder.js";
 import { writeArtifactFiles, type ResolvedFile } from "./artifacts.js";
 import { SIGNING_COMMANDS } from "./tools.js";
 
@@ -32,7 +33,7 @@ export function parseWalletPasswordFile(value: unknown): string {
   return value;
 }
 
-export type Command = ((runtime: Runtime, args: string[], files?: ResolvedFile[]) => Promise<CliResult>) & { stage?(runtime: Runtime, files: ResolvedFile[]): void };
+export type Command = ((runtime: Runtime, args: string[], files?: ResolvedFile[]) => Promise<CliResult>) & { bytesOnly?: true };
 
 export const commandPath = (args: string[]): string => {
   const words: string[] = [];
@@ -57,7 +58,10 @@ export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], 
       commandArgs = [...args.slice(0, at), `--wallet-password-file=${file}`, ...args.slice(at)];
     }
   }
-  try { writeArtifactFiles(agentDirectory(rt), files.filter((file) => !staged.has(file))); }
+  try {
+    writeArtifactFiles(agentDirectory(rt), files.filter((file) => !staged.has(file)));
+    verifyStaged(agentDirectory(rt), files.filter((file) => staged.has(file)));
+  }
   catch (error) { return Promise.resolve({ outcome: "failed", error: `could not write the artifact files: ${error instanceof Error ? error.message : String(error)}` }); }
   return new Promise((resolve) => {
     execFile(taskfastBin(), ["--env", rt.env, ...commandArgs], { env: cliEnv(rt), cwd: agentDirectory(rt), timeout: timeoutMs, maxBuffer: 8 << 20 }, (err, stdout, stderr) => {
@@ -67,10 +71,16 @@ export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], 
 }
 
 const staged = new WeakSet<ResolvedFile>();
-runCli.stage = (rt: Runtime, files: ResolvedFile[]): void => {
+export function stageArtifacts(rt: Runtime, files: ResolvedFile[]): void {
   writeArtifactFiles(agentDirectory(rt), files);
   for (const file of files) staged.add(file);
-};
+}
+function verifyStaged(agentDir: string, files: ResolvedFile[]): void {
+  for (const file of files) {
+    const path = folderFile({ agentDir, path: file.path, resource: "artifact" });
+    if (!lstatSync(path).isFile() || !readFileSync(path).equals(file.bytes)) throw new Error(`artifact file changed after it was written: ${file.path}`);
+  }
+}
 
 // One finished command's stdout as an outcome. `failure` is set when the process
 // did not exit 0 (or never ran); only a known refusal code becomes `failed`.

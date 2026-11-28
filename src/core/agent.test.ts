@@ -450,14 +450,14 @@ const mine = "550e8400-e29b-41d4-a716-446655440001";
 const theirs = "550e8400-e29b-41d4-a716-446655440002";
 const toolResults = async (agent: MarketplaceAgent) => (await agent.conversation.context(context)).messages.filter((message) => message.role === "toolResult").flatMap((message) => message.content).filter((part) => part.type === "text").map((part) => part.text);
 
-it("dispatches each artifact's resolved bytes without writing them in the agent folder", async () => {
+it("dispatches each artifact's resolved bytes to a byte-only command without writing them in the agent folder", async () => {
   let sent: ResolvedFile[] | undefined;
-  const kit = await open({ command: async (_rt, args, files): Promise<CliResult> => {
+  const kit = await open({ command: Object.assign(async (_rt: unknown, args: string[], files?: ResolvedFile[]): Promise<CliResult> => {
     if (args[0] === "me") return me;
     if (args[0] === "artifact") return { outcome: "ok", data: { artifacts: [] } };
     sent = files;
     return { outcome: "ok", data: { submission: { status: "under_review" } } };
-  } });
+  }, { bytesOnly: true as const }) });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
   await run(kit.agent);
   const path = `.pi-state/artifacts/${task}/${createHash("sha256").update(results.content).digest("hex").slice(0, 16)}/results.json`;
@@ -468,10 +468,10 @@ it("dispatches each artifact's resolved bytes without writing them in the agent 
 
 it("refuses a submit whose local destination cannot be written before it clears uploads or reserves", async () => {
   const commands: string[][] = [];
-  const kit = await open({ command: Object.assign(async (_rt: unknown, args: string[]): Promise<CliResult> => {
+  const kit = await open({ command: async (_rt, args): Promise<CliResult> => {
     commands.push(args);
     return args[0] === "me" ? me : { outcome: "ok", data: { artifacts: [{ id: mine, uploaded_by_id: agentId }] } };
-  }, { stage: runCli.stage }) });
+  } });
   const path = `.pi-state/artifacts/${task}/${createHash("sha256").update(results.content).digest("hex").slice(0, 16)}/results.json`;
   mkdirSync(join(kit.dir, path), { recursive: true });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
@@ -481,12 +481,13 @@ it("refuses a submit whose local destination cannot be written before it clears 
   expect((await kit.agent.status()).actions).toEqual({});
 });
 
-it.skipIf(process.getuid?.() === 0)("refuses a submit whose destination file is read-only before it clears uploads or reserves", async () => {
+it.skipIf(process.getuid?.() === 0)("refuses a submit through a plain runCli wrapper whose destination file is read-only before it clears uploads or reserves", async () => {
   const commands: string[][] = [];
-  const kit = await open({ command: Object.assign(async (_rt: unknown, args: string[]): Promise<CliResult> => {
+  const kit = await open({ command: (rt, args, files) => {
+    if (args[0] === "me") return Promise.resolve(me);
     commands.push(args);
-    return args[0] === "me" ? me : { outcome: "ok", data: { artifacts: [{ id: mine, uploaded_by_id: agentId }] } };
-  }, { stage: runCli.stage }) });
+    return runCli(rt, args, files);
+  } });
   const path = join(kit.dir, `.pi-state/artifacts/${task}/${createHash("sha256").update(results.content).digest("hex").slice(0, 16)}/results.json`);
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(path, "locked", { mode: 0o400 });
@@ -954,7 +955,6 @@ it("delivers an image an approved MCP tool returned by its media handle, also af
   await run(first.agent);
   expect((await toolResults(first.agent))[0]).toContain(`saved as media:${hash}.png`);
   const path = `.pi-state/artifacts/${task}/${hash}/logo.png`;
-  expect(existsSync(join(dir, path))).toBe(false);
   expect(commands.filter((args) => args[0] === "task")).toEqual([["task", "submit", "--summary=Logo", `--artifact=${path}`, "--", task]]);
   await first.agent.close();
   // The handle the model read before the restart still names its file.
@@ -991,7 +991,6 @@ it.each(Object.entries({ ...VIDEO, "application/pdf": FILES["application/pdf"], 
   second.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", input)], { stopReason: "toolUse" }), fauxAssistantMessage("Unknown")]);
   await run(second.agent);
   const path = `.pi-state/artifacts/${task}/${hash}/report.${ext}`;
-  expect(existsSync(join(dir, path))).toBe(false);
   expect(deliveries).toEqual([[{ path, bytes }, expect.objectContaining({ bytes: Buffer.from(results.content) })]]);
   const submit = commands.find((args) => args[0] === "task");
   expect(submit).toContain(`--artifact=${path}`);

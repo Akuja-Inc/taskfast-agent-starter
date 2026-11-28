@@ -1,6 +1,6 @@
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -38,7 +38,6 @@ it.each(["submit", "remedy"] as const)("dispatches the pre-reservation bytes for
           expect(files).toBeUndefined();
           steps.push(args[1]!);
           if (args[1] === "list") {
-            expect(existsSync(join(dir, plan[0]!.path))).toBe(false);
             writeFileSync(join(dir, ".pi-state/media", `${mediaDigest(bytes)}.pdf`), "changed source");
             return { outcome: "ok", data: { artifacts: [{ id: uploadId, uploaded_by_id: agentId }] } };
           }

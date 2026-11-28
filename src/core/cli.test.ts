@@ -1,8 +1,8 @@
-import { existsSync, readdirSync, symlinkSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, symlinkSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
-import { cliOutcome, commandPath, runCli, signs } from "./cli.js";
+import { cliOutcome, commandPath, runCli, signs, stageArtifacts } from "./cli.js";
 import { SAMPLES } from "../../test/cli-parity.js";
 import { TOOLS } from "./tools.js";
 import type { Env } from "./types.js";
@@ -101,6 +101,35 @@ it("refuses unsafe artifact paths before spawning a child", async () => {
     expect(existsSync(marker)).toBe(false);
   }
   expect(readdirSync(outside)).toEqual([]);
+});
+
+it.each([
+  ["changes", (path: string) => writeFileSync(path, "replaced")],
+  ["is removed", (path: string) => rmSync(path)],
+  ["becomes a symlink outside the folder", (path: string) => { const outside = mkdtempSync(join(tmpdir(), "cli-outside-")); directories.push(outside); writeFileSync(join(outside, "secret"), "secret"); rmSync(path); symlinkSync(join(outside, "secret"), path); }],
+])("does not spawn the CLI when a staged file %s before dispatch", async (_name, change) => {
+  const runtime = commandFixture();
+  const dir = dirname(runtime.configPath);
+  const marker = join(dir, "spawned");
+  writeFileSync(join(dir, "taskfast"), `#!${process.execPath}\nimport {writeFileSync} from "node:fs";writeFileSync(${JSON.stringify(marker)}, "spawned");\n`, { mode: 0o700 });
+  const path = ".pi-state/artifacts/task/hash/results.json";
+  const files = [{ path, bytes: Buffer.from("verified") }];
+  stageArtifacts(runtime, files);
+  change(join(dir, path));
+  const result = await runCli(runtime, ["task", "submit", `--artifact=${path}`], files);
+  expect(result.outcome).toBe("failed");
+  expect(result.error).toContain("could not write the artifact files:");
+  expect(existsSync(marker)).toBe(false);
+});
+
+it("spawns the CLI with the staged bytes untouched", async () => {
+  const runtime = commandFixture();
+  const dir = dirname(runtime.configPath);
+  const path = ".pi-state/artifacts/task/hash/results.json";
+  const files = [{ path, bytes: Buffer.from("verified") }];
+  stageArtifacts(runtime, files);
+  expect((await runCli(runtime, ["task", "submit", `--artifact=${path}`], files)).outcome).toBe("ok");
+  expect(readFileSync(join(dir, path), "utf8")).toBe("verified");
 });
 
 it("masks a claim token in an error before it can reach the model", () => {
