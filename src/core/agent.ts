@@ -283,8 +283,9 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       changeNote: async (at, text, o = {}) => {
         const release = await quiesce(o.signal ?? new AbortController().signal);
         try {
-          if (o.ready && !o.ready()) return "not ready" as const;
           return await conversation.commit(async (tx) => {
+            o.signal?.throwIfAborted();
+            if (o.ready && !o.ready()) return "not ready" as const;
             const state = await tx.doc(Policy);
             if (at && state.memory[at.index] !== at.expect) return "changed" as const;
             // The console counts notes from 0; the prompt numbers them from 1.

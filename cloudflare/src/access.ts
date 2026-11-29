@@ -37,26 +37,20 @@ export type AccessResult = { ok: true; email?: string } | { ok: false; reason: s
 export type AccessVerifier = (token: string | null, config: AccessConfig, now?: number) => Promise<AccessResult>;
 
 export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys): AccessVerifier {
-  let cache: { url: string; at: number; keys: Jwk[] } | undefined;
-  const attempts = new Map<string, number>();
-  async function load(url: string, now: number): Promise<Jwk[]> {
-    attempts.set(url, now);
+  const caches = new Map<string, { at: number; keys: Jwk[]; order: number }>();
+  const fetchedAt = new Map<string, number>();
+  let started = 0;
+  async function keysFor(url: string, now: number, refresh: boolean): Promise<Jwk[]> {
+    const cached = caches.get(url);
+    const usable = cached && now - cached.at < KEY_TTL_MS ? cached.keys : undefined;
+    if (usable && (!refresh || now - (fetchedAt.get(url) ?? -Infinity) < REFRESH_MS)) return usable;
+    fetchedAt.set(url, now);
+    const order = ++started;
     const { keys } = await fetchKeys(url);
     if (!Array.isArray(keys)) throw new Error("certs endpoint returned no keys");
-    cache = { url, at: now, keys };
+    if (!((caches.get(url)?.order ?? 0) > order)) caches.set(url, { at: now, keys, order });
     return keys;
   }
-  async function keysFor(url: string, now: number, refresh: boolean): Promise<Jwk[]> {
-    const fresh = cache?.url === url && now - cache.at < KEY_TTL_MS ? cache.keys : undefined;
-    if (fresh && !refresh) return fresh;
-    const last = attempts.get(url);
-    if (last !== undefined && now - last < REFRESH_MS) {
-      if (fresh) return fresh;
-      throw new Error("certs fetched too recently");
-    }
-    return load(url, now);
-  }
-
   return async (token, config, at) => {
     if (!token) return { ok: false, reason: "missing Access token" };
     const parts = token.split(".");

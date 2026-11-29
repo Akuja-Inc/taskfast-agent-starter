@@ -70,28 +70,35 @@ describe("accessVerifier", () => {
     await verify(mint({}, { kid: "x9" }), config, NOW + 61_000);
     expect(fetches).toBe(2);
   });
-  it("starts one certs fetch for concurrent cold requests and refuses the rest until it finishes", async () => {
+  it("lets every concurrent cold request fetch and verify its own token", async () => {
     const results = await Promise.all([1, 2, 3, 4, 5].map(() => check(mint())));
-    expect(fetches).toBe(1);
-    expect(results.filter((result) => result.ok)).toHaveLength(1);
-    expect(await check(mint())).toMatchObject({ ok: true });
+    expect(fetches).toBe(5);
+    expect(results.every((result) => result.ok)).toBe(true);
   });
-  it("does not let a fetch that never settles block a later fetch after the cooldown", async () => {
+  it("does not let a fetch that never settles block another request", async () => {
     let calls = 0;
     const stalls = accessVerifier(async () => { calls++; return calls === 1 ? new Promise<never>(() => {}) : { keys: [jwk] }; });
     void stalls(mint(), config, NOW);
-    expect(await stalls(mint(), config, NOW + 1000)).toEqual({ ok: false, reason: "Access keys are unavailable" });
-    expect(calls).toBe(1);
-    expect(await stalls(mint(), config, NOW + 61_000)).toMatchObject({ ok: true });
+    expect(await stalls(mint(), config, NOW + 1000)).toMatchObject({ ok: true });
     expect(calls).toBe(2);
   });
-  it("does not call a failing certs endpoint again within a minute", async () => {
-    let tries = 0;
-    const down = accessVerifier(async () => { tries++; throw new Error("down"); });
-    for (let i = 0; i < 5; i++) expect(await down(mint(), config, NOW + i * 1000)).toEqual({ ok: false, reason: "Access keys are unavailable" });
-    expect(tries).toBe(1);
-    await down(mint(), config, NOW + 61_000);
-    expect(tries).toBe(2);
+  it("keeps the keys of the newest fetch when two fetches finish out of order", async () => {
+    const rotated = { ...other.publicKey.export({ format: "jwk" }), kid: "k2", alg: "RS256" };
+    const releases: (() => void)[] = [];
+    const answers = [{ keys: [jwk] }, { keys: [jwk, rotated] }];
+    let calls = 0;
+    const verifier = accessVerifier((): Promise<{ keys: typeof answers[number]["keys"] }> => {
+      const answer = answers[calls++]!;
+      return new Promise((resolve) => { releases.push(() => resolve(answer)); });
+    });
+    const older = verifier(mint(), config, NOW);
+    const newer = verifier(mint({}, { kid: "k2", key: other.privateKey }), config, NOW + 1000);
+    releases[1]!();
+    expect(await newer).toMatchObject({ ok: true });
+    releases[0]!();
+    expect(await older).toMatchObject({ ok: true });
+    expect(await verifier(mint({}, { kid: "k2", key: other.privateKey }), config, NOW + 2000)).toMatchObject({ ok: true });
+    expect(calls).toBe(2);
   });
   it("keeps its keys per verifier, not for the whole process", async () => {
     await check(mint());

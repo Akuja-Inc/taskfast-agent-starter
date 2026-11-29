@@ -1,3 +1,4 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -144,4 +145,24 @@ it("changeNote waits for the running turn, checks readiness after idle, and writ
     await expect(agent.operator.changeNote(null, "Never written.", { signal: cancel.signal })).rejects.toThrow();
     expect((await agent.status()).memory).toEqual(["Use US spelling."]);
   } finally { model.release(); }
+});
+
+it("changeNote checks cancellation and readiness inside the commit, after waiting in the commit queue", async () => {
+  const { agent } = await kit();
+  for (const [name, cancelled, ready] of [["cancelled", true, true], ["not ready", false, false]] as const) {
+    const blocker = gate();
+    const blocking = agent.conversation.commit(async () => { await blocker.promise; }, BACKGROUND_CONTEXT);
+    const cancel = new AbortController();
+    let stillReady = true;
+    const writing = agent.operator.changeNote(null, `Never written (${name}).`, { signal: cancel.signal, ready: () => stillReady });
+    const outcome = writing.then((result) => result, (error: unknown) => error);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    if (cancelled) cancel.abort();
+    stillReady = ready;
+    blocker.release();
+    await blocking;
+    const result = await outcome;
+    expect(cancelled ? result instanceof Error : result).toBe(cancelled ? true : "not ready");
+    expect((await agent.status()).memory).toEqual([]);
+  }
 });
