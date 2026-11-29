@@ -694,6 +694,8 @@ it("replaces an order in place only when the rendered text still matches and the
   const put = (index: number | string, body: unknown) =>
     call(port, `/api/agents/foo/orders/${index}`, { method: "PUT", headers: { ...auth, "content-type": "application/json" }, body });
   expect((await put("x", { expect: "Be brief.", text: "Be briefer." })).status).toBe(400);
+  // Past the safe integers the index no longer names one order: a refusal, not a server error.
+  expect((await put("99999999999999999999", { expect: "Be brief.", text: "Be briefer." })).status).toBe(400);
   expect((await put(1, { text: "Be briefer." })).status).toBe(400);
   for (const text of ["", "   ", "x".repeat(4001), 7]) expect((await put(1, { expect: "Be brief.", text })).status).toBe(400);
   const stale = await put(1, { expect: "Keep jobs small.", text: "Be briefer." });

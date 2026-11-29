@@ -66,7 +66,7 @@ export function workerIngress(o: IngressOptions): (request: Request) => Promise<
   }
 
   // Reads only until writes go through policy (#144 PR4): every other method is refused here.
-  async function console(request: Request, rawPath: string): Promise<Response> {
+  async function consoleRoute(request: Request, rawPath: string): Promise<Response> {
     if (!/^[0-9a-f]{64}$/.test(o.token)) return reply(500, { error: "console token secret is missing or malformed" });
     const access = await verify(request.headers.get("cf-access-jwt-assertion"), o.access, now());
     if (!access.ok) return reply(403, { error: access.reason });
@@ -83,6 +83,6 @@ export function workerIngress(o: IngressOptions): (request: Request) => Promise<
     // The path as the request wrote it: a runtime that does not normalize first must not
     // let a dot segment turn a page request into an API one, or the reverse.
     const rawPath = rawPathOf(request.url);
-    return rawPath === WEBHOOK_PATH ? webhook(request) : console(request, rawPath);
+    return rawPath === WEBHOOK_PATH ? webhook(request) : consoleRoute(request, rawPath);
   };
 }

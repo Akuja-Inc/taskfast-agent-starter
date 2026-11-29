@@ -1,0 +1,1 @@
+- Node's `new Request(url)` normalizes the URL (dot segments, backslashes, `%2e%2e`), so a test cannot build an uncollapsed path with it; pass a request-shaped stub `{ url, method, headers }` and read the path with `rawPathOf` from `src/console.ts`, because what workerd puts in `request.url` is checked only by `cloudflare/smoke.mjs`. (PR for #176)

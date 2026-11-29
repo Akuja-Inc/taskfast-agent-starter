@@ -283,7 +283,7 @@ export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleReques
   }
   // DELETE removes an order and PUT replaces its text in place.
   if ((req.method === "DELETE" || req.method === "PUT") && action === "orders" && arg !== undefined) {
-    if (!/^\d+$/.test(arg)) return reply(400, { error: "order index must be a whole number" });
+    if (!/^\d+$/.test(arg) || !Number.isSafeInteger(Number(arg))) return reply(400, { error: "order index must be a whole number" });
     // The page sends the text it rendered, so a stale render cannot change the wrong order.
     const body = await req.body();
     const expected = field(body, "expect"), text = field(body, "text");

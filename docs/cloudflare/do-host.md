@@ -46,19 +46,19 @@ The Container library retries only its readiness ping (`waitForPort`), never a p
 
 | Request | Outcome | Test |
 |---|---|---|
-| No `Cf-Access-Jwt-Assertion` header | 403; no DO is touched | `gate.test.ts`, `smoke.mjs` |
+| No `Cf-Access-Jwt-Assertion` header | 403; no DO is touched | `ingress.test.ts`, `smoke.mjs` |
 | Malformed token, `alg` other than RS256 | 403 | `access.test.ts` |
-| Signed by an unknown key or another key | 403; an unknown key ID refetches the team's keys once | `access.test.ts` |
+| Signed by an unknown key or another key | 403; an unknown key ID refetches the team's keys, at most once a minute | `access.test.ts` |
 | Expired, or not valid yet | 403 | `access.test.ts`, `smoke.mjs` |
 | Wrong `aud` | 403 | `access.test.ts`, `smoke.mjs` |
 | Wrong `iss` | 403 | `access.test.ts` |
 | The team's certs endpoint fails | 403 | `access.test.ts` |
-| Valid, page path | The console page with its content policy | `gate.test.ts` |
-| Valid, `/api/` without the console token | 401 | `gate.test.ts`, `smoke.mjs` |
-| Valid, any method but GET | 405 | `gate.test.ts`, `smoke.mjs` |
-| Valid, another site's `Origin` | 403 | `gate.test.ts` |
-| Valid, `/api/agents` or `/api/agents/<id>` | Forwarded to the Agent DO | `gate.test.ts`, `host.test.ts` |
-| `CONSOLE_TOKEN` secret missing or malformed | 500 | `gate.test.ts` |
+| Valid, page path | The console page with its content policy | `ingress.test.ts` |
+| Valid, `/api/` without the console token | 401 | `ingress.test.ts`, `smoke.mjs` |
+| Valid, any method but GET | 405 | `ingress.test.ts`, `smoke.mjs` |
+| Valid, another site's `Origin` | 403 | `ingress.test.ts` |
+| Valid, `/api/agents` or `/api/agents/<id>` | Forwarded to the Agent DO | `ingress.test.ts`, `host.test.ts` |
+| `CONSOLE_TOKEN` secret missing or malformed | 500 | `ingress.test.ts` |
 
 ## Webhooks
 
@@ -66,8 +66,8 @@ TaskFast posts each marketplace event to `POST /webhooks/taskfast`. That one pat
 
 | Request | Outcome | Test |
 |---|---|---|
-| Any method but POST | 405 | `worker.ts` |
-| Body over 1 MiB | 413; no DO touched | `worker.ts` |
+| Any method but POST | 405 | `worker.test.ts` |
+| Body over 1 MiB of UTF-8, or a `content-length` that is not a whole number | 413 or 400; no DO touched | `worker.test.ts` |
 | `WEBHOOK_SECRET` not set | 401; no DO touched | `webhook.test.ts` |
 | Missing signature or timestamp | 401; no DO touched | `webhook.test.ts` |
 | Signature not lowercase hex HMAC-SHA256 of `<timestamp>.<body>` | 401; no DO touched | `webhook.test.ts` |
