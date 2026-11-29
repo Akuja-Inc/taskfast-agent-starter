@@ -51,7 +51,7 @@ export class Agent extends DurableObject<Env> {
     const cli = () => env.CLI.getByName(env.AGENT_ID);
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     this.host = agentHost({
-      id: env.AGENT_ID, env: ENVS.find((name) => name === env.CLI_ENV),
+      id: env.AGENT_ID, token: env.CONSOLE_TOKEN, env: ENVS.find((name) => name === env.CLI_ENV),
       load: async (cliEnv) => {
         secrets = parseSecrets(env, cliEnv);
         const spec = parseAgentSpec({ ...parseAgentFile(agentFile), instructions });

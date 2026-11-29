@@ -1,9 +1,8 @@
 // What the Worker checks before it forwards a console request to the agent's
 // Durable Object. Pure, so Node tests cover it; worker.ts only wires it up.
-import { timingSafeEqual } from "node:crypto";
 import { PAGE } from "../../src/console-page.js";
 import { consoleNavigation } from "../../src/console-navigation.js";
-import { PAGE_POLICY } from "../../src/console.js";
+import { reply as consoleReply, sameToken, type ConsoleResponse } from "../../src/console.js";
 import { verifyAccess, type AccessConfig, type FetchKeys } from "./access.js";
 
 export interface GateOptions {
@@ -14,18 +13,9 @@ export interface GateOptions {
   now?: number;
 }
 
-const HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" };
-export const reply = (status: number, body: unknown, type = "application/json"): Response => new Response(
-  type === "application/json" ? JSON.stringify(body) : String(body),
-  { status, headers: { ...HEADERS, "content-type": `${type}; charset=utf-8`, ...(type === "text/html" ? { "content-security-policy": PAGE_POLICY } : {}) } },
-);
+export const toResponse = ({ status, text, headers }: ConsoleResponse): Response => new Response(text || null, { status, headers });
+export const reply = (status: number, body: unknown, type?: string): Response => toResponse(consoleReply(status, body, type));
 const { read: readDestination } = consoleNavigation();
-
-function sameToken(header: string | null, token: string): boolean {
-  const given = Buffer.from(header?.startsWith("Bearer ") ? header.slice(7) : "");
-  const wanted = Buffer.from(token);
-  return given.length === wanted.length && timingSafeEqual(given, wanted);
-}
 
 // A Response to send as is, or "forward" when the request may reach the agent.
 // Reads only until writes go through policy (#144 PR4): every other method is refused here.

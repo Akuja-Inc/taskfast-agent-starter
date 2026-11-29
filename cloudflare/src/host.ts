@@ -9,11 +9,13 @@ import { eventProblem } from "../../src/core/event.js";
 import type { Command } from "../../src/core/cli.js";
 import { POLL_MINUTES } from "../../src/core/spec.js";
 import { ENVS, type AgentSpec, type Env, type MarketEvent } from "../../src/core/types.js";
-import { view } from "../../src/console.js";
-import { reply } from "./gate.js";
+import { handleConsole, rawPathOf, tokenProblem } from "../../src/console.js";
+import { reply, toResponse } from "./gate.js";
 
 export interface HostOptions {
   id: string;
+  // The console page's bearer token. The Worker checks it too; the DO never trusts that it did.
+  token: string;
   env: Env | undefined;
   // Reads and checks agent.json, INSTRUCTIONS.md and the secrets; throws why it cannot.
   load(env: Env): Promise<{ spec: AgentSpec; models: Models }>;
@@ -72,18 +74,20 @@ export function agentHost(o: HostOptions): AgentHost {
 
   return {
     async fetch(request) {
-      const path = new URL(request.url).pathname;
       if (request.method !== "GET") return reply(405, { error: "this console is read-only for now" });
+      const authorization = request.headers.get("authorization");
+      // Open the agent only for a caller that holds the token.
+      const denied = tokenProblem(o.token, authorization);
+      if (denied) return toResponse(denied);
       await open().catch(() => {});
       if (!o.env) return reply(503, { error: failure ?? INVALID_ENV });
-      if (path === "/api/agents") return reply(200, { env: o.env, agents: [entry()] });
-      const match = /^\/api\/agents\/([^/]+)$/.exec(path);
-      let id: string | undefined;
-      try { id = match ? decodeURIComponent(match[1]) : undefined; } catch { id = undefined; }
-      if (id !== o.id) return reply(404, { error: "not found" });
-      if (failure !== undefined || !opening) return reply(409, { error: "agent is not ready" });
-      const { agent, spec } = await opening;
-      return reply(200, await view(o.env, { id: o.id, spec, agent }));
+      const opened = failure === undefined && opening ? await opening : undefined;
+      const result = await handleConsole(
+        { token: o.token, env: o.env, agents: () => opened ? [{ id: o.id, spec: opened.spec, agent: opened.agent }] : [], roster: () => [entry()] },
+        { method: "GET", rawPath: rawPathOf(request.url), authorization, body: async () => undefined, signal: request.signal },
+      );
+      // A stream needs the local server's socket; this console is read-only for now.
+      return "stream" in result ? reply(404, { error: "not found" }) : toResponse(result);
     },
     async alarm() {
       let opened: Awaited<ReturnType<typeof open>>;

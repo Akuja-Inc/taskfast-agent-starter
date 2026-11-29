@@ -27,6 +27,7 @@ const { Agent } = await import("./worker.js");
 const { parseSecrets } = await import("./secrets.js");
 
 const AGENT_ID = "33333333-3333-4333-8333-333333333333";
+const TOKEN = "ab".repeat(32);
 const config = JSON.stringify({ environment: "staging", api_key: "synthetic-key" });
 const agents: InstanceType<typeof Agent>[] = [];
 let dir = "";
@@ -47,13 +48,13 @@ function worker(vars: Record<string, unknown> = {}) {
       return Response.json({ stdout: JSON.stringify({ ok: true, data: { profile: { id: AGENT_ID } } }), stderr: "" });
     },
   };
-  const env = { AGENT_ID: "my-agent", CLI_ENV: "staging", TASKFAST_CONFIG: config, CLI: { getByName: () => container }, ...vars };
+  const env = { AGENT_ID: "my-agent", CLI_ENV: "staging", CONSOLE_TOKEN: TOKEN, TASKFAST_CONFIG: config, CLI: { getByName: () => container }, ...vars };
   const ctx = { storage: { getAlarm: async () => null, setAlarm: async () => {} }, blockConcurrencyWhile: async (work: () => Promise<void>) => work(), waitUntil: () => {} };
   const agent = new Agent(ctx as never, env as never);
   agents.push(agent);
   return { agent, sent, health: () => health };
 }
-const roster = (agent: InstanceType<typeof Agent>) => agent.fetch(new Request("https://agent.example/api/agents"));
+const roster = (agent: InstanceType<typeof Agent>) => agent.fetch(new Request("https://agent.example/api/agents", { headers: { authorization: `Bearer ${TOKEN}` } }));
 
 describe("the Worker's Durable Object startup", () => {
   it("makes and uses the agent folder it is given, never the default", () => {
