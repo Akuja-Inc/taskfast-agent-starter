@@ -140,6 +140,27 @@ describe("accessVerifier", () => {
       expect(tries).toBe(2);
     } finally { vi.useRealTimers(); }
   });
+  it("answers a retryable refusal, not an unknown key, while a rotation refresh is still running", async () => {
+    const rotated = { ...other.publicKey.export({ format: "jwk" }), kid: "k2", alg: "RS256" };
+    let release: () => void = () => {};
+    let calls = 0;
+    const verifier = accessVerifier(() => {
+      calls++;
+      if (calls === 1) return Promise.resolve({ keys: [jwk] });
+      return new Promise((resolve) => { release = () => resolve({ keys: [jwk, rotated] }); });
+    });
+    const rotatedToken = () => mint({}, { kid: "k2", key: other.privateKey });
+    expect(await verifier(mint(), config, NOW)).toMatchObject({ ok: true });
+    const first = verifier(rotatedToken(), config, NOW + 61_000);
+    await Promise.resolve();
+    expect(await verifier(rotatedToken(), config, NOW + 61_500)).toEqual({ ok: false, reason: "Access keys are refreshing; retry", retry: true });
+    expect(await verifier(mint({}, { kid: "k9" }), config, NOW + 61_600)).toEqual({ ok: false, reason: "Access keys are refreshing; retry", retry: true });
+    release();
+    expect(await first).toMatchObject({ ok: true });
+    expect(await verifier(rotatedToken(), config, NOW + 62_000)).toMatchObject({ ok: true });
+    expect(await verifier(mint({}, { kid: "k9" }), config, NOW + 62_100)).toEqual({ ok: false, reason: "unknown Access signing key" });
+    expect(calls).toBe(2);
+  });
   it("keeps its keys per verifier, not for the whole process", async () => {
     await check(mint());
     let second = 0;

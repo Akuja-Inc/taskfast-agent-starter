@@ -61,7 +61,7 @@ export function workerIngress(o: IngressOptions): (request: Request) => Promise<
   async function consoleRoute(request: Request, rawPath: string): Promise<Response> {
     if (!/^[0-9a-f]{64}$/.test(o.token)) return reply(500, { error: "console token secret is missing or malformed" });
     const access = await verify(request.headers.get("cf-access-jwt-assertion"), o.access, now());
-    if (!access.ok) return reply(403, { error: access.reason });
+    if (!access.ok) return reply(access.retry ? 503 : 403, { error: access.reason });
     const origin = request.headers.get("origin");
     if (origin !== null && origin !== new URL(request.url).origin) return reply(403, { error: "unknown origin" });
     if (request.method !== "GET") return reply(405, { error: "this console is read-only for now" });

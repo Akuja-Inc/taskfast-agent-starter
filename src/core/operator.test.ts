@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import { EVENT_RETRY } from "./events.js";
 import type { CliResult } from "./cli.js";
@@ -422,4 +422,32 @@ it("lets exactly one of two concurrent edits to the same order win, and stores t
   ]);
   expect([removed, replaced].sort()).toEqual(["changed", "done"]);
   expect((await kit.agent.operator.state()).orders).toEqual(removed === "done" ? [] : ["Edit C."]);
+});
+
+it("refuses an order edit whose readiness fails during the document read, and writes nothing", async () => {
+  const kit = await open();
+  await kit.agent.operator.addOrder("Only order.");
+  const commit = kit.agent.conversation.commit.bind(kit.agent.conversation);
+  for (const name of ["remove", "replace"] as const) {
+    let enter = () => {};
+    let proceed = () => {};
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const reading = new Promise<void>((resolve) => { proceed = resolve; });
+    vi.spyOn(kit.agent.conversation, "commit").mockImplementationOnce(((work: (tx: object) => Promise<unknown>, ctx: never) => commit(async (tx) => work(new Proxy(tx, {
+      get(target, key) {
+        const value: unknown = Reflect.get(target, key);
+        if (key !== "doc" || typeof value !== "function") return value;
+        return async (...args: unknown[]) => { enter(); await reading; return value.apply(target, args); };
+      },
+    })), ctx)) as never);
+    let ready = true;
+    const edit = name === "remove"
+      ? kit.agent.operator.removeOrder(0, "Only order.", { ready: () => ready })
+      : kit.agent.operator.replaceOrder(0, "Only order.", "Changed.", { ready: () => ready });
+    await entered;
+    ready = false;
+    proceed();
+    expect(await edit).toBe("not ready");
+    expect((await kit.agent.operator.state()).orders).toEqual(["Only order."]);
+  }
 });

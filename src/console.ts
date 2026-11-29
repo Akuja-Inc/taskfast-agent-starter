@@ -199,24 +199,30 @@ export function tokenProblem(token: string, authorization: string | null | undef
   if (!sameToken(authorization, token)) return reply(401, { error: "missing or wrong console token" });
 }
 
+export function consoleRoute(rawPath: string): { roster?: true; id?: string; action?: string; arg?: string } | undefined {
+  const path = new URL(rawPath, "http://console").pathname;
+  if (path === "/api/agents") return { roster: true };
+  const match = /^\/api\/agents\/([^/]+)(?:\/([a-z]+)(?:\/([^/]+))?)?$/.exec(path);
+  if (!match) return undefined;
+  try { return { id: decodeURIComponent(match[1]), action: match[2], arg: match[3] }; } catch { return undefined; }
+}
+
 export interface ConsoleStream { stream: ConsoleAgent; ready(): boolean }
 export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleRequest): Promise<ConsoleResponse | ConsoleStream> {
-    if (req.method === "GET" && !readDestination(req.rawPath, "").invalid) return reply(200, PAGE, "text/html");
-  const path = new URL(req.rawPath, "http://console").pathname;
+  if (req.method === "GET" && !readDestination(req.rawPath, "").invalid) return reply(200, PAGE, "text/html");
+  const route = consoleRoute(req.rawPath);
   const denied = tokenProblem(o.token, req.authorization);
   if (denied) return denied;
   if (pathChanges(req.rawPath)) return reply(404, { error: "not found" });
-  if (req.method === "GET" && path === "/api/agents") {
+  if (req.method === "GET" && route?.roster) {
     return reply(200, { env: o.env, agents: o.roster?.() ?? o.agents().map(({ id, spec }) => ({ id, role: spec.role })) });
   }
-  const match = /^\/api\/agents\/([^/]+)(?:\/([a-z]+)(?:\/([^/]+))?)?$/.exec(path);
-  // A malformed percent-escape names no agent: not found, not a server error.
-  let id: string | undefined;
-  try { id = match ? decodeURIComponent(match[1]) : undefined; } catch { id = undefined; }
+  const id = route?.id;
   const item = id === undefined ? undefined : o.agents().find((candidate) => candidate.id === id);
   const entry = id === undefined ? undefined : o.roster?.().find((candidate) => candidate.id === id);
   if (!item && !entry) return reply(404, { error: "not found" });
-  const [, , action, arg] = match ?? [];
+  const action = route?.action;
+  const arg = route?.arg;
   if (req.method === "POST" && action === "startup" && (arg === "retry" || arg === "cancel") && o.startup && entry) {
     const generation = field(await req.body(), "generation");
     if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 0) return reply(400, { error: "generation must be a nonnegative safe integer" });
@@ -283,7 +289,8 @@ export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleReques
     if (typeof expected !== "string") return reply(400, { error: "expect must be the current order text" });
     if (req.method === "PUT" && !words(text)) return reply(400, { error: `text must be 1-${MAX_TEXT} characters` });
     if (!stillReady()) return reply(409, { error: "agent lifecycle changed; refresh before trying again" });
-    const result = await (req.method === "PUT" ? controls.replaceOrder(Number(arg), expected, text as string) : controls.removeOrder(Number(arg), expected));
+    const result = await (req.method === "PUT" ? controls.replaceOrder(Number(arg), expected, text as string, { ready: stillReady }) : controls.removeOrder(Number(arg), expected, { ready: stillReady }));
+    if (result === "not ready") return reply(409, { error: "agent lifecycle changed; refresh before trying again" });
     return result === "done" ? reply(204, "") : reply(409, { error: "orders changed; refresh" });
   }
   if (req.method === "PUT" && action === "spec" && arg === undefined && item.saveSpec) {

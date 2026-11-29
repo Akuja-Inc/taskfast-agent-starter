@@ -9,7 +9,7 @@ import { eventProblem } from "../../src/core/event.js";
 import type { Command } from "../../src/core/cli.js";
 import { POLL_MINUTES } from "../../src/core/spec.js";
 import { ENVS, type AgentSpec, type Env, type MarketEvent } from "../../src/core/types.js";
-import { handleConsole, rawPathOf, tokenProblem } from "../../src/console.js";
+import { consoleRoute, handleConsole, rawPathOf, tokenProblem } from "../../src/console.js";
 import { reply, toResponse } from "./ingress.js";
 
 export interface HostOptions {
@@ -77,7 +77,8 @@ export function agentHost(o: HostOptions): AgentHost {
       const authorization = request.headers.get("authorization");
       const denied = tokenProblem(o.token, authorization);
       if (denied) return toResponse(denied);
-      if (!/^\/api\/agents(\/[^/]+)?$/.test(rawPathOf(request.url))) return reply(404, { error: "not found" });
+      const route = consoleRoute(rawPathOf(request.url));
+      if (!route || route.action !== undefined || (route.id !== undefined && route.id !== o.id)) return reply(404, { error: "not found" });
       await open().catch(() => {});
       if (!o.env) return reply(503, { error: failure ?? INVALID_ENV });
       const opened = failure === undefined && opening ? await opening : undefined;

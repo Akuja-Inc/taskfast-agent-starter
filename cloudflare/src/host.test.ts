@@ -110,7 +110,7 @@ describe("agentHost", () => {
   it("rejects routes this console does not serve before it loads or opens anything", async () => {
     let loads = 0;
     const { h, opens } = host({ load: async () => { loads++; throw new Error("must not load"); } });
-    for (const path of ["/api/agents/my-agent/stream", "/api/agents/my-agent/capabilities", "/api/agents/my-agent/messages", "/nope"]) expect((await get(h, path)).status).toBe(404);
+    for (const path of ["/api/agents/my-agent/stream", "/api/agents/my-agent/capabilities", "/api/agents/my-agent/messages", "/api/agents/other", "/api/agents/%E0", "/nope"]) expect((await get(h, path)).status).toBe(404);
     expect([loads, opens()]).toEqual([0, 0]);
   });
 

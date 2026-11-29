@@ -35,13 +35,14 @@ export const fetchAccessKeys: FetchKeys = async (url, signal) => {
   return response.json() as Promise<{ keys: Jwk[] }>;
 };
 
-export type AccessResult = { ok: true; email?: string } | { ok: false; reason: string };
+export type AccessResult = { ok: true; email?: string } | { ok: false; reason: string; retry?: true };
 export type AccessVerifier = (token: string | null, config: AccessConfig, now?: number) => Promise<AccessResult>;
 
 export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys, o: { deadlineMs?: number } = {}): AccessVerifier {
   const caches = new Map<string, { at: number; keys: Jwk[]; order: number }>();
   const fetchedAt = new Map<string, number>();
   const failedAt = new Map<string, number>();
+  const refreshing = new Set<string>();
   let started = 0;
   async function keysFor(url: string, now: number, refresh: boolean): Promise<Jwk[]> {
     const cached = caches.get(url);
@@ -54,6 +55,7 @@ export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys, o: { dead
     const deadline = o.deadlineMs ?? FETCH_DEADLINE_MS;
     const controller = new AbortController();
     const startedAt = Date.now();
+    if (usable) refreshing.add(url);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
     try {
@@ -70,7 +72,7 @@ export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys, o: { dead
     } catch (error) {
       failedAt.set(url, now + (timedOut ? deadline : Date.now() - startedAt));
       throw error;
-    } finally { clearTimeout(timer); }
+    } finally { clearTimeout(timer); refreshing.delete(url); }
   }
   return async (token, config, at) => {
     if (!token) return { ok: false, reason: "missing Access token" };
@@ -87,7 +89,7 @@ export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys, o: { dead
       // A rotated key the cache has not seen yet.
       jwk ??= (await keysFor(url, now, true)).find((key) => key.kid === header.kid);
     } catch { return { ok: false, reason: "Access keys are unavailable" }; }
-    if (!jwk) return { ok: false, reason: "unknown Access signing key" };
+    if (!jwk) return refreshing.has(url) ? { ok: false, reason: "Access keys are refreshing; retry", retry: true } : { ok: false, reason: "unknown Access signing key" };
     let valid = false;
     try {
       const key = await crypto.subtle.importKey("jwk", { kty: jwk.kty, n: jwk.n, e: jwk.e }, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);

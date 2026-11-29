@@ -82,9 +82,9 @@ export interface OperatorControls {
   steer(requestId: string): Promise<SteerResult>;
   withdraw(requestId: string): Promise<WithdrawResult>;
   addOrder(order: string): Promise<void>;
-  removeOrder(index: number, expect: string): Promise<"done" | "changed">;
+  removeOrder(index: number, expect: string, o?: { ready?: () => boolean }): Promise<"done" | "changed" | "not ready">;
   changeNote(at: { index: number; expect: string } | null, text: string | null, o?: { signal?: AbortSignal; ready?: () => boolean }): Promise<"done" | "changed" | "not ready">;
-  replaceOrder(index: number, expect: string, order: string): Promise<"done" | "changed">;
+  replaceOrder(index: number, expect: string, order: string, o?: { ready?: () => boolean }): Promise<"done" | "changed" | "not ready">;
   markChecked(id: string): Promise<void>;
   // Admitted marketplace events by `event:<event_id>`, with their run state.
   events(): Promise<Record<string, EventWork>>;
@@ -260,19 +260,21 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         // breaks keeps a multi-line order from forging extra prompt lines.
         await conversation.commit(async (tx) => { (await tx.doc(Operator)).orders.push(oneLine(order)); }, context);
       },
-      removeOrder: async (index, expect) => {
+      removeOrder: async (index, expect, o = {}) => {
         orderTarget(index, expect);
         return conversation.commit(async (tx) => {
           const state = await tx.doc(Operator);
+          if (o.ready && !o.ready()) return "not ready" as const;
           if (state.orders[index] !== expect) return "changed" as const;
           state.orders.splice(index, 1);
           return "done" as const;
         }, context);
       },
-      replaceOrder: async (index, expect, order) => {
+      replaceOrder: async (index, expect, order, o = {}) => {
         orderTarget(index, expect);
         return conversation.commit(async (tx) => {
           const state = await tx.doc(Operator);
+          if (o.ready && !o.ready()) return "not ready" as const;
           if (state.orders[index] !== expect) return "changed" as const;
           // One prompt line per order, as addOrder keeps it.
           state.orders[index] = oneLine(order);

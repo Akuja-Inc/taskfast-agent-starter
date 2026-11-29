@@ -64,6 +64,10 @@ describe("workerIngress console route", () => {
     expect(response.status).toBe(204);
     expect(response.body).toBeNull();
   });
+  it("answers 503, not 403, when Access keys are still refreshing", async () => {
+    const refreshing = workerIngress({ access, token: TOKEN, webhookSecret: "", deliver: async () => 200, forward: async () => new Response(null, { status: 299 }), verifier: async () => ({ ok: false, reason: "Access keys are refreshing; retry", retry: true }) });
+    expect((await refreshing(new Request("https://agent.example/api/agents", { headers: api }))).status).toBe(503);
+  });
   it("refuses to serve without a well-formed console token secret", async () => {
     expect(await status(await check("/api/agents", api, "GET", ""))).toBe(500);
     expect(await status(await check("/api/agents", { ...signedIn, authorization: "Bearer " }, "GET", ""))).toBe(500);

@@ -748,3 +748,20 @@ it("aborts the agent's wait when the client leaves a note write, and serves the 
   await vi.waitFor(() => expect(seen?.aborted).toBe(true));
   expect((await call(port, "/api/agents/foo", { headers: auth })).status).toBe(200);
 });
+
+it.each(["PUT", "DELETE"] as const)("answers 409 and writes no order when the agent generation advances during a %s edit", async (method) => {
+  const fake = fakeAgent({ state: { ...initialOperator(), orders: ["Keep jobs small."] } });
+  let generation = 1;
+  const operator = fake.agent.agent.operator;
+  const edit = async (...args: [number, string, ...unknown[]]) => {
+    generation++;
+    const ready = (args.at(-1) as { ready?: () => boolean }).ready;
+    return ready?.() === false ? "not ready" as const : "done" as const;
+  };
+  operator.removeOrder = edit as never;
+  operator.replaceOrder = edit as never;
+  const { port } = await serve([fake.agent], { roster: () => [{ id: "foo", generation, state: "ready" as const }] });
+  const response = await call(port, "/api/agents/foo/orders/0", { method, headers: { ...auth, "content-type": "application/json" }, body: { expect: "Keep jobs small.", text: "Changed." } });
+  expect(response.status).toBe(409);
+  expect(JSON.parse(response.text)).toEqual({ error: "agent lifecycle changed; refresh before trying again" });
+});
