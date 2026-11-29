@@ -1465,7 +1465,7 @@ const ordersPage = (orders: string[], answer: (method: string, path: string, bod
     calls.push([method, String(path), parsed]);
     return answer(method, String(path), parsed);
   });
-  page.setView({ ...demoView(), operator: { ...demoView().operator, orders } }); page.ui.tab = 'settings'; page.render();
+  page.setView({ ...demoView(), operator: { ...demoView().operator, orders, orderRevision: 7 } }); page.ui.tab = 'settings'; page.render();
   return { page, calls, notice: () => page.app.querySelector('.order-notice')! };
 };
 const ok = () => new Response(null, { status: 204 });
@@ -1490,7 +1490,7 @@ it("offers Undo after a removal, moves focus to the next row, and Undo adds the 
   const { page, calls, notice } = ordersPage(['First', 'Second', 'Third'], ok);
   removeSquares(page)[1].listeners.click[0]({});
   await settle();
-  expect(calls).toEqual([['DELETE', '/api/agents/shop/orders/1', { expect: 'Second' }]]);
+  expect(calls).toEqual([['DELETE', '/api/agents/shop/orders/1', { expect: 'Second', revision: 7 }]]);
   expect(notice().textContent).toContain('Order removed.');
   expect(notice().textContent).toContain('back at the end of the list');
   expect(page.document.activeElement!.getAttribute('aria-label')).toBe('Remove order 2');
@@ -1555,7 +1555,7 @@ it("edits an order in its row and saves it in place, returning focus to its penc
   editor.listeners.input[0]({ target: { value: 'Keep **bids** tiny' } });
   editor.closest('form')!.listeners.submit[0]({ preventDefault() {} });
   await settle();
-  expect(calls).toEqual([['PUT', '/api/agents/shop/orders/0', { expect: 'Keep **bids** small', text: 'Keep **bids** tiny' }]]);
+  expect(calls).toEqual([['PUT', '/api/agents/shop/orders/0', { expect: 'Keep **bids** small', text: 'Keep **bids** tiny', revision: 7 }]]);
   expect(page.app.querySelector('#order-edit')).toBeNull();
   expect(page.app.querySelectorAll('.reads-block')[2].querySelectorAll('li').map((li) => li.textContent)).toEqual(['Keep bids tiny', 'Be brief']);
   expect(notice().textContent).toBe('Order saved. The agent reads it from its next turn.');
@@ -1588,6 +1588,25 @@ it("sends the advanced revision when the new row is removed right after an add, 
   page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button')[3].listeners.click[0]({});
   await settle();
   expect(calls).toEqual([['POST', '/api/agents/shop/orders', { text: 'Second' }], ['DELETE', '/api/agents/shop/orders/1', { expect: 'Second', revision: 8 }]]);
+});
+
+it("keeps the live view when it shows a save before its response arrives, so the next removal sends the live revision", async () => {
+  let release: (response: Response) => void = () => {};
+  const held = new Promise<Response>((resolve) => { release = resolve; });
+  let first = true;
+  const { page, calls } = ordersPage(['A', 'B', 'C'], (() => { if (first) { first = false; return held; } return ok(); }) as never);
+  page.setView({ ...demoView(), operator: { ...demoView().operator, orders: ['A', 'B', 'C'], orderRevision: 7 } }); page.render();
+  page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button')[0].listeners.click[0]({});
+  const editor = page.app.querySelector('#order-edit')!;
+  editor.listeners.input[0]({ target: { value: 'A2' } });
+  editor.closest('form')!.listeners.submit[0]({ preventDefault() {} });
+  page.acceptView({ ...demoView(), operator: { ...demoView().operator, orders: ['A2', 'B', 'C'], orderRevision: 8 } });
+  page.render();
+  release(ok());
+  await settle();
+  page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button')[5].listeners.click[0]({});
+  await settle();
+  expect(calls.at(-1)).toEqual(['DELETE', '/api/agents/shop/orders/2', { expect: 'C', revision: 8 }]);
 });
 
 it("cancels an order edit with Escape or Cancel without sending anything", () => {

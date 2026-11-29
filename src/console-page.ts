@@ -393,12 +393,20 @@ const LISTS = {
   orders: { one: "order", One: "Order", changed: "Orders changed. The list now shows the current orders." },
   notes: { one: "note", One: "Note", changed: "Notes changed. The list now shows the current notes." },
 };
+const revisionOf = (kind) => kind === "orders" ? view.operator.orderRevision : view.notesRevision;
 async function changeList(kind, method, action, body, done) {
   let focus = null;
   // A note write waits until the agent is idle: say so in place, without a rebuild.
   const line = kind === "notes" && document.querySelector(".note-notice");
   if (line) line.textContent = "Saves when the agent finishes its current turn.";
-  try { await api(method, "/api/agents/" + encodeURIComponent(ui.agent) + "/" + action, body); if (kind === "orders") view.operator.orderRevision += 1; else view.notesRevision += 1; focus = done(); }
+  const sentTo = ui.agent, sentAt = view ? revisionOf(kind) : undefined;
+  try {
+    await api(method, "/api/agents/" + encodeURIComponent(sentTo) + "/" + action, body);
+    if (ui.agent === sentTo && view && revisionOf(kind) === sentAt) {
+      if (kind === "orders") view.operator.orderRevision += 1; else view.notesRevision += 1;
+      focus = done();
+    } else if (method === "PUT") ui.editingRow = null;
+  }
   // A 409 says the list was stale (another tab, the TUI or the agent changed it): show the current one.
   catch (error) {
     ui.listNotice = { kind, text: error.status === 409 ? LISTS[kind].changed : error.message };
@@ -1276,7 +1284,6 @@ function settingsTab() {
     el("div", { class: "reads-body" }, body));
   const rows = (items, row, empty = "None yet.") => items.length ? el("ol", { class: "reads-list" }, items.map((item, index) => el("li", {}, el("div", { class: "reads-row" }, row(item, index))))) : el("div", { class: "small", text: empty });
   const items = (kind) => kind === "orders" ? view.operator.orders : view.notes;
-  const revisionOf = (kind) => kind === "orders" ? view.operator.orderRevision : view.notesRevision;
   const setItems = (kind, next) => { if (kind === "orders") view.operator.orders = next; else view.notes = next; };
   const addItem = (kind, text, notice, added = () => {}) => changeList(kind, "POST", kind, { text }, () => {
     setItems(kind, [...items(kind), text]);
