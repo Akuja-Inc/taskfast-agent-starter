@@ -476,7 +476,6 @@ export function App(p: AppProps) {
                     </For>
                     <Show when={ui().editing === "orderEdit" && ui().orderEdit}>
                       {(edit) => <box flexDirection="column">
-                        {/* The editor mounts from what was captured when it opened, so a live update cannot unmount it. */}
                         <text fg={MUTED}>{`Editing order ${edit().index + 1}: ${edit().expect}`}</text>
                         <input focused value={edit().expect} onSubmit={(text: unknown) => { if (String(text).trim()) void run(orderEditEffect(edit(), String(text).trim())); done(); }} />
                       </box>}

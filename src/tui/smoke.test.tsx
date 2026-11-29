@@ -613,7 +613,6 @@ test("reports an added and a removed order on the notice line", async () => {
   } finally { setup.renderer.destroy(); other.host.kill("SIGTERM"); }
 }, 30_000);
 
-// Another client removes the order mid-edit: the editor and the typed draft stay, and Escape ends the edit.
 test("keeps an order editor open and its keys working when another client removes the row", async () => {
   const other = await startHost();
   const otherToken = other.link.hash.slice("#token=".length);
