@@ -29,7 +29,7 @@ try {
       operator: {
         state: async () => initialOperator(), events: async () => ({}), queued: async () => [],
         steer: async () => "not_found", withdraw: async () => "not_found", setFrozen: async () => {}, setPaused: async () => {},
-        message: async () => {}, addOrder: async () => {}, removeOrder: async () => {}, markChecked: async () => {}, retryEvent: async () => {},
+        message: async () => {}, addOrder: async () => {}, removeOrder: async () => "done", markChecked: async () => {}, retryEvent: async () => {},
       },
     }),
   });

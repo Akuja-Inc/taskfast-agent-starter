@@ -39,10 +39,15 @@ function fakeAgent({ id = "foo", actions = {}, events = {}, transcript = [], sta
         steer: async (requestId: string) => { asked.push(["steer", requestId]); return steerResult; },
         withdraw: async (requestId: string) => { asked.push(["withdraw", requestId]); return withdrawResult; },
         setFrozen: record("setFrozen"), setPaused: record("setPaused"), message: record("message"),
-        addOrder: record("addOrder"), removeOrder: record("removeOrder"), replaceOrder: record("replaceOrder"), markChecked: record("markChecked"), retryEvent: record("retryEvent"),
-        changeNote: async (at, text) => { asked.push(["changeNote", at, text]); return at && ["Use US spelling."][at.index] !== at.expect ? "changed" : "done"; },
+        addOrder: record("addOrder"), markChecked: record("markChecked"), retryEvent: record("retryEvent"),
+        removeOrder: async (index, expect) => { asked.push(["removeOrder", index, expect]); return state.orders[index] === expect ? "done" : "changed"; },
+        replaceOrder: async (index, expect, order) => { asked.push(["replaceOrder", index, expect, order]); return state.orders[index] === expect ? "done" : "changed"; },
+        changeNote: async (at, text, o) => {
+          if (o?.ready && !o.ready()) return "not ready";
+          asked.push(["changeNote", at, text]);
+          return at && ["Use US spelling."][at.index] !== at.expect ? "changed" : "done";
+        },
       },
-      quiesce: async () => { asked.push(["quiesce"]); return async () => { asked.push(["release"]); }; },
     },
   };
   // Stands in for a store commit: every watcher hears it.
@@ -442,7 +447,7 @@ it("turns console actions into the agent's operator controls and refuses malform
   expect((await post("retry", { eventId: "stuck" })).status).toBe(204);
   expect(asked).toEqual([
     ["setPaused", true], ["setFrozen", true], ["message", { requestId: "r1", text: "Post one job." }],
-    ["addOrder", "Keep jobs small."], ["removeOrder", 0], ["markChecked", "escrow:x"], ["retryEvent", "stuck"],
+    ["addOrder", "Keep jobs small."], ["removeOrder", 0, "Decline weekend work."], ["markChecked", "escrow:x"], ["retryEvent", "stuck"],
   ]);
   for (const [path, body] of [["paused", { value: "yes" }], ["messages", { requestId: "r2", text: "" }], ["messages", { text: "no id" }], ["orders", { text: 7 }], ["checked", {}]] as const) {
     expect((await post(path, body)).status).toBe(400);
@@ -623,7 +628,7 @@ it("removes an order only when the rendered text still matches", async () => {
   expect(stale.status).toBe(409);
   expect(JSON.parse(stale.text)).toEqual({ error: "orders changed; refresh" });
   expect((await remove(1, { expect: "Be brief." })).status).toBe(204);
-  expect(asked).toEqual([["removeOrder", 1]]);
+  expect(asked).toEqual([["removeOrder", 1, "Keep jobs small."], ["removeOrder", 1, "Be brief."]]);
 });
 
 // gh#127: the Limits card sends the limits it rendered; a newer change answers 409.
@@ -663,21 +668,23 @@ it("changes a note only inside quiesce, refusing stale or malformed requests", a
   expect((await send("DELETE", "notes/0", { expect: "Use US spelling." })).status).toBe(204);
   expect((await send("POST", "notes", { text: "Use US spelling." })).status).toBe(204);
   expect(asked).toEqual([
-    ["quiesce"], ["changeNote", { index: 0, expect: "Use UK spelling." }, null], ["release"],
-    ["quiesce"], ["changeNote", { index: 0, expect: "Use US spelling." }, "Use US spelling,\nalways."], ["release"],
-    ["quiesce"], ["changeNote", { index: 0, expect: "Use US spelling." }, null], ["release"],
-    ["quiesce"], ["changeNote", null, "Use US spelling."], ["release"],
+    ["changeNote", { index: 0, expect: "Use UK spelling." }, null],
+    ["changeNote", { index: 0, expect: "Use US spelling." }, "Use US spelling,\nalways."],
+    ["changeNote", { index: 0, expect: "Use US spelling." }, null],
+    ["changeNote", null, "Use US spelling."],
   ]);
 });
 
 it("rechecks readiness after waiting for idle and writes no note when the agent changed", async () => {
   const fake = fakeAgent();
   let generation = 1;
-  fake.agent.agent.quiesce = async () => { generation++; return async () => { fake.asked.push(["release"]); }; };
+  // The lifecycle changes while the agent waits for idle, before it checks readiness.
+  const change = fake.agent.agent.operator.changeNote;
+  fake.agent.agent.operator.changeNote = (...args) => { generation++; return change(...args); };
   const { port } = await serve([fake.agent], { roster: () => [{ id: "foo", generation, state: "ready" as const }] });
   const response = await call(port, "/api/agents/foo/notes/0", { method: "DELETE", headers: { ...auth, "content-type": "application/json" }, body: { expect: "Use US spelling." } });
   expect(response.status).toBe(409);
-  expect(fake.asked).toEqual([["release"]]);
+  expect(fake.asked).toEqual([]);
 });
 
 // gh#123: replacing an order's text in place leaves no turn without the rule.
@@ -694,5 +701,8 @@ it("replaces an order in place only when the rendered text still matches and the
   expect(JSON.parse(stale.text)).toEqual({ error: "orders changed; refresh" });
   expect((await put(5, { expect: "Be brief.", text: "Be briefer." })).status).toBe(409);
   expect((await put(1, { expect: "Be brief.", text: "Be briefer,\nalways." })).status).toBe(204);
-  expect(asked).toEqual([["replaceOrder", 1, "Be briefer,\nalways."]]);
+  expect(asked).toEqual([
+    ["replaceOrder", 1, "Keep jobs small.", "Be briefer."], ["replaceOrder", 5, "Be brief.", "Be briefer."],
+    ["replaceOrder", 1, "Be brief.", "Be briefer,\nalways."],
+  ]);
 });

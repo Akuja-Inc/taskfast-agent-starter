@@ -6,7 +6,7 @@ import { createRegistry, defineExtension, defineTool, section, ROOT_CONVERSATION
 import { openEventWork, type EventWork } from "./events.js";
 import { openSchedulingGate } from "./gate.js";
 import { createAgentModels } from "./model.js";
-import { addNote, removeNote, replaceNote } from "./notes.js";
+import { addNote, oneLine, removeNote, replaceNote } from "./notes.js";
 import { agentDirectory, providerSettings } from "./folder.js";
 import { initialOperator, openOperatorQueue, Operator, type OperatorState, type QueuedOperatorMessage, type SteerResult, type WithdrawResult } from "./operator.js";
 import type { Command } from "./cli.js";
@@ -82,13 +82,17 @@ export interface OperatorControls {
   steer(requestId: string): Promise<SteerResult>;
   withdraw(requestId: string): Promise<WithdrawResult>;
   addOrder(order: string): Promise<void>;
-  removeOrder(index: number): Promise<void>;
+  // Removes the order at `index` when it still holds `expect`, checked inside the commit.
+  // A negative or fractional index is refused.
+  removeOrder(index: number, expect: string): Promise<"done" | "changed">;
   // The owner's write to the agent's notes: replace or remove the note at `at` when it
-  // still holds `expect`, or append when `at` is null. Call it only inside quiesce(), so a
-  // turn's numbering never moves under the agent's forget.
-  changeNote(at: { index: number; expect: string } | null, text: string | null): Promise<"done" | "changed">;
-  // Replaces one order's text in place, in one commit, so no turn runs without it.
-  replaceOrder(index: number, order: string): Promise<void>;
+  // still holds `expect`, or append when `at` is null. It waits until the agent is idle and
+  // holds new turns until it commits, so a turn's numbering never moves under the agent's
+  // forget. `signal` stops the wait (nothing is written); `ready` is checked once idle and
+  // answers "not ready" without writing when it returns false.
+  changeNote(at: { index: number; expect: string } | null, text: string | null, o?: { signal?: AbortSignal; ready?: () => boolean }): Promise<"done" | "changed" | "not ready">;
+  // Replaces one order's text in place when it still holds `expect`, in one commit, so no turn runs without it.
+  replaceOrder(index: number, expect: string, order: string): Promise<"done" | "changed">;
   markChecked(id: string): Promise<void>;
   // Admitted marketplace events by `event:<event_id>`, with their run state.
   events(): Promise<Record<string, EventWork>>;
@@ -103,6 +107,9 @@ function parameters(schema: typeof TOOLS[string]["schema"]): TSchema {
     fields[name] = schema.required.includes(name) ? value : Type.Optional(value);
   }
   return Type.Object(fields, { additionalProperties: false });
+}
+function orderIndex(index: number): void {
+  if (!Number.isSafeInteger(index) || index < 0) throw new Error("order index must be a nonnegative whole number");
 }
 function parseRuntime(runtime: Runtime): Runtime {
   if (!runtime || !ENVS.includes(runtime.env)) throw new Error(`runtime.env must be one of ${ENVS.join(", ")}`);
@@ -258,30 +265,42 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       addOrder: async (order) => {
         // Each order renders as one bullet line in the system prompt; collapsing line
         // breaks keeps a multi-line order from forging extra prompt lines.
-        await conversation.commit(async (tx) => { (await tx.doc(Operator)).orders.push(order.replace(/[\r\n]+/g, " ")); }, context);
+        await conversation.commit(async (tx) => { (await tx.doc(Operator)).orders.push(oneLine(order)); }, context);
       },
-      removeOrder: async (index) => {
-        await conversation.commit(async (tx) => {
+      removeOrder: async (index, expect) => {
+        orderIndex(index);
+        return conversation.commit(async (tx) => {
           const state = await tx.doc(Operator);
-          state.orders = state.orders.filter((_, at) => at !== index);
+          if (state.orders[index] !== expect) return "changed" as const;
+          state.orders.splice(index, 1);
+          return "done" as const;
         }, context);
       },
-      replaceOrder: async (index, order) => {
-        await conversation.commit(async (tx) => {
+      replaceOrder: async (index, expect, order) => {
+        orderIndex(index);
+        return conversation.commit(async (tx) => {
           const state = await tx.doc(Operator);
+          if (state.orders[index] !== expect) return "changed" as const;
           // One prompt line per order, as addOrder keeps it.
-          if (index < state.orders.length) state.orders[index] = order.replace(/[\r\n]+/g, " ");
+          state.orders[index] = oneLine(order);
+          return "done" as const;
         }, context);
       },
-      changeNote: (at, text) => conversation.commit(async (tx) => {
-        const state = await tx.doc(Policy);
-        if (at && state.memory[at.index] !== at.expect) return "changed" as const;
-        // The console counts notes from 0; the prompt numbers them from 1.
-        if (!at) addNote(state.memory, text as string);
-        else if (text === null) removeNote(state.memory, at.index + 1);
-        else replaceNote(state.memory, at.index + 1, text);
-        return "done" as const;
-      }, context),
+      changeNote: async (at, text, o = {}) => {
+        const release = await quiesce(o.signal ?? new AbortController().signal);
+        try {
+          if (o.ready && !o.ready()) return "not ready" as const;
+          return await conversation.commit(async (tx) => {
+            const state = await tx.doc(Policy);
+            if (at && state.memory[at.index] !== at.expect) return "changed" as const;
+            // The console counts notes from 0; the prompt numbers them from 1.
+            if (!at) addNote(state.memory, text as string);
+            else if (text === null) removeNote(state.memory, at.index + 1);
+            else replaceNote(state.memory, at.index + 1, text);
+            return "done" as const;
+          }, context);
+        } finally { await release(); }
+      },
       events: eventWork.read,
       retryEvent: async (eventId) => {
         await eventWork.retry(eventId);
@@ -295,6 +314,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       return [...page.items].reverse().flatMap((entry) => entry.model ?? []);
     }
     let closing: Promise<void> | undefined;
+    let closed = false;
     return {
       conversation, deliver, ping, recover, status: activePolicy.snapshot, operator, transcript,
       // Every commit, not viewState(): that view skips commits to session documents (operator, policy, events).
@@ -306,8 +326,10 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       waitForIdle: () => conversation.waitForIdle(context),
       quiesce,
       close: async () => {
-        if (closing) return;
-        closing = (async () => {
+        // A call that arrives while a close runs joins it and sees its outcome; a call
+        // after it settled, even by failing, never retries cleanup.
+        if (closed) return;
+        closing ??= (async () => {
           clearInterval(timer);
           // A recovery still in flight may reject (SessionFailed after a storage
           // error); deliver() and ping() already report it, so closing ignores it
@@ -317,7 +339,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
           // Servers stop even when closing the store fails.
           try { await owner.close(context); }
           finally { await closeCapabilities(); }
-        })();
+        })().finally(() => { closed = true; });
         await closing;
       },
     };

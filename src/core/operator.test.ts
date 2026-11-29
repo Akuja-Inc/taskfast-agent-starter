@@ -176,7 +176,7 @@ it("puts standing orders in every system prompt, where the agent's own forget ca
   const kit = await open();
   await kit.agent.operator.addOrder("Keep every job under $15 this week.");
   await kit.agent.operator.addOrder("Prefer workers with at least one review.");
-  await kit.agent.operator.removeOrder(1);
+  await kit.agent.operator.removeOrder(1, "Prefer workers with at least one review.");
   const prompts: string[] = [];
   kit.faux.setResponses([
     (ctx) => (prompts.push(JSON.stringify(ctx.messages)), fauxAssistantMessage([fauxToolCall("forget", { index: 0 })], { stopReason: "toolUse" })),
@@ -197,7 +197,7 @@ it("replaces a standing order in place, and the next prompt carries the new text
   await kit.agent.operator.addOrder("First order.");
   await kit.agent.operator.addOrder("Second order.");
   await kit.agent.operator.addOrder("Third order.");
-  await kit.agent.operator.replaceOrder(1, "Second,\nnow edited.");
+  await kit.agent.operator.replaceOrder(1, "Second order.", "Second,\nnow edited.");
   expect((await kit.agent.operator.state()).orders).toEqual(["First order.", "Second, now edited.", "Third order."]);
   const prompts: string[] = [];
   kit.faux.setResponses([(ctx) => (prompts.push(JSON.stringify(ctx)), fauxAssistantMessage("Noted."))]);
@@ -373,4 +373,27 @@ it("keeps the operator's controls across a reset and a real compaction", async (
   await kit.agent.waitForIdle();
   expect((await kit.agent.conversation.context(context)).head?.kind).toBe("pi.compaction");
   expect(await kit.agent.operator.state()).toEqual(before);
+});
+
+// gh#176: the expect check runs inside the commit, so a stale render cannot change the wrong order.
+it("refuses a stale expect inside the commit, for removing and for replacing", async () => {
+  const kit = await open();
+  await kit.agent.operator.addOrder("First order.");
+  await kit.agent.operator.addOrder("Second order.");
+  expect(await kit.agent.operator.removeOrder(1, "Not the second order.")).toBe("changed");
+  expect(await kit.agent.operator.replaceOrder(1, "Not the second order.", "Replacement.")).toBe("changed");
+  expect((await kit.agent.operator.state()).orders).toEqual(["First order.", "Second order."]);
+  expect(await kit.agent.operator.replaceOrder(1, "Second order.", "Second,\nedited.")).toBe("done");
+  expect(await kit.agent.operator.removeOrder(0, "First order.")).toBe("done");
+  expect((await kit.agent.operator.state()).orders).toEqual(["Second, edited."]);
+});
+
+it("rejects a negative or fractional order index and changes nothing", async () => {
+  const kit = await open();
+  await kit.agent.operator.addOrder("Only order.");
+  for (const index of [-1, 0.5, Number.NaN]) {
+    await expect(kit.agent.operator.replaceOrder(index, "Only order.", "Changed.")).rejects.toThrow(/index/);
+    await expect(kit.agent.operator.removeOrder(index, "Only order.")).rejects.toThrow(/index/);
+  }
+  expect((await kit.agent.operator.state()).orders).toEqual(["Only order."]);
 });

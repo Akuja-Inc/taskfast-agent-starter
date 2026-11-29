@@ -46,7 +46,7 @@ function handle(id: string, calls: string[]): AgentHandle {
     changes: () => () => {},
     operator: {
       state: async () => initialOperator(), events: async () => ({}), queued: async () => [], steer: async () => "not_found", withdraw: async () => "not_found",
-      setFrozen: async () => {}, setPaused: async () => {}, message: async () => {}, addOrder: async () => {}, removeOrder: async () => {}, replaceOrder: async () => {}, changeNote: async () => "done" as const, markChecked: async () => {}, retryEvent: async () => {},
+      setFrozen: async () => {}, setPaused: async () => {}, message: async () => {}, addOrder: async () => {}, removeOrder: async () => "done" as const, replaceOrder: async () => "done" as const, changeNote: async () => "done" as const, markChecked: async () => {}, retryEvent: async () => {},
     },
   };
 }

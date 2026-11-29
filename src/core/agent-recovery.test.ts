@@ -157,3 +157,24 @@ it("reports a close failure once without retrying cleanup on subsequent closes",
   await expect(kit.agent.close()).resolves.toBeUndefined();
   expect(close).toHaveBeenCalledTimes(1);
 });
+
+// gh#176: a second close joins the one in flight, so no caller returns while stores are still closing.
+it("makes a concurrent close wait for capabilities to finish closing, and share a failure", async () => {
+  const connect = mcp.connectMcp;
+  const held = marker();
+  vi.spyOn(mcp, "connectMcp").mockImplementation(async (...args) => {
+    const connection = await connect(...args);
+    return { ...connection, close: async () => { await connection.close(); await held.promise; throw new Error("injected cleanup failure"); } };
+  });
+  const kit = await open();
+  let secondDone = false;
+  const first = kit.agent.close();
+  const second = kit.agent.close().then(() => { secondDone = true; }, () => { secondDone = true; });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(secondDone).toBe(false);
+  held.resolve();
+  await expect(first).rejects.toThrow("injected cleanup failure");
+  await second;
+  expect(secondDone).toBe(true);
+  await expect(kit.agent.close()).resolves.toBeUndefined();
+});

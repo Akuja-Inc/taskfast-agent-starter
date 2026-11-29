@@ -17,7 +17,7 @@ import { CapabilityError, type CapabilityManager } from "./capabilities.js";
 export interface ConsoleAgent {
   id: string;
   spec: AgentSpec;
-  agent: Pick<MarketplaceAgent, "operator" | "status" | "transcript" | "changes"> & Partial<Pick<MarketplaceAgent, "quiesce">>;
+  agent: Pick<MarketplaceAgent, "operator" | "status" | "transcript" | "changes"> ;
   // Writes an already-checked agent.json and INSTRUCTIONS.md and reopens this agent with them.
   saveSpec?(spec: AgentSpec): Promise<void>;
   // What only the host knows, with server reads for the given task IDs. `seen` is the
@@ -281,16 +281,13 @@ export async function startConsole(o: ConsoleOptions): Promise<{ url: string; po
       const expected = field(body, "expect"), text = field(body, "text");
       if (arg !== undefined && typeof expected !== "string") return send(res, 400, { error: "expect must be the current note text" });
       if (req.method !== "DELETE" && !words(text)) return send(res, 400, { error: `text must be 1-${MAX_TEXT} characters` });
-      if (!stillReady() || !item.agent.quiesce) return send(res, 409, { error: "agent lifecycle changed; refresh before trying again" });
+      if (!stillReady()) return send(res, 409, { error: "agent lifecycle changed; refresh before trying again" });
       // A client that leaves stops the wait; nothing is written without an answer.
       const leave = new AbortController();
       res.on("close", () => leave.abort());
-      const release = await item.agent.quiesce(leave.signal);
-      try {
-        if (!stillReady()) return send(res, 409, { error: "agent lifecycle changed; refresh before trying again" });
-        const result = await controls.changeNote(arg === undefined ? null : { index: Number(arg), expect: expected as string }, req.method === "DELETE" ? null : text as string);
-        return result === "done" ? send(res, 204, "") : send(res, 409, { error: "notes changed; refresh" });
-      } finally { await release(); }
+      const result = await controls.changeNote(arg === undefined ? null : { index: Number(arg), expect: expected as string }, req.method === "DELETE" ? null : text as string, { signal: leave.signal, ready: stillReady });
+      if (result === "not ready") return send(res, 409, { error: "agent lifecycle changed; refresh before trying again" });
+      return result === "done" ? send(res, 204, "") : send(res, 409, { error: "notes changed; refresh" });
     }
     // DELETE removes an order and PUT replaces its text in place.
     if ((req.method === "DELETE" || req.method === "PUT") && action === "orders" && arg !== undefined) {
@@ -301,10 +298,8 @@ export async function startConsole(o: ConsoleOptions): Promise<{ url: string; po
       if (typeof expected !== "string") return send(res, 400, { error: "expect must be the current order text" });
       if (req.method === "PUT" && !words(text)) return send(res, 400, { error: `text must be 1-${MAX_TEXT} characters` });
       if (!stillReady()) return send(res, 409, { error: "agent lifecycle changed; refresh before trying again" });
-      if ((await controls.state()).orders[Number(arg)] !== expected) return send(res, 409, { error: "orders changed; refresh" });
-      if (!stillReady()) return send(res, 409, { error: "agent lifecycle changed; refresh before trying again" });
-      await (req.method === "PUT" ? controls.replaceOrder(Number(arg), text as string) : controls.removeOrder(Number(arg)));
-      return send(res, 204, "");
+      const result = await (req.method === "PUT" ? controls.replaceOrder(Number(arg), expected, text as string) : controls.removeOrder(Number(arg), expected));
+      return result === "done" ? send(res, 204, "") : send(res, 409, { error: "orders changed; refresh" });
     }
     if (req.method === "PUT" && action === "spec" && arg === undefined && item.saveSpec) {
       const body = await readJson(req);

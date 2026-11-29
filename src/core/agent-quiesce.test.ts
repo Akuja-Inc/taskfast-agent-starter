@@ -121,3 +121,28 @@ it("opens a recovered event dormant until its new registry is committed and expl
   expect(writes).toHaveBeenCalledTimes(1);
   expect(Object.values((await replacement.status()).actions).map(({ status }) => status)).toEqual(["done"]);
 });
+
+// gh#176: the agent interface owns the wait, so no caller can write a note mid-turn.
+it("changeNote waits for the running turn, checks readiness after idle, and writes nothing when cancelled or not ready", async () => {
+  const model = gate();
+  const { agent, faux } = await kit();
+  faux.setResponses([async () => { await model.promise; return fauxAssistantMessage("Done."); }]);
+  try {
+    await agent.ping();
+    await vi.waitFor(() => expect(faux.state.callCount).toBe(1));
+    const order: string[] = [];
+    const writing = agent.operator.changeNote(null, "Use US spelling.", { signal: new AbortController().signal, ready: () => { order.push("ready"); return true; } }).then((result) => { order.push(result); return result; });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(order).toEqual([]);
+    expect((await agent.status()).memory).toEqual([]);
+    model.release();
+    expect(await writing).toBe("done");
+    expect(order).toEqual(["ready", "done"]);
+    expect((await agent.status()).memory).toEqual(["Use US spelling."]);
+    expect(await agent.operator.changeNote(null, "Never written.", { signal: new AbortController().signal, ready: () => false })).toBe("not ready");
+    const cancel = new AbortController();
+    cancel.abort();
+    await expect(agent.operator.changeNote(null, "Never written.", { signal: cancel.signal })).rejects.toThrow();
+    expect((await agent.status()).memory).toEqual(["Use US spelling."]);
+  } finally { model.release(); }
+});

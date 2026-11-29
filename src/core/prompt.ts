@@ -1,4 +1,4 @@
-import { renderNotes } from "./notes.js";
+import { oneLine, renderNotes } from "./notes.js";
 import type { AgentSpec, Role, Temperament } from "./types.js";
 
 export const MANNER: Record<Temperament, string> = {
@@ -20,7 +20,7 @@ export const MARKET: Record<Role, string> = {
 export function marketplacePrompt(spec: AgentSpec, notes: readonly string[], orders: readonly string[]): string {
   return buildSystemPrompt(spec)
     + renderNotes(notes)
-    + (orders.length ? `\nYour operator's standing orders:\n${orders.map((order) => `- ${order}`).join("\n")}` : "");
+    + (orders.length ? `\nYour operator's standing orders:\n${orders.map((order) => `- ${oneLine(order)}`).join("\n")}` : "");
 }
 
 // In-character only. Reads the user's instructions, the role and the temperament's
