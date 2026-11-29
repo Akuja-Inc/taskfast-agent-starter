@@ -1579,6 +1579,17 @@ it("sends the list revision it rendered with an order edit and delete, and one m
   expect(calls).toEqual([['DELETE', { expect: 'First', revision: 7 }], ['DELETE', { expect: 'Second', revision: 8 }]]);
 });
 
+it("sends the advanced revision when the new row is removed right after an add, with the live update held back", async () => {
+  const { page, calls } = ordersPage(['First'], ok);
+  page.setView({ ...demoView(), operator: { ...demoView().operator, orders: ['First'], orderRevision: 7 } }); page.render();
+  page.app.querySelector('#order-input')!.listeners.input[0]({ target: { value: 'Second' } });
+  page.app.querySelector('#order-input')!.closest('form')!.listeners.submit[0]({ preventDefault() {} });
+  await settle();
+  page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button')[3].listeners.click[0]({});
+  await settle();
+  expect(calls).toEqual([['POST', '/api/agents/shop/orders', { text: 'Second' }], ['DELETE', '/api/agents/shop/orders/1', { expect: 'Second', revision: 8 }]]);
+});
+
 it("cancels an order edit with Escape or Cancel without sending anything", () => {
   const { page, calls } = ordersPage(['Be brief'], ok);
   page.app.querySelector('.row-actions button')!.listeners.click[0]({});
@@ -1600,7 +1611,7 @@ const notesPage = (notes: string[], answer: () => Promise<Response>) => {
     calls.push([method, String(path), body ? JSON.parse(String(body)) : undefined]);
     return answer();
   });
-  page.setView({ ...demoView(), notes }); page.ui.tab = 'settings'; page.render();
+  page.setView({ ...demoView(), notes, notesRevision: 4 }); page.ui.tab = 'settings'; page.render();
   const block = () => page.app.querySelectorAll('.reads-block')[1];
   return { page, calls, block, notice: () => block().querySelector('.note-notice')! };
 };
@@ -1618,7 +1629,7 @@ it("edits a note in place, saying it waits for the agent's turn to end", async (
   expect(notice().textContent).toBe('Saves when the agent finishes its current turn.');
   answer(new Response(null, { status: 204 }));
   await settle();
-  expect(calls).toEqual([['PUT', '/api/agents/shop/notes/0', { expect: 'Use US spelling', text: 'Use US spelling everywhere' }]]);
+  expect(calls).toEqual([['PUT', '/api/agents/shop/notes/0', { expect: 'Use US spelling', text: 'Use US spelling everywhere', revision: 4 }]]);
   expect(block().querySelectorAll('li').map((li) => li.textContent)).toEqual(['Use US spelling everywhere']);
   expect(notice().textContent).toBe('Note saved. The agent reads it from its next turn.');
   expect(page.document.activeElement!.getAttribute('aria-label')).toBe('Edit note 1');
@@ -1639,9 +1650,9 @@ it("removes a note with Undo through the owner's write path, and reports a note 
   await settle();
   expect(notice().textContent).toBe('Notes changed. The list now shows the current notes.');
   expect(calls).toEqual([
-    ['DELETE', '/api/agents/shop/notes/1', { expect: 'Second' }],
+    ['DELETE', '/api/agents/shop/notes/1', { expect: 'Second', revision: 4 }],
     ['POST', '/api/agents/shop/notes', { text: 'Second' }],
-    ['DELETE', '/api/agents/shop/notes/0', { expect: 'First' }],
+    ['DELETE', '/api/agents/shop/notes/0', { expect: 'First', revision: 6 }],
   ]);
 });
 

@@ -398,7 +398,7 @@ async function changeList(kind, method, action, body, done) {
   // A note write waits until the agent is idle: say so in place, without a rebuild.
   const line = kind === "notes" && document.querySelector(".note-notice");
   if (line) line.textContent = "Saves when the agent finishes its current turn.";
-  try { await api(method, "/api/agents/" + encodeURIComponent(ui.agent) + "/" + action, body); if (body && body.revision !== undefined) { if (kind === "orders") view.operator.orderRevision += 1; else view.notesRevision += 1; } focus = done(); }
+  try { await api(method, "/api/agents/" + encodeURIComponent(ui.agent) + "/" + action, body); if (kind === "orders") view.operator.orderRevision += 1; else view.notesRevision += 1; focus = done(); }
   // A 409 says the list was stale (another tab, the TUI or the agent changed it): show the current one.
   catch (error) {
     ui.listNotice = { kind, text: error.status === 409 ? LISTS[kind].changed : error.message };
