@@ -181,6 +181,22 @@ describe("accessVerifier", () => {
     expect(await verifier(rotatedToken(), config, NOW + 66_100)).toMatchObject({ ok: true });
     expect(calls).toBe(3);
   });
+  it("lets a later request refresh once the marker of a refresh that never finished has expired", async () => {
+    const rotated = { ...other.publicKey.export({ format: "jwk" }), kid: "k2", alg: "RS256" };
+    let calls = 0;
+    const verifier = accessVerifier(() => {
+      calls++;
+      if (calls === 2) return new Promise<never>(() => {});
+      return Promise.resolve({ keys: calls === 1 ? [jwk] : [jwk, rotated] });
+    });
+    const rotatedToken = () => mint({}, { kid: "k2", key: other.privateKey });
+    expect(await verifier(mint(), config, NOW)).toMatchObject({ ok: true });
+    void verifier(rotatedToken(), config, NOW + 61_000);
+    await Promise.resolve();
+    expect(await verifier(rotatedToken(), config, NOW + 62_000)).toEqual({ ok: false, reason: "Access keys are refreshing; retry", retry: true });
+    expect(await verifier(rotatedToken(), config, NOW + 66_100)).toMatchObject({ ok: true });
+    expect(calls).toBe(3);
+  });
   it("keeps its keys per verifier, not for the whole process", async () => {
     await check(mint());
     let second = 0;

@@ -42,7 +42,8 @@ export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys, o: { dead
   const caches = new Map<string, { at: number; keys: Jwk[]; order: number }>();
   const refreshedAt = new Map<string, number>();
   const failedAt = new Map<string, number>();
-  const refreshing = new Set<string>();
+  const refreshing = new Map<string, { order: number; until: number }>();
+  const isRefreshing = (url: string, now: number) => now < (refreshing.get(url)?.until ?? -Infinity);
   let started = 0;
   async function keysFor(url: string, now: number, refresh: boolean): Promise<Jwk[]> {
     const cached = caches.get(url);
@@ -50,13 +51,13 @@ export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys, o: { dead
     if (usable && !refresh) return usable;
     const failed = failedAt.get(url);
     const backingOff = failed !== undefined && now - failed < FAILURE_BACKOFF_MS;
-    if (usable && (refreshing.has(url) || backingOff || now - (refreshedAt.get(url) ?? -Infinity) < REFRESH_MS)) return usable;
+    if (usable && (isRefreshing(url, now) || backingOff || now - (refreshedAt.get(url) ?? -Infinity) < REFRESH_MS)) return usable;
     if (backingOff) throw new Error("certs endpoint failed recently");
     const order = ++started;
     const deadline = o.deadlineMs ?? FETCH_DEADLINE_MS;
     const controller = new AbortController();
     const startedAt = Date.now();
-    if (usable) refreshing.add(url);
+    if (usable) refreshing.set(url, { order, until: now + deadline });
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
     try {
@@ -74,7 +75,7 @@ export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys, o: { dead
     } catch (error) {
       failedAt.set(url, now + (timedOut ? deadline : Date.now() - startedAt));
       throw error;
-    } finally { clearTimeout(timer); refreshing.delete(url); }
+    } finally { clearTimeout(timer); if (refreshing.get(url)?.order === order) refreshing.delete(url); }
   }
   return async (token, config, at) => {
     if (!token) return { ok: false, reason: "missing Access token" };
@@ -91,7 +92,7 @@ export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys, o: { dead
       try { jwk = (await keysFor(url, now, true)).find((key) => key.kid === header.kid); } catch { return { ok: false, reason: "Access keys are unavailable; retry", retry: true }; }
     }
     if (!jwk) {
-      if (refreshing.has(url)) return { ok: false, reason: "Access keys are refreshing; retry", retry: true };
+      if (isRefreshing(url, now)) return { ok: false, reason: "Access keys are refreshing; retry", retry: true };
       const failed = failedAt.get(url);
       if (failed !== undefined && now - failed < FAILURE_BACKOFF_MS) return { ok: false, reason: "Access keys are unavailable; retry", retry: true };
       return { ok: false, reason: "unknown Access signing key" };

@@ -1296,7 +1296,7 @@ function settingsTab() {
       e.preventDefault();
       const text = editing.text.trim();
       // The edit pins the text it started from, so a list that moved under it answers 409.
-      if (text) changeList(kind, "PUT", kind + "/" + index, { expect: editing.expect, text }, () => {
+      if (text) changeList(kind, "PUT", kind + "/" + index, { expect: editing.expect, text, list: items(kind) }, () => {
         setItems(kind, items(kind).map((at, i) => i === index ? text : at));
         ui.editingRow = null;
         ui.listNotice = { kind, text: One + " saved. The agent reads it from its next turn." };
@@ -1309,7 +1309,7 @@ function settingsTab() {
     return [content(item), el("span", { class: "row-actions" },
       el("button", { class: "sq", "data-focus": one + "-edit:" + index, "aria-label": "Edit " + one + " " + n, title: "Edit " + one + " " + n, onclick: () => editRow(kind, { index, expect: item, text: item }, index) }, pict("pencil", 13)),
       // Removal pins the exact text shown; the server refuses with a 409 when that index no longer holds it.
-      el("button", { class: "sq", "data-focus": one + "-x:" + index, "aria-label": "Remove " + one + " " + n, title: "Remove " + one + " " + n, onclick: () => changeList(kind, "DELETE", kind + "/" + index, { expect: item }, () => {
+      el("button", { class: "sq", "data-focus": one + "-x:" + index, "aria-label": "Remove " + one + " " + n, title: "Remove " + one + " " + n, onclick: () => changeList(kind, "DELETE", kind + "/" + index, { expect: item, list: items(kind) }, () => {
         setItems(kind, items(kind).filter((_, at) => at !== index));
         ui.listNotice = { kind, text: One + " removed.", undo: item };
         return '[data-focus="' + one + '-x:' + index + '"]';

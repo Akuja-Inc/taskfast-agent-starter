@@ -96,7 +96,7 @@ it.each([
     observed();
     return [{ id: "foo", generation, ...(state === "ready" ? { state } : { state, phase: "waiting-for-close" as const }) }];
   } });
-  const body = JSON.stringify(path === "spec" ? fake.agent.spec : /^(orders|notes)/.test(path) ? { expect: "old order", text: "new order" } : { requestId: "chunked-1", text: "Do work" });
+  const body = JSON.stringify(path === "spec" ? fake.agent.spec : /^(orders|notes)/.test(path) ? { list: ["old order"], expect: "old order", text: "new order" } : { requestId: "chunked-1", text: "Do work" });
   let finish!: () => void;
   const response = new Promise<number>((resolve, reject) => {
     const req = request({ host: "127.0.0.1", port: server.port, path: `/api/agents/foo/${path}`, method,
@@ -442,7 +442,7 @@ it("turns console actions into the agent's operator controls and refuses malform
   expect((await post("frozen", { value: true })).status).toBe(204);
   expect((await post("messages", { requestId: "r1", text: "Post one job." })).status).toBe(204);
   expect((await post("orders", { text: "Keep jobs small." })).status).toBe(204);
-  expect((await call(port, "/api/agents/foo/orders/0", { method: "DELETE", headers: { ...auth, "content-type": "application/json" }, body: { expect: "Decline weekend work." } })).status).toBe(204);
+  expect((await call(port, "/api/agents/foo/orders/0", { method: "DELETE", headers: { ...auth, "content-type": "application/json" }, body: { list: ["Decline weekend work."], expect: "Decline weekend work." } })).status).toBe(204);
   expect((await post("checked", { id: "escrow:x" })).status).toBe(204);
   expect((await post("retry", { eventId: "stuck" })).status).toBe(204);
   expect(asked).toEqual([
@@ -624,10 +624,10 @@ it("removes an order only when the rendered text still matches", async () => {
   const remove = (index: number, body: unknown) =>
     call(port, `/api/agents/foo/orders/${index}`, { method: "DELETE", headers: { ...auth, "content-type": "application/json" }, body });
   expect((await remove(1, {})).status).toBe(400);
-  const stale = await remove(1, { expect: "Keep jobs small." });
+  const stale = await remove(1, { list: ["Keep jobs small.", "Be brief."], expect: "Keep jobs small." });
   expect(stale.status).toBe(409);
   expect(JSON.parse(stale.text)).toEqual({ error: "orders changed; refresh" });
-  expect((await remove(1, { expect: "Be brief." })).status).toBe(204);
+  expect((await remove(1, { list: ["Keep jobs small.", "Be brief."], expect: "Be brief." })).status).toBe(204);
   expect(asked).toEqual([["removeOrder", 1, "Keep jobs small."], ["removeOrder", 1, "Be brief."]]);
 });
 
@@ -656,21 +656,21 @@ it("changes a note only inside quiesce, refusing stale or malformed requests", a
   const { agent, asked } = fakeAgent();
   const { port } = await serve([agent]);
   const send = (method: string, path: string, body: unknown) => call(port, `/api/agents/foo/${path}`, { method, headers: { ...auth, "content-type": "application/json" }, body });
-  expect((await send("PUT", "notes/x", { expect: "Use US spelling.", text: "y" })).status).toBe(400);
+  expect((await send("PUT", "notes/x", { list: ["Use US spelling."], expect: "Use US spelling.", text: "y" })).status).toBe(400);
   expect((await send("DELETE", "notes/0", {})).status).toBe(400);
-  for (const text of ["", "   ", "x".repeat(4001), 7]) expect((await send("PUT", "notes/0", { expect: "Use US spelling.", text })).status).toBe(400);
+  for (const text of ["", "   ", "x".repeat(4001), 7]) expect((await send("PUT", "notes/0", { list: ["Use US spelling."], expect: "Use US spelling.", text })).status).toBe(400);
   expect((await send("POST", "notes", { text: "" })).status).toBe(400);
   expect(asked).toEqual([]);
-  const stale = await send("DELETE", "notes/0", { expect: "Use UK spelling." });
+  const stale = await send("DELETE", "notes/0", { list: ["Use US spelling."], expect: "Use UK spelling." });
   expect(stale.status).toBe(409);
   expect(JSON.parse(stale.text)).toEqual({ error: "notes changed; refresh" });
-  expect((await send("PUT", "notes/0", { expect: "Use US spelling.", text: "Use US spelling,\nalways." })).status).toBe(204);
-  expect((await send("DELETE", "notes/0", { expect: "Use US spelling." })).status).toBe(204);
+  expect((await send("PUT", "notes/0", { list: ["Use US spelling."], expect: "Use US spelling.", text: "Use US spelling,\nalways." })).status).toBe(204);
+  expect((await send("DELETE", "notes/0", { list: ["Use US spelling."], expect: "Use US spelling." })).status).toBe(204);
   expect((await send("POST", "notes", { text: "Use US spelling." })).status).toBe(204);
   expect(asked).toEqual([
-    ["changeNote", { index: 0, expect: "Use UK spelling." }, null],
-    ["changeNote", { index: 0, expect: "Use US spelling." }, "Use US spelling,\nalways."],
-    ["changeNote", { index: 0, expect: "Use US spelling." }, null],
+    ["changeNote", { index: 0, expect: "Use UK spelling.", list: ["Use US spelling."] }, null],
+    ["changeNote", { index: 0, expect: "Use US spelling.", list: ["Use US spelling."] }, "Use US spelling,\nalways."],
+    ["changeNote", { index: 0, expect: "Use US spelling.", list: ["Use US spelling."] }, null],
     ["changeNote", null, "Use US spelling."],
   ]);
 });
@@ -681,7 +681,7 @@ it("rechecks readiness after waiting for idle and writes no note when the agent 
   const change = fake.agent.agent.operator.changeNote;
   fake.agent.agent.operator.changeNote = (...args) => { generation++; return change(...args); };
   const { port } = await serve([fake.agent], { roster: () => [{ id: "foo", generation, state: "ready" as const }] });
-  const response = await call(port, "/api/agents/foo/notes/0", { method: "DELETE", headers: { ...auth, "content-type": "application/json" }, body: { expect: "Use US spelling." } });
+  const response = await call(port, "/api/agents/foo/notes/0", { method: "DELETE", headers: { ...auth, "content-type": "application/json" }, body: { list: ["Use US spelling."], expect: "Use US spelling." } });
   expect(response.status).toBe(409);
   expect(fake.asked).toEqual([]);
 });
@@ -692,15 +692,15 @@ it("replaces an order in place only when the rendered text still matches and the
   const { port } = await serve([agent]);
   const put = (index: number | string, body: unknown) =>
     call(port, `/api/agents/foo/orders/${index}`, { method: "PUT", headers: { ...auth, "content-type": "application/json" }, body });
-  expect((await put("x", { expect: "Be brief.", text: "Be briefer." })).status).toBe(400);
-  expect((await put("99999999999999999999", { expect: "Be brief.", text: "Be briefer." })).status).toBe(400);
+  expect((await put("x", { list: ["Keep jobs small.", "Be brief."], expect: "Be brief.", text: "Be briefer." })).status).toBe(400);
+  expect((await put("99999999999999999999", { list: ["Keep jobs small.", "Be brief."], expect: "Be brief.", text: "Be briefer." })).status).toBe(400);
   expect((await put(1, { text: "Be briefer." })).status).toBe(400);
-  for (const text of ["", "   ", "x".repeat(4001), 7]) expect((await put(1, { expect: "Be brief.", text })).status).toBe(400);
-  const stale = await put(1, { expect: "Keep jobs small.", text: "Be briefer." });
+  for (const text of ["", "   ", "x".repeat(4001), 7]) expect((await put(1, { list: ["Keep jobs small.", "Be brief."], expect: "Be brief.", text })).status).toBe(400);
+  const stale = await put(1, { list: ["Keep jobs small.", "Be brief."], expect: "Keep jobs small.", text: "Be briefer." });
   expect(stale.status).toBe(409);
   expect(JSON.parse(stale.text)).toEqual({ error: "orders changed; refresh" });
-  expect((await put(5, { expect: "Be brief.", text: "Be briefer." })).status).toBe(409);
-  expect((await put(1, { expect: "Be brief.", text: "Be briefer,\nalways." })).status).toBe(204);
+  expect((await put(5, { list: ["Keep jobs small.", "Be brief."], expect: "Be brief.", text: "Be briefer." })).status).toBe(409);
+  expect((await put(1, { list: ["Keep jobs small.", "Be brief."], expect: "Be brief.", text: "Be briefer,\nalways." })).status).toBe(204);
   expect(asked).toEqual([
     ["replaceOrder", 1, "Keep jobs small.", "Be briefer."], ["replaceOrder", 5, "Be brief.", "Be briefer."],
     ["replaceOrder", 1, "Be brief.", "Be briefer,\nalways."],
@@ -725,7 +725,7 @@ it("refuses an API path that changes when parsed, even with a valid token", asyn
 it("refuses a note index past the safe integers without waiting for the agent", async () => {
   const fake = fakeAgent();
   const { port } = await serve([fake.agent]);
-  const response = await call(port, "/api/agents/foo/notes/99999999999999999999", { method: "PUT", headers: { ...auth, "content-type": "application/json" }, body: { expect: "Use US spelling.", text: "Use UK spelling." } });
+  const response = await call(port, "/api/agents/foo/notes/99999999999999999999", { method: "PUT", headers: { ...auth, "content-type": "application/json" }, body: { list: ["Use US spelling."], expect: "Use US spelling.", text: "Use UK spelling." } });
   expect(response.status).toBe(400);
   expect(fake.asked).toEqual([]);
 });
@@ -738,7 +738,7 @@ it("aborts the agent's wait when the client leaves a note write, and serves the 
     o?.signal?.addEventListener("abort", () => reject(o.signal?.reason), { once: true });
   });
   const { port } = await serve([fake.agent]);
-  const body = JSON.stringify({ expect: "Use US spelling.", text: "Use UK spelling." });
+  const body = JSON.stringify({ list: ["Use US spelling."], expect: "Use US spelling.", text: "Use UK spelling." });
   const req = request({ host: "127.0.0.1", port, path: "/api/agents/foo/notes/0", method: "PUT", headers: { host: `127.0.0.1:${port}`, ...auth, "content-type": "application/json", "content-length": String(Buffer.byteLength(body)) } });
   req.on("error", () => {});
   req.end(body);
@@ -761,7 +761,20 @@ it.each(["PUT", "DELETE"] as const)("answers 409 and writes no order when the ag
   operator.removeOrder = edit as never;
   operator.replaceOrder = edit as never;
   const { port } = await serve([fake.agent], { roster: () => [{ id: "foo", generation, state: "ready" as const }] });
-  const response = await call(port, "/api/agents/foo/orders/0", { method, headers: { ...auth, "content-type": "application/json" }, body: { expect: "Keep jobs small.", text: "Changed." } });
+  const response = await call(port, "/api/agents/foo/orders/0", { method, headers: { ...auth, "content-type": "application/json" }, body: { list: ["Keep jobs small."], expect: "Keep jobs small.", text: "Changed." } });
   expect(response.status).toBe(409);
   expect(JSON.parse(response.text)).toEqual({ error: "agent lifecycle changed; refresh before trying again" });
+});
+
+it.each([
+  ["PUT", "orders/0", { expect: "Keep jobs small.", text: "Changed." }],
+  ["DELETE", "orders/0", { expect: "Keep jobs small." }],
+  ["PUT", "notes/0", { expect: "Use US spelling.", text: "Changed." }],
+  ["DELETE", "notes/0", { expect: "Use US spelling." }],
+] as const)("refuses %s %s without the rendered list, so a shifted row cannot be hit", async (method, path, body) => {
+  const fake = fakeAgent({ state: { ...initialOperator(), orders: ["Keep jobs small."] } });
+  const { port } = await serve([fake.agent]);
+  const response = await call(port, `/api/agents/foo/${path}`, { method, headers: { ...auth, "content-type": "application/json" }, body });
+  expect(response.status).toBe(400);
+  expect(fake.asked).toEqual([]);
 });

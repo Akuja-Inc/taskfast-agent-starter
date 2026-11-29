@@ -1,6 +1,6 @@
 import { PAGE } from "../../src/console-page.js";
 import { consoleNavigation } from "../../src/console-navigation.js";
-import { pathChanges, rawPathOf, reply as consoleReply, sameToken, type ConsoleResponse } from "../../src/console.js";
+import { consoleRoute as parseRoute, pathChanges, rawPathOf, reply as consoleReply, sameToken, type ConsoleResponse } from "../../src/console.js";
 import { accessVerifier, type AccessConfig, type AccessVerifier, type FetchKeys } from "./access.js";
 import { MAX_WEBHOOK_BYTES, verifyWebhook, WEBHOOK_PATH } from "./webhook.js";
 
@@ -68,6 +68,8 @@ export function workerIngress(o: IngressOptions): (request: Request) => Promise<
     if (!rawPath.startsWith("/api/")) return readDestination(rawPath, "").invalid ? reply(404, { error: "not found" }) : reply(200, PAGE, "text/html");
     if (!sameToken(request.headers.get("authorization"), o.token)) return reply(401, { error: "missing or wrong console token" });
     if (pathChanges(rawPath)) return reply(404, { error: "not found" });
+    const route = parseRoute(rawPath);
+    if (!route || route.action !== undefined) return reply(404, { error: "not found" });
     return o.forward(request);
   }
 

@@ -451,3 +451,20 @@ it("refuses an order edit whose readiness fails during the document read, and wr
     expect((await kit.agent.operator.state()).orders).toEqual(["Only order."]);
   }
 });
+
+it("refuses a stale delete or edit of a row that shifted into its place, for orders and notes", async () => {
+  const kit = await open();
+  await kit.agent.operator.addOrder("Same order.");
+  await kit.agent.operator.addOrder("Same order.");
+  const rendered = ["Same order.", "Same order."];
+  expect(await kit.agent.operator.removeOrder(0, "Same order.", { list: rendered })).toBe("done");
+  expect(await kit.agent.operator.removeOrder(0, "Same order.", { list: rendered })).toBe("changed");
+  expect(await kit.agent.operator.replaceOrder(0, "Same order.", "Edited.", { list: rendered })).toBe("changed");
+  expect((await kit.agent.operator.state()).orders).toEqual(["Same order."]);
+  await kit.agent.operator.changeNote(null, "Same note.");
+  await kit.agent.operator.changeNote(null, "Same note.");
+  const notes = ["Same note.", "Same note."];
+  expect(await kit.agent.operator.changeNote({ index: 0, expect: "Same note.", list: notes }, null)).toBe("done");
+  expect(await kit.agent.operator.changeNote({ index: 0, expect: "Same note.", list: notes }, null)).toBe("changed");
+  expect((await kit.agent.status()).memory).toEqual(["Same note."]);
+});

@@ -59,6 +59,16 @@ describe("workerIngress console route", () => {
     }
     expect(await check("/api/agents", api)).toBe("forward");
   });
+  it("rejects reads this console does not serve before forwarding", async () => {
+    let forwarded = 0;
+    const counting = workerIngress({ access, token: TOKEN, webhookSecret: "", deliver: async () => 200, forward: async () => { forwarded++; return new Response(null, { status: 299 }); }, now: () => NOW, fetchKeys: async () => keys });
+    for (const path of ["/api/agents/my-agent/stream", "/api/agents/my-agent/capabilities", "/api/agents/my-agent/messages"]) {
+      expect((await counting(new Request(`https://agent.example${path}`, { headers: api }))).status).toBe(404);
+    }
+    expect(forwarded).toBe(0);
+    expect((await counting(new Request("https://agent.example/api/agents/my-agent", { headers: api }))).status).toBe(299);
+    expect(forwarded).toBe(1);
+  });
   it("serializes a reply that forbids a body", async () => {
     const response = reply(204, "");
     expect(response.status).toBe(204);

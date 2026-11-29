@@ -170,7 +170,7 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
     if (key === "d" && view.operator.orders.length) {
       const at = clamp(ui.order, view.operator.orders.length);
       // The server removes only the order the TUI shows at that index.
-      return { ui, effect: call("DELETE", `orders/${at}`, { expect: view.operator.orders[at] }) };
+      return { ui, effect: call("DELETE", `orders/${at}`, { expect: view.operator.orders[at], list: view.operator.orders }) };
     }
     if (key === "enter" && ui.panel === "fields") return { ui: { ...ui, editing: FIELDS[ui.field] } };
     if (key === "enter" && ui.panel === "orders" && view.operator.orders.length) return { ui: { ...ui, editing: "orderEdit" } };
