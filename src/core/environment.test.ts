@@ -61,3 +61,13 @@ it("leaves the wallet reference to the host that opens the agent", () => {
 it("states only the fact in the shared message, and adds the host's repair line", () => {
   expect(() => parseTaskfastConfig("{}", "prod", where, "update the secret")).toThrow("no environment in the config; update the secret");
 });
+
+it("works with the two arguments the issue names, with neutral diagnostics", () => {
+  expect(parseTaskfastConfig(JSON.stringify({ environment: "prod" }), "prod")).toEqual({ env: "prod" });
+  const message = (raw: string) => { try { parseTaskfastConfig(raw, "prod"); } catch (e) { return (e as Error).message; } return ""; };
+  expect(message("{")).toBe("the TaskFast config is not JSON");
+  expect(message("[]")).toBe("the TaskFast config is not a JSON object");
+  expect(message("{}")).toBe("no environment in the TaskFast config; set its environment to prod, staging or local");
+  expect(message('{"environment":"x"}')).toBe("invalid environment in the TaskFast config; expected prod, staging or local");
+  expect(message("{}")).not.toContain("undefined");
+});

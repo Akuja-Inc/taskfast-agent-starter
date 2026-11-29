@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -23,12 +23,13 @@ const config = JSON.stringify({ environment: "staging", api_key: "synthetic-key"
 const agents: InstanceType<typeof Agent>[] = [];
 let dir = "";
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "worker-smoke-")); store.dir = dir; store.opens = 0; });
+const folder = () => join(dir, "agent-folder");
 afterEach(async () => {
   await Promise.all(agents.splice(0).map((agent) => agent.host.close()));
   rmSync(dir, { recursive: true, force: true });
 });
 
-function worker(vars: Record<string, string | undefined> = {}) {
+function worker(vars: Record<string, unknown> = {}) {
   const sent: { args: string[]; config: string }[] = [];
   let health = 0;
   const container = {
@@ -38,7 +39,7 @@ function worker(vars: Record<string, string | undefined> = {}) {
       return Response.json({ stdout: JSON.stringify({ ok: true, data: { profile: { id: AGENT_ID } } }), stderr: "" });
     },
   };
-  const env = { AGENT_ID: "my-agent", CLI_ENV: "staging", TASKFAST_CONFIG: config, CLI: { getByName: () => container }, ...vars };
+  const env = { AGENT_ID: "my-agent", AGENT_FOLDER: folder(), CLI_ENV: "staging", TASKFAST_CONFIG: config, CLI: { getByName: () => container }, ...vars };
   const ctx = { storage: { getAlarm: async () => null, setAlarm: async () => {} }, blockConcurrencyWhile: async (work: () => Promise<void>) => work(), waitUntil: () => {} };
   const agent = new Agent(ctx as never, env as never);
   agents.push(agent);
@@ -47,6 +48,23 @@ function worker(vars: Record<string, string | undefined> = {}) {
 const roster = (agent: InstanceType<typeof Agent>) => agent.fetch(new Request("https://agent.example/api/agents"));
 
 describe("the Worker's Durable Object startup", () => {
+  it("makes and uses the agent folder it is given, never the default", () => {
+    worker();
+    expect(existsSync(folder())).toBe(true);
+  });
+  it.each([
+    ["an absolute path", "/home/me/wallet.json"],
+    ["a path that leaves the folder", "../wallet.json"],
+    ["a number", 7],
+    ["an empty string", ""],
+  ])("stops a wallet reference that is %s before the store opens or the Container is reached", async (_name, keystore_path) => {
+    const { agent, sent, health } = worker({ TASKFAST_CONFIG: JSON.stringify({ environment: "staging", keystore_path }) });
+    await agent.alarm();
+    const body = await (await roster(agent)).json() as { agents: { state: string; reason: string }[] };
+    expect(body.agents[0]).toMatchObject({ state: "stopped", reason: expect.stringMatching(/^keystore_path in the TASKFAST_CONFIG secret must /) });
+    expect(JSON.stringify(body)).not.toContain("wallet.json");
+    expect([sent.length, health(), store.opens]).toEqual([0, 0, 0]);
+  });
   it("stops a config for another environment before the store opens or the Container is reached", async () => {
     const { agent, sent, health } = worker({ CLI_ENV: "prod" });
     await agent.alarm();

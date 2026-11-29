@@ -134,7 +134,7 @@ describe("containerCommand", () => {
     const { sent, run, checks } = command(ok);
     const result = await run(runtime, args);
     expect(result.outcome).toBe("failed");
-    expect(result.error).toMatch(/^unsupported: /);
+    expect(result.error).toBe("unsupported: invalid command header");
     expect(sent).toEqual([]);
     expect(checks()).toBe(0);
   });

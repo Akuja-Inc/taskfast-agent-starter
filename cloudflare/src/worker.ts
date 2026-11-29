@@ -21,6 +21,7 @@ interface Env {
   AGENT: DurableObjectNamespace<Agent>;
   CLI: DurableObjectNamespace<Cli>;
   AGENT_ID: string;
+  AGENT_FOLDER?: string;
   CLI_ENV: string;
   ACCESS_TEAM_DOMAIN: string;
   ACCESS_AUD: string;
@@ -35,7 +36,7 @@ interface Env {
   WEBHOOK_SECRET?: string;
 }
 
-const FOLDER = "/tmp/agent";
+const DEFAULT_FOLDER = "/tmp/agent";
 
 export class Cli extends Container {
   defaultPort = 8080;
@@ -46,15 +47,16 @@ export class Agent extends DurableObject<Env> {
   host: AgentHost;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    const folder = env.AGENT_FOLDER ?? DEFAULT_FOLDER;
     let secrets: Secrets | undefined;
     const cli = () => env.CLI.getByName(env.AGENT_ID);
-    mkdirSync(FOLDER, { recursive: true, mode: 0o700 });
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
     this.host = agentHost({
       id: env.AGENT_ID, env: ENVS.find((name) => name === env.CLI_ENV),
       load: async (cliEnv) => {
         secrets = parseSecrets(env, cliEnv);
         const spec = parseAgentSpec({ ...parseAgentFile(agentFile), instructions });
-        return { spec, models: await createAgentModels(spec.model, { agentDir: FOLDER, settings: secrets.settings }) };
+        return { spec, models: await createAgentModels(spec.model, { agentDir: folder, settings: secrets.settings }) };
       },
       storage: () => openDurableObjectSqliteStorage(ctx.storage),
       command: containerCommand({
@@ -63,7 +65,7 @@ export class Agent extends DurableObject<Env> {
         ready: async () => (await cli().fetch("http://cli/health")).ok,
         call: (body) => cli().fetch("http://cli/run", { method: "POST", body: JSON.stringify(body) }),
       }),
-      folder: FOLDER,
+      folder,
       log: (line) => console.log(line),
     });
     // Each new instance opens the store, which turns an interrupted reservation into

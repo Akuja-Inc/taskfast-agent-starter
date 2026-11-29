@@ -34,9 +34,14 @@ export function folderFile(o: { agentDir: string; path: string; resource: string
   return path;
 }
 
-export function portableFile(o: { agentDir: string; path: unknown; resource: string }): string {
+export function portableReference(o: { path: unknown; resource: string }): string {
   if (typeof o.path !== "string" || !o.path.trim() || o.path.includes("\0") || isAbsolute(o.path) || o.path.startsWith("~/")) throw new Error(`${o.resource} must use a nonempty folder-relative path`);
-  return folderFile({ ...o, path: o.path });
+  if (o.path.split(/[\\/]/).includes("..")) throw new Error(`${o.resource} must refer to a file inside the agent folder without parent traversal`);
+  return o.path;
+}
+
+export function portableFile(o: { agentDir: string; path: unknown; resource: string }): string {
+  return folderFile({ ...o, path: portableReference(o) });
 }
 
 export function credentialSetting(o: { agentDir: string; name: string; value: string }): string {

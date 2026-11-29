@@ -10,7 +10,7 @@ export function taskfastEnv(name: string): Env {
 
 export interface TaskfastConfig { env: Env; keystore_path?: unknown }
 
-export function parseTaskfastConfig(raw: string, expected: Env, where: string, repair: string): TaskfastConfig {
+export function parseTaskfastConfig(raw: string, expected: Env, where = "the TaskFast config", repair = "set its environment to prod, staging or local"): TaskfastConfig {
   let value: unknown;
   try { value = JSON.parse(raw); } catch { throw new Error(`${where} is not JSON`); }
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error(`${where} is not a JSON object`);
