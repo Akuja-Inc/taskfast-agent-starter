@@ -128,7 +128,7 @@ describe("agentHost", () => {
     await h.alarm();
     expect(faux.state.callCount).toBe(2);
     expect(sent.map((body) => body.args.slice(2, 4).join(" "))).toEqual(["me", "bond post", "cast call", "bond post"]);
-    expect(sent[3]!.args.slice(2)).toEqual(["bond", "post", "--", task]);
+    expect(sent[3]!.args.slice(2)).toEqual(["bond", "post", "--amount=2500000", "--token=0x20c0000000000000000000000000000000000000", "--", task]);
     expect(sent.map((body) => body.keystore !== undefined)).toEqual([false, true, false, true]);
     expect(reservedWhenPaid).toEqual([["reserved", 2.5]]);
     expect(Object.values((await view()).actions)).toEqual([expect.objectContaining({ status: "done", amount: 2.5 })]);

@@ -313,6 +313,33 @@ it("refunds a proven refusal and permits a fresh attempt, but charges uncertaint
   expect(Object.values((await kit.agent.status()).spend)).toEqual([3]);
 });
 
+it("pins the reserved base-unit amount and token on the paid bond post, so a raised quote cannot spend more", async () => {
+  const token = "0x20c0000000000000000000000000000000000000";
+  let freshQuote = 2500000;
+  const paid: string[][] = [];
+  let spentUnits = 0;
+  const kit = await open({ command: async (_rt, args): Promise<CliResult> => {
+    if (args[0] === "me") return me;
+    if (args[0] === "cast") return { outcome: "ok", data: { decoded: ["6"] } };
+    if (args.includes("--dry-run")) {
+      const quote: CliResult = { outcome: "ok", data: { action: "would_post_bond", amount: freshQuote, token } };
+      freshQuote = 5000000;
+      return quote;
+    }
+    paid.push(args);
+    const amount = Number(args.find((arg) => arg.startsWith("--amount="))?.slice("--amount=".length) ?? freshQuote);
+    if (amount < freshQuote) return { outcome: "failed", error: "usage: --amount below quoted required_amount; smaller bond never verifies" };
+    spentUnits = amount;
+    return { outcome: "ok", data: { action: "posted" } };
+  } });
+  kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("bond_post", { task_id: task })], { stopReason: "toolUse" }), fauxAssistantMessage("Refused")]);
+  await run(kit.agent);
+  expect(paid).toEqual([["bond", "post", "--amount=2500000", `--token=${token}`, "--", task]]);
+  expect(spentUnits).toBe(0);
+  const status = await kit.agent.status();
+  expect(status.actions[`bond:${task}`]).toMatchObject({ status: "uncertain", amount: 2.5 });
+});
+
 it("lets a stake-tier claim run again once the bond lands", async () => {
   const token = "0x20c0000000000000000000000000000000000000";
   const commands: string[][] = [];
@@ -337,7 +364,7 @@ it("lets a stake-tier claim run again once the bond lands", async () => {
   await run(kit.agent);
   expect(claims).toBe(2);
   // The dry run is the amount read; only one real post is dispatched.
-  expect(commands.filter((args) => args[0] === "bond")).toEqual([["bond", "post", "--dry-run", "--", task], ["bond", "post", "--", task]]);
+  expect(commands.filter((args) => args[0] === "bond")).toEqual([["bond", "post", "--dry-run", "--", task], ["bond", "post", "--amount=2500000", `--token=${token}`, "--", task]]);
   const status = await kit.agent.status();
   expect(status.actions[`claim:${task}`]!.status).toBe("done");
   expect(status.actions[`bond:${task}`]!.status).toBe("done");
