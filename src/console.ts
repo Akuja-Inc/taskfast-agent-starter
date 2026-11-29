@@ -200,6 +200,7 @@ export function tokenProblem(token: string, authorization: string | null | undef
 }
 
 export function consoleRoute(rawPath: string): { roster?: true; id?: string; action?: string; arg?: string } | undefined {
+  if (pathChanges(rawPath)) return undefined;
   const path = new URL(rawPath, "http://console").pathname;
   if (path === "/api/agents") return { roster: true };
   const match = /^\/api\/agents\/([^/]+)(?:\/([a-z]+)(?:\/([^/]+))?)?$/.exec(path);

@@ -33,7 +33,7 @@ async function readBody(request: Request, maximum: number): Promise<Uint8Array |
       return bytes;
     }
     size += value.byteLength;
-    if (size > maximum) { await reader.cancel(); return undefined; }
+    if (size > maximum) { void reader.cancel().catch(() => {}); return undefined; }
     chunks.push(value);
   }
 }

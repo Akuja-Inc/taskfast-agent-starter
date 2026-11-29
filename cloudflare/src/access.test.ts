@@ -161,6 +161,26 @@ describe("accessVerifier", () => {
     expect(await verifier(mint({}, { kid: "k9" }), config, NOW + 62_100)).toEqual({ ok: false, reason: "unknown Access signing key" });
     expect(calls).toBe(2);
   });
+  it("retries a failed rotation refresh after the failure backoff, with a retryable refusal until then", async () => {
+    const rotated = { ...other.publicKey.export({ format: "jwk" }), kid: "k2", alg: "RS256" };
+    let calls = 0;
+    let recovered = false;
+    const verifier = accessVerifier(async () => {
+      calls++;
+      if (calls > 1 && !recovered) throw new Error("down");
+      return { keys: calls === 1 ? [jwk] : [jwk, rotated] };
+    });
+    const rotatedToken = () => mint({}, { kid: "k2", key: other.privateKey });
+    expect(await verifier(mint(), config, NOW)).toMatchObject({ ok: true });
+    const retry = { ok: false, reason: "Access keys are unavailable; retry", retry: true };
+    expect(await verifier(rotatedToken(), config, NOW + 61_000)).toEqual(retry);
+    expect(await verifier(rotatedToken(), config, NOW + 62_000)).toEqual(retry);
+    expect(calls).toBe(2);
+    expect(await verifier(mint(), config, NOW + 62_000)).toMatchObject({ ok: true });
+    recovered = true;
+    expect(await verifier(rotatedToken(), config, NOW + 66_100)).toMatchObject({ ok: true });
+    expect(calls).toBe(3);
+  });
   it("keeps its keys per verifier, not for the whole process", async () => {
     await check(mint());
     let second = 0;

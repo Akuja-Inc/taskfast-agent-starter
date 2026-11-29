@@ -40,17 +40,18 @@ export type AccessVerifier = (token: string | null, config: AccessConfig, now?: 
 
 export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys, o: { deadlineMs?: number } = {}): AccessVerifier {
   const caches = new Map<string, { at: number; keys: Jwk[]; order: number }>();
-  const fetchedAt = new Map<string, number>();
+  const refreshedAt = new Map<string, number>();
   const failedAt = new Map<string, number>();
   const refreshing = new Set<string>();
   let started = 0;
   async function keysFor(url: string, now: number, refresh: boolean): Promise<Jwk[]> {
     const cached = caches.get(url);
     const usable = cached && now - cached.at < KEY_TTL_MS ? cached.keys : undefined;
-    if (usable && (!refresh || now - (fetchedAt.get(url) ?? -Infinity) < REFRESH_MS)) return usable;
+    if (usable && !refresh) return usable;
     const failed = failedAt.get(url);
-    if (failed !== undefined && now - failed < FAILURE_BACKOFF_MS) throw new Error("certs endpoint failed recently");
-    fetchedAt.set(url, now);
+    const backingOff = failed !== undefined && now - failed < FAILURE_BACKOFF_MS;
+    if (usable && (refreshing.has(url) || backingOff || now - (refreshedAt.get(url) ?? -Infinity) < REFRESH_MS)) return usable;
+    if (backingOff) throw new Error("certs endpoint failed recently");
     const order = ++started;
     const deadline = o.deadlineMs ?? FETCH_DEADLINE_MS;
     const controller = new AbortController();
@@ -67,6 +68,7 @@ export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys, o: { dead
       ]);
       if (!Array.isArray(keys)) throw new Error("certs endpoint returned no keys");
       failedAt.delete(url);
+      refreshedAt.set(url, now);
       if (!((caches.get(url)?.order ?? 0) > order)) caches.set(url, { at: now, keys, order });
       return keys;
     } catch (error) {
@@ -84,12 +86,16 @@ export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys, o: { dead
     const now = at ?? Date.now();
     const url = `${config.teamDomain}/cdn-cgi/access/certs`;
     let jwk: Jwk | undefined;
-    try {
-      jwk = (await keysFor(url, now, false)).find((key) => key.kid === header.kid);
-      // A rotated key the cache has not seen yet.
-      jwk ??= (await keysFor(url, now, true)).find((key) => key.kid === header.kid);
-    } catch { return { ok: false, reason: "Access keys are unavailable" }; }
-    if (!jwk) return refreshing.has(url) ? { ok: false, reason: "Access keys are refreshing; retry", retry: true } : { ok: false, reason: "unknown Access signing key" };
+    try { jwk = (await keysFor(url, now, false)).find((key) => key.kid === header.kid); } catch { return { ok: false, reason: "Access keys are unavailable" }; }
+    if (!jwk) {
+      try { jwk = (await keysFor(url, now, true)).find((key) => key.kid === header.kid); } catch { return { ok: false, reason: "Access keys are unavailable; retry", retry: true }; }
+    }
+    if (!jwk) {
+      if (refreshing.has(url)) return { ok: false, reason: "Access keys are refreshing; retry", retry: true };
+      const failed = failedAt.get(url);
+      if (failed !== undefined && now - failed < FAILURE_BACKOFF_MS) return { ok: false, reason: "Access keys are unavailable; retry", retry: true };
+      return { ok: false, reason: "unknown Access signing key" };
+    }
     let valid = false;
     try {
       const key = await crypto.subtle.importKey("jwk", { kty: jwk.kty, n: jwk.n, e: jwk.e }, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);

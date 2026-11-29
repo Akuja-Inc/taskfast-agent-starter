@@ -148,6 +148,14 @@ describe("the Worker's webhook route", () => {
     return { status: response.status, body: await response.json() as { error?: string; ok?: boolean } };
   }
   beforeEach(() => { delivered.length = 0; });
+  it("answers 413 at once for a cloned request whose other copy stays unread", async () => {
+    const env = { AGENT_ID: "my-agent", WEBHOOK_SECRET: SECRET, AGENT: { getByName: () => ({ deliver: async () => 200 }) } };
+    const big = new Request("https://agent.example/webhooks/taskfast", { method: "POST", body: "x".repeat(1024 * 1024 + 1) });
+    const unread = big.clone();
+    const outcome = await Promise.race([entry.fetch(big, env as never).then((response) => response.status), new Promise<string>((resolve) => { setTimeout(() => resolve("hung"), 1000); })]);
+    expect(outcome).toBe(413);
+    expect(unread.bodyUsed).toBe(false);
+  });
   it("answers 405 to any method but POST", async () => {
     expect((await post("{}", { method: "GET" })).status).toBe(405);
   });

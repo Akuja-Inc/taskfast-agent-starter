@@ -111,6 +111,10 @@ describe("agentHost", () => {
     let loads = 0;
     const { h, opens } = host({ load: async () => { loads++; throw new Error("must not load"); } });
     for (const path of ["/api/agents/my-agent/stream", "/api/agents/my-agent/capabilities", "/api/agents/my-agent/messages", "/api/agents/other", "/api/agents/%E0", "/nope"]) expect((await get(h, path)).status).toBe(404);
+    for (const path of ["/api/x/../agents", "/api/agents/%2e%2e/agents"]) {
+      const stub = { url: `https://agent.example${path}`, method: "GET", headers: new Headers({ authorization: `Bearer ${TOKEN}` }), signal: new AbortController().signal } as Request;
+      expect((await h.fetch(stub)).status).toBe(404);
+    }
     expect([loads, opens()]).toEqual([0, 0]);
   });
 
