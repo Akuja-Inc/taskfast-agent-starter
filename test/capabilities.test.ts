@@ -351,3 +351,16 @@ it("fails closed on symlinked private staging and configuration", async () => {
   const other = folder(); mkdirSync(join(other, ".agents")); symlinkSync(outside, join(other, ".agents/skills"));
   await expect(manager(other).view()).rejects.toThrow();
 });
+
+it("runs the binary TASKFAST_BIN names for the CLI skill export", async () => {
+  const bin = folder(); const dir = folder(); const m = manager(dir);
+  const bundle = join(import.meta.dirname, "fixtures/cli/skills/taskfast-agent");
+  const path = join(bin, "named-taskfast");
+  writeFileSync(path, `#!${process.execPath}\nimport { appendFileSync, cpSync } from 'node:fs';\nappendFileSync(${JSON.stringify(join(bin, "ran.log"))}, process.argv.slice(2).join(' ') + '\\n');\nif (process.argv.includes('--version')) console.log('taskfast 0.19.7-named');\nelse cpSync(${JSON.stringify(bundle)}, '.agents/skills/taskfast-agent', { recursive: true });\n`, { mode: 0o700 });
+  vi.stubEnv("TASKFAST_BIN", path);
+  try {
+    const previewed = await cmd(m, "preview-taskfast");
+    expect(previewed.skillPreview?.skill.name).toBe("taskfast-agent");
+    expect(readFileSync(join(bin, "ran.log"), "utf8").split("\n")[0]).toBe("--version");
+  } finally { vi.unstubAllEnvs(); }
+});

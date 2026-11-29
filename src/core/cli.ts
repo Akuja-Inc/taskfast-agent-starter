@@ -23,6 +23,18 @@ const REFUSED = new Set(["usage", "auth", "missing_api_key", "rate_limited", "va
 
 export const taskfastBin = (): string => process.env.TASKFAST_BIN ?? "taskfast";
 
+export interface TaskfastVersion { text: string; semver?: [number, number, number] }
+export function parseTaskfastVersion(stdout: string): TaskfastVersion | undefined {
+  const text = /^taskfast (\S{1,128})\s*$/.exec(stdout)?.[1];
+  if (!text) return undefined;
+  const numbers = /^(\d+)\.(\d+)\.(\d+)/.exec(text);
+  return { text, ...(numbers ? { semver: [Number(numbers[1]), Number(numbers[2]), Number(numbers[3])] as [number, number, number] } : {}) };
+}
+export const atLeast = (found: readonly number[], need: readonly number[]): boolean => {
+  for (let i = 0; i < need.length; i++) if (found[i] !== need[i]) return found[i]! > need[i]!;
+  return true;
+};
+
 // The whole environment of a taskfast child: only its own config.
 // No model credential, wallet password or custom endpoint leaks from the host.
 export const cliEnv = (rt: Runtime): NodeJS.ProcessEnv => ({ PATH: process.env.PATH, HOME: process.env.HOME, TASKFAST_CONFIG: rt.configPath });

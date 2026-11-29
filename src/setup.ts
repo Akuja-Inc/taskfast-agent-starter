@@ -11,6 +11,7 @@ import input from "@inquirer/input";
 import password from "@inquirer/password";
 import { createAgentModels, providerSource } from "./core/model.js";
 import { credentialSetting, folderFile, PASSWORD_PATH, WALLET_PATH } from "./core/folder.js";
+import { atLeast, parseTaskfastVersion, taskfastBin } from "./core/cli.js";
 import { loadSkills, SKILLS_PATH } from "./core/skills.js";
 import { agentFile, INSTRUCTIONS_PATH, parseAgentFile, parseAgentSpec } from "./core/spec.js";
 import type { Role } from "./core/types.js";
@@ -166,16 +167,11 @@ const KEYLESS_CLI = [0, 26, 0] as const;
 const KEYLESS_ARGS = "--no-interactive";
 
 function cliVersion(io: SetupIO, dir: string): number[] | null {
-  const m = /^taskfast (\d+)\.(\d+)\.(\d+)/.exec(io.capture("taskfast", ["--version"], dir, childEnv(io)).stdout);
-  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  return parseTaskfastVersion(io.capture(taskfastBin(), ["--version"], dir, childEnv(io)).stdout)?.semver ?? null;
 }
 function childEnv(io: SetupIO): NodeJS.ProcessEnv {
   return { ...(io.env.PATH === undefined ? {} : { PATH: io.env.PATH }), ...(io.env.HOME === undefined ? {} : { HOME: io.env.HOME }) };
 }
-const atLeast = (found: number[], need: readonly number[]) => {
-  for (let i = 0; i < need.length; i++) if (found[i] !== need[i]) return found[i]! > need[i]!;
-  return true;
-};
 
 function readEnvelope(stdout: string): { action?: string; code?: string; message?: string; retryAfter?: number } {
   try {
@@ -213,7 +209,7 @@ function keylessInit(io: SetupIO, c: KeylessRun): void {
   const found = cliVersion(io, c.dir);
   if (!found) return stop("Setup did not run taskfast init: it could not read a taskfast version from `taskfast --version`. Install taskfast 0.26.0 or later (https://github.com/Akuja-Inc/taskfast-cli). Then run:");
   if (!atLeast(found, KEYLESS_CLI)) return stop(`taskfast ${found.join(".")} is installed. Creating an agent without a TaskFast API key needs taskfast 0.26.0 or later, so setup did not run taskfast init. Upgrade it (brew upgrade akuja-inc/taskfast/taskfast-cli, or see https://github.com/Akuja-Inc/taskfast-cli), or set TASKFAST_HUMAN_API_KEY to a personal API key from TaskFast's /accounts page. Then run:`);
-  const result = io.capture("taskfast", c.initArgs, c.dir, childEnv(io));
+  const result = io.capture(taskfastBin(), c.initArgs, c.dir, childEnv(io));
   const reply = readEnvelope(result.stdout);
   const saved = existsSync(join(c.dir, ".taskfast/config.json"));
   const why = reply.code === undefined ? "no reason given" : `${reply.code}${reply.message ? `: ${reply.message}` : ""}`;
@@ -278,9 +274,9 @@ function exportTaskfastSkill(io: SetupIO, cliEnv: string): Bundle {
   const tmp = mkdtempSync(join(tmpdir(), "taskfast-skill-"));
   try {
     const env = { PATH: io.env.PATH ?? "", HOME: tmp };
-    const version = /^taskfast (\S+)\s*$/.exec(io.capture("taskfast", ["--version"], tmp, env).stdout)?.[1];
+    const version = parseTaskfastVersion(io.capture(taskfastBin(), ["--version"], tmp, env).stdout)?.text;
     const args = [...(cliEnv === "prod" ? [] : ["--env", cliEnv]), `--config=${join(tmp, "absent.json")}`, "--no-trace", "skills", "--yes"];
-    if (!version || io.capture("taskfast", args, tmp, env).status !== 0) {
+    if (!version || io.capture(taskfastBin(), args, tmp, env).status !== 0) {
       throw new Error("taskfast skills did not finish; install the taskfast CLI, or run setup without --taskfast-skill");
     }
     const skills = loadSkills(tmp);
@@ -537,7 +533,7 @@ export async function setup(io: SetupIO, o: SetupOptions = {}): Promise<void> {
   if (ran && shellPassword) io.log(`taskfast init runs without TASKFAST_WALLET_PASSWORD, so the wallet uses agents/${id}/${PASSWORD_PATH} as the agent does.`);
   if (keyless) keylessInit(io, { id, dir, environment, initArgs, name, ran, generated });
   else {
-    const status = ran ? io.run("taskfast", initArgs, dir, initEnv) : -1;
+    const status = ran ? io.run(taskfastBin(), initArgs, dir, initEnv) : -1;
     if (status !== 0) io.log(`\n${ran ? "taskfast init did not finish. " : ""}Run it yourself when ready:\n  cd agents/${id} && taskfast ${initArgs.join(" ")}`);
   }
 

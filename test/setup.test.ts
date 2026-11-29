@@ -2,13 +2,14 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { providerSource } from "../src/core/model.js";
 import { loadSkills } from "../src/core/skills.js";
 import { splitModel } from "../src/core/spec.js";
 import { ADJECTIVES, agentName, installedVersion, NOUNS, parseSetupArgs, readCatalogue, setup, upsertEnv, type SetupIO, type SetupOptions } from "../src/setup.js";
 
 const ROOT = join(import.meta.dirname, "..");
+afterEach(() => vi.unstubAllEnvs());
 const CATALOGUE = readCatalogue(ROOT);
 const entry = (id: string) => {
   const p = CATALOGUE.find((p) => p.id === id);
@@ -566,6 +567,21 @@ const keyless = (opts: Parameters<typeof kit>[1] & { cli?: Parameters<typeof key
 };
 const passwordFile = (k: { root: string }) => join(k.root, "agents", "flagged", ".taskfast", "wallet-password");
 const everything = (k: { logs: string[] }) => k.logs.join("\n");
+
+describe("the taskfast binary", () => {
+  it("runs the binary TASKFAST_BIN names for the skill export", async () => {
+    vi.stubEnv("TASKFAST_BIN", "/opt/taskfast/bin/taskfast");
+    const k = kit([], { env: { PATH: "/usr/bin", HOME: "/home/someone" }, capture: (cmd, args, cwd) => fakeCli(cmd === "/opt/taskfast/bin/taskfast" ? "taskfast" : cmd, args, cwd) });
+    await k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true });
+    expect(k.captured.map(({ cmd }) => cmd)).toEqual(["/opt/taskfast/bin/taskfast", "/opt/taskfast/bin/taskfast"]);
+  });
+  it("runs the binary TASKFAST_BIN names for the version check and init", async () => {
+    vi.stubEnv("TASKFAST_BIN", "/opt/taskfast/bin/taskfast");
+    const k = keyless();
+    await k.run({ ...ALL, env: "staging" });
+    expect(k.captured.map(({ cmd }) => cmd)).toEqual(["/opt/taskfast/bin/taskfast", "/opt/taskfast/bin/taskfast"]);
+  });
+});
 
 describe("keyless first run", () => {
   it("creates the agent with no key, shows only the CLI's stderr link, and keeps every secret out of setup's output", async () => {

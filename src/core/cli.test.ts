@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync, truncateSync, utimesSy
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
-import { cliOutcome, commandPath, runCli, signs, stageArtifacts, type Command } from "./cli.js";
+import { atLeast, cliOutcome, commandPath, parseTaskfastVersion, runCli, signs, stageArtifacts, type Command } from "./cli.js";
 import type { Command as PolicyCommand } from "./policy.js";
 import { SAMPLES } from "../../test/cli-parity.js";
 import { TOOLS } from "./tools.js";
@@ -226,4 +226,33 @@ it("passes the unlock file to bond post whose operand is a lowercase hyphenated 
   expect(result.outcome).toBe("ok");
   expect((result.data as { args: string[] }).args).toContain(`--wallet-password-file=${runtime.walletPasswordFile}`);
   expect(commandPath(["bond", "post", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "--dry-run"])).toBe("bond post");
+});
+
+it.each([
+  ["a release", "taskfast 0.24.0\n", { text: "0.24.0", semver: [0, 24, 0] }],
+  ["a release with no newline", "taskfast 1.2.3", { text: "1.2.3", semver: [1, 2, 3] }],
+  ["a pre-release", "taskfast 0.19.7-fixture\n", { text: "0.19.7-fixture", semver: [0, 19, 7] }],
+  ["a build with no number", "taskfast fixture\n", { text: "fixture" }],
+])("reads the version of %s", (_name, stdout, expected) => {
+  expect(parseTaskfastVersion(stdout)).toEqual(expected);
+});
+
+it.each([
+  ["nothing", ""],
+  ["another program", "other 0.24.0\n"],
+  ["trailing words", "taskfast 0.24.0 extra\n"],
+  ["a second line", "taskfast 0.24.0\nmore\n"],
+  ["no version", "taskfast \n"],
+  ["a long version", `taskfast ${"1".repeat(129)}\n`],
+])("refuses %s as a version", (_name, stdout) => {
+  expect(parseTaskfastVersion(stdout)).toBeUndefined();
+});
+
+it("compares a version with a minimum", () => {
+  expect(atLeast([0, 26, 0], [0, 26, 0])).toBe(true);
+  expect(atLeast([0, 26, 1], [0, 26, 0])).toBe(true);
+  expect(atLeast([0, 27, 0], [0, 26, 5])).toBe(true);
+  expect(atLeast([1, 0, 0], [0, 26, 0])).toBe(true);
+  expect(atLeast([0, 25, 9], [0, 26, 0])).toBe(false);
+  expect(atLeast([0, 18, 9], [0, 19, 0])).toBe(false);
 });

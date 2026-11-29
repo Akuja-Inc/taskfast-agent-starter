@@ -3,6 +3,7 @@ import { closeSync, constants, existsSync, fsyncSync, fchmodSync, fstatSync, lst
 import { dirname, extname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { parseEnv } from "node:util";
+import { parseTaskfastVersion, taskfastBin } from "./core/cli.js";
 import { folderFile } from "./core/folder.js";
 import { loadSkills } from "./core/skills.js";
 import { loadMcpConfig, parseMcpConfig, redact } from "./core/mcp-config.js";
@@ -560,18 +561,18 @@ export class CapabilityManager {
     try {
       const home = join(tmp, "home"); mkdirSync(home, { mode: 0o700 });
       const options = { cwd: tmp, env: { PATH: process.env.PATH ?? "", HOME: home }, encoding: "utf8" as const, timeout: 10_000, maxBuffer: 64 * 1024 };
-      const version = spawnSync("taskfast", ["--version"], options);
+      const version = spawnSync(taskfastBin(), ["--version"], options);
       if (version.error || version.status !== 0) fail("TaskFast CLI version check failed");
-      const parsedVersion = /^taskfast (\S+)\s*$/.exec(version.stdout);
-      if (!parsedVersion || parsedVersion[1]!.length > 128) fail("TaskFast CLI returned an invalid version");
-      const exported = spawnSync("taskfast", ["--env", this.options.env, `--config=${join(tmp, "absent.json")}`, "--no-trace", "skills", "--yes"], options);
+      const parsedVersion = parseTaskfastVersion(version.stdout);
+      if (!parsedVersion) fail("TaskFast CLI returned an invalid version");
+      const exported = spawnSync(taskfastBin(), ["--env", this.options.env, `--config=${join(tmp, "absent.json")}`, "--no-trace", "skills", "--yes"], options);
       if (exported.error || exported.status !== 0) fail("TaskFast skill export failed");
       const skills = loadSkills(tmp);
       if (skills.length !== 1 || skills[0]!.name !== "taskfast-agent") fail("CLI did not export exactly the TaskFast skill");
       const skill = skills[0]!; const files = [...skill.files].map(([path, text]) => ({ path: `${skill.name}/${path}`, text }));
       await this.stageSkill(snapshot, files, replace, enabled);
       const provenance = object(json(snapshot, ".agents/provenance.json"));
-      provenance[skill.name] = { source: "taskfast-cli", version: parsedVersion[1]!, files: Object.fromEntries([...skill.files].map(([path, text]) => [path, createHash("sha256").update(text).digest("hex")])) };
+      provenance[skill.name] = { source: "taskfast-cli", version: parsedVersion.text, files: Object.fromEntries([...skill.files].map(([path, text]) => [path, createHash("sha256").update(text).digest("hex")])) };
       snapshot[".agents/provenance.json"] = { text: JSON.stringify(provenance, null, 2) + "\n", mode: snapshot[".agents/provenance.json"]?.mode ?? 0o600 };
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   }
