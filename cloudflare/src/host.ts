@@ -14,7 +14,7 @@ import { reply } from "./gate.js";
 
 export interface HostOptions {
   id: string;
-  env: Env;
+  env: Env | undefined;
   // Reads and checks agent.json, INSTRUCTIONS.md and the secrets; throws why it cannot.
   load(): Promise<{ spec: AgentSpec; models: Models }>;
   storage(): Promise<Storage>;
@@ -46,6 +46,7 @@ export function agentHost(o: HostOptions): AgentHost {
   function open() {
     return opening ??= (async () => {
       const { spec, models } = await o.load();
+      if (!o.env) throw new Error("CLI_ENV must be one of prod, staging, local");
       role = spec.role;
       const agent = await openMarketplaceAgent({ spec, models, runtime: { env: o.env, configPath }, storePath: join(o.folder, "state"), openStorage: () => o.storage(), command: o.command, log });
       failure = undefined;
@@ -72,6 +73,7 @@ export function agentHost(o: HostOptions): AgentHost {
       const path = new URL(request.url).pathname;
       if (request.method !== "GET") return reply(405, { error: "this console is read-only for now" });
       await open().catch(() => {});
+      if (!o.env) return reply(503, { error: failure ?? "CLI_ENV must be one of prod, staging, local" });
       if (path === "/api/agents") return reply(200, { env: o.env, agents: [entry()] });
       const match = /^\/api\/agents\/([^/]+)$/.exec(path);
       let id: string | undefined;
