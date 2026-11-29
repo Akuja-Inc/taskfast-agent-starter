@@ -9,7 +9,7 @@ import { mayApplyView } from "../console-list.js";
 import { follow } from "../console-live.js";
 import { markdown, type Block, type List, type Run } from "../console-markdown.js";
 import { mentionsMoney } from "../console-orders.js";
-import { actionError, FIELDS, fieldValue, initialUi, messageAttempt, messageBody, orderEditEffect, press, setField, withdrawnSelection, type Effect, type Field, type MessageAttempt, type MessageMode, type Ui } from "./keys.js";
+import { actionError, FIELDS, fieldValue, initialUi, messageAttempt, messageBody, orderEditDisplay, orderEditEffect, press, setField, withdrawnSelection, type Effect, type Field, type MessageAttempt, type MessageMode, type Ui } from "./keys.js";
 import { clean, environmentBanner, screen, startupScreen, type Screen } from "./screen.js";
 import { roster, sameAgent, startupAllowed, type Listing } from "./link.js";
 
@@ -218,8 +218,8 @@ export function App(p: AppProps) {
         setNotice("Message withdrawn.");
       }
       if (effect.action.startsWith("steer/")) setNotice("Message set to Steer.");
-      if (effect.method === "DELETE" && effect.action.startsWith("orders/")) setNotice("Order removed.");
-      if (effect.method === "PUT" && effect.action.startsWith("orders/")) setNotice("Order saved.");
+      if (effect.method === "DELETE" && effect.action.startsWith("orders/")) { setNotice("Order removed."); setUi({ ...ui(), orderRevision: undefined }); }
+      if (effect.method === "PUT" && effect.action.startsWith("orders/")) { setNotice("Order saved."); setUi({ ...ui(), orderRevision: undefined }); }
       if (effect.action === "spec") {
         setUi({ ...ui(), draft: undefined });
         setNotice("Saved. Only this agent reopened.");
@@ -253,7 +253,7 @@ export function App(p: AppProps) {
     const entry = agent(), epoch = gen;
     const id = entry?.id;
     if (!id || entry?.state !== "ready" || !view() || !text.trim()) return;
-    try { await api("POST", `${agentPath(id)}/orders`, { text: text.trim() }); if (current(entry, epoch)) setNotice("Order added."); }
+    try { await api("POST", `${agentPath(id)}/orders`, { text: text.trim() }); if (current(entry, epoch)) { setNotice("Order added."); setUi({ ...ui(), orderRevision: undefined }); } }
     catch (error) { if (current(entry, epoch)) setNotice(message(error)); }
   }
   // Leaves the line after this key event, so its enter isn't also read as a command.
@@ -472,12 +472,12 @@ export function App(p: AppProps) {
                 <box flexDirection="column" flexGrow={1}>
                   <box flexDirection="column" border borderColor={ui().panel === "orders" ? ACCENT : MUTED} title=" Standing orders · a add · d delete " paddingX={1}>
                     <For each={s().sidebar.orders} fallback={<text fg={MUTED}>None yet. The agent reads these on every turn and can't remove them. Orders guide the agent. Nothing enforces them.</text>}>
-                      {(order, at) => <text>{`${ui().panel === "orders" && at() === ui().order ? "▶ " : "  "}${at() + 1}. ${order}`}</text>}
+                      {(order, at) => <text>{`${ui().panel === "orders" && at() === ui().order && ui().orderRevision === view()?.operator.orderRevision ? "▶ " : "  "}${at() + 1}. ${order}`}</text>}
                     </For>
                     <Show when={ui().editing === "orderEdit" && ui().orderEdit}>
                       {(edit) => <box flexDirection="column">
-                        <text fg={MUTED}>{`Editing order ${edit().index + 1}: ${edit().expect}`}</text>
-                        <input focused value={edit().expect} onSubmit={(text: unknown) => { if (String(text).trim()) void run(orderEditEffect(edit(), String(text).trim())); done(); }} />
+                        <text fg={MUTED}>{orderEditDisplay(edit()).label}</text>
+                        <input focused value={orderEditDisplay(edit()).value} onSubmit={(text: unknown) => { if (String(text).trim()) void run(orderEditEffect(edit(), String(text).trim())); done(); }} />
                       </box>}
                     </Show>
                     <Show when={ui().editing === "order"}>

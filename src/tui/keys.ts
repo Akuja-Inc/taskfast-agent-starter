@@ -4,7 +4,7 @@
 import type { AgentRosterEntry, StartupAction } from "../console-lifecycle.js";
 import type { ConsoleView } from "../console.js";
 import type { AgentSpec } from "../core/types.js";
-import { screen } from "./screen.js";
+import { clean, screen } from "./screen.js";
 
 export interface Ui {
   tab: "timeline" | "settings";
@@ -27,6 +27,7 @@ export interface Ui {
   // Which line has the keyboard. The message composer also handles Ctrl+S.
   editing?: "message" | "order" | "orderEdit" | Field;
   orderEdit?: { index: number; expect: string; revision: number };
+  orderRevision?: number;
   messageText: string;
   // Settings: selected order and field, and the agent file being edited.
   order: number;
@@ -55,6 +56,8 @@ export function messageBody(attempt: MessageAttempt) {
   return { requestId: attempt.requestId, text: attempt.text, ...(attempt.mode === "steer" ? { steer: true } : {}) };
 }
 const ALREADY_PLACED = "The agent already has this message.";
+export const orderSelected = (ui: Ui, view: ConsoleView): boolean => ui.panel === "orders" && ui.orderRevision === view.operator.orderRevision && ui.order >= 0 && ui.order < view.operator.orders.length;
+export const orderEditDisplay = (edit: { index: number; expect: string }): { label: string; value: string } => ({ label: `Editing order ${edit.index + 1}: ${clean(edit.expect)}`, value: clean(edit.expect) });
 export const orderEditEffect = (edit: { index: number; expect: string; revision: number }, text: string): Effect => ({ kind: "call", method: "PUT", action: `orders/${edit.index}`, body: { expect: edit.expect, text, revision: edit.revision } });
 export function actionError(action: string, status: number | undefined, reason: string): string {
   return (action.startsWith("steer/") || action.startsWith("messages/")) && (status === 404 || status === 409) ? ALREADY_PLACED : reason;
@@ -100,6 +103,7 @@ const clamp = (n: number, count: number) => Math.max(0, Math.min(n, count - 1));
 const PANELS: Ui["panel"][] = ["timeline", "attention", "queue"];
 
 export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents: number, lifecycle?: AgentRosterEntry, busy = false): { ui: Ui; effect?: Effect } {
+  if (view && ui.orderRevision === undefined) ui = { ...ui, orderRevision: view.operator.orderRevision };
   if (!view) {
     if (ui.editing === "message") {
       if (key === "escape") return { ui: { ...ui, editing: undefined } };
@@ -141,7 +145,7 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
     return { ...ui, queuedRequestId: queue[clamp(from + by, queue.length)]?.requestId };
   };
   const move = (by: number) => (ui.tab === "settings"
-    ? (ui.panel === "orders" ? { ...ui, order: clamp(ui.order + by, view.operator.orders.length) } : { ...ui, field: clamp(ui.field + by, FIELDS.length) })
+    ? (ui.panel === "orders" ? { ...ui, order: clamp(ui.order + by, view.operator.orders.length), orderRevision: view.operator.orderRevision } : { ...ui, field: clamp(ui.field + by, FIELDS.length) })
     : ui.panel === "queue" ? moveQueue(by)
     : ui.panel === "attention" ? { ...ui, alert: clamp(ui.alert + by, drawn.attention.length) } : { ...ui, reply: clamp(ui.reply + by, items.length) });
   switch (key) {
@@ -170,12 +174,12 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
   if (ui.tab === "settings") {
     if (key === "a") return { ui: { ...ui, editing: "order" } };
     if (key === "d" && view.operator.orders.length) {
-      if (ui.panel !== "orders" || ui.order < 0 || ui.order >= view.operator.orders.length) return { ui, effect: { kind: "notice", text: "Select an order first." } };
+      if (!orderSelected(ui, view)) return { ui, effect: { kind: "notice", text: "Select an order first." } };
       return { ui, effect: call("DELETE", `orders/${ui.order}`, { expect: view.operator.orders[ui.order], revision: view.operator.orderRevision }) };
     }
     if (key === "enter" && ui.panel === "fields") return { ui: { ...ui, editing: FIELDS[ui.field] } };
     if (key === "enter" && ui.panel === "orders" && view.operator.orders.length) {
-      if (ui.order < 0 || ui.order >= view.operator.orders.length) return { ui, effect: { kind: "notice", text: "Select an order first." } };
+      if (!orderSelected(ui, view)) return { ui, effect: { kind: "notice", text: "Select an order first." } };
       return { ui: { ...ui, editing: "orderEdit", orderEdit: { index: ui.order, expect: view.operator.orders[ui.order], revision: view.operator.orderRevision } } };
     }
     if (key === "ctrl+s" && ui.draft) {

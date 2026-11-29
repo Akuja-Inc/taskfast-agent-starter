@@ -7,7 +7,7 @@ import { eventProblem } from "../src/core/event.js";
 import { initialOperator, MESSAGE_PREFIX } from "../src/core/operator.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import { buildTimeline } from "../src/core/timeline.js";
-import { actionError, initialUi, messageAttempt, messageBody, orderEditEffect, press, setField, withdrawnSelection, type Effect, type Ui } from "../src/tui/keys.js";
+import { actionError, initialUi, messageAttempt, messageBody, orderEditDisplay, orderEditEffect, press, setField, withdrawnSelection, type Effect, type Ui } from "../src/tui/keys.js";
 import { roster, sameAgent, startupAllowed, parseLink } from "../src/tui/link.js";
 import { clean, screen, startupScreen } from "../src/tui/screen.js";
 import { example } from "./example.js";
@@ -479,16 +479,24 @@ it("sends the order, text and revision captured when the editor opened, even aft
   expect(orderEditEffect(later.ui.orderEdit!, "Changed")).toEqual({ kind: "call", method: "PUT", action: "orders/0", body: { expect: "Same", text: "Changed", revision: 5 } });
 });
 
-it("asks to select an order again instead of retargeting another row when the selected order disappeared", () => {
+it("asks to select an order again when the selected middle order was removed and the next one slid into its place", () => {
   const view = fixtureView();
-  view.operator.orders = ["First order.", "Second order."];
+  view.operator.orders = ["First order.", "Middle order.", "Last order."];
   view.operator.orderRevision = 3;
-  const picker = keys(view, { ...initialUi(), tab: "settings", panel: "orders", order: 1 });
+  const picker = keys(view, { ...initialUi(), tab: "settings", panel: "orders", order: 1, orderRevision: 3 });
   const removed = fixtureView();
-  removed.operator.orders = ["First order."];
+  removed.operator.orders = ["First order.", "Last order."];
   removed.operator.orderRevision = 4;
   const later = keys(removed, picker.ui);
   expect(later.run("d")).toEqual([{ kind: "notice", text: "Select an order first." }]);
   expect(later.run("enter")).toEqual([{ kind: "notice", text: "Select an order first." }]);
   expect(later.ui.editing).toBeUndefined();
+  later.run("j");
+  expect(later.run("d")).toEqual([{ kind: "call", method: "DELETE", action: "orders/1", body: { expect: "Last order.", revision: 4 } }]);
+});
+
+it("shows an open order editor safe text while the request keeps the stored text", () => {
+  const edit = { index: 0, expect: "Stored \x1b[2Jorder.", revision: 9 };
+  expect(orderEditDisplay(edit)).toEqual({ label: "Editing order 1: Stored order.", value: "Stored order." });
+  expect(orderEditEffect(edit, "Changed.")).toEqual({ kind: "call", method: "PUT", action: "orders/0", body: { expect: "Stored \x1b[2Jorder.", text: "Changed.", revision: 9 } });
 });

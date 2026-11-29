@@ -1,5 +1,5 @@
 import { capabilitiesPage, CAPABILITIES_CSS, readCapabilityFolder } from "./console-capabilities-page.js";
-import { mayApplyView, producedRevision, startWrite, writeIsCurrent } from "./console-list.js";
+import { advancesView, mayApplyView, producedRevision, startWrite, writeIsCurrent } from "./console-list.js";
 import { follow } from "./console-live.js";
 import { consoleNavigation } from "./console-navigation.js";
 import { markdown } from "./console-markdown.js";
@@ -10,7 +10,7 @@ import { MAX_INSTRUCTIONS, POLL_MINUTES } from "./core/spec.js";
 // The page runs the same stream follower and markdown subset as the terminal UI.
 export const LIVE = follow.toString();
 const MARKDOWN = markdown.toString();
-const LIST_RULE = [mayApplyView, startWrite, writeIsCurrent, producedRevision].map((rule) => rule.toString()).join("\n");
+const LIST_RULE = [mayApplyView, advancesView, startWrite, writeIsCurrent, producedRevision].map((rule) => rule.toString()).join("\n");
 const MENTIONS_MONEY = mentionsMoney.toString();
 const FOLD_POLLS = foldPolls.toString();
 
@@ -394,15 +394,13 @@ async function act(method, action, body) {
 }
 // Orders and the owner's note writes apply from the agent's next turn, apart from Save &
 // reopen, so a change reports beside its list rather than in the page error. done()
-// applies a success to the shown list at once, sets its notice and may name the control
-// to focus next.
+// sets its notice and may name the control to focus next.
 const LISTS = {
   orders: { one: "order", One: "Order", changed: "Orders changed. The list now shows the current orders." },
   notes: { one: "note", One: "Note", changed: "Notes changed. The list now shows the current notes." },
 };
 async function changeList(kind, method, action, body, done, editor) {
-  const at = Number(action.slice(action.lastIndexOf("/") + 1));
-  const write = startWrite(selectionKey(), selectionEpoch, kind, Number.isInteger(at) ? at : -1, body && body.expect, body && body.revision);
+  const write = startWrite(selectionKey(), selectionEpoch, body && body.revision);
   const current = () => writeIsCurrent(write, selectionKey(), selectionEpoch);
   const agent = ui.agent;
   const editorId = "#" + LISTS[kind].one + "-edit";
@@ -415,7 +413,7 @@ async function changeList(kind, method, action, body, done, editor) {
     await api(method, "/api/agents/" + encodeURIComponent(agent) + "/" + action, body);
     if (!current()) return;
     const seen = viewVersion;
-    try { const next = await api("GET", "/api/agents/" + encodeURIComponent(agent)); if (current() && viewVersion === seen) applyView(next); } catch {}
+    try { const next = await api("GET", "/api/agents/" + encodeURIComponent(agent)); if (current() && (viewVersion === seen || advancesView(view, next))) applyView(next); } catch {}
     if (!current()) return;
     focus = done(write);
   }
@@ -423,7 +421,7 @@ async function changeList(kind, method, action, body, done, editor) {
   catch (error) {
     if (!current()) return;
     ui.listNotice = { kind, text: error.status === 409 ? LISTS[kind].changed : error.message };
-    if (error.status === 409 && editor && ui.editingRow === editor) ui.editingRow = null;
+    if (error.status === 409 && editor && ui.editingRow === editor && editor.text.trim() === (body && body.text)) ui.editingRow = null;
   }
   await refresh();
   if (!current()) return;
