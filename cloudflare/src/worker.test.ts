@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHmac, createSign, generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -108,6 +108,27 @@ describe("the Worker's Durable Object startup", () => {
     expect(sent[0]).toMatchObject({ args: ["--env", "staging", "me"], config });
     expect(health()).toBeGreaterThan(0);
     expect(store.opens).toBe(1);
+  });
+});
+
+describe("the Worker's console route", () => {
+  it("serves an authenticated roster read through the Worker entry and the Durable Object, and refuses it without the bearer token", async () => {
+    const { agent } = worker();
+    const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const team = "https://owner.cloudflareaccess.com";
+    const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const head = b64({ alg: "RS256", kid: "k1" });
+    const body = b64({ iss: team, aud: ["aud-tag"], exp: Math.floor(Date.now() / 1000) + 600 });
+    const jwt = `${head}.${body}.${createSign("RSA-SHA256").update(`${head}.${body}`).sign(pair.privateKey).toString("base64url")}`;
+    vi.stubGlobal("fetch", async () => Response.json({ keys: [{ ...pair.publicKey.export({ format: "jwk" }), kid: "k1", alg: "RS256" }] }));
+    try {
+      const env = { AGENT_ID: "my-agent", CONSOLE_TOKEN: TOKEN, ACCESS_TEAM_DOMAIN: team, ACCESS_AUD: "aud-tag", AGENT: { getByName: () => agent } };
+      const read = (headers: Record<string, string>) => entry.fetch(new Request("https://agent.example/api/agents", { headers: { "cf-access-jwt-assertion": jwt, ...headers } }), env as never);
+      const allowed = await read({ authorization: `Bearer ${TOKEN}` });
+      expect(allowed.status).toBe(200);
+      expect(await allowed.json()).toMatchObject({ env: "staging", agents: [{ id: "my-agent", state: "ready" }] });
+      expect((await read({})).status).toBe(401);
+    } finally { vi.unstubAllGlobals(); }
   });
 });
 

@@ -53,6 +53,7 @@ export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys, o: { dead
     const order = ++started;
     const deadline = o.deadlineMs ?? FETCH_DEADLINE_MS;
     const controller = new AbortController();
+    const startedAt = Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
     try {
@@ -67,7 +68,7 @@ export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys, o: { dead
       if (!((caches.get(url)?.order ?? 0) > order)) caches.set(url, { at: now, keys, order });
       return keys;
     } catch (error) {
-      failedAt.set(url, timedOut ? now + deadline : now);
+      failedAt.set(url, now + (timedOut ? deadline : Date.now() - startedAt));
       throw error;
     } finally { clearTimeout(timer); }
   }

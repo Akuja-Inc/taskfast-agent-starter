@@ -1,5 +1,5 @@
 import { generateKeyPairSync, createSign } from "node:crypto";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { accessVerifier, type FetchKeys } from "./access.js";
 
 const config = { teamDomain: "https://owner.cloudflareaccess.com", audience: "aud-tag" };
@@ -123,6 +123,22 @@ describe("accessVerifier", () => {
     expect(signals).toHaveLength(1);
     await hangs(mint(), config, NOW + 20 + 5000);
     expect(signals).toHaveLength(2);
+  });
+  it("starts the full cooldown when a fetch fails late, not when it started", async () => {
+    vi.useFakeTimers();
+    try {
+      let tries = 0;
+      const slow = accessVerifier(() => { tries++; return new Promise<never>((_resolve, reject) => { setTimeout(() => reject(new Error("down")), 4900); }); });
+      const first = slow(mint(), config, NOW);
+      await vi.advanceTimersByTimeAsync(4900);
+      expect(await first).toEqual({ ok: false, reason: "Access keys are unavailable" });
+      expect(await slow(mint(), config, NOW + 9899)).toEqual({ ok: false, reason: "Access keys are unavailable" });
+      expect(tries).toBe(1);
+      const next = slow(mint(), config, NOW + 9900);
+      await vi.advanceTimersByTimeAsync(4900);
+      await next;
+      expect(tries).toBe(2);
+    } finally { vi.useRealTimers(); }
   });
   it("keeps its keys per verifier, not for the whole process", async () => {
     await check(mint());
