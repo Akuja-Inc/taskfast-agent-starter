@@ -276,3 +276,28 @@ describe("artifacts", () => {
 
 
 });
+
+describe("one command table", () => {
+  const task = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
+  it("validates task_remedy artifacts once per call", () => {
+    let reads = 0;
+    const artifact = { get name() { reads++; return "results.json"; }, content: "{}" };
+    const { args, key, files } = prepare("task_remedy", { task_id: task, summary: "Fixed", artifacts: [artifact] });
+    expect(reads).toBe(1);
+    expect(files).toHaveLength(1);
+    expect(args).toContain(`--artifact=${files[0]!.path}`);
+    expect(key).toMatch(/^remedy:/);
+  });
+  it("builds args and key from supplied files, or validates them itself without any", () => {
+    const input = { task_id: task, summary: "Fixed", artifacts: [{ name: "results.json", content: "{}" }] };
+    const files = prepare("task_remedy", input).files;
+    expect(TOOLS.task_remedy!.args(input)).toEqual(TOOLS.task_remedy!.argsWith!(input, files));
+    expect(TOOLS.task_remedy!.key!(input)).toEqual(TOOLS.task_remedy!.keyWith!(input, files));
+  });
+  it("keeps one-argument builders that Array.map can call directly", () => {
+    const input = { task_id: task, summary: "Fixed", artifacts: [{ name: "results.json", content: "{}" }] };
+    expect([input].map(TOOLS.task_remedy!.args)).toEqual([TOOLS.task_remedy!.args(input)]);
+    expect([input].map(TOOLS.task_submit!.args)).toEqual([TOOLS.task_submit!.args(input)]);
+    expect([input].map(TOOLS.task_remedy!.key!)).toEqual([TOOLS.task_remedy!.key!(input)]);
+  });
+});

@@ -11,8 +11,8 @@ import { createSession, defineDoc, LiveDoc } from "@earendil-works/pi-durable";
 import { afterEach, expect, it, vi } from "vitest";
 import { failingStorage } from "../../test/failing-storage.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
-import type { CliResult } from "./cli.js";
-import { MEDIA_TYPES, mediaDigest } from "./artifacts.js";
+import { runCli, type CliResult } from "./cli.js";
+import { MEDIA_TYPES, mediaDigest, type ResolvedFile } from "./artifacts.js";
 import type { OperatorState } from "./operator.js";
 import type { AgentSpec } from "./types.js";
 import { parseAgentSpec } from "./spec.js";
@@ -313,6 +313,33 @@ it("refunds a proven refusal and permits a fresh attempt, but charges uncertaint
   expect(Object.values((await kit.agent.status()).spend)).toEqual([3]);
 });
 
+it("pins the reserved base-unit amount and token on the paid bond post, so a raised quote cannot spend more", async () => {
+  const token = "0x20c0000000000000000000000000000000000000";
+  let freshQuote = 2500000;
+  const paid: string[][] = [];
+  let spentUnits = 0;
+  const kit = await open({ command: async (_rt, args): Promise<CliResult> => {
+    if (args[0] === "me") return me;
+    if (args[0] === "cast") return { outcome: "ok", data: { decoded: ["6"] } };
+    if (args.includes("--dry-run")) {
+      const quote: CliResult = { outcome: "ok", data: { action: "would_post_bond", amount: freshQuote, token } };
+      freshQuote = 5000000;
+      return quote;
+    }
+    paid.push(args);
+    const amount = Number(args.find((arg) => arg.startsWith("--amount="))?.slice("--amount=".length) ?? freshQuote);
+    if (amount < freshQuote) return { outcome: "failed", error: "usage: --amount below quoted required_amount; smaller bond never verifies" };
+    spentUnits = amount;
+    return { outcome: "ok", data: { action: "posted" } };
+  } });
+  kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("bond_post", { task_id: task })], { stopReason: "toolUse" }), fauxAssistantMessage("Refused")]);
+  await run(kit.agent);
+  expect(paid).toEqual([["bond", "post", "--amount=2500000", `--token=${token}`, "--", task]]);
+  expect(spentUnits).toBe(0);
+  const status = await kit.agent.status();
+  expect(status.actions[`bond:${task}`]).toMatchObject({ status: "uncertain", amount: 2.5 });
+});
+
 it("lets a stake-tier claim run again once the bond lands", async () => {
   const token = "0x20c0000000000000000000000000000000000000";
   const commands: string[][] = [];
@@ -337,7 +364,7 @@ it("lets a stake-tier claim run again once the bond lands", async () => {
   await run(kit.agent);
   expect(claims).toBe(2);
   // The dry run is the amount read; only one real post is dispatched.
-  expect(commands.filter((args) => args[0] === "bond")).toEqual([["bond", "post", "--dry-run", "--", task], ["bond", "post", "--", task]]);
+  expect(commands.filter((args) => args[0] === "bond")).toEqual([["bond", "post", "--dry-run", "--", task], ["bond", "post", "--amount=2500000", `--token=${token}`, "--", task]]);
   const status = await kit.agent.status();
   expect(status.actions[`claim:${task}`]!.status).toBe("done");
   expect(status.actions[`bond:${task}`]!.status).toBe("done");
@@ -450,18 +477,79 @@ const mine = "550e8400-e29b-41d4-a716-446655440001";
 const theirs = "550e8400-e29b-41d4-a716-446655440002";
 const toolResults = async (agent: MarketplaceAgent) => (await agent.conversation.context(context)).messages.filter((message) => message.role === "toolResult").flatMap((message) => message.content).filter((part) => part.type === "text").map((part) => part.text);
 
-it("writes each artifact in the agent folder, then submits it", async () => {
-  const kit = await open({ command: async (_rt, args): Promise<CliResult> => {
+it("dispatches each artifact's resolved bytes to a byte-only command without writing them in the agent folder", async () => {
+  let sent: ResolvedFile[] | undefined;
+  const kit = await open({ command: Object.assign(async (_rt: unknown, args: string[], files?: ResolvedFile[]): Promise<CliResult> => {
     if (args[0] === "me") return me;
     if (args[0] === "artifact") return { outcome: "ok", data: { artifacts: [] } };
+    sent = files;
     return { outcome: "ok", data: { submission: { status: "under_review" } } };
-  } });
+  }, { bytesOnly: true as const }) });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
   await run(kit.agent);
   const path = `.pi-state/artifacts/${task}/${createHash("sha256").update(results.content).digest("hex").slice(0, 16)}/results.json`;
-  expect(readFileSync(join(kit.dir, path), "utf8")).toBe(results.content);
-  expect(statSync(join(kit.dir, path)).mode & 0o777).toBe(0o600);
+  expect(sent).toEqual([{ path, bytes: Buffer.from(results.content) }]);
+  expect(existsSync(join(kit.dir, ".pi-state/artifacts"))).toBe(false);
   expect((await kit.agent.status()).actions[`submit:${task}`]!.status).toBe("done");
+});
+
+it("refuses a submit whose local destination cannot be written before it clears uploads or reserves", async () => {
+  const commands: string[][] = [];
+  const kit = await open({ command: async (_rt, args): Promise<CliResult> => {
+    commands.push(args);
+    return args[0] === "me" ? me : { outcome: "ok", data: { artifacts: [{ id: mine, uploaded_by_id: agentId }] } };
+  } });
+  const path = `.pi-state/artifacts/${task}/${createHash("sha256").update(results.content).digest("hex").slice(0, 16)}/results.json`;
+  mkdirSync(join(kit.dir, path), { recursive: true });
+  kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
+  await run(kit.agent);
+  expect((await toolResults(kit.agent))[0]).toMatch(/^\{"refused":"could not write the artifact files: artifact destination is not a regular file/);
+  expect(commands.filter((args) => args[0] !== "me")).toEqual([]);
+  expect((await kit.agent.status()).actions).toEqual({});
+});
+
+it.skipIf(process.getuid?.() === 0)("refuses a submit through a plain runCli wrapper whose destination file is read-only before it clears uploads or reserves", async () => {
+  const commands: string[][] = [];
+  const kit = await open({ command: (rt, args, files) => {
+    if (args[0] === "me") return Promise.resolve(me);
+    commands.push(args);
+    return runCli(rt, args, files);
+  } });
+  const path = join(kit.dir, `.pi-state/artifacts/${task}/${createHash("sha256").update(results.content).digest("hex").slice(0, 16)}/results.json`);
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, "locked", { mode: 0o400 });
+  kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
+  await run(kit.agent);
+  expect((await toolResults(kit.agent))[0]).toMatch(/^\{"refused":"could not write the artifact files: EACCES/);
+  expect(commands.filter((args) => args[0] !== "me")).toEqual([]);
+  expect((await kit.agent.status()).actions).toEqual({});
+});
+
+it("sends the original bytes when the staged destination changes during upload cleanup", async () => {
+  const binDir = mkdtempSync(join(tmpdir(), "agent-bin-"));
+  dirs.push(binDir);
+  const bin = join(binDir, "taskfast");
+  writeFileSync(bin, `#!${process.execPath}\nimport {readFileSync} from "node:fs";\nconst path = process.argv.find((arg) => arg.startsWith("--artifact=")).slice("--artifact=".length);\nprocess.stdout.write(JSON.stringify({ok:true,data:{sent:readFileSync(path,"utf8")}}));\n`, { mode: 0o700 });
+  const before = process.env.TASKFAST_BIN;
+  process.env.TASKFAST_BIN = bin;
+  try {
+    let destination = "";
+    const kit = await open({ command: (rt, args, files) => {
+      if (args[0] === "me") return Promise.resolve(me);
+      if (args[0] === "artifact") {
+        if (args[1] === "list") writeFileSync(destination, "tampered");
+        return Promise.resolve({ outcome: "ok", data: { artifacts: [] } });
+      }
+      return runCli(rt, args, files);
+    } });
+    destination = join(kit.dir, `.pi-state/artifacts/${task}/${createHash("sha256").update(results.content).digest("hex").slice(0, 16)}/results.json`);
+    kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
+    await run(kit.agent);
+    expect(JSON.parse((await toolResults(kit.agent))[0]!)).toEqual({ sent: results.content });
+    expect((await kit.agent.status()).actions[`submit:${task}`]!.status).toBe("done");
+  } finally {
+    if (before === undefined) delete process.env.TASKFAST_BIN; else process.env.TASKFAST_BIN = before;
+  }
 });
 
 it("clears its own uploads from a failed submit before it submits again", async () => {
@@ -903,8 +991,10 @@ it("delivers an image an approved MCP tool returned by its media handle, also af
   const png = Buffer.from(PNG, "base64");
   const hash = createHash("sha256").update(png).digest("hex").slice(0, 16);
   const commands: string[][] = [];
-  const command = async (_rt: unknown, args: string[]): Promise<CliResult> => {
+  const deliveries: ResolvedFile[][] = [];
+  const command = async (_rt: unknown, args: string[], files?: ResolvedFile[]): Promise<CliResult> => {
     commands.push(args);
+    if (args[0] === "task") deliveries.push(files ?? []);
     if (args[0] === "me") return me;
     if (args[0] === "artifact") return { outcome: "ok", data: { artifacts: [] } };
     return { outcome: "ok", data: { submission: { status: "under_review" } } };
@@ -919,7 +1009,6 @@ it("delivers an image an approved MCP tool returned by its media handle, also af
   await run(first.agent);
   expect((await toolResults(first.agent))[0]).toContain(`saved as media:${hash}.png`);
   const path = `.pi-state/artifacts/${task}/${hash}/logo.png`;
-  expect(readFileSync(join(dir, path)).equals(png)).toBe(true);
   expect(commands.filter((args) => args[0] === "task")).toEqual([["task", "submit", "--summary=Logo", `--artifact=${path}`, "--", task]]);
   await first.agent.close();
   // The handle the model read before the restart still names its file.
@@ -927,6 +1016,7 @@ it("delivers an image an approved MCP tool returned by its media handle, also af
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_remedy", { task_id: task, summary: "Same logo", artifacts: [logo] }, { id: "remedy" })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
   await run(kit.agent);
   expect(commands.filter((args) => args[1] === "remedy")).toEqual([["task", "remedy", "--summary=Same logo", `--artifact=${path}`, "--", task]]);
+  expect(deliveries).toEqual([[{ path, bytes: png }], [{ path, bytes: png }]]);
 });
 
 // The restart path is the same for every kind, so a few documents and audio stand for the rest.
@@ -936,8 +1026,10 @@ it.each(Object.entries({ ...VIDEO, "application/pdf": FILES["application/pdf"], 
   const ext = MEDIA_TYPES[mimeType]!.ext;
   const hash = mediaDigest(bytes);
   const commands: string[][] = [];
-  const command = async (_rt: unknown, args: string[]): Promise<CliResult> => {
+  const deliveries: ResolvedFile[][] = [];
+  const command = async (_rt: unknown, args: string[], files?: ResolvedFile[]): Promise<CliResult> => {
     commands.push(args);
+    if (args[0] === "task") deliveries.push(files ?? []);
     if (args[0] === "me") return me;
     if (args[0] === "artifact") return { outcome: "ok", data: { artifacts: [] } };
     return { outcome: "uncertain", error: "lost acknowledgement" };
@@ -953,8 +1045,7 @@ it.each(Object.entries({ ...VIDEO, "application/pdf": FILES["application/pdf"], 
   second.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", input)], { stopReason: "toolUse" }), fauxAssistantMessage("Unknown")]);
   await run(second.agent);
   const path = `.pi-state/artifacts/${task}/${hash}/report.${ext}`;
-  expect(readFileSync(join(dir, path))).toEqual(bytes);
-  expect(statSync(join(dir, path)).mode & 0o777).toBe(0o600);
+  expect(deliveries).toEqual([[{ path, bytes }, expect.objectContaining({ bytes: Buffer.from(results.content) })]]);
   const submit = commands.find((args) => args[0] === "task");
   expect(submit).toContain(`--artifact=${path}`);
   expect((await second.agent.status()).actions[`submit:${task}`]!.status).toBe("uncertain");

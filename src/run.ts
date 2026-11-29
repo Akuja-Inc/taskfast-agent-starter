@@ -11,7 +11,7 @@ import type { CapabilityActivation } from "./capability-types.js";
 import { isMarketEvent } from "./core/event.js";
 import { runCli } from "./core/cli.js";
 import { CleanupError } from "./core/cleanup-error.js";
-import type { Command } from "./core/policy.js";
+import type { Command } from "./core/cli.js";
 import { UUID } from "./core/tools.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./core/agent.js";
 import { startListener } from "./core/listener.js";

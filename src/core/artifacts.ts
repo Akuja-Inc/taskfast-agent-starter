@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { ensureDirectory, MAX_FILE_BYTES, readRegularFile, syncRegularFile } from "./artifact-files.js";
 import { dirname } from "node:path";
 import { folderFile } from "./folder.js";
-import type { Command } from "./policy.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const bad = (why: string): never => { throw new Error(why); };
@@ -72,6 +71,7 @@ export function saveMedia(agentDir: string, mimeType: string, data: string): str
   if (!type) return omittedLine(mimeType);
   const tooLarge = omittedLine(mimeType, `: larger than ${AV_CAP}`);
   const capped = type.kind === "video" || type.kind === "audio";
+  if (data.length > Math.ceil(MAX_FILE_BYTES / 3) * 4) return omittedLine(mimeType, `: larger than ${MAX_FILE_BYTES / 1024 / 1024} MiB`);
   if (capped && data.length > Math.ceil(MAX_AV_BYTES / 3) * 4) return tooLarge;
   // Node decodes base64 leniently, skipping bad characters; only exact padded base64
   // re-encodes to the same text. A regex here could overflow on a large image.
@@ -81,9 +81,8 @@ export function saveMedia(agentDir: string, mimeType: string, data: string): str
   const handle = `${mediaDigest(bytes)}.${type.ext}`;
   try {
     const path = folderFile({ agentDir, path: `${MEDIA_PATH}/${handle}`, resource: "media" });
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    // Content-addressed, so a file already there holds these bytes.
-    if (!existsSync(path)) writeFileSync(path, bytes, { mode: 0o600 });
+    ensureDirectory(agentDir, dirname(path), "media");
+    syncRegularFile(path, bytes, "media", handle);
   } catch {
     return omittedLine(mimeType, ": could not save it");
   }
@@ -146,27 +145,33 @@ export type ResolvedFile = { path: string; bytes: Buffer };
 export function writeArtifactFiles(agentDir: string, files: ResolvedFile[]): void {
   for (const file of files) {
     const path = folderFile({ agentDir, path: file.path, resource: "artifact" });
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    writeFileSync(path, file.bytes, { mode: 0o600 });
+    ensureDirectory(agentDir, dirname(path), "artifact");
+    syncRegularFile(path, file.bytes, "artifact", file.path);
   }
 }
 
-export function materializeArtifacts(agentDir: string, files: ArtifactFile[]): ResolvedFile[] {
+export function resolveArtifacts(agentDir: string, files: ArtifactFile[]): ResolvedFile[] {
   const resolved = files.map((file) => {
     if ("content" in file) return { path: file.path, bytes: Buffer.from(file.content) };
     const source = folderFile({ agentDir, path: file.media, resource: "media" });
-    if (!existsSync(source)) throw new Error(`media file not found: ${file.media}`);
-    const bytes = readFileSync(source);
+    const bytes = readRegularFile(source, "media", file.media);
+    if (!bytes) throw new Error(`media file not found: ${file.media}`);
     if (mediaDigest(bytes) !== file.digest) throw new Error(`media file changed since it was saved: ${file.media}`);
     return { path: file.path, bytes };
   });
+  for (const file of resolved) folderFile({ agentDir, path: file.path, resource: "artifact" });
+  return resolved;
+}
+
+export function materializeArtifacts(agentDir: string, files: ArtifactFile[]): ResolvedFile[] {
+  const resolved = resolveArtifacts(agentDir, files);
   writeArtifactFiles(agentDir, resolved);
   return resolved;
 }
 
 // Each delete is repeat-safe. Policy supplies the runtime-bound, cancellation-gated command.
 // shortcut: one page of 100 uploads, page with --cursor if a task ever holds more.
-export async function clearOwnUploads(task: string, agentId: string, command: (args: string[]) => ReturnType<Command>): Promise<string | null> {
+export async function clearOwnUploads(task: string, agentId: string, command: (args: string[]) => Promise<{ outcome: string; data?: unknown; error?: string }>): Promise<string | null> {
   const list = await command(["artifact", "list", "--limit=100", "--", task]);
   const ids = list.outcome === "ok" ? ownUploads(list.data, agentId) : null;
   if (!ids) return `could not list earlier uploads: ${list.error ?? "unreadable artifact list"}`;

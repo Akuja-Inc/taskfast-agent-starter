@@ -1,8 +1,12 @@
-import { existsSync, readdirSync, symlinkSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync, truncateSync, utimesSync, symlinkSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
-import { cliOutcome, runCli } from "./cli.js";
+import { cliOutcome, commandPath, runCli, signs, stageArtifacts, type Command } from "./cli.js";
+import type { Command as PolicyCommand } from "./policy.js";
+import { SAMPLES } from "../../test/cli-parity.js";
+import { TOOLS } from "./tools.js";
 import type { Env } from "./types.js";
 
 const directories: string[] = [];
@@ -101,6 +105,85 @@ it("refuses unsafe artifact paths before spawning a child", async () => {
   expect(readdirSync(outside)).toEqual([]);
 });
 
+const reader = `#!${process.execPath}
+import {readFileSync} from "node:fs";
+const path = process.argv.find((arg) => arg.startsWith("--artifact=")).slice("--artifact=".length);
+process.stdout.write(JSON.stringify({ok:true,data:{sent:readFileSync(path,"utf8")}}));
+`;
+const staged = ".pi-state/artifacts/task/hash/results.json";
+
+it.each([
+  ["changes", (path: string) => writeFileSync(path, "replaced")],
+  ["is removed", (path: string) => rmSync(path)],
+])("restores the original bytes when a staged file %s before dispatch", async (_name, change) => {
+  const runtime = commandFixture();
+  const dir = dirname(runtime.configPath);
+  writeFileSync(join(dir, "taskfast"), reader, { mode: 0o700 });
+  const files = [{ path: staged, bytes: Buffer.from("verified") }];
+  stageArtifacts(runtime, files);
+  change(join(dir, staged));
+  expect(await runCli(runtime, ["task", "submit", `--artifact=${staged}`], files)).toEqual({ outcome: "ok", data: { sent: "verified" } });
+});
+
+it("restores the original bytes without reading a large file that replaced a staged one", async () => {
+  const runtime = commandFixture();
+  const dir = dirname(runtime.configPath);
+  writeFileSync(join(dir, "taskfast"), reader, { mode: 0o700 });
+  const files = [{ path: staged, bytes: Buffer.from("verified") }];
+  stageArtifacts(runtime, files);
+  truncateSync(join(dir, staged), 3 * 1024 ** 3);
+  expect(await runCli(runtime, ["task", "submit", `--artifact=${staged}`], files)).toEqual({ outcome: "ok", data: { sent: "verified" } });
+});
+
+it("does not rewrite or touch a staged file that is unchanged", async () => {
+  const runtime = commandFixture();
+  const dir = dirname(runtime.configPath);
+  writeFileSync(join(dir, "taskfast"), reader, { mode: 0o700 });
+  const files = [{ path: staged, bytes: Buffer.from("verified") }];
+  stageArtifacts(runtime, files);
+  const known = new Date(1_000_000_000_000);
+  utimesSync(join(dir, staged), known, known);
+  expect(await runCli(runtime, ["task", "submit", `--artifact=${staged}`], files)).toEqual({ outcome: "ok", data: { sent: "verified" } });
+  expect(statSync(join(dir, staged)).mtimeMs).toBe(known.getTime());
+});
+
+it.skipIf(process.platform === "win32")("refuses a staged file swapped for a named pipe without hanging or spawning", async () => {
+  const runtime = commandFixture();
+  const dir = dirname(runtime.configPath);
+  const marker = join(dir, "spawned");
+  writeFileSync(join(dir, "taskfast"), `#!${process.execPath}\nimport {writeFileSync} from "node:fs";writeFileSync(${JSON.stringify(marker)}, "spawned");\n`, { mode: 0o700 });
+  const files = [{ path: staged, bytes: Buffer.from("verified") }];
+  stageArtifacts(runtime, files);
+  rmSync(join(dir, staged));
+  execFileSync("mkfifo", [join(dir, staged)]);
+  const result = await runCli(runtime, ["task", "submit", `--artifact=${staged}`], files);
+  expect(result.outcome).toBe("failed");
+  expect(result.error).toContain("not a regular file");
+  expect(existsSync(marker)).toBe(false);
+});
+
+it.each([
+  ["becomes a symlink outside the folder", (path: string) => { const outside = mkdtempSync(join(tmpdir(), "cli-outside-")); directories.push(outside); writeFileSync(join(outside, "secret"), "secret"); rmSync(path); symlinkSync(join(outside, "secret"), path); }],
+  ["becomes a directory", (path: string) => { rmSync(path); mkdirSync(path); }],
+])("does not spawn the CLI when a staged file %s before dispatch", async (_name, change) => {
+  const runtime = commandFixture();
+  const dir = dirname(runtime.configPath);
+  const marker = join(dir, "spawned");
+  writeFileSync(join(dir, "taskfast"), `#!${process.execPath}\nimport {writeFileSync} from "node:fs";writeFileSync(${JSON.stringify(marker)}, "spawned");\n`, { mode: 0o700 });
+  const files = [{ path: staged, bytes: Buffer.from("verified") }];
+  stageArtifacts(runtime, files);
+  change(join(dir, staged));
+  const result = await runCli(runtime, ["task", "submit", `--artifact=${staged}`], files);
+  expect(result.outcome).toBe("failed");
+  expect(result.error).toContain("could not write the artifact files:");
+  expect(existsSync(marker)).toBe(false);
+});
+
+it("exports the same Command type from policy and cli", () => {
+  const same: PolicyCommand = null as unknown as Command;
+  expect(same).toBeNull();
+});
+
 it("masks a claim token in an error before it can reach the model", () => {
   const link = "https://staging.taskfast.app/new/claim?claim_token=abc123def&x=1";
   const fromEnvelope = cliOutcome(JSON.stringify({ ok: false, error: { code: "auth", message: `403 claim_required, open ${link}` } }), "exit 3");
@@ -111,4 +194,36 @@ it("masks a claim token in an error before it can reach the model", () => {
     expect(JSON.stringify(result)).toContain("claim_token=***");
   }
   expect(fromEnvelope.outcome).toBe("failed");
+});
+
+const TASK = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
+it.each([
+  [["task", "claim", "--", TASK], "task claim"],
+  [["bond", "post", "--dry-run", "--", TASK], "bond post"],
+  [["cast", "call", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"], "cast call"],
+  [["post", "--title=Edit"], "post"],
+  [["me"], "me"],
+])("reads the command path of %j as %s", (args, path) => {
+  expect(commandPath(args)).toBe(path);
+});
+
+it("signs exactly the tools that declare it, a dry run included, and nothing internal", () => {
+  for (const [name, tool] of Object.entries(TOOLS)) {
+    if (tool.kind === "memory") continue;
+    for (const input of [SAMPLES[name]].flat()) expect(signs(tool.args(input as never)), name).toBe(tool.signs === true);
+  }
+  expect(Object.entries(TOOLS).filter(([, tool]) => tool.signs).map(([name]) => name).sort()).toEqual(["bond_post", "escrow_sign", "post_task", "settle"]);
+  expect(signs(["bond", "post", "--dry-run", "--", TASK])).toBe(true);
+  expect(signs(["cast", "call", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"])).toBe(false);
+  expect(signs(["artifact", "delete", "--", TASK, TASK])).toBe(false);
+  expect(signs(["escalate", "sign", "--", TASK])).toBe(false);
+});
+
+it("passes the unlock file to bond post whose operand is a lowercase hyphenated word, without --", async () => {
+  const runtime = commandFixture();
+  writeFileSync(runtime.walletPasswordFile, "pw");
+  const result = await runCli(runtime, ["bond", "post", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "--dry-run"]);
+  expect(result.outcome).toBe("ok");
+  expect((result.data as { args: string[] }).args).toContain(`--wallet-password-file=${runtime.walletPasswordFile}`);
+  expect(commandPath(["bond", "post", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "--dry-run"])).toBe("bond post");
 });

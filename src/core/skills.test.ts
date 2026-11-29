@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { afterEach, expect, it } from "vitest";
+import { EXCLUDED } from "../../test/cli-parity.js";
 import { loadSkills, readSkill, SKILL_COMMANDS, SKILLS_PATH, skillCapability, skillsPrompt, UNSUPPORTED_COMMANDS } from "./skills.js";
 import { TOOLS } from "./tools.js";
 
@@ -121,6 +122,10 @@ it("maps or refuses every taskfast command the real bundle mentions", () => {
   expect([...commands].filter((command) => !covered(command))).toEqual([]);
   for (const tool of Object.values(SKILL_COMMANDS)) expect(Object.keys(TOOLS)).toContain(tool);
   expect(Object.keys(SKILL_COMMANDS).filter((command) => UNSUPPORTED_COMMANDS.includes(command))).toEqual([]);
+});
+
+it("tells the model every command the parity test excludes is unsupported", () => {
+  expect(Object.keys(EXCLUDED).filter((command) => !UNSUPPORTED_COMMANDS.includes(command))).toEqual([]);
 });
 
 it("lists names and one-line descriptions, the tool mapping and the precedence rule", () => {

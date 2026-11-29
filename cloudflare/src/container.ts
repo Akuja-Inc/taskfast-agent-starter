@@ -1,29 +1,12 @@
 // The Durable Object's marketplace path (#144 option A): one `taskfast` process per
 // command in a stateless Container that only this DO can reach. The Container
 // returns the CLI's stdout unchanged, so `cliOutcome` and REFUSED keep their meaning.
-import { cliOutcome, signs, type CliResult } from "../../src/core/cli.js";
-import type { Command } from "../../src/core/policy.js";
+import { cliOutcome, commandPath, signs, type CliResult, type Command } from "../../src/core/cli.js";
+import type { ResolvedFile } from "../../src/core/artifacts.js";
+import { KIT_COMMANDS } from "../../src/core/tools.js";
+import type { Runtime } from "../../src/core/types.js";
 
-// The command paths the kit sends: every tool's (src/core/tools.ts), plus the reads
-// and cleanup policy and money.ts run themselves. Anything else is refused here.
-export const COMMANDS = new Set([
-  // Tool reads.
-  "me", "wallet balance", "discover", "task get", "task list", "task bids", "bid list",
-  "message list", "message conversations", "platform config", "agent list", "agent get",
-  "dispute", "artifact list", "artifact get", "payment get", "payment list", "review list",
-  // Tool writes and money.
-  "bid create", "bid cancel", "bid accept", "bid reject", "task claim", "task refuse", "task abort",
-  "task concede", "task submit", "task remedy", "task approve", "task dispute", "task retry-fee",
-  "task open", "task edit", "task cancel", "task reopen", "message send",
-  "review create", "post", "settle", "escrow sign", "bond post",
-  // Policy's own: upload cleanup before a submit, and the bond token's decimals.
-  "artifact delete", "cast call",
-]);
-export const commandPath = (args: string[]): string => {
-  const words: string[] = [];
-  for (const arg of args) { if (arg.startsWith("-")) break; words.push(arg); }
-  return words.join(" ");
-};
+export const COMMANDS = KIT_COMMANDS;
 
 // What the DO posts to the Container: the argv after `taskfast`, the agent's TaskFast
 // config text, and the wallet only for a command that signs. The Container writes
@@ -33,7 +16,7 @@ export interface ContainerReply { stdout: string; stderr: string; failure?: stri
 export interface Wallet { keystore: string; password: string }
 
 export function containerCommand(o: { ready(): Promise<boolean>; call(body: ContainerCall): Promise<Response>; config: string; wallet?: Wallet }): Command {
-  return async (runtime, args, suppliedFiles): Promise<CliResult> => {
+  return Object.assign(async (runtime: Runtime, args: string[], suppliedFiles?: ResolvedFile[]): Promise<CliResult> => {
     if (!COMMANDS.has(commandPath(args))) return { outcome: "failed", error: `unsupported: the kit does not send "${commandPath(args)}"` };
     const signing = signs(args);
     if (signing && !o.wallet) return { outcome: "failed", error: "keystore: the WALLET_KEYSTORE and WALLET_PASSWORD secrets are not set" };
@@ -52,5 +35,5 @@ export function containerCommand(o: { ready(): Promise<boolean>; call(body: Cont
     try { reply = await response.json() as ContainerReply; }
     catch { return { outcome: "uncertain", error: "container gave no readable reply" }; }
     return cliOutcome(String(reply.stdout ?? ""), reply.failure, String(reply.stderr ?? ""));
-  };
+  }, { bytesOnly: true as const });
 }

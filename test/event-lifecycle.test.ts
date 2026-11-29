@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { openMarketplaceAgent, type MarketplaceAgent } from "../src/core/agent.js";
 import { EVENT_RETRY } from "../src/core/events.js";
 import { cliEnv, runCli } from "../src/core/cli.js";
-import type { Command } from "../src/core/policy.js";
+import type { Command } from "../src/core/cli.js";
 import { runEventPump, runEventPumpForever } from "../src/core/pump.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import type { MarketEvent, Runtime } from "../src/core/types.js";

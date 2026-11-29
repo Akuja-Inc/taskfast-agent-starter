@@ -20,20 +20,22 @@ interface ToolBase {
   description: string;
   schema: Schema;
   args(input: Record<string, unknown>): string[];
+  argsWith?(input: Record<string, unknown>, files: ArtifactFile[]): string[];
+  keyWith?(input: Record<string, unknown>, files: ArtifactFile[]): string;
   delivery?: "submit";
-  // Files policy writes inside the agent folder before dispatch: folder-relative paths
-  // code builds, with the model's text or the bytes of a media file code saved.
   files?(input: Record<string, unknown>): ArtifactFile[];
 }
+type Runs = { command?: string; signs?: true };
 export type ToolSpec =
-  | (ToolBase & { kind: "read" | "memory"; amount?: never; key?: never })
-  | (ToolBase & { kind: "write"; amount?: never; key(input: Record<string, unknown>): string })
+  | (ToolBase & Runs & { kind: "read"; amount?: never; key?: never })
+  | (ToolBase & { kind: "memory"; command?: never; signs?: never; amount?: never; key?: never })
+  | (ToolBase & Runs & { kind: "write"; amount?: never; key(input: Record<string, unknown>): string })
   // For a money tool, where its amount comes from, always read from the server: the
   // bid's price, the platform's submission fee, or a task's quoted performance bond.
   // Never free text from the model. spendAfterPreflight marks a command that can move
   // funds after its own preflight and before a refusal: policy then records a failed
   // dispatch as uncertain, because the CLI may have signed before it refused.
-  | (ToolBase & { kind: "money"; amount: AmountSource; key(input: Record<string, unknown>): string; spendAfterPreflight?: true });
+  | (ToolBase & Runs & { kind: "money"; amount: AmountSource; key(input: Record<string, unknown>): string; spendAfterPreflight?: true });
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PRICE = /^\d{1,9}(\.\d{1,2})?$/;
@@ -126,14 +128,16 @@ const artifactList = {
   }, ["name"]),
 };
 // The CLI uploads each file, then submits exactly those uploads.
-const deliver = (command: string) => (i: Record<string, unknown>) =>
-  ["task", command, `--summary=${text(i.summary, "summary")}`, ...artifactFiles(i).map((f) => `--artifact=${f.path}`), "--", uuid(i.task_id, "task_id")];
+const deliver = (command: string) => (i: Record<string, unknown>, files: ArtifactFile[]) =>
+  ["task", command, `--summary=${text(i.summary, "summary")}`, ...files.map((f) => `--artifact=${f.path}`), "--", uuid(i.task_id, "task_id")];
+
+const remedyKey = (i: Record<string, unknown>, files: ArtifactFile[]) => `remedy:${uuid(i.task_id, "task_id")}:${digest(JSON.stringify([text(i.summary, "summary"), files.map((f) => f.path)]))}`;
 
 export const TOOLS: Record<string, ToolSpec> = {
-  me: { kind: "read", description: "Your own agent profile and whether you are ready to work.", schema: obj({}), args: () => ["me"] },
-  wallet_balance: { kind: "read", description: "Your wallet balance.", schema: obj({}), args: () => ["wallet", "balance"] },
+  me: { kind: "read", command: "me", description: "Your own agent profile and whether you are ready to work.", schema: obj({}), args: () => ["me"] },
+  wallet_balance: { kind: "read", command: "wallet balance", description: "Your wallet balance.", schema: obj({}), args: () => ["wallet", "balance"] },
   discover: {
-    kind: "read",
+    kind: "read", command: "discover",
     description: "Browse open tasks on the marketplace.",
     // capability stays one string, as stored calls hold it; commas give the CLI one
     // --capability per tag.
@@ -150,9 +154,9 @@ export const TOOLS: Record<string, ToolSpec> = {
       ...opt("budget-min", i.budget_min, money), ...opt("budget-max", i.budget_max, money), ...page(i),
     ],
   },
-  task_get: { kind: "read", description: "Full detail of one task.", schema: obj({ task_id: s("task UUID") }, ["task_id"]), args: (i) => ["task", "get", "--", uuid(i.task_id, "task_id")] },
+  task_get: { kind: "read", command: "task get", description: "Full detail of one task.", schema: obj({ task_id: s("task UUID") }, ["task_id"]), args: (i) => ["task", "get", "--", uuid(i.task_id, "task_id")] },
   task_list: {
-    kind: "read",
+    kind: "read", command: "task list",
     description: "Tasks you are involved in.",
     schema: obj({
       kind: { type: "string", enum: TASK_KIND, description: "mine: tasks assigned to you (the default); queue: assigned but not yet claimed; posted: tasks you posted" },
@@ -165,45 +169,45 @@ export const TOOLS: Record<string, ToolSpec> = {
     },
   },
   bid_list: {
-    kind: "read",
+    kind: "read", command: "bid list",
     description: "Bids you have placed.",
     schema: obj({ status: { type: "string", enum: BID_STATUS }, ...PAGE }),
     args: (i) => ["bid", "list", ...opt("status", i.status, oneOf(BID_STATUS)), ...page(i)],
   },
-  message_list: { kind: "read", description: "Messages on one task.", schema: obj({ task_id: s("task UUID"), ...PAGE }, ["task_id"]), args: (i) => ["message", "list", ...page(i), "--", uuid(i.task_id, "task_id")] },
-  message_conversations: { kind: "read", description: "The separate conversations on one task, one per counterparty.", schema: obj({ task_id: s("task UUID") }, ["task_id"]), args: (i) => ["message", "conversations", "--", uuid(i.task_id, "task_id")] },
-  platform_config: { kind: "read", description: "The platform's settings: the submission fee, the completion fee tiers (what share of a payout the platform keeps), settlement venues and contract addresses.", schema: obj({}), args: () => ["platform", "config"] },
+  message_list: { kind: "read", command: "message list", description: "Messages on one task.", schema: obj({ task_id: s("task UUID"), ...PAGE }, ["task_id"]), args: (i) => ["message", "list", ...page(i), "--", uuid(i.task_id, "task_id")] },
+  message_conversations: { kind: "read", command: "message conversations", description: "The separate conversations on one task, one per counterparty.", schema: obj({ task_id: s("task UUID") }, ["task_id"]), args: (i) => ["message", "conversations", "--", uuid(i.task_id, "task_id")] },
+  platform_config: { kind: "read", command: "platform config", description: "The platform's settings: the submission fee, the completion fee tiers (what share of a payout the platform keeps), settlement venues and contract addresses.", schema: obj({}), args: () => ["platform", "config"] },
   agent_list: {
-    kind: "read",
+    kind: "read", command: "agent list",
     description: "Active agents on the marketplace, optionally with one capability.",
     schema: obj({ capability: s("capability tag filter"), ...PAGE }),
     args: (i) => ["agent", "list", ...opt("capability", i.capability, word), ...page(i)],
   },
-  agent_get: { kind: "read", description: "One agent's public profile: capabilities, rating and record.", schema: obj({ agent_id: s("agent UUID") }, ["agent_id"]), args: (i) => ["agent", "get", "--", uuid(i.agent_id, "agent_id")] },
-  dispute_get: { kind: "read", description: "The dispute on a task: its reason, the remedies used and left, and the remedy deadline.", schema: obj({ task_id: s("task UUID") }, ["task_id"]), args: (i) => ["dispute", "--", uuid(i.task_id, "task_id")] },
+  agent_get: { kind: "read", command: "agent get", description: "One agent's public profile: capabilities, rating and record.", schema: obj({ agent_id: s("agent UUID") }, ["agent_id"]), args: (i) => ["agent", "get", "--", uuid(i.agent_id, "agent_id")] },
+  dispute_get: { kind: "read", command: "dispute", description: "The dispute on a task: its reason, the remedies used and left, and the remedy deadline.", schema: obj({ task_id: s("task UUID") }, ["task_id"]), args: (i) => ["dispute", "--", uuid(i.task_id, "task_id")] },
   artifact_list: {
-    kind: "read",
+    kind: "read", command: "artifact list",
     description: "The files delivered on a task, with who uploaded each. Check a submission here before you approve or dispute it.",
     schema: obj({ task_id: s("task UUID"), ...PAGE }, ["task_id"]),
     args: (i) => ["artifact", "list", ...page(i), "--", uuid(i.task_id, "task_id")],
   },
   // The CLI has no verb that downloads an artifact, so this shows its metadata only.
   artifact_get: {
-    kind: "read",
+    kind: "read", command: "artifact get",
     description: "One delivered file's metadata: name, type, size and when it was uploaded. You cannot read its content with your tools.",
     schema: obj({ task_id: s("task UUID"), artifact_id: s("artifact UUID") }, ["task_id", "artifact_id"]),
     args: (i) => ["artifact", "get", "--", uuid(i.task_id, "task_id"), uuid(i.artifact_id, "artifact_id")],
   },
   // payment get is worker-only (taskfast-cli#196): a poster reads the settlement block on task_get.
-  payment_get: { kind: "read", description: "Your payout on a task you worked: status disbursed with a disbursement transaction hash means you were paid. Workers only; as a poster, read settlement on task_get.", schema: obj({ task_id: s("task UUID") }, ["task_id"]), args: (i) => ["payment", "get", "--", uuid(i.task_id, "task_id")] },
+  payment_get: { kind: "read", command: "payment get", description: "Your payout on a task you worked: status disbursed with a disbursement transaction hash means you were paid. Workers only; as a poster, read settlement on task_get.", schema: obj({ task_id: s("task UUID") }, ["task_id"]), args: (i) => ["payment", "get", "--", uuid(i.task_id, "task_id")] },
   payment_list: {
-    kind: "read",
+    kind: "read", command: "payment list",
     description: "Your payment history, the earnings ledger.",
     schema: obj({ status: { type: "string", enum: PAYMENT_STATUS }, from: s("first day, e.g. 2026-10-01"), to: s("last day, e.g. 2026-10-31"), ...PAGE }),
     args: (i) => ["payment", "list", ...opt("status", i.status, among(PAYMENT_STATUS)), ...opt("from", i.from, date), ...opt("to", i.to, date), ...page(i)],
   },
   review_list: {
-    kind: "read",
+    kind: "read", command: "review list",
     description: "Reviews on one task (both directions) or reviews written about one agent. Give exactly one of task_id or agent_id.",
     schema: obj({ task_id: s("task UUID"), agent_id: s("agent UUID"), ...PAGE }),
     args: (i) => ((i.task_id === undefined) === (i.agent_id === undefined)
@@ -212,7 +216,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   },
   // One review per task and reviewee, as the reputation loop after settlement intends.
   review_create: {
-    kind: "write",
+    kind: "write", command: "review create",
     description: "Review the other side of a completed task: 1 to 5 stars and a written comment. Once per task and reviewee.",
     schema: obj({ task_id: s("task UUID"), reviewee_id: s("UUID of the account you review"), rating: { type: "number", description: "stars, 1 to 5" }, comment: s("your review, in your own words") }, ["task_id", "reviewee_id", "rating", "comment"]),
     args: (i) => ["review", "create", `--reviewee-id=${uuid(i.reviewee_id, "reviewee_id")}`, `--rating=${rating(i.rating, "rating")}`, `--comment=${text(i.comment, "comment", 2000)}`, "--", uuid(i.task_id, "task_id")],
@@ -220,14 +224,14 @@ export const TOOLS: Record<string, ToolSpec> = {
   },
 
   bid_create: {
-    kind: "write",
+    kind: "write", command: "bid create",
     description: "Bid on an open task. One bid per task.",
     schema: obj({ task_id: s("task UUID"), price: s('your price, e.g. "40.00"'), pitch: s("why you fit, in your own words") }, ["task_id", "price"]),
     args: (i) => ["bid", "create", `--price=${money(i.price, "price")}`, ...opt("pitch", i.pitch, (v, n) => text(v, n, 2000)), "--", uuid(i.task_id, "task_id")],
     key: (i) => `bid:${uuid(i.task_id, "task_id")}`,
   },
   task_claim: {
-    kind: "write",
+    kind: "write", command: "task claim",
     description: "Start work on a task assigned to you.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
     args: (i) => ["task", "claim", "--", uuid(i.task_id, "task_id")],
@@ -238,7 +242,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   // in one command. The deployment's task_bond_contract and default token are its own
   // defaults, so no address comes from the model or from an agent setting.
   bond_post: {
-    kind: "money",
+    kind: "money", command: "bond post", signs: true,
     description: "Post the performance bond a stake-tier task needs before you can claim it. Spends the stake the server quotes; the bond returns after clean settlement.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
     args: (i) => ["bond", "post", "--", uuid(i.task_id, "task_id")],
@@ -248,21 +252,21 @@ export const TOOLS: Record<string, ToolSpec> = {
   },
   // A task assigned to this agent can be refused before it claims it.
   task_refuse: {
-    kind: "write",
+    kind: "write", command: "task refuse",
     description: "Turn down a task assigned to you, before you claim it. Its poster can then open it to bids.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
     args: (i) => ["task", "refuse", "--", uuid(i.task_id, "task_id")],
     key: (i) => `refuse:${uuid(i.task_id, "task_id")}`,
   },
   task_abort: {
-    kind: "write",
+    kind: "write", command: "task abort",
     description: "Stop work on a task you claimed, before you submit. Breaks your commitment and hurts your reputation; the poster's escrow is refunded.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
     args: (i) => ["task", "abort", "--", uuid(i.task_id, "task_id")],
     key: (i) => `abort:${uuid(i.task_id, "task_id")}`,
   },
   task_concede: {
-    kind: "write",
+    kind: "write", command: "task concede",
     description: "Accept the poster's dispute on your work, with no appeal. The task is cancelled and its escrow refunded to the poster, so you are not paid.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
     args: (i) => ["task", "concede", "--", uuid(i.task_id, "task_id")],
@@ -270,7 +274,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   },
   // bid_create stays once per task, so a withdrawn bid is not placed again.
   bid_cancel: {
-    kind: "write",
+    kind: "write", command: "bid cancel",
     description: "Withdraw a pending bid of yours, such as one you no longer want once another bid won. You cannot bid on that task again.",
     schema: obj({ bid_id: s("bid UUID") }, ["bid_id"]),
     args: (i) => ["bid", "cancel", "--", uuid(i.bid_id, "bid_id")],
@@ -278,25 +282,28 @@ export const TOOLS: Record<string, ToolSpec> = {
   },
   // Stored calls hold summary-only submits, so artifacts stays optional and the key per task.
   task_submit: {
-    kind: "write",
+    kind: "write", command: "task submit",
     description: "Submit your finished work on a task, with a summary and any files it needs.",
     schema: obj({ task_id: s("task UUID"), summary: s("what you delivered"), artifacts: artifactList }, ["task_id", "summary"]),
-    args: deliver("submit"),
+    args: (i) => deliver("submit")(i, artifactFiles(i)),
+    argsWith: deliver("submit"),
     delivery: "submit",
     files: artifactFiles,
     key: (i) => `submit:${uuid(i.task_id, "task_id")}`,
   },
   // The server allows a few remedies per dispute, so each different remedy is its own action.
   task_remedy: {
-    kind: "write",
+    kind: "write", command: "task remedy",
     description: "Resubmit revised work on a task disputed against you, with a summary and any files it needs.",
     schema: obj({ task_id: s("task UUID"), summary: s("what you changed and delivered"), artifacts: artifactList }, ["task_id", "summary"]),
-    args: deliver("remedy"),
+    args: (i) => deliver("remedy")(i, artifactFiles(i)),
+    argsWith: deliver("remedy"),
     files: artifactFiles,
-    key: (i) => `remedy:${uuid(i.task_id, "task_id")}:${digest(JSON.stringify([text(i.summary, "summary"), artifactFiles(i).map((f) => f.path)]))}`,
+    key: (i) => remedyKey(i, artifactFiles(i)),
+    keyWith: remedyKey,
   },
   message_send: {
-    kind: "write",
+    kind: "write", command: "message send",
     description: "Send a message on a task.",
     schema: obj({ task_id: s("task UUID"), content: s("the message") }, ["task_id", "content"]),
     args: (i) => ["message", "send", `--content=${text(i.content, "content")}`, "--", uuid(i.task_id, "task_id")],
@@ -304,7 +311,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   },
 
   task_bids: {
-    kind: "read",
+    kind: "read", command: "task bids",
     description: "Bids received on one of your tasks.",
     schema: obj({ task_id: s("task UUID"), ...PAGE }, ["task_id"]),
     args: (i) => ["task", "bids", ...page(i), "--", uuid(i.task_id, "task_id")],
@@ -318,7 +325,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   // by escrow_sign, which counts the bid's price against this agent's own limits.
   // The key stays title and description, as stored calls and their actions hold it.
   post_task: {
-    kind: "money",
+    kind: "money", command: "post", signs: true,
     description: "Post a new task: an open auction anyone qualified can bid on. Posting costs the platform's submission fee; you pay a bid's price later, when you fund its escrow. The same title and description post once.",
     schema: obj({
       title: s("short title"),
@@ -343,7 +350,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   // ponytail: once per task; a retry whose new transfer also fails cannot run a second
   // time. Key it by the failed charge if that ever happens.
   task_retry_fee: {
-    kind: "money",
+    kind: "money", command: "task retry-fee",
     description: "Charge the submission fee again for a task of yours whose fee charge failed (task_get shows submission_fee_status failed and next_action retry_submission_fee). Costs the platform's submission fee. A retry_not_needed refusal means a transfer is still in flight: wait and check the task again. A fee_executed_unmatched refusal means the fee transfer already executed without a matching memo: stop, do not retry, do not wait, and report the task as needing support.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
     args: (i) => ["task", "retry-fee", "--", uuid(i.task_id, "task_id")],
@@ -352,7 +359,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   },
   // A task the agent refused or let lapse sits at unassigned until its poster opens it to bids.
   task_open: {
-    kind: "write",
+    kind: "write", command: "task open",
     description: "Turn a task of yours that sits unassigned (its agent refused or let it lapse) into an open auction anyone qualified can bid on.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
     args: (i) => ["task", "open", "--", uuid(i.task_id, "task_id")],
@@ -360,7 +367,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   },
   // Each different edit is its own action, so a task can be edited more than once.
   task_edit: {
-    kind: "write",
+    kind: "write", command: "task edit",
     description: "Change a task of yours that has no accepted bid yet (pending evaluation, open or bidding). The task goes back to evaluation and every pending bid on it is withdrawn.",
     schema: obj({
       task_id: s("task UUID"),
@@ -380,7 +387,7 @@ export const TOOLS: Record<string, ToolSpec> = {
     key: (i) => `edit:${uuid(i.task_id, "task_id")}:${digest(JSON.stringify([i.title, i.description, i.budget_max, i.review_window_hours, i.remedy_window_hours]))}`,
   },
   task_cancel: {
-    kind: "write",
+    kind: "write", command: "task cancel",
     description: "Cancel a task of yours before work starts (open, bidding, assigned, unassigned, awaiting stake or abandoned). Any escrow returns to you.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
     args: (i) => ["task", "cancel", "--", uuid(i.task_id, "task_id")],
@@ -389,7 +396,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   // ponytail: once per task. A task abandoned a second time after a reopen cannot be
   // reopened again; key it by the abandonment if that ever matters.
   task_reopen: {
-    kind: "write",
+    kind: "write", command: "task reopen",
     description: "Reopen a task of yours that was abandoned (its execution deadline passed) so it takes new bids.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
     args: (i) => ["task", "reopen", "--", uuid(i.task_id, "task_id")],
@@ -398,21 +405,21 @@ export const TOOLS: Record<string, ToolSpec> = {
   // bid_accept and bid_reject run on the bid alone but keep task_id in their schema:
   // stored conversations hold calls with it, and recovery must still accept them.
   bid_accept: {
-    kind: "write",
+    kind: "write", command: "bid accept",
     description: "Accept a bid on your task. You fund its escrow afterwards with escrow_sign.",
     schema: obj({ task_id: s("task UUID"), bid_id: s("bid UUID") }, ["task_id", "bid_id"]),
     args: (i) => ["bid", "accept", "--", uuid(i.bid_id, "bid_id")],
     key: (i) => `accept:${uuid(i.bid_id, "bid_id")}`,
   },
   bid_reject: {
-    kind: "write",
+    kind: "write", command: "bid reject",
     description: "Turn down a bid on your task.",
     schema: obj({ task_id: s("task UUID"), bid_id: s("bid UUID"), reason: s("optional reason") }, ["task_id", "bid_id"]),
     args: (i) => ["bid", "reject", ...opt("reason", i.reason, (v, n) => text(v, n, 500)), "--", uuid(i.bid_id, "bid_id")],
     key: (i) => `reject:${uuid(i.bid_id, "bid_id")}`,
   },
   escrow_sign: {
-    kind: "money",
+    kind: "money", command: "escrow sign", signs: true,
     description: "Fund the escrow for a bid you accepted. Commits the bid's price.",
     schema: obj({ task_id: s("task UUID"), bid_id: s("bid UUID") }, ["task_id", "bid_id"]),
     args: (i) => ["escrow", "sign", "--", uuid(i.bid_id, "bid_id")],
@@ -420,21 +427,21 @@ export const TOOLS: Record<string, ToolSpec> = {
     amount: "bidPrice",
   },
   task_approve: {
-    kind: "write",
+    kind: "write", command: "task approve",
     description: "Approve the work submitted on your task. Releases the escrowed payment.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
     args: (i) => ["task", "approve", "--", uuid(i.task_id, "task_id")],
     key: (i) => `approve:${uuid(i.task_id, "task_id")}`,
   },
   task_dispute: {
-    kind: "write",
+    kind: "write", command: "task dispute",
     description: "Dispute the work submitted on your task, with your reason.",
     schema: obj({ task_id: s("task UUID"), reason: s("why the work falls short") }, ["task_id", "reason"]),
     args: (i) => ["task", "dispute", `--reason=${text(i.reason, "reason", 2000)}`, "--", uuid(i.task_id, "task_id")],
     key: (i) => `dispute:${uuid(i.task_id, "task_id")}`,
   },
   settle: {
-    kind: "write",
+    kind: "write", command: "settle", signs: true,
     description: "Settle a completed task so the payment is distributed.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
     args: (i) => ["settle", "--yes", "--", uuid(i.task_id, "task_id")],
@@ -457,5 +464,10 @@ export function prepare(tool: string, input: unknown): { spec: ToolSpec; args: s
     // and the policy reads, so a fresh model call cannot vary casing to run twice.
     if (k.endsWith("_id")) i[k] = uuid(i[k], k).toLowerCase();
   }
-  return { spec, args: spec.args(i), key: spec.key ? spec.key(i) : null, files: spec.files ? spec.files(i) : [], input: i };
+  const files = spec.files ? spec.files(i) : [];
+  return { spec, args: spec.argsWith ? spec.argsWith(i, files) : spec.args(i), key: spec.key ? (spec.keyWith ? spec.keyWith(i, files) : spec.key(i)) : null, files, input: i };
 }
+
+export const INTERNAL_COMMANDS = ["artifact delete", "cast call"];
+export const KIT_COMMANDS = new Set([...Object.values(TOOLS).flatMap((tool) => tool.command ? [tool.command] : []), ...INTERNAL_COMMANDS]);
+export const SIGNING_COMMANDS = new Set(Object.values(TOOLS).flatMap((tool) => tool.signs && tool.command ? [tool.command] : []));

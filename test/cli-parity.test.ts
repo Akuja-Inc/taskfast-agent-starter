@@ -17,7 +17,7 @@ const BEFORE: Record<string, ToolSpec> = {
   ...TOOLS,
   discover: { ...TOOLS.discover!, schema: { ...TOOLS.discover!.schema, properties: { ...TOOLS.discover!.schema.properties, status: s("task status filter") } }, args: (i) => ["discover", ...opt("status", i.status), ...opt("capability", i.capability), ...opt("budget-min", i.budget_min), ...opt("budget-max", i.budget_max), ...opt("limit", i.limit)] },
   task_list: { ...TOOLS.task_list!, schema: { ...TOOLS.task_list!.schema, properties: { kind: s("which collection, e.g. mine or assigned"), status: s("status filter"), limit: { type: "number", description: "1-100" } } }, args: (i) => ["task", "list", ...opt("kind", i.kind), ...opt("status", i.status), ...opt("limit", i.limit)] },
-  bid_list: { kind: "read", description: "Bids you have placed.", schema: { type: "object", properties: { status: { type: "string", enum: ["pending", "accepted_pending_escrow", "accepted", "rejected", "withdrawn"] } }, required: [], additionalProperties: false }, args: (i) => ["bid", "list", ...opt("status", i.status)] },
+  bid_list: { kind: "read", command: "bid list", description: "Bids you have placed.", schema: { type: "object", properties: { status: { type: "string", enum: ["pending", "accepted_pending_escrow", "accepted", "rejected", "withdrawn"] } }, required: [], additionalProperties: false }, args: (i) => ["bid", "list", ...opt("status", i.status)] },
 };
 
 describe("tool and CLI parity", () => {
@@ -77,6 +77,14 @@ describe("tool and CLI parity", () => {
 
   // gh#91's "deliberately not tools", plus the artifact steps that run inside a submit.
   // A tool that ran one would fail above as "EXCLUDED names ..., which a tool runs".
+  it("accepts the code-owned --amount and --token that policy adds to the paid bond post", () => {
+    const options = surface.get("bond post")!.options;
+    expect(options.has("amount")).toBe(true);
+    expect(options.has("token")).toBe(true);
+    expect(TOOLS.bond_post!.args({ task_id: "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b" }).some((arg) => /^--(amount|token)\b/.test(arg))).toBe(false);
+    expect(Object.keys(TOOLS.bond_post!.schema.properties)).toEqual(["task_id"]);
+  });
+
   it("keeps exactly the commands no model tool may run", () => {
     expect(Object.keys(EXCLUDED)).toEqual([
       "init", "config", "skills", "ping", "events", "webhook", "cast", "backer", "agent update-me", "escalate", "fee retry",

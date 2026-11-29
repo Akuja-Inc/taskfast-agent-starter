@@ -1,9 +1,9 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc, ROOT_CONVERSATION_ID, type Conversation, type DocumentReader, type Tx } from "@earendil-works/pi-durable";
-import { runCli, type CliResult, type Outcome } from "./cli.js";
+import { runCli, stageArtifacts, type CliResult, type Command, type Outcome } from "./cli.js";
 import { agentDirectory } from "./folder.js";
-import { clearOwnUploads, materializeArtifacts, type ResolvedFile } from "./artifacts.js";
-import { amountOf, reserve, recheck, settle, today, type Action, type Ledger } from "./money.js";
+import { clearOwnUploads, resolveArtifacts, type ResolvedFile } from "./artifacts.js";
+import { amountOf, bondQuote, withOptions, reserve, recheck, settle, today, type Action, type Ledger } from "./money.js";
 import { addNote, removeNote } from "./notes.js";
 import { FROZEN, Operator } from "./operator.js";
 import { prepare, UUID } from "./tools.js";
@@ -21,8 +21,8 @@ export const Policy = defineDoc<PolicyState>({
   kind: "taskfast.policy", version: 2, scope: "session",
   initial: () => ({ identity: null, actions: {}, spend: {}, memory: [] }),
 });
+export type { Command } from "./cli.js";
 const context = BACKGROUND_CONTEXT;
-export type Command = (runtime: Runtime, args: string[], files?: ResolvedFile[]) => Promise<CliResult>;
 export interface PolicyOptions {
   conversation: Conversation;
   read: DocumentReader;
@@ -48,7 +48,7 @@ function skipped(prior: Action): Json {
 }
 
 export function marketplacePolicy(o: PolicyOptions) {
-  const command = o.command ?? runCli;
+  const command: Command = o.command ?? runCli;
   const now = o.now ?? (() => new Date());
   const commit = <T>(change: (tx: Tx) => Promise<T>) => o.conversation.commit(change, context);
   // Pi serializes a tool round, not all conversations. Keep admission and dispatch
@@ -111,7 +111,10 @@ export function marketplacePolicy(o: PolicyOptions) {
       if (prior && prior.status !== "failed") return skipped(prior);
       let resolved: ResolvedFile[] = [];
       if (files.length) {
-        try { resolved = materializeArtifacts(agentDirectory(o.runtime), files); }
+        try {
+          resolved = resolveArtifacts(agentDirectory(o.runtime), files);
+          if (!command.bytesOnly) stageArtifacts(o.runtime, resolved);
+        }
         catch (error) { return { refused: `could not write the artifact files: ${error instanceof Error ? error.message : String(error)}` }; }
       }
       // A submit can upload and then be refused (criteria unmet), and the CLI reports a
@@ -130,7 +133,16 @@ export function marketplacePolicy(o: PolicyOptions) {
         if (cleared) return { refused: cleared };
       }
       const read = (args: string[]) => command(o.runtime, args);
-      const amount = spec.kind === "money" ? await amountOf(spec.amount, input, read) : 0;
+      let dispatchArgs = args;
+      let amount: number | string = 0;
+      if (spec.kind === "money" && spec.amount === "bondStake") {
+        const quote = await bondQuote(input, read);
+        if (typeof quote === "string") amount = quote;
+        else {
+          amount = quote.usd;
+          dispatchArgs = withOptions(args, [`--amount=${quote.units}`, `--token=${quote.token}`]);
+        }
+      } else if (spec.kind === "money") amount = await amountOf(spec.amount, input, read);
       if (typeof amount === "string") return { refused: amount };
       // Only money tools carry the owner's limits into the ledger transitions.
       const limits = spec.kind === "money" ? o.spec.limits : undefined;
@@ -155,7 +167,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       // it before dispatch; bound commits also reject durable abort marks.
       signal?.throwIfAborted();
       let result: CliResult;
-      try { result = await command(o.runtime, args, resolved.length ? resolved : undefined); }
+      try { result = await command(o.runtime, dispatchArgs, resolved.length ? resolved : undefined); }
       catch (error) { result = { outcome: "uncertain", error: error instanceof Error ? error.message : String(error) }; }
       // A money tool that can spend after its own preflight has no failure the kit can
       // call known: the CLI may have signed before it refused, so a failure that would

@@ -6,6 +6,9 @@ import type { ToolSpec } from "../src/core/tools.js";
 // check offline. It fails when a tool passes a flag or a value the CLI's own argument
 // parser refuses, and when a CLI command has neither a tool nor a reason below.
 
+export const dispatched = (spec: ToolSpec, input: Record<string, unknown>): string[] =>
+  spec.argsWith ? spec.argsWith(input, spec.files ? spec.files(input) : []) : spec.args(input);
+
 // Every CLI command no tool runs, by command or command group, with the reason.
 export const EXCLUDED: Record<string, string> = {
   "init": "owner setup: wallet, webhook and funding belong to setup-agent",
@@ -116,7 +119,7 @@ export function parityProblems(tools: Record<string, ToolSpec>, surface: Map<str
   // The command one built call runs, and each flag and value it passes.
   const check = (tool: string, input: Record<string, unknown>) => {
     let args: string[];
-    try { args = tools[tool]!.args(input); }
+    try { args = dispatched(tools[tool]!, input); }
     catch (e) { return problems.push(`${tool}: refuses ${JSON.stringify(input)}: ${(e as Error).message}`); }
     const end = args.includes("--") ? args.indexOf("--") : args.length;
     const flag = args.findIndex((a) => a.startsWith("-"));
@@ -154,7 +157,7 @@ export function parityProblems(tools: Record<string, ToolSpec>, surface: Map<str
     // Every advertised value, on its own beside the required fields, or in the full
     // sample when it needs a partner field.
     const required = Object.fromEntries(spec.schema.required.map((f) => [f, sample[f]]));
-    const builds = (input: Record<string, unknown>) => { try { spec.args(input); return true; } catch { return false; } };
+    const builds = (input: Record<string, unknown>) => { try { dispatched(spec, input); return true; } catch { return false; } };
     for (const [field, prop] of Object.entries(spec.schema.properties)) {
       for (const value of prop.enum ?? []) check(tool, builds({ ...required, [field]: value }) ? { ...required, [field]: value } : { ...sample, [field]: value });
     }

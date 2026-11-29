@@ -7,6 +7,11 @@ import type { Limits } from "./types.js";
 // dispatch. The transitions have no I/O and no clock reads: callers pass the day
 // and the time, so tests drive them directly.
 
+export function withOptions(args: string[], options: string[]): string[] {
+  const at = args.indexOf("--");
+  return at < 0 ? [...args, ...options] : [...args.slice(0, at), ...options, ...args.slice(at)];
+}
+
 export const today = (now = new Date()): string => now.toISOString().slice(0, 10);
 
 // Why a money action of this amount would break the agent's own limits, or null.
@@ -133,7 +138,7 @@ async function submissionFee(read: (args: string[]) => Promise<CliResult>): Prom
 // that quote and stops before any transaction, so `data.amount` is the required stake
 // in base units. The token's decimals come from a read-only `cast call`, so nothing is
 // assumed about the token. A string is the reason the amount could not be fixed.
-async function bondQuote(input: Record<string, unknown>, read: (args: string[]) => Promise<CliResult>): Promise<{ usd: number; units: number } | string> {
+export async function bondQuote(input: Record<string, unknown>, read: (args: string[]) => Promise<CliResult>): Promise<{ usd: number; units: number; token: string } | string> {
   const r = await read(["bond", "post", "--dry-run", "--", String(input.task_id)]);
   if (r.outcome !== "ok") return `could not read the bond quote: ${r.error ?? r.outcome}`;
   const data = r.data as { action?: unknown; amount?: unknown; token?: unknown } | null;
@@ -144,7 +149,7 @@ async function bondQuote(input: Record<string, unknown>, read: (args: string[]) 
   if (typeof token !== "string" || !/^0x[0-9a-f]{40}$/i.test(token)) return `the bond quote has no usable token (${JSON.stringify(token)})`;
   const decimals = await tokenDecimals(token, read);
   if (typeof decimals === "string") return decimals;
-  return { usd: (raw as number) / 10 ** decimals, units: raw as number };
+  return { usd: (raw as number) / 10 ** decimals, units: raw as number, token };
 }
 
 // The bond token's decimals, as the token itself reports them. A string is the reason.

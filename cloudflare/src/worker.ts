@@ -35,8 +35,6 @@ interface Env {
   WEBHOOK_SECRET?: string;
 }
 
-// Stands in for the agent's folder. Policy writes a submit's files here just before
-// dispatch, then passes their resolved bytes to the Command adapter.
 const FOLDER = "/tmp/agent";
 
 export class Cli extends Container {

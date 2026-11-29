@@ -3,6 +3,7 @@ import { isAbsolute } from "node:path";
 import type { Json, Runtime } from "./types.js";
 import { agentDirectory } from "./folder.js";
 import { writeArtifactFiles, type ResolvedFile } from "./artifacts.js";
+import { KIT_COMMANDS, SIGNING_COMMANDS } from "./tools.js";
 
 // How a command ended, from the agent's side:
 // - ok: the CLI reported success.
@@ -31,9 +32,19 @@ export function parseWalletPasswordFile(value: unknown): string {
   return value;
 }
 
-// The commands that decrypt the wallet, and so the only ones that get its unlock.
-export const signs = (args: string[]): boolean =>
-  args[0] === "post" || args[0] === "settle" || (args[0] === "escrow" && args[1] === "sign") || (args[0] === "bond" && args[1] === "post");
+export type Command = ((runtime: Runtime, args: string[], files?: ResolvedFile[]) => Promise<CliResult>) & { bytesOnly?: true };
+
+export const commandPath = (args: string[]): string => {
+  const words: string[] = [];
+  for (const arg of args) { if (!/^[a-z][a-z-]*$/.test(arg)) break; words.push(arg); }
+  for (let length = words.length; length > 0; length--) {
+    const known = words.slice(0, length).join(" ");
+    if (KIT_COMMANDS.has(known)) return known;
+  }
+  return words.join(" ");
+};
+
+export const signs = (args: string[]): boolean => SIGNING_COMMANDS.has(commandPath(args));
 
 // Runs one command with the agent's env before the subcommand, its own TaskFast
 // config, and a clean environment. Only signing commands receive the host's file
@@ -58,6 +69,8 @@ export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], 
     });
   });
 }
+
+export const stageArtifacts = (rt: Runtime, files: ResolvedFile[]): void => writeArtifactFiles(agentDirectory(rt), files);
 
 // One finished command's stdout as an outcome. `failure` is set when the process
 // did not exit 0 (or never ran); only a known refusal code becomes `failed`.

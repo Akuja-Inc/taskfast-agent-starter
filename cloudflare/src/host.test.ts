@@ -1,10 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Command } from "../../src/core/policy.js";
+import type { Command } from "../../src/core/cli.js";
 import { parseAgentSpec } from "../../src/core/spec.js";
 import { openAgentStorage } from "../../src/core/storage.js";
 import { example } from "../../test/example.js";
@@ -103,6 +103,35 @@ describe("agentHost", () => {
     // The CLI refused the bid, so policy released it as failed. It went out once.
     expect(Object.values(view.actions).map((action) => action.status)).toEqual(["failed"]);
     expect(sent.map((body) => body.args.slice(2, 4))).toEqual([["me"], ["bid", "create"]]);
+  });
+
+  it("adapter coverage with a stand-in Container, not a real Container run: a bond turn reserves the quote before the paid bond post goes out once", async () => {
+    const capture = (name: string) => readFileSync(join(import.meta.dirname, "../../test/fixtures/cli/gh70", name), "utf8");
+    const sent: ContainerCall[] = [];
+    let reservedWhenPaid: unknown;
+    let view: () => Promise<{ actions: Record<string, { status: string; amount: number }> }>;
+    const command = containerCommand({ config: "{}", wallet: { keystore: '{"version":3}', password: "pw" }, ready: async () => true, call: async (body) => {
+      sent.push(body);
+      const words = body.args.slice(2).join(" ");
+      if (words === "me") return Response.json({ stdout: JSON.stringify({ ok: true, data: { profile: { id: AGENT_ID } } }), stderr: "" });
+      if (words.startsWith("bond post --dry-run")) return Response.json({ stdout: capture("bond-dry-run.json"), stderr: "" });
+      if (words.startsWith("cast call")) return Response.json({ stdout: capture("cast-decimals.json"), stderr: "" });
+      reservedWhenPaid = Object.values((await view()).actions).map((action) => [action.status, action.amount]);
+      return Response.json({ stdout: JSON.stringify({ ok: true, data: { action: "posted" } }), stderr: "" });
+    } });
+    const task = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
+    const { h, faux } = host({ command, responses: [
+      fauxAssistantMessage([fauxToolCall("bond_post", { task_id: task }, { id: "b1" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("The bond is posted."),
+    ] });
+    view = async () => await (await get(h, "/api/agents/my-agent")).json() as Awaited<ReturnType<typeof view>>;
+    await h.alarm();
+    expect(faux.state.callCount).toBe(2);
+    expect(sent.map((body) => body.args.slice(2, 4).join(" "))).toEqual(["me", "bond post", "cast call", "bond post"]);
+    expect(sent[3]!.args.slice(2)).toEqual(["bond", "post", "--amount=2500000", "--token=0x20c0000000000000000000000000000000000000", "--", task]);
+    expect(sent.map((body) => body.keystore !== undefined)).toEqual([false, true, false, true]);
+    expect(reservedWhenPaid).toEqual([["reserved", 2.5]]);
+    expect(Object.values((await view()).actions)).toEqual([expect.objectContaining({ status: "done", amount: 2.5 })]);
   });
 
   describe("deliver", () => {

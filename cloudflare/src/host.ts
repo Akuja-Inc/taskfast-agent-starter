@@ -6,7 +6,7 @@ import type { Storage } from "@earendil-works/pi-durable";
 import { join } from "node:path";
 import { openMarketplaceAgent, type MarketplaceAgent } from "../../src/core/agent.js";
 import { eventProblem } from "../../src/core/event.js";
-import type { Command } from "../../src/core/policy.js";
+import type { Command } from "../../src/core/cli.js";
 import { POLL_MINUTES } from "../../src/core/spec.js";
 import type { AgentSpec, Env, MarketEvent } from "../../src/core/types.js";
 import { view } from "../../src/console.js";
@@ -19,8 +19,6 @@ export interface HostOptions {
   load(): Promise<{ spec: AgentSpec; models: Models }>;
   storage(): Promise<Storage>;
   command: Command;
-  // An existing, writable folder that stands in for the agent's folder. Policy writes
-  // a submit's files here just before it dispatches; nothing else is kept in it.
   folder: string;
   log?: (line: string) => void;
 }

@@ -38,6 +38,15 @@ try {
   assert.equal(dry.envelope.data.action, "would_post_bond");
   const wrong = await run({ args: [...cli, "bond", "post", "--dry-run", "--", TASK], config, keystore, password: "not it" });
   assert.equal(wrong.envelope.ok, false);
+  const TOKEN = "0x20c0000000000000000000000000000000000000";
+  const paid = await run({ args: [...cli, "bond", "post", "--amount=2500000", `--token=${TOKEN}`, "--", TASK], config, keystore, password: "testpassword" });
+  const below = await run({ args: [...cli, "bond", "post", "--amount=1", `--token=${TOKEN}`, "--", TASK], config, keystore, password: "testpassword" });
+  assert.equal(paid.envelope.ok, true, paid.stdout + paid.stderr);
+  assert.equal(paid.envelope.data.status, "posted");
+  assert.equal(paid.envelope.data.amount, 2500000);
+  assert.equal(paid.envelope.data.token, TOKEN);
+  assert.equal(below.envelope.ok, false);
+  assert.match(below.envelope.error.message, /below the quoted required_amount/);
   const ARTIFACT = `.pi-state/artifacts/${TASK}/abc123/results.json`;
   const submit = await run({
     args: ["--env", "local", "--allow-custom-endpoints", "--api-base=http://127.0.0.1:4322", "--no-trace", "--api-key=test-key", "task", "submit", "--summary=Delivered", `--artifact=${ARTIFACT}`, "--", TASK],
@@ -57,6 +66,8 @@ try {
     { call: "cast call (no wallet)", ok: read.envelope.ok, ms: read.ms },
     { call: "bond post --dry-run (wallet sent)", ok: dry.envelope.ok, ms: dry.ms, action: dry.envelope.data.action },
     { call: "bond post --dry-run (wrong password)", ok: wrong.envelope.ok, ms: wrong.ms, code: wrong.envelope.error?.code },
+    { call: "bond post --amount=2500000 --token (paid, wallet sent)", ok: paid.envelope.ok, ms: paid.ms, code: paid.envelope.error?.code },
+    { call: "bond post --amount=1 (below the quote)", ok: below.envelope.ok, ms: below.ms, code: below.envelope.error?.code },
     { call: "keystore without password", status: half.status },
     { call: "task submit with an artifact in the body", ok: submit.envelope.ok, ms: submit.ms },
     { call: "artifact path with ..", status: traversal.status },

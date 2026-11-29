@@ -3,6 +3,7 @@ import { extname, join } from "node:path";
 import { StringEnum, Type } from "@earendil-works/pi-ai";
 import { defineTool, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { folderFile } from "./folder.js";
+import { TOOLS } from "./tools.js";
 import type { Capability } from "./capability.js";
 import { MAX_ARTIFACTS, MAX_ARTIFACT_BYTES, MEDIA_FILES, TEXT_NAMES, AV_LIMIT } from "./artifacts.js";
 
@@ -146,25 +147,13 @@ export function skillCapability(skills: readonly Skill[]): Capability {
 }
 
 // What a skill written for the taskfast CLI means here: the command each tool runs.
-export const SKILL_COMMANDS: Record<string, string> = {
-  "me": "me", "wallet balance": "wallet_balance", "discover": "discover", "task get": "task_get", "task list": "task_list",
-  "bid list": "bid_list", "message list": "message_list", "task bids": "task_bids", "bid create": "bid_create",
-  "task claim": "task_claim", "bond post": "bond_post", "task submit": "task_submit", "task remedy": "task_remedy", "message send": "message_send", "post": "post_task",
-  "bid accept": "bid_accept", "bid reject": "bid_reject", "escrow sign": "escrow_sign", "task approve": "task_approve",
-  "task dispute": "task_dispute", "settle": "settle", "task open": "task_open",
-  "task edit": "task_edit", "task cancel": "task_cancel", "task reopen": "task_reopen",
-  "task refuse": "task_refuse", "task abort": "task_abort", "task concede": "task_concede", "bid cancel": "bid_cancel",
-  "task retry-fee": "task_retry_fee",
-  "message conversations": "message_conversations", "platform config": "platform_config", "agent list": "agent_list", "agent get": "agent_get",
-  "dispute": "dispute_get", "artifact list": "artifact_list", "artifact get": "artifact_get", "payment get": "payment_get", "payment list": "payment_list",
-  "review list": "review_list", "review create": "review_create",
-};
+export const SKILL_COMMANDS: Record<string, string> = Object.fromEntries(Object.entries(TOOLS).flatMap(([name, tool]) => tool.command ? [[tool.command, name]] : []));
 // Commands the bundle names that no tool runs. Setup and event delivery belong to the
 // owner and the host; artifact uploads and deletes run inside task_submit and
 // task_remedy; the rest are outside what the kit lets an agent do (EXCLUDED in
 // test/cli-parity.ts gives each reason).
 export const UNSUPPORTED_COMMANDS = [
-  "init", "config", "skills", "ping", "webhook", "events", "cast", "backer", "agent update-me",
+  "init", "config", "skills", "ping", "webhook", "events", "cast", "backer", "escalate", "agent update-me",
   "artifact upload", "artifact delete", "artifact cid", "artifact cid-status", "fee retry",
 ];
 
