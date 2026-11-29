@@ -26,6 +26,7 @@ export interface Ui {
   alerts: boolean;
   // Which line has the keyboard. The message composer also handles Ctrl+S.
   editing?: "message" | "order" | "orderEdit" | Field;
+  orderEdit?: { index: number; expect: string; revision: number };
   messageText: string;
   // Settings: selected order and field, and the agent file being edited.
   order: number;
@@ -54,7 +55,7 @@ export function messageBody(attempt: MessageAttempt) {
   return { requestId: attempt.requestId, text: attempt.text, ...(attempt.mode === "steer" ? { steer: true } : {}) };
 }
 const ALREADY_PLACED = "The agent already has this message.";
-export const orderEditEffect = (view: ConsoleView, at: number, text: string): Effect => ({ kind: "call", method: "PUT", action: `orders/${at}`, body: { expect: view.operator.orders[at], text, revision: view.operator.orderRevision } });
+export const orderEditEffect = (edit: { index: number; expect: string; revision: number }, text: string): Effect => ({ kind: "call", method: "PUT", action: `orders/${edit.index}`, body: { expect: edit.expect, text, revision: edit.revision } });
 export function actionError(action: string, status: number | undefined, reason: string): string {
   return (action.startsWith("steer/") || action.startsWith("messages/")) && (status === 404 || status === 409) ? ALREADY_PLACED : reason;
 }
@@ -174,7 +175,10 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
       return { ui, effect: call("DELETE", `orders/${at}`, { expect: view.operator.orders[at], revision: view.operator.orderRevision }) };
     }
     if (key === "enter" && ui.panel === "fields") return { ui: { ...ui, editing: FIELDS[ui.field] } };
-    if (key === "enter" && ui.panel === "orders" && view.operator.orders.length) return { ui: { ...ui, editing: "orderEdit" } };
+    if (key === "enter" && ui.panel === "orders" && view.operator.orders.length) {
+      const at = clamp(ui.order, view.operator.orders.length);
+      return { ui: { ...ui, editing: "orderEdit", orderEdit: { index: at, expect: view.operator.orders[at], revision: view.operator.orderRevision } } };
+    }
     if (key === "ctrl+s" && ui.draft) {
       const before = view.spec.limits ?? {};
       const after = ui.draft.limits ?? {};

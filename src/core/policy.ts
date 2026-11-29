@@ -63,7 +63,7 @@ export function marketplacePolicy(o: PolicyOptions) {
   async function snapshot() {
     const state = await o.read.snapshot(Policy, context);
     if (!state?.identity) throw new Error("marketplace policy is not initialized");
-    return state;
+    return { ...state, memoryRevision: state.memoryRevision ?? 0 };
   }
   async function initialize(): Promise<void> {
     const result = await command(o.runtime, ["me"]);

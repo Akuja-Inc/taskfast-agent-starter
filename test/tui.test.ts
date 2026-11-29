@@ -458,6 +458,23 @@ it("edits a plain order beside one whose terminal-safe text differs from what is
   const view = fixtureView();
   view.operator.orders = ["Plain order.", "Stored \x1b[2Jorder."];
   view.operator.orderRevision = 9;
-  expect(orderEditEffect(view, 0, "Changed plain order.")).toEqual({ kind: "call", method: "PUT", action: "orders/0", body: { expect: "Plain order.", text: "Changed plain order.", revision: 9 } });
-  expect(orderEditEffect(view, 1, "Changed.")).toEqual({ kind: "call", method: "PUT", action: "orders/1", body: { expect: "Stored \x1b[2Jorder.", text: "Changed.", revision: 9 } });
+  const first = keys(view);
+  first.run("2", "enter");
+  expect(orderEditEffect(first.ui.orderEdit!, "Changed plain order.")).toEqual({ kind: "call", method: "PUT", action: "orders/0", body: { expect: "Plain order.", text: "Changed plain order.", revision: 9 } });
+  const second = keys(view, { ...initialUi(), order: 1 });
+  second.run("2", "enter");
+  expect(orderEditEffect(second.ui.orderEdit!, "Changed.")).toEqual({ kind: "call", method: "PUT", action: "orders/1", body: { expect: "Stored \x1b[2Jorder.", text: "Changed.", revision: 9 } });
+});
+
+it("sends the order, text and revision captured when the editor opened, even after a live refresh", () => {
+  const before = fixtureView();
+  before.operator.orders = ["Same", "Same"];
+  before.operator.orderRevision = 5;
+  const editor = keys(before);
+  editor.run("2", "enter");
+  const refreshed = fixtureView();
+  refreshed.operator.orders = ["Same"];
+  refreshed.operator.orderRevision = 6;
+  const later = keys(refreshed, editor.ui);
+  expect(orderEditEffect(later.ui.orderEdit!, "Changed")).toEqual({ kind: "call", method: "PUT", action: "orders/0", body: { expect: "Same", text: "Changed", revision: 5 } });
 });

@@ -394,21 +394,27 @@ const LISTS = {
   notes: { one: "note", One: "Note", changed: "Notes changed. The list now shows the current notes." },
 };
 async function changeList(kind, method, action, body, done) {
+  const key = selectionKey();
+  const agent = ui.agent;
   let focus = null;
   // A note write waits until the agent is idle: say so in place, without a rebuild.
   const line = kind === "notes" && document.querySelector(".note-notice");
   if (line) line.textContent = "Saves when the agent finishes its current turn.";
   try {
-    await api(method, "/api/agents/" + encodeURIComponent(ui.agent) + "/" + action, body);
-    if (kind === "orders") view.operator.orderRevision += 1; else view.notesRevision += 1;
+    await api(method, "/api/agents/" + encodeURIComponent(agent) + "/" + action, body);
+    if (selectionKey() !== key) return;
+    try { const next = await api("GET", "/api/agents/" + encodeURIComponent(agent)); if (selectionKey() === key) view = next; } catch {}
+    if (selectionKey() !== key) return;
     focus = done();
   }
   // A 409 says the list was stale (another tab, the TUI or the agent changed it): show the current one.
   catch (error) {
+    if (selectionKey() !== key) return;
     ui.listNotice = { kind, text: error.status === 409 ? LISTS[kind].changed : error.message };
     if (error.status === 409) ui.editingRow = null;
   }
   await refresh();
+  if (selectionKey() !== key) return;
   render(true);
   // With no row left to take it, focus goes to the add input, or to the last note.
   (focus && document.querySelector(focus) || document.querySelector(kind === "orders" ? "#order-input" : '[data-focus="note-x:' + (view.notes.length - 1) + '"]'))?.focus({ preventScroll: true });
@@ -1281,9 +1287,7 @@ function settingsTab() {
   const rows = (items, row, empty = "None yet.") => items.length ? el("ol", { class: "reads-list" }, items.map((item, index) => el("li", {}, el("div", { class: "reads-row" }, row(item, index))))) : el("div", { class: "small", text: empty });
   const items = (kind) => kind === "orders" ? view.operator.orders : view.notes;
   const revisionOf = (kind) => kind === "orders" ? view.operator.orderRevision : view.notesRevision;
-  const setItems = (kind, next) => { if (kind === "orders") view.operator.orders = next; else view.notes = next; };
   const addItem = (kind, text, notice, added = () => {}) => changeList(kind, "POST", kind, { text }, () => {
-    setItems(kind, [...items(kind), text]);
     ui.listNotice = { kind, text: notice };
     added();
   });
@@ -1302,7 +1306,6 @@ function settingsTab() {
       const text = editing.text.trim();
       // The edit pins the text it started from, so a list that moved under it answers 409.
       if (text) changeList(kind, "PUT", kind + "/" + index, { expect: editing.expect, text, revision: editing.revision }, () => {
-        setItems(kind, items(kind).map((at, i) => i === index ? text : at));
         ui.editingRow = null;
         ui.listNotice = { kind, text: One + " saved. The agent reads it from its next turn." };
         return '[data-focus="' + one + '-edit:' + index + '"]';
@@ -1315,7 +1318,6 @@ function settingsTab() {
       el("button", { class: "sq", "data-focus": one + "-edit:" + index, "aria-label": "Edit " + one + " " + n, title: "Edit " + one + " " + n, onclick: () => editRow(kind, { index, expect: item, text: item, revision }, index) }, pict("pencil", 13)),
       // Removal pins the exact text shown; the server refuses with a 409 when that index no longer holds it.
       el("button", { class: "sq", "data-focus": one + "-x:" + index, "aria-label": "Remove " + one + " " + n, title: "Remove " + one + " " + n, onclick: () => changeList(kind, "DELETE", kind + "/" + index, { expect: item, revision }, () => {
-        setItems(kind, items(kind).filter((_, at) => at !== index));
         ui.listNotice = { kind, text: One + " removed.", undo: item };
         return '[data-focus="' + one + '-x:' + index + '"]';
       }) }, pict("x", 13)))];

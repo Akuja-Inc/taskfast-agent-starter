@@ -152,7 +152,7 @@ export async function view(env: Env, { id, spec, agent, host }: ConsoleAgent) {
     ...deadLetters.filter((letter) => !operator.checked[letter.id]),
   ];
   return {
-    id, env, spec, operator: { ...operator, orderRevision: operator.orderRevision ?? 0 }, notesRevision: policy.memoryRevision ?? 0, attention, events, queuedMessages,
+    id, env, spec, operator, notesRevision: policy.memoryRevision, attention, events, queuedMessages,
     actions: policy.actions, spend: policy.spend, notes: policy.memory,
     prompt: marketplacePrompt(spec, policy.memory, operator.orders),
     timeline, host: facts && { unlockFile: facts.unlockFile, stream: facts.stream, wallet: facts.wallet, tasks: facts.tasks, ...(facts.pollIntervalMs === undefined ? {} : { pollIntervalMs: facts.pollIntervalMs }) },

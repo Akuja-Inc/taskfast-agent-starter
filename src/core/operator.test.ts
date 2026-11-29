@@ -7,6 +7,8 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { afterEach, expect, it, vi } from "vitest";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import { EVENT_RETRY } from "./events.js";
+import { Operator } from "./operator.js";
+import { Policy } from "./policy.js";
 import type { CliResult } from "./cli.js";
 import { parseAgentSpec } from "./spec.js";
 import type { AgentSpec } from "./types.js";
@@ -488,4 +490,25 @@ it("bumps the notes revision when the agent changes its own notes, so an owner e
   expect((await kit.agent.status()).memoryRevision).toBe(before + 1);
   expect(await kit.agent.operator.changeNote({ index: 0, expect: "Agent note.", revision: before }, null)).toBe("changed");
   expect((await kit.agent.status()).memory).toEqual(["Agent note."]);
+});
+
+it("defaults a missing revision to 0 in direct snapshots, so two callers cannot both delete the same legacy row", async () => {
+  const kit = await open();
+  await kit.agent.conversation.commit(async (tx) => {
+    const operator = await tx.doc(Operator);
+    operator.orders = ["Dup order.", "Dup order."];
+    delete operator.orderRevision;
+    const policy = await tx.doc(Policy);
+    policy.memory = ["Dup note.", "Dup note."];
+    delete policy.memoryRevision;
+  }, context);
+  const state = await kit.agent.operator.state();
+  const status = await kit.agent.status();
+  expect([state.orderRevision, status.memoryRevision]).toEqual([0, 0]);
+  expect(await kit.agent.operator.removeOrder(0, "Dup order.", { revision: state.orderRevision })).toBe("done");
+  expect(await kit.agent.operator.removeOrder(0, "Dup order.", { revision: state.orderRevision })).toBe("changed");
+  expect(await kit.agent.operator.changeNote({ index: 0, expect: "Dup note.", revision: status.memoryRevision }, null)).toBe("done");
+  expect(await kit.agent.operator.changeNote({ index: 0, expect: "Dup note.", revision: status.memoryRevision }, null)).toBe("changed");
+  expect((await kit.agent.operator.state()).orders).toEqual(["Dup order."]);
+  expect((await kit.agent.status()).memory).toEqual(["Dup note."]);
 });

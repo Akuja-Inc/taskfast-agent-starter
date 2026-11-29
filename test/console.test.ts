@@ -19,7 +19,7 @@ type QueuedMessages = Awaited<ReturnType<ConsoleAgent["agent"]["operator"]["queu
 type SteerResult = Awaited<ReturnType<ConsoleAgent["agent"]["operator"]["steer"]>>;
 type WithdrawResult = Awaited<ReturnType<ConsoleAgent["agent"]["operator"]["withdraw"]>>;
 function fakeAgent({ id = "foo", actions = {}, events = {}, transcript = [], state = initialOperator(), queuedMessages = [], steerResult = "steered", withdrawResult = "withdrawn" }: {
-  id?: string; actions?: Ledger["actions"]; events?: Work; transcript?: Message[]; state?: OperatorState;
+  id?: string; actions?: Ledger["actions"]; events?: Work; transcript?: Message[]; state?: OperatorState & { orderRevision: number };
   queuedMessages?: QueuedMessages;
   steerResult?: SteerResult;
   withdrawResult?: WithdrawResult;
@@ -31,7 +31,7 @@ function fakeAgent({ id = "foo", actions = {}, events = {}, transcript = [], sta
     id,
     spec: parseAgentSpec(example("brisk-poster")),
     agent: {
-      status: async () => ({ identity: { env: "local", agentId: "33333333-3333-4333-8333-333333333333" }, actions, spend: { "2026-10-13": 15 }, memory: ["Use US spelling."] }),
+      status: async () => ({ identity: { env: "local", agentId: "33333333-3333-4333-8333-333333333333" }, actions, spend: { "2026-10-13": 15 }, memory: ["Use US spelling."], memoryRevision: 0 }),
       transcript: async () => transcript,
       changes: (listener) => { listeners.add(listener); return () => void listeners.delete(listener); },
       operator: {

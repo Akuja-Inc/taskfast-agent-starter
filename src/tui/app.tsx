@@ -473,7 +473,7 @@ export function App(p: AppProps) {
                     <For each={s().sidebar.orders} fallback={<text fg={MUTED}>None yet. The agent reads these on every turn and can't remove them. Orders guide the agent. Nothing enforces them.</text>}>
                       {(order, at) => <Show when={ui().editing === "orderEdit" && at() === ui().order} fallback={<text>{`${ui().panel === "orders" && at() === ui().order ? "▶ " : "  "}${at() + 1}. ${order}`}</text>}>
                         {/* Saving replaces the text in place; the server refuses it if the order moved. */}
-                        <input focused value={order} onSubmit={(text: unknown) => { if (String(text).trim()) void run(orderEditEffect(view()!, at(), String(text).trim())); done(); }} />
+                        <input focused value={order} onSubmit={(text: unknown) => { if (String(text).trim()) { const edit = ui().orderEdit; if (edit) void run(orderEditEffect(edit, String(text).trim())); } done(); }} />
                       </Show>}
                     </For>
                     <Show when={ui().editing === "order"}>

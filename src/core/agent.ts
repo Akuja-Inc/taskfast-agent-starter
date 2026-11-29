@@ -73,7 +73,7 @@ export interface MarketplaceAgent {
 }
 // The user's controls, committed to the store before they take effect.
 export interface OperatorControls {
-  state(): Promise<OperatorState>;
+  state(): Promise<OperatorState & { orderRevision: number }>;
   setFrozen(frozen: boolean): Promise<void>;
   setPaused(paused: boolean): Promise<void>;
   // Queues the user's words as the next input; the same requestId is delivered once.
@@ -238,7 +238,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       finally { signal.removeEventListener("abort", onAbort); }
     };
     const operator: OperatorControls = {
-      state: async () => (await owner.snapshot(Operator, context)) ?? initialOperator(),
+      state: async () => { const state = (await owner.snapshot(Operator, context)) ?? initialOperator(); return { ...state, orderRevision: state.orderRevision ?? 0 }; },
       setFrozen: async (frozen) => { await conversation.commit(async (tx) => { (await tx.doc(Operator)).frozen = frozen; }, context); },
       setPaused: async (paused) => {
         await conversation.commit(async (tx) => { (await tx.doc(Operator)).paused = paused; }, context);

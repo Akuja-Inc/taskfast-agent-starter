@@ -39,7 +39,7 @@ async function fixture() {
     spec: { role: "worker", model: "faux:fixture", instructions: "You are " + id + ", a careful copy editor.", dials: { competence: 0.9, diligence: 0.95, priceSensitivity: 0.5, temperament: "exacting" }, limits: { perJobUsd: 20, dailyUsd: 50 } },
     saveSpec: record(id, "saveSpec"),
     agent: {
-      status: async () => ({ identity: { env: "local", agentId: "33333333-3333-4333-8333-333333333333" }, actions: {}, spend: {}, memory: [] }),
+      status: async () => ({ identity: { env: "local", agentId: "33333333-3333-4333-8333-333333333333" }, actions: {}, spend: {}, memory: [], memoryRevision: 0 }),
       transcript: async () => transcript,
       changes: (listener) => { listeners.add(listener); return () => void listeners.delete(listener); },
       operator: {

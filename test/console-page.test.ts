@@ -1456,16 +1456,35 @@ it("renders a reply's markdown table node by node and keeps near-tables as text"
 });
 
 // gh#121: orders apply on the agent's next turn, apart from Save & reopen, so they carry their own feedback.
+const listServer = (orders: string[], notes: string[]) => {
+  const state = { orders: [...orders], orderRevision: 7, notes: [...notes], notesRevision: 4 };
+  return {
+    view: () => ({ ...demoView(), operator: { ...demoView().operator, orders: [...state.orders], orderRevision: state.orderRevision }, notes: [...state.notes], notesRevision: state.notesRevision }),
+    apply(method: string, path: string, body: { text?: string } | undefined) {
+      const match = /\/(orders|notes)(?:\/(\d+))?$/.exec(path);
+      if (!match) return;
+      const list = match[1] === 'orders' ? state.orders : state.notes;
+      if (method === 'POST') list.push(body!.text!);
+      else if (method === 'DELETE') list.splice(Number(match[2]), 1);
+      else list[Number(match[2])] = body!.text!;
+      if (match[1] === 'orders') state.orderRevision++; else state.notesRevision++;
+    },
+  };
+};
 const ordersPage = (orders: string[], answer: (method: string, path: string, body: unknown) => Response) => {
   const calls: [string, string, unknown][] = [];
+  const server = listServer(orders, []);
   const page = bootPage(async (path: unknown, init?: unknown) => {
     const { method = 'GET', body } = (init ?? {}) as RequestInit;
     if (path === '/api/agents') return new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', name: 'Demo', role: 'poster' }] }));
+    if (method === 'GET' && path === '/api/agents/shop') return new Response(JSON.stringify(server.view()));
     const parsed = body ? JSON.parse(String(body)) : undefined;
     calls.push([method, String(path), parsed]);
-    return answer(method, String(path), parsed);
+    const response = await answer(method, String(path), parsed);
+    if (response.status < 300) server.apply(method, String(path), parsed);
+    return response;
   });
-  page.setView({ ...demoView(), operator: { ...demoView().operator, orders } }); page.ui.tab = 'settings'; page.render();
+  page.setView(server.view()); page.ui.tab = 'settings'; page.render();
   return { page, calls, notice: () => page.app.querySelector('.order-notice')! };
 };
 const ok = () => new Response(null, { status: 204 });
@@ -1587,6 +1606,18 @@ it("sends the advanced revision for the next change right after its own change",
   ]);
 });
 
+it("shows the authoritative view when the live view carries a deletion before the acknowledgement arrives", async () => {
+  let acknowledge: (response: Response) => void = () => {};
+  const pending = new Promise<Response>((resolve) => { acknowledge = resolve; });
+  const { page } = ordersPage(['First', 'Second'], (() => pending) as never);
+  page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button')[1].listeners.click[0]({});
+  page.setView({ ...demoView(), operator: { ...demoView().operator, orders: ['Second'], orderRevision: 8 } });
+  page.render();
+  acknowledge(ok());
+  await settle();
+  expect(page.app.querySelectorAll('.reads-block')[2].querySelectorAll('li').map((li) => li.textContent)).toEqual(['Second']);
+});
+
 it("cancels an order edit with Escape or Cancel without sending anything", () => {
   const { page, calls } = ordersPage(['Be brief'], ok);
   page.app.querySelector('.row-actions button')!.listeners.click[0]({});
@@ -1602,16 +1633,35 @@ it("cancels an order edit with Escape or Cancel without sending anything", () =>
 // gh#125: the owner edits and removes the agent's notes; each write waits for the agent's turn to end.
 const notesPage = (notes: string[], answer: () => Promise<Response>) => {
   const calls: [string, string, unknown][] = [];
+  const server = listServer([], notes);
   const page = bootPage(async (path: unknown, init?: unknown) => {
     const { method = 'GET', body } = (init ?? {}) as RequestInit;
     if (path === '/api/agents') return new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', name: 'Demo', role: 'poster' }] }));
-    calls.push([method, String(path), body ? JSON.parse(String(body)) : undefined]);
-    return answer();
+    if (method === 'GET' && path === '/api/agents/shop') return new Response(JSON.stringify(server.view()));
+    const parsed = body ? JSON.parse(String(body)) : undefined;
+    calls.push([method, String(path), parsed]);
+    const response = await answer();
+    if (response.status < 300) server.apply(method, String(path), parsed);
+    return response;
   });
-  page.setView({ ...demoView(), notes }); page.ui.tab = 'settings'; page.render();
+  page.setView(server.view()); page.ui.tab = 'settings'; page.render();
   const block = () => page.app.querySelectorAll('.reads-block')[1];
   return { page, calls, block, notice: () => block().querySelector('.note-notice')! };
 };
+
+it("ignores a late note acknowledgement once another agent is selected, so no Undo is offered there", async () => {
+  let acknowledge: (response: Response) => void = () => {};
+  const pending = new Promise<Response>((resolve) => { acknowledge = resolve; });
+  const { page, calls } = notesPage(['First', 'Second'], () => pending);
+  page.app.querySelectorAll('.reads-block')[1].querySelectorAll('.row-actions button')[3].listeners.click[0]({});
+  expect(calls).toHaveLength(1);
+  page.setView({ ...demoView(), notes: ['Other note'], notesRevision: 1 });
+  page.ui.agent = 'other';
+  acknowledge(ok());
+  await settle();
+  expect((page.ui as Record<string, unknown>).listNotice).toBeFalsy();
+  expect(calls).toHaveLength(1);
+});
 
 it("edits a note in place, saying it waits for the agent's turn to end", async () => {
   let answer = (_: Response) => {};

@@ -27,7 +27,7 @@ export type OperatorState = {
   // changes the ledger: an uncertain action stays uncertain.
   checked: Record<string, string>;
 };
-export const initialOperator = (): OperatorState => ({ frozen: false, paused: false, messages: [], orders: [], checked: {} });
+export const initialOperator = (): OperatorState & { orderRevision: number } => ({ frozen: false, paused: false, messages: [], orders: [], orderRevision: 0, checked: {} });
 // How the conversation tells the user's words from the host's own inputs.
 export const MESSAGE_PREFIX = "Message from your operator:\n";
 export const Operator = defineDoc<OperatorState>({

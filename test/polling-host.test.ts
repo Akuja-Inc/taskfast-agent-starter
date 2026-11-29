@@ -52,7 +52,7 @@ async function launch(dir: string, options: Partial<RunOptions> = {}) {
       return {
         closed: Promise.resolve({ reason: "closed" }), deliver: async () => {},
         ping: async () => { calls.push(`ping ${key}`); }, close: async () => { calls.push(`close ${key}`); },
-        status: async () => ({ identity: { env: "local", agentId: "33333333-3333-4333-8333-333333333333" }, actions: {}, spend: {}, memory: [] }), transcript: async () => [], changes: () => () => {},
+        status: async () => ({ identity: { env: "local", agentId: "33333333-3333-4333-8333-333333333333" }, actions: {}, spend: {}, memory: [], memoryRevision: 0 }), transcript: async () => [], changes: () => () => {},
         operator: {
           state: async () => initialOperator(), events: async () => ({}), queued: async () => [],
           steer: async () => "not_found", withdraw: async () => "not_found",
