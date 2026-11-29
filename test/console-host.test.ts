@@ -227,7 +227,7 @@ it("skips a malformed private config without publishing JSON parser snippets", a
     const rows = await roster(link!);
     expect(rows).toMatchObject([{ id: "healthy", state: "ready" }]);
     expect(calls).toEqual(["open healthy"]);
-    expect(lines).toContain("me: skipped: cannot read .taskfast/config.json as JSON");
+    expect(lines).toContain("me: skipped: .taskfast/config.json is not JSON");
     expect(JSON.stringify(rows)).not.toContain(secret);
     expect(lines.join("\n")).not.toContain(secret);
     expect((await get(link!, "/")).status).toBe(200);

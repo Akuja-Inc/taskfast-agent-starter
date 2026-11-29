@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { ENVIRONMENTS, taskfastEnv } from "./environment.js";
+import { ENVIRONMENTS, parseTaskfastConfig, taskfastEnv } from "./environment.js";
 
 it("maps only the kit environment names to TaskFast", () => {
   expect(["production", "staging", "development"].map(taskfastEnv)).toEqual(["prod", "staging", "local"]);
@@ -8,4 +8,47 @@ it("maps only the kit environment names to TaskFast", () => {
 
 it("lists the kit names", () => {
   expect(Object.keys(ENVIRONMENTS)).toEqual(["production", "staging", "development"]);
+});
+
+const where = "the config";
+const missing = "no environment in the config; set it explicitly with taskfast config set environment prod|staging|local in this folder after checking the account";
+const invalid = "invalid environment in the config; expected prod, staging or local";
+
+it("reads a pinned environment and the keystore path", () => {
+  expect(parseTaskfastConfig(JSON.stringify({ environment: "staging", api_key: "k" }), "staging", where)).toEqual({ env: "staging" });
+  expect(parseTaskfastConfig(JSON.stringify({ environment: "local", keystore_path: ".taskfast/wallet.json" }), "local", where)).toEqual({ env: "local", keystore_path: ".taskfast/wallet.json" });
+  expect(parseTaskfastConfig(JSON.stringify({ environment: "prod", keystore_path: null }), "prod", where)).toEqual({ env: "prod" });
+});
+
+it("reads the CLI's production alias as prod", () => {
+  expect(parseTaskfastConfig(JSON.stringify({ environment: "production" }), "prod", where).env).toBe("prod");
+  expect(() => parseTaskfastConfig(JSON.stringify({ environment: "production" }), "staging", where)).toThrow("configured for prod, selected staging");
+});
+
+it.each([
+  ["no environment", {}, missing],
+  ["a null environment", { environment: null }, missing],
+  ["an empty environment", { environment: "" }, invalid],
+  ["development", { environment: "development" }, invalid],
+  ["a number", { environment: 7 }, invalid],
+  ["a list", { environment: ["staging", "prod"] }, invalid],
+  ["an unknown name", { environment: "synthetic-secret" }, invalid],
+  ["another environment", { environment: "local" }, "configured for local, selected prod"],
+  ["a keystore path that is not text", { environment: "prod", keystore_path: 7 }, "keystore_path in the config must be a string"],
+])("refuses %s without quoting the file", (_name, config, reason) => {
+  let error: Error | undefined;
+  try { parseTaskfastConfig(JSON.stringify({ ...config, api_key: "sk-SYNTHETIC" }), "prod", where); } catch (e) { error = e as Error; }
+  expect(error?.message).toBe(reason);
+  expect(error?.message).not.toMatch(/synthetic|SYNTHETIC/);
+});
+
+it.each([
+  ["text that is not JSON", '{"api_key":"sk-SYNTHETIC",', "the config is not JSON"],
+  ["an array", "[]", "the config is not a JSON object"],
+  ["null", "null", "the config is not a JSON object"],
+  ["a string", '"sk-SYNTHETIC"', "the config is not a JSON object"],
+])("refuses %s without quoting the file", (_name, raw, reason) => {
+  let error: Error | undefined;
+  try { parseTaskfastConfig(raw, "prod", where); } catch (e) { error = e as Error; }
+  expect(error?.message).toBe(reason);
 });

@@ -18,7 +18,7 @@ import { startListener } from "./core/listener.js";
 import { createAgentModels } from "./core/model.js";
 import { agentFile, hasStaleCharacter, INSTRUCTIONS_PATH, parseAgentFile, parseAgentSpec, POLL_MINUTES, STALE_CHARACTER } from "./core/spec.js";
 import { parseWalletPasswordFile } from "./core/cli.js";
-import { ENVIRONMENTS, taskfastEnv } from "./core/environment.js";
+import { parseTaskfastConfig, taskfastEnv } from "./core/environment.js";
 import { PASSWORD_PATH, folderFile, portableFile, providerSettings } from "./core/folder.js";
 import type { AgentSpec, Env, Runtime } from "./core/types.js";
 
@@ -83,16 +83,7 @@ export async function runAgents(o: RunOptions): Promise<void> {
   function selectedConfig(id: string) {
     const configPath = folderFile({ agentDir: resolve(o.agentsDir, id), path: ".taskfast/config.json", resource: "TaskFast config" });
     if (!existsSync(configPath)) throw new Error(`no ${configPath}; run \`taskfast --env ${o.env} init\` in ${join(o.agentsDir, id)}`);
-    // JSON parser messages can quote credentials from this private file.
-    let config: unknown;
-    try { config = JSON.parse(readFileSync(configPath, "utf8")); }
-    catch { throw new Error("cannot read .taskfast/config.json as JSON"); }
-    if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("TaskFast config must be an object");
-    if (!("environment" in config) || config.environment === null) throw new Error("no environment in .taskfast/config.json; set it explicitly with taskfast config set environment prod|staging|local in this folder after checking the account");
-    // CLI v0.20.0 accepts production as an alias on load, but writes prod.
-    const env = config.environment === "production" ? "prod" : config.environment;
-    if (!(Object.values(ENVIRONMENTS) as unknown[]).includes(env)) throw new Error("invalid environment in .taskfast/config.json; expected prod, staging or local");
-    if (env !== o.env) throw new Error(`configured for ${env}, selected ${o.env}`);
+    const config = parseTaskfastConfig(readFileSync(configPath, "utf8"), o.env, ".taskfast/config.json");
     return { configPath, config };
   }
   const discovered = existsSync(o.agentsDir) ? readdirSync(o.agentsDir).filter((id) => existsSync(join(o.agentsDir, id, "agent.json"))) : [];
@@ -117,7 +108,7 @@ export async function runAgents(o: RunOptions): Promise<void> {
     const spec = parseAgentSpec({ ...parsed, instructions: readFileSync(instructionsPath, "utf8") });
     const previous = [resolve(o.agentsDir, "..", ".pi-state", o.env, id, "state.sqlite"), resolve(".pi-state", o.env, id, "state.sqlite")];
     if (previous.some((path) => ["", ".owner", "-wal", "-shm"].some((suffix) => existsSync(path + suffix)))) throw new Error(`${id}: prior shared store exists; preserve it, do not start a blank ledger`);
-    if ("keystore_path" in config && config.keystore_path !== null) portableFile({ agentDir, path: config.keystore_path, resource: "wallet reference" });
+    if (config.keystore_path !== undefined) portableFile({ agentDir, path: config.keystore_path, resource: "wallet reference" });
     providerSettings(agentDir);
     const file = findUnlockFile(agentDir);
     return { id, agentDir, spec, specPath, instructionsPath, storePath: folderFile({ agentDir, path: `.pi-state/${o.env}/state.sqlite`, resource: "permanent state" }), runtime: { env: o.env, configPath, ...(file === undefined ? {} : { walletPasswordFile: file }) } };
