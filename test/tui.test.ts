@@ -7,7 +7,7 @@ import { eventProblem } from "../src/core/event.js";
 import { initialOperator, MESSAGE_PREFIX } from "../src/core/operator.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import { buildTimeline } from "../src/core/timeline.js";
-import { actionError, afterOrderWrite, initialUi, messageAttempt, messageBody, orderEditDisplay, orderEditEffect, press, setField, withdrawnSelection, type Effect, type Ui } from "../src/tui/keys.js";
+import { actionError, afterOrderDelete, afterOrderSave, initialUi, messageAttempt, messageBody, orderEditDisplay, orderEditEffect, press, setField, withdrawnSelection, type Effect, type Ui } from "../src/tui/keys.js";
 import { roster, sameAgent, startupAllowed, parseLink } from "../src/tui/link.js";
 import { clean, screen, startupScreen } from "../src/tui/screen.js";
 import { example } from "./example.js";
@@ -507,7 +507,7 @@ it("refuses a second d after the delete was acknowledged and the updated list ar
   view.operator.orderRevision = 3;
   const first = keys(view);
   expect(first.run("2", "d")).toEqual([{ kind: "call", method: "DELETE", action: "orders/0", body: { expect: "First order.", revision: 3 } }]);
-  const acknowledged = afterOrderWrite(first.ui);
+  const acknowledged = afterOrderDelete(first.ui, first.ui.orderRevision);
   const updated = fixtureView();
   updated.operator.orders = ["Second order."];
   updated.operator.orderRevision = 4;

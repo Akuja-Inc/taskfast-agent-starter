@@ -9,7 +9,7 @@ import { mayApplyView } from "../console-list.js";
 import { follow } from "../console-live.js";
 import { markdown, type Block, type List, type Run } from "../console-markdown.js";
 import { mentionsMoney } from "../console-orders.js";
-import { actionError, FIELDS, fieldValue, initialUi, messageAttempt, afterOrderWrite, messageBody, orderEditDisplay, orderEditEffect, press, setField, withdrawnSelection, type Effect, type Field, type MessageAttempt, type MessageMode, type Ui } from "./keys.js";
+import { actionError, FIELDS, fieldValue, initialUi, messageAttempt, afterOrderDelete, afterOrderSave, messageBody, orderEditDisplay, orderEditEffect, press, setField, withdrawnSelection, type Effect, type Field, type MessageAttempt, type MessageMode, type Ui } from "./keys.js";
 import { clean, environmentBanner, screen, startupScreen, type Screen } from "./screen.js";
 import { roster, sameAgent, startupAllowed, type Listing } from "./link.js";
 
@@ -200,6 +200,8 @@ export function App(p: AppProps) {
     const actionKey = `${id}/${effect.method}/${effect.action}`;
     if (pending.has(actionKey)) return;
     pending.add(actionKey);
+    const orderBody = effect.body as { text?: string; revision?: number } | undefined;
+    const orderWrite = effect.action.startsWith("orders/") ? { selection: ui().orderRevision, sent: { index: Number(effect.action.slice("orders/".length)), revision: orderBody?.revision ?? -1, text: String(orderBody?.text ?? "") } } : undefined;
     const withdrawal = effect.method === "DELETE" && effect.action.startsWith("messages/")
       ? { requestId: decodeURIComponent(effect.action.slice("messages/".length)), before: view()?.queuedMessages ?? [] }
       : undefined;
@@ -218,8 +220,8 @@ export function App(p: AppProps) {
         setNotice("Message withdrawn.");
       }
       if (effect.action.startsWith("steer/")) setNotice("Message set to Steer.");
-      if (effect.method === "DELETE" && effect.action.startsWith("orders/")) { setNotice("Order removed."); setUi(afterOrderWrite(ui())); }
-      if (effect.method === "PUT" && effect.action.startsWith("orders/")) { setNotice("Order saved."); setUi(afterOrderWrite(ui())); }
+      if (effect.method === "DELETE" && effect.action.startsWith("orders/")) { setNotice("Order removed."); if (orderWrite) setUi(afterOrderDelete(ui(), orderWrite.selection)); }
+      if (effect.method === "PUT" && effect.action.startsWith("orders/")) { setNotice("Order saved."); if (orderWrite) setUi(afterOrderSave(ui(), orderWrite.sent)); }
       if (effect.action === "spec") {
         setUi({ ...ui(), draft: undefined });
         setNotice("Saved. Only this agent reopened.");
@@ -253,7 +255,7 @@ export function App(p: AppProps) {
     const entry = agent(), epoch = gen;
     const id = entry?.id;
     if (!id || entry?.state !== "ready" || !view() || !text.trim()) return;
-    try { await api("POST", `${agentPath(id)}/orders`, { text: text.trim() }); if (current(entry, epoch)) { setNotice("Order added."); setUi({ ...ui(), orderRevision: undefined }); } }
+    try { await api("POST", `${agentPath(id)}/orders`, { text: text.trim() }); if (current(entry, epoch)) { setNotice("Order added."); if (orderDraft().trim() === text.trim()) { setOrderDraft(""); done(); } } }
     catch (error) { if (current(entry, epoch)) setNotice(message(error)); }
   }
   // Leaves the line after this key event, so its enter isn't also read as a command.
@@ -481,7 +483,7 @@ export function App(p: AppProps) {
                       </box>}
                     </Show>
                     <Show when={ui().editing === "order"}>
-                      <input focused placeholder="New standing order; enter adds it" onInput={(text: string) => setOrderDraft(text)} onSubmit={(text: unknown) => { void sendOrder(String(text)); setOrderDraft(""); done(); }} />
+                      <input focused placeholder="New standing order; enter adds it" onInput={(text: string) => setOrderDraft(text)} onSubmit={(text: unknown) => { void sendOrder(String(text)); }} />
                       <Show when={mentionsMoney(orderDraft())}><text fg={WARN}>Orders guide the agent. Nothing enforces them. The cap that holds is the spending limits below.</text></Show>
                     </Show>
                   </box>

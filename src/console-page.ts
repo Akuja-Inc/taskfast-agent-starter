@@ -273,6 +273,7 @@ let token = store.get("token");
 const ui = { agent: initialDestination.agent || (initialDestination.invalid ? null : store.get("agent")), tab: initialDestination.tab, capability: initialDestination.capability, invalidDestination: initialDestination.invalid, open: new Set(initialDestination.open), raw: new Set(initialDestination.raw), folds: new Set(), checks: new Set(), draft: "", attempt: null, messageError: "", promotions: new Map(), withdrawals: new Map(), notices: new Map(), orderDraft: "", error: "", specDraft: null, reopening: false, focusComposer: true, scrollComposer: false, windowN: 12 };
 let revealLinkedPanels = true;
 let list = null, view = null, viewVersion = 0, selectionEpoch = 0;
+const revisionOf = (kind) => kind === "orders" ? view.operator.orderRevision : view.notesRevision;
 function applyView(next) {
   if (!mayApplyView(view, next)) return false;
   view = next; viewVersion++;
@@ -422,7 +423,7 @@ async function changeList(kind, method, action, body, done, editor) {
     if (!current()) return;
     ui.listNotice = { kind, text: error.status === 409 ? LISTS[kind].changed : error.message };
     if (error.status === 409 && editor && ui.editingRow === editor) {
-      if (editor.text.trim() !== (body && body.text)) (ui.staleDrafts = ui.staleDrafts || []).push({ kind, text: editor.text });
+      (ui.staleDrafts = ui.staleDrafts || []).push({ kind, text: editor.text });
       ui.editingRow = null;
     }
   }
@@ -460,7 +461,7 @@ function writeDestination(replace = false) {
 const withoutLimits = (spec) => JSON.stringify({ ...spec, limits: undefined });
 const LIMITS = [["perJobUsd", "Per job", "Per job limit", "on one job."], ["dailyUsd", "Daily (UTC)", "Daily limit", "in a day."]];
 const limitChanges = () => ui.limitsDraft && view ? LIMITS.filter(([key]) => ui.limitsDraft[key] !== (view.spec.limits || {})[key]) : [];
-function settingsDirty() { return (!!ui.specDraft && (!view || withoutLimits(ui.specDraft) !== withoutLimits(view.spec))) || !!ui.orderDraft.trim() || limitChanges().length > 0; }
+function settingsDirty() { return (!!ui.specDraft && (!view || withoutLimits(ui.specDraft) !== withoutLimits(view.spec))) || !!ui.orderDraft.trim() || !!(ui.staleDrafts && ui.staleDrafts.length) || (!!ui.editingRow && ui.editingRow.text.trim() !== ui.editingRow.expect) || limitChanges().length > 0; }
 function navigate(next, traversed = false) {
   const leaving = next.agent !== ui.agent || next.tab !== ui.tab || JSON.stringify(next.capability) !== JSON.stringify(ui.capability) || next.invalid !== ui.invalidDestination;
   if (leaving) {
@@ -1303,7 +1304,6 @@ function settingsTab() {
     el("div", { class: "reads-body" }, body));
   const rows = (items, row, empty = "None yet.") => items.length ? el("ol", { class: "reads-list" }, items.map((item, index) => el("li", {}, el("div", { class: "reads-row" }, row(item, index))))) : el("div", { class: "small", text: empty });
   const items = (kind) => kind === "orders" ? view.operator.orders : view.notes;
-  const revisionOf = (kind) => kind === "orders" ? view.operator.orderRevision : view.notesRevision;
   const addItem = (kind, text, notice, added = () => {}) => changeList(kind, "POST", kind, { text }, () => {
     ui.listNotice = { kind, text: notice };
     added();
@@ -1315,7 +1315,13 @@ function settingsTab() {
     document.querySelector(editing ? "#" + LISTS[kind].one + "-edit" : '[data-focus="' + LISTS[kind].one + '-edit:' + index + '"]')?.focus({ preventScroll: true });
   };
   // Numbered orders or notes: each row's text with its pencil and X squares, or its edit form.
-  const editableRows = (kind, content, empty) => { const revision = revisionOf(kind); const list = rows(items(kind), (item, index) => {
+  const editableRows = (kind, content, empty) => {
+    const revision = revisionOf(kind);
+    if (ui.editingRow && ui.editingRow.kind === kind && ui.editingRow.revision !== revision) {
+      (ui.staleDrafts = ui.staleDrafts || []).push({ kind, text: ui.editingRow.text });
+      ui.editingRow = null;
+    }
+    const list = rows(items(kind), (item, index) => {
     const { one, One } = LISTS[kind], n = index + 1;
     const editing = ui.editingRow && ui.editingRow.kind === kind && ui.editingRow.index === index ? ui.editingRow : null;
     if (editing) return el("form", { class: "inline row-edit", onsubmit: (e) => {
@@ -1440,6 +1446,7 @@ function unlock() {
 
 let renderedSelection = null, timelineLength = 0;
 function render(force = false) {
+  force = force || (!!view && !!ui.editingRow && ui.editingRow.revision !== revisionOf(ui.editingRow.kind));
   const entry = selected();
   const current = [token, ui.agent, stateOf(entry), generationOf(entry), entry?.phase, entry?.reason, !!view].join("/");
   const changed = force || current !== renderedSelection;

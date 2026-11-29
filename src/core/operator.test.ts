@@ -549,3 +549,13 @@ it("keeps the notes revision when the agent forgets a note that does not exist",
   expect((await kit.agent.status()).memoryRevision).toBe(before);
   expect(await kit.agent.operator.changeNote({ index: 0, expect: "Only note.", revision: before }, null)).toBe("done");
 });
+
+it("refuses an append or edit without valid text before it waits for idle", async () => {
+  const kit = await open();
+  await kit.agent.operator.changeNote(null, "Only note.");
+  const revision = (await kit.agent.status()).memoryRevision;
+  await expect(kit.agent.operator.changeNote(null, null)).rejects.toThrow(/text/);
+  await expect(kit.agent.operator.changeNote(null, 7 as never)).rejects.toThrow(/text/);
+  await expect(kit.agent.operator.changeNote({ index: 0, expect: "Only note.", revision }, 7 as never)).rejects.toThrow(/text/);
+  expect((await kit.agent.status()).memory).toEqual(["Only note."]);
+});

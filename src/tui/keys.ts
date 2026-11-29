@@ -58,7 +58,13 @@ export function messageBody(attempt: MessageAttempt) {
 const ALREADY_PLACED = "The agent already has this message.";
 export const orderSelected = (ui: Ui, view: ConsoleView): boolean => ui.panel === "orders" && ui.orderRevision === view.operator.orderRevision && ui.order >= 0 && ui.order < view.operator.orders.length;
 export const orderEditDisplay = (edit: { index: number; expect: string }): { label: string; value: string } => ({ label: `Editing order ${edit.index + 1}: ${clean(edit.expect)}`, value: clean(edit.expect) });
-export const afterOrderWrite = (ui: Ui): Ui => ({ ...ui, orderRevision: undefined, ...(ui.editing === "orderEdit" ? { editing: undefined, orderEdit: undefined } : {}) });
+export const afterOrderDelete = (ui: Ui, selection: number | undefined): Ui => ui.orderRevision === selection ? { ...ui, orderRevision: undefined } : ui;
+export const afterOrderSave = (ui: Ui, sent: { index: number; revision: number; text: string }): Ui => {
+  const edit = ui.orderEdit;
+  if (ui.editing !== "orderEdit" || !edit || edit.index !== sent.index || edit.revision !== sent.revision) return ui;
+  if ((edit.draft ?? clean(edit.expect)).trim() !== sent.text) return { ...ui, orderEdit: { ...edit, expect: sent.text, revision: sent.revision + 1 } };
+  return { ...ui, editing: undefined, orderEdit: undefined, orderRevision: undefined };
+};
 export const orderEditEffect = (edit: { index: number; expect: string; revision: number }, text: string): Effect => ({ kind: "call", method: "PUT", action: `orders/${edit.index}`, body: { expect: edit.expect, text, revision: edit.revision } });
 export function actionError(action: string, status: number | undefined, reason: string): string {
   return (action.startsWith("steer/") || action.startsWith("messages/")) && (status === 404 || status === 409) ? ALREADY_PLACED : reason;

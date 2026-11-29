@@ -287,6 +287,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         }, context);
       },
       changeNote: async (at, text, o = {}) => {
+        if (at === null ? typeof text !== "string" : text !== null && typeof text !== "string") throw new Error("text must be a string, or null to remove a note");
         if (at) {
           listRevision(at.revision);
           if (!Number.isSafeInteger(at.index) || at.index < 0) throw new Error("note index must be a nonnegative whole number");

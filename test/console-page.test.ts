@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type { ConsoleView } from "../src/console.js";
-import { initialUi, orderEditEffect, press, type Ui } from "../src/tui/keys.js";
+import { afterOrderDelete, afterOrderSave, initialUi, orderEditEffect, press, type Ui } from "../src/tui/keys.js";
 import { mayApplyView } from "../src/console-list.js";
 import { LIVE, PAGE } from "../src/console-page.js";
 
@@ -1584,16 +1584,16 @@ it("edits an order in its row and saves it in place, returning focus to its penc
   expect(page.document.activeElement!.getAttribute('aria-label')).toBe('Edit order 1');
 });
 
-it("sends the revision captured when an order edit started, not the one a live refresh brought", async () => {
+it("never sends an edit after a live refresh changed the list under it, and keeps its text outside the list", async () => {
   const { page, calls } = ordersPage(['Same', 'Same'], ok);
   page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button')[0].listeners.click[0]({});
+  page.app.querySelector('#order-edit')!.listeners.input[0]({ target: { value: 'Changed' } });
   page.setView({ ...demoView(), operator: { ...demoView().operator, orders: ['Same'], orderRevision: 8 } });
   page.render();
-  const editor = page.app.querySelector('#order-edit')!;
-  editor.listeners.input[0]({ target: { value: 'Changed' } });
-  editor.closest('form')!.listeners.submit[0]({ preventDefault() {} });
+  expect(page.app.querySelector('#order-edit')).toBeNull();
+  expect(page.app.querySelector('.stale-draft input')!.getAttribute('value')).toBe('Changed');
   await settle();
-  expect(calls[0]).toEqual(['PUT', '/api/agents/shop/orders/0', { expect: 'Same', text: 'Changed', revision: 7 }]);
+  expect(calls).toEqual([]);
 });
 
 it("sends the advanced revision for the next change right after its own change", async () => {
@@ -1646,12 +1646,12 @@ it("keeps an unrelated order editor and its text when a note removal comes back 
   expect(page.app.querySelector('#order-edit')!.getAttribute('value')).toBe('Half-typed order');
 });
 
-it("advances a saved edit's revision only to the one its own write produced, never to a later read", async () => {
+it("moves a saved edit's draft out of the list when a later read changed the list, instead of rebinding it", async () => {
   let release: () => void = () => {};
   const held = new Promise<void>((resolve) => { release = resolve; });
   const { page, calls } = ordersPage(['A', 'B'], ok, async () => held);
   page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button')[0].listeners.click[0]({});
-  let editor = page.app.querySelector('#order-edit')!;
+  const editor = page.app.querySelector('#order-edit')!;
   editor.listeners.input[0]({ target: { value: 'B' } });
   editor.closest('form')!.listeners.submit[0]({ preventDefault() {} });
   await settle();
@@ -1659,10 +1659,40 @@ it("advances a saved edit's revision only to the one its own write produced, nev
   page.applyView({ ...demoView(), operator: { ...demoView().operator, orders: ['B'], orderRevision: 9 } });
   release();
   await settle();
-  editor = page.app.querySelector('#order-edit')!;
+  page.render();
+  expect(page.app.querySelector('#order-edit')).toBeNull();
+  expect(page.app.querySelector('.stale-draft input')!.getAttribute('value')).toBe('Bx');
+  expect(calls).toHaveLength(1);
+});
+
+it("keeps the submitted text outside the list when a save conflicts and nothing more was typed", async () => {
+  let respond: (response: Response) => void = () => {};
+  const pending = new Promise<Response>((resolve) => { respond = resolve; });
+  const { page } = ordersPage(['A', 'B'], (() => pending) as never);
+  page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button')[0].listeners.click[0]({});
+  const editor = page.app.querySelector('#order-edit')!;
+  editor.listeners.input[0]({ target: { value: 'A2' } });
   editor.closest('form')!.listeners.submit[0]({ preventDefault() {} });
+  respond(new Response(JSON.stringify({ error: 'orders changed; refresh' }), { status: 409 }));
   await settle();
-  expect(calls[1]).toEqual(['PUT', '/api/agents/shop/orders/0', { expect: 'B', text: 'Bx', revision: 8 }]);
+  expect(page.app.querySelector('#order-edit')).toBeNull();
+  expect(page.app.querySelector('.stale-draft input')!.getAttribute('value')).toBe('A2');
+});
+
+it("moves an open editor out of the list when a live update changes the list under it, and guards leaving with it unsaved", async () => {
+  const { page } = ordersPage(['A', 'B'], ok);
+  page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button')[2].listeners.click[0]({});
+  page.app.querySelector('#order-edit')!.listeners.input[0]({ target: { value: 'B edited' } });
+  page.applyView({ ...demoView(), operator: { ...demoView().operator, orders: ['X', 'A', 'B'], orderRevision: 9 } });
+  page.render();
+  expect(page.app.querySelector('#order-edit')).toBeNull();
+  expect(page.app.querySelector('.stale-draft input')!.getAttribute('value')).toBe('B edited');
+  page.setDiscard(false);
+  page.selectTab('timeline');
+  expect(page.ui.tab).toBe('settings');
+  page.setDiscard(true);
+  page.selectTab('timeline');
+  expect(page.ui.tab).toBe('timeline');
 });
 
 it("rejects a view whose list revision is older than the one already shown, from any source", () => {
@@ -1737,14 +1767,18 @@ it("lets the post-write view through when an older poll landed while it was in f
   expect(page.app.querySelectorAll('.reads-block')[2].querySelectorAll('li').map((li) => li.textContent)).toEqual(['Second']);
 });
 
-type Step = { view: [number, string[]] } | { edit: number } | { submit: string } | { select: number } | { remove: true } | { hold: string } | { type: string } | { conflict: true };
-type Expectation = { shown?: string[]; body?: { expect: string; text: string; revision: number }; deleted?: { expect: string; revision: number } | 'nothing'; draft?: { browser: string; terminal: null } };
+type Step = { view: [number, string[]] } | { edit: number } | { submit: string } | { select: number } | { remove: true } | { hold: string } | { type: string } | { conflict: true } | { holdRemove: number } | { release: true };
+type Body = { expect: string; text: string; revision: number };
+type Expectation = { shown?: string[]; body?: Body | { browser: undefined; terminal: Body }; deleted?: { expect: string; revision: number } | 'nothing'; draft?: { browser: string | null; terminal: string | null }; editorOpen?: boolean };
 const table: { name: string; start: string[]; steps: Step[]; expect: Expectation; clients?: ('browser' | 'terminal')[] }[] = [
   { name: "a late poll after a newer view", start: ['First', 'Second'], steps: [{ view: [8, ['Second']] }, { view: [7, ['First', 'Second']] }], expect: { shown: ['Second'] } },
-  { name: "a live update during an edit", start: ['Same', 'Same'], steps: [{ edit: 0 }, { view: [9, ['Same']] }, { submit: 'X' }], expect: { body: { expect: 'Same', text: 'X', revision: 7 } } },
+  { name: "a live update during an edit", start: ['Same', 'Same'], steps: [{ edit: 0 }, { view: [9, ['Same']] }, { submit: 'X' }], expect: { body: { browser: undefined, terminal: { expect: 'Same', text: 'X', revision: 7 } } } },
   { name: "an edit started after a stale view", start: ['Same', 'Same'], steps: [{ view: [8, ['Same', 'Same']] }, { view: [7, ['Same']] }, { edit: 0 }, { submit: 'X' }], expect: { body: { expect: 'Same', text: 'X', revision: 8 } } },
   { name: "a selected middle row removed by another client", start: ['A', 'B', 'C'], steps: [{ select: 1 }, { view: [8, ['A', 'C']] }, { remove: true }], expect: { deleted: 'nothing' } },
-  { name: "a conflict while the owner keeps typing", start: ['A', 'B'], steps: [{ edit: 0 }, { hold: 'A2' }, { type: 'A2 more' }, { conflict: true }], expect: { draft: { browser: 'A2 more', terminal: null } }, clients: ['browser'] },
+  { name: "a conflict while the owner keeps typing", start: ['A', 'B'], steps: [{ edit: 0 }, { hold: 'A2' }, { type: 'A2 more' }, { conflict: true }], expect: { draft: { browser: 'A2 more', terminal: 'A2 more' } } },
+  { name: "a held delete acknowledgement after another row's editor opened", start: ['A', 'B'], steps: [{ holdRemove: 0 }, { view: [8, ['B']] }, { edit: 0 }, { release: true }], expect: { editorOpen: true } },
+  { name: "a held save acknowledgement after more typing", start: ['A', 'B'], steps: [{ edit: 0 }, { hold: 'A2' }, { type: 'A2 more' }, { release: true }], expect: { editorOpen: true } },
+  { name: "a held save acknowledgement with nothing typed after it", start: ['A', 'B'], steps: [{ edit: 0 }, { hold: 'A2' }, { release: true }], expect: { editorOpen: false } },
 ];
 const browser = (start: string[]) => {
   let respond: (response: Response) => void = () => {};
@@ -1755,30 +1789,38 @@ const browser = (start: string[]) => {
   return {
     view: (revision: number, orders: string[]) => { page.applyView({ ...demoView(), operator: { ...demoView().operator, orders, orderRevision: revision } }); page.render(); },
     edit: (index: number) => { page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button')[index * 2].listeners.click[0]({}); },
-    submit: async (text: string) => { const editor = page.app.querySelector('#order-edit')!; editor.listeners.input[0]({ target: { value: text } }); editor.closest('form')!.listeners.submit[0]({ preventDefault() {} }); await settle(); return calls.at(-1)?.[2]; },
+    submit: async (text: string) => { const editor = page.app.querySelector('#order-edit'); if (!editor) return undefined; editor.listeners.input[0]({ target: { value: text } }); editor.closest('form')!.listeners.submit[0]({ preventDefault() {} }); await settle(); return calls.at(-1)?.[2]; },
     hold: async (text: string) => { holding = true; const editor = page.app.querySelector('#order-edit')!; editor.listeners.input[0]({ target: { value: text } }); editor.closest('form')!.listeners.submit[0]({ preventDefault() {} }); return undefined; },
     type: (text: string) => { page.app.querySelector('#order-edit')!.listeners.input[0]({ target: { value: text } }); },
     conflict: async () => { respond(new Response(JSON.stringify({ error: 'orders changed; refresh' }), { status: 409 })); await settle(); },
+    holdRemove: (index: number) => { holding = true; page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button')[index * 2 + 1].listeners.click[0]({}); },
+    release: async () => { respond(ok()); await settle(); },
+    editorOpen: () => !!page.app.querySelector('#order-edit'),
     select: (index: number) => { picked = page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button')[index * 2 + 1]; },
     remove: async () => { picked!.listeners.click[0]({}); await settle(); return calls.at(-1)?.[2]; },
     shown: () => page.app.querySelectorAll('.reads-block')[2].querySelectorAll('li').map((li) => li.textContent),
-    draft: () => page.app.querySelector('.stale-draft input')?.getAttribute('value') ?? null,
+    draft: () => page.app.querySelector('.stale-draft input')?.getAttribute('value') ?? page.app.querySelector('#order-edit')?.getAttribute('value') ?? null,
   };
 };
 const terminal = (start: string[]) => {
   let current = { ...demoView(), operator: { ...demoView().operator, orders: start, orderRevision: 7 } } as never as ConsoleView;
   let ui: Ui = { ...initialUi(), tab: 'settings', panel: 'orders' };
+  let heldSelection: number | undefined;
+  let heldSave: { index: number; revision: number; text: string } | undefined;
   return {
     view: (revision: number, orders: string[]) => { const next = { ...current, operator: { ...current.operator, orders, orderRevision: revision } } as ConsoleView; if (mayApplyView(current, next)) current = next; },
     edit: (index: number) => { ui = press({ ...ui, order: index, orderRevision: current.operator.orderRevision }, 'enter', current, 2).ui; },
     submit: async (text: string) => { const effect = orderEditEffect(ui.orderEdit!, text); return effect.kind === 'call' ? effect.body : undefined; },
-    hold: async (text: string) => { const effect = orderEditEffect(ui.orderEdit!, text); ui = { ...ui, editing: undefined }; return effect.kind === 'call' ? effect.body : undefined; },
-    type: () => {},
+    hold: async (text: string) => { const edit = ui.orderEdit!; ui = { ...ui, orderEdit: { ...edit, draft: text } }; heldSave = { index: edit.index, revision: edit.revision, text }; return undefined; },
+    type: (text: string) => { ui = { ...ui, orderEdit: { ...ui.orderEdit!, draft: text } }; },
     conflict: async () => {},
+    holdRemove: (index: number) => { ui = { ...ui, order: index, orderRevision: current.operator.orderRevision }; heldSelection = ui.orderRevision; },
+    release: async () => { if (heldSave) ui = afterOrderSave(ui, heldSave); else ui = afterOrderDelete(ui, heldSelection); },
+    editorOpen: () => ui.editing === 'orderEdit',
     select: (index: number) => { ui = { ...ui, order: index, orderRevision: current.operator.orderRevision }; },
     remove: async () => { const effect = press(ui, 'd', current, 2).effect; return effect?.kind === 'call' ? effect.body : undefined; },
     shown: () => current.operator.orders,
-    draft: () => ui.editing === 'orderEdit' ? 'open' : null,
+    draft: () => ui.orderEdit?.draft ?? null,
   };
 };
 it.each(table.flatMap((row) => (row.clients ?? ['browser', 'terminal'] as const).map((client) => [row.name, client, row] as const)))("applies the client write rule to %s in the %s client", async (_name, client, row) => {
@@ -1792,13 +1834,16 @@ it.each(table.flatMap((row) => (row.clients ?? ['browser', 'terminal'] as const)
     else if ('hold' in step) await subject.hold(step.hold);
     else if ('type' in step) subject.type(step.type);
     else if ('conflict' in step) await subject.conflict();
+    else if ('holdRemove' in step) subject.holdRemove(step.holdRemove);
+    else if ('release' in step) await subject.release();
     else sent = await subject.submit(step.submit);
   }
-  const { shown, body, deleted, draft } = row.expect;
+  const { shown, body, deleted, draft, editorOpen } = row.expect;
   if (shown) expect(subject.shown()).toEqual(shown);
-  if (body) expect(sent).toEqual(body);
+  if (body) expect(sent).toEqual('terminal' in body ? body[client] : body);
   if (deleted === 'nothing') expect(sent === undefined || (client === 'browser' && JSON.stringify(sent) === JSON.stringify({ expect: 'B', revision: 7 }))).toBe(true);
   if (draft) expect(subject.draft()).toEqual(draft[client]);
+  if (editorOpen !== undefined) expect(subject.editorOpen()).toBe(editorOpen);
 });
 
 it("cancels an order edit with Escape or Cancel without sending anything", () => {
