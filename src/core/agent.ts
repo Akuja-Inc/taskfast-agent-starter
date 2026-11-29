@@ -83,7 +83,6 @@ export interface OperatorControls {
   withdraw(requestId: string): Promise<WithdrawResult>;
   addOrder(order: string): Promise<void>;
   removeOrder(index: number, expect: string): Promise<"done" | "changed">;
-  // The owner's write to the agent's notes: replace or remove the note at `at` when it
   changeNote(at: { index: number; expect: string } | null, text: string | null, o?: { signal?: AbortSignal; ready?: () => boolean }): Promise<"done" | "changed" | "not ready">;
   replaceOrder(index: number, expect: string, order: string): Promise<"done" | "changed">;
   markChecked(id: string): Promise<void>;
@@ -284,9 +283,9 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         const release = await quiesce(o.signal ?? new AbortController().signal);
         try {
           return await conversation.commit(async (tx) => {
+            const state = await tx.doc(Policy);
             o.signal?.throwIfAborted();
             if (o.ready && !o.ready()) return "not ready" as const;
-            const state = await tx.doc(Policy);
             if (at && state.memory[at.index] !== at.expect) return "changed" as const;
             // The console counts notes from 0; the prompt numbers them from 1.
             if (!at) addNote(state.memory, text as string);

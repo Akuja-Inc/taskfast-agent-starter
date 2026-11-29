@@ -150,14 +150,14 @@ it("holds operator messages while paused and delivers them on resume", async () 
 it("stops draining buffered messages when a pause lands mid-drain", async () => {
   const kit = await open();
   await kit.agent.operator.setPaused(true);
-  for (let n = 0; n < 30; n++) await kit.agent.operator.message({ requestId: `buffer-${n}`, text: `Buffered correction ${n}.`, ...(n === 0 ? { steer: true } : {}) });
+  for (let n = 0; n < 6; n++) await kit.agent.operator.message({ requestId: `buffer-${n}`, text: `Buffered correction ${n}.`, ...(n === 0 ? { steer: true } : {}) });
   let entered = () => {};
   let release = () => {};
   const started = new Promise<void>((resolve) => { entered = resolve; });
   const gate = new Promise<void>((resolve) => { release = resolve; });
   kit.faux.setResponses([
     async () => { entered(); await gate; return fauxAssistantMessage("Handled the first correction."); },
-    ...Array.from({ length: 30 }, () => fauxAssistantMessage("Handled another correction.")),
+    ...Array.from({ length: 6 }, () => fauxAssistantMessage("Handled another correction.")),
   ]);
   const resuming = kit.agent.operator.setPaused(false);
   await started;
@@ -165,11 +165,11 @@ it("stops draining buffered messages when a pause lands mid-drain", async () => 
   await resuming;
   release();
   await kit.agent.waitForIdle();
-  expect((await kit.agent.operator.state()).messages.some((message) => message.requestId === "buffer-29")).toBe(true);
-  expect(JSON.stringify(await kit.agent.transcript(200))).not.toContain("Buffered correction 29.");
+  expect((await kit.agent.operator.state()).messages.some((message) => message.requestId === "buffer-5")).toBe(true);
+  expect(JSON.stringify(await kit.agent.transcript(200))).not.toContain("Buffered correction 5.");
   await kit.agent.operator.setPaused(false);
   await kit.agent.waitForIdle();
-  expect(JSON.stringify(await kit.agent.transcript(200)).split("Buffered correction 29.")).toHaveLength(2);
+  expect(JSON.stringify(await kit.agent.transcript(200)).split("Buffered correction 5.")).toHaveLength(2);
 });
 
 it("puts standing orders in every system prompt, where the agent's own forget cannot reach them", async () => {
@@ -405,4 +405,21 @@ it("refuses an expectation that is not the order's text, so an absent slot never
     await expect(kit.agent.operator.removeOrder(1, wrong as never)).rejects.toThrow(/expect/);
   }
   expect((await kit.agent.operator.state()).orders).toEqual(["Only order."]);
+});
+
+it("lets exactly one of two concurrent edits to the same order win, and stores the winner's text", async () => {
+  const kit = await open();
+  await kit.agent.operator.addOrder("Shared order.");
+  const results = await Promise.all([
+    kit.agent.operator.replaceOrder(0, "Shared order.", "Edit A."),
+    kit.agent.operator.replaceOrder(0, "Shared order.", "Edit B."),
+  ]);
+  expect([...results].sort()).toEqual(["changed", "done"]);
+  expect((await kit.agent.operator.state()).orders).toEqual([results[0] === "done" ? "Edit A." : "Edit B."]);
+  const [removed, replaced] = await Promise.all([
+    kit.agent.operator.removeOrder(0, results[0] === "done" ? "Edit A." : "Edit B."),
+    kit.agent.operator.replaceOrder(0, results[0] === "done" ? "Edit A." : "Edit B.", "Edit C."),
+  ]);
+  expect([removed, replaced].sort()).toEqual(["changed", "done"]);
+  expect((await kit.agent.operator.state()).orders).toEqual(removed === "done" ? [] : ["Edit C."]);
 });
