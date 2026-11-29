@@ -85,7 +85,7 @@ describe("accessVerifier", () => {
   it("keeps the keys of the newest fetch when two fetches finish out of order", async () => {
     const rotated = { ...other.publicKey.export({ format: "jwk" }), kid: "k2", alg: "RS256" };
     const releases: (() => void)[] = [];
-    const answers = [{ keys: [jwk] }, { keys: [jwk, rotated] }];
+    const answers = [{ keys: [jwk] }, { keys: [jwk, rotated] }, { keys: [jwk, rotated] }];
     let calls = 0;
     const verifier = accessVerifier((): Promise<{ keys: typeof answers[number]["keys"] }> => {
       const answer = answers[calls++]!;
@@ -99,6 +99,13 @@ describe("accessVerifier", () => {
     expect(await older).toMatchObject({ ok: true });
     expect(await verifier(mint({}, { kid: "k2", key: other.privateKey }), config, NOW + 2000)).toMatchObject({ ok: true });
     expect(calls).toBe(2);
+    expect(await verifier(mint({}, { kid: "k9" }), config, NOW + 60_500)).toEqual({ ok: false, reason: "unknown Access signing key" });
+    expect(calls).toBe(2);
+    const later = verifier(mint({}, { kid: "k9" }), config, NOW + 61_100);
+    await vi.waitFor(() => expect(releases).toHaveLength(3));
+    releases[2]!();
+    expect(await later).toEqual({ ok: false, reason: "unknown Access signing key" });
+    expect(calls).toBe(3);
   });
   it("backs off after a failed certs fetch and gives each fetch a deadline", async () => {
     let tries = 0;

@@ -452,19 +452,40 @@ it("refuses an order edit whose readiness fails during the document read, and wr
   }
 });
 
-it("refuses a stale delete or edit of a row that shifted into its place, for orders and notes", async () => {
+it("refuses a stale delete or edit by list revision when a row shifted into its place, for orders and notes", async () => {
   const kit = await open();
   await kit.agent.operator.addOrder("Same order.");
   await kit.agent.operator.addOrder("Same order.");
-  const rendered = ["Same order.", "Same order."];
-  expect(await kit.agent.operator.removeOrder(0, "Same order.", { list: rendered })).toBe("done");
-  expect(await kit.agent.operator.removeOrder(0, "Same order.", { list: rendered })).toBe("changed");
-  expect(await kit.agent.operator.replaceOrder(0, "Same order.", "Edited.", { list: rendered })).toBe("changed");
+  const revision = (await kit.agent.operator.state()).orderRevision;
+  expect(revision).toBe(2);
+  expect(await kit.agent.operator.removeOrder(0, "Same order.", { revision })).toBe("done");
+  expect(await kit.agent.operator.removeOrder(0, "Same order.", { revision })).toBe("changed");
+  expect(await kit.agent.operator.replaceOrder(0, "Same order.", "Edited.", { revision })).toBe("changed");
   expect((await kit.agent.operator.state()).orders).toEqual(["Same order."]);
   await kit.agent.operator.changeNote(null, "Same note.");
   await kit.agent.operator.changeNote(null, "Same note.");
-  const notes = ["Same note.", "Same note."];
-  expect(await kit.agent.operator.changeNote({ index: 0, expect: "Same note.", list: notes }, null)).toBe("done");
-  expect(await kit.agent.operator.changeNote({ index: 0, expect: "Same note.", list: notes }, null)).toBe("changed");
+  const memoryRevision = (await kit.agent.status()).memoryRevision;
+  expect(await kit.agent.operator.changeNote({ index: 0, expect: "Same note.", revision: memoryRevision }, null)).toBe("done");
+  expect(await kit.agent.operator.changeNote({ index: 0, expect: "Same note.", revision: memoryRevision }, null)).toBe("changed");
   expect((await kit.agent.status()).memory).toEqual(["Same note."]);
+});
+
+it("deletes from a list whose serialized size is far over the request limit, using only the revision", async () => {
+  const kit = await open();
+  const big = Array.from({ length: 20 }, (_, n) => `${n}`.padEnd(4000, "x"));
+  for (const order of big) await kit.agent.operator.addOrder(order);
+  const state = await kit.agent.operator.state();
+  expect(JSON.stringify(state.orders).length).toBeGreaterThan(64 * 1024);
+  expect(await kit.agent.operator.removeOrder(0, big[0]!, { revision: state.orderRevision })).toBe("done");
+  expect((await kit.agent.operator.state()).orders).toHaveLength(19);
+});
+
+it("bumps the notes revision when the agent changes its own notes, so an owner edit rendered before it is refused", async () => {
+  const kit = await open();
+  const before = (await kit.agent.status()).memoryRevision ?? 0;
+  kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("remember", { note: "Agent note." })], { stopReason: "toolUse" }), fauxAssistantMessage("Noted.")]);
+  await run(kit.agent);
+  expect((await kit.agent.status()).memoryRevision).toBe(before + 1);
+  expect(await kit.agent.operator.changeNote({ index: 0, expect: "Agent note.", revision: before }, null)).toBe("changed");
+  expect((await kit.agent.status()).memory).toEqual(["Agent note."]);
 });

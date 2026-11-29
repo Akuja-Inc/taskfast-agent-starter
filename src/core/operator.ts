@@ -22,6 +22,7 @@ export type OperatorState = {
   withdrawn?: Record<string, true>;
   // Standing orders, read into every system prompt. Only the user changes them.
   orders: string[];
+  orderRevision?: number;
   // Alerts the user has looked into, by action key or event id, with when. Never
   // changes the ledger: an uncertain action stays uncertain.
   checked: Record<string, string>;

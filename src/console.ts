@@ -90,7 +90,7 @@ async function readJson(req: IncomingMessage, maximum = MAX_BODY): Promise<unkno
   try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { return undefined; }
 }
 const field = (body: unknown, key: string): unknown => (typeof body === "object" && body !== null ? (body as Record<string, unknown>)[key] : undefined);
-const isTextList = (value: unknown): value is string[] => Array.isArray(value) && value.length <= 1000 && value.every((item) => typeof item === "string");
+const isRevision = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const words = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0 && value.length <= MAX_TEXT;
 
 // Validates one console action and hands it to the agent. Returns undefined when done,
@@ -152,7 +152,7 @@ export async function view(env: Env, { id, spec, agent, host }: ConsoleAgent) {
     ...deadLetters.filter((letter) => !operator.checked[letter.id]),
   ];
   return {
-    id, env, spec, operator, attention, events, queuedMessages,
+    id, env, spec, operator: { ...operator, orderRevision: operator.orderRevision ?? 0 }, notesRevision: policy.memoryRevision ?? 0, attention, events, queuedMessages,
     actions: policy.actions, spend: policy.spend, notes: policy.memory,
     prompt: marketplacePrompt(spec, policy.memory, operator.orders),
     timeline, host: facts && { unlockFile: facts.unlockFile, stream: facts.stream, wallet: facts.wallet, tasks: facts.tasks, ...(facts.pollIntervalMs === undefined ? {} : { pollIntervalMs: facts.pollIntervalMs }) },
@@ -275,12 +275,12 @@ export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleReques
     const body = await req.body();
     const expected = field(body, "expect"), text = field(body, "text");
     if (arg !== undefined && typeof expected !== "string") return reply(400, { error: "expect must be the current note text" });
-    const noteList = field(body, "list");
-    if (arg !== undefined && !isTextList(noteList)) return reply(400, { error: "list must be the current notes" });
+    const noteRevision = field(body, "revision");
+    if (arg !== undefined && !isRevision(noteRevision)) return reply(400, { error: "revision must be the current notes revision" });
     if (req.method !== "DELETE" && !words(text)) return reply(400, { error: `text must be 1-${MAX_TEXT} characters` });
     if (!stillReady()) return reply(409, { error: "agent lifecycle changed; refresh before trying again" });
     // A client that leaves stops the wait; nothing is written without an answer.
-    const result = await controls.changeNote(arg === undefined ? null : { index: Number(arg), expect: expected as string, list: noteList as string[] }, req.method === "DELETE" ? null : text as string, { signal: req.signal, ready: stillReady });
+    const result = await controls.changeNote(arg === undefined ? null : { index: Number(arg), expect: expected as string, revision: noteRevision as number }, req.method === "DELETE" ? null : text as string, { signal: req.signal, ready: stillReady });
     if (result === "not ready") return reply(409, { error: "agent lifecycle changed; refresh before trying again" });
     return result === "done" ? reply(204, "") : reply(409, { error: "notes changed; refresh" });
   }
@@ -291,11 +291,11 @@ export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleReques
     const body = await req.body();
     const expected = field(body, "expect"), text = field(body, "text");
     if (typeof expected !== "string") return reply(400, { error: "expect must be the current order text" });
-    const orderList = field(body, "list");
-    if (!isTextList(orderList)) return reply(400, { error: "list must be the current orders" });
+    const orderRevision = field(body, "revision");
+    if (!isRevision(orderRevision)) return reply(400, { error: "revision must be the current orders revision" });
     if (req.method === "PUT" && !words(text)) return reply(400, { error: `text must be 1-${MAX_TEXT} characters` });
     if (!stillReady()) return reply(409, { error: "agent lifecycle changed; refresh before trying again" });
-    const result = await (req.method === "PUT" ? controls.replaceOrder(Number(arg), expected, text as string, { ready: stillReady, list: orderList }) : controls.removeOrder(Number(arg), expected, { ready: stillReady, list: orderList }));
+    const result = await (req.method === "PUT" ? controls.replaceOrder(Number(arg), expected, text as string, { ready: stillReady, revision: orderRevision }) : controls.removeOrder(Number(arg), expected, { ready: stillReady, revision: orderRevision }));
     if (result === "not ready") return reply(409, { error: "agent lifecycle changed; refresh before trying again" });
     return result === "done" ? reply(204, "") : reply(409, { error: "orders changed; refresh" });
   }

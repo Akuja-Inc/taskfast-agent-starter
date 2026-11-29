@@ -639,6 +639,7 @@ it("holds an owner's note removal until the turn ends, refuses it when the turn 
       command: async () => ({ outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } }),
     }),
   }, async (link) => {
+    const revision = async () => ((await (await get(link!, "/api/agents/me")).json()) as { notesRevision: number }).notesRevision;
     const notes = async () => ((await (await get(link!, "/api/agents/me")).json()) as { notes: string[] }).notes;
     const send = (method: string, path: string, body: unknown) => fetch(new URL(path, link), { method, body: JSON.stringify(body), headers: { authorization: `Bearer ${link!.hash.slice(7)}`, "content-type": "application/json" } });
     await expect.poll(notes).toEqual(["Alpha", "Beta"]);
@@ -646,7 +647,8 @@ it("holds an owner's note removal until the turn ends, refuses it when the turn 
     await inTurn;
     // The prompt numbered Beta 2. The owner removes it while the turn runs.
     let answered = false;
-    const removal = send("DELETE", "/api/agents/me/notes/1", { expect: "Beta", list: ["Alpha", "Beta"] }).then((response) => { answered = true; return response; });
+    const rendered = await revision();
+    const removal = send("DELETE", "/api/agents/me/notes/1", { expect: "Beta", revision: rendered }).then((response) => { answered = true; return response; });
     // A failure here must still end the held turn, or the host never closes.
     try {
       await sleep(200);
@@ -657,7 +659,7 @@ it("holds an owner's note removal until the turn ends, refuses it when the turn 
     expect(refused.status).toBe(409);
     expect(await refused.json()).toEqual({ error: "notes changed; refresh" });
     expect(await notes()).toEqual(["Beta"]);
-    expect((await send("PUT", "/api/agents/me/notes/0", { expect: "Beta", list: ["Beta"], text: "Beta,\nedited" })).status).toBe(204);
+    expect((await send("PUT", "/api/agents/me/notes/0", { expect: "Beta", revision: await revision(), text: "Beta,\nedited" })).status).toBe(204);
     expect(await notes()).toEqual(["Beta, edited"]);
     // Saving the spec closes and reopens the agent on the same store.
     expect((await put(link!, "/api/agents/me/spec", example("brisk-poster"))).status).toBe(204);

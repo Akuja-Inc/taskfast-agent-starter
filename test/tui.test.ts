@@ -7,7 +7,7 @@ import { eventProblem } from "../src/core/event.js";
 import { initialOperator, MESSAGE_PREFIX } from "../src/core/operator.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import { buildTimeline } from "../src/core/timeline.js";
-import { actionError, initialUi, messageAttempt, messageBody, press, setField, withdrawnSelection, type Effect, type Ui } from "../src/tui/keys.js";
+import { actionError, initialUi, messageAttempt, messageBody, orderEditEffect, press, setField, withdrawnSelection, type Effect, type Ui } from "../src/tui/keys.js";
 import { roster, sameAgent, startupAllowed, parseLink } from "../src/tui/link.js";
 import { clean, screen, startupScreen } from "../src/tui/screen.js";
 import { example } from "./example.js";
@@ -37,7 +37,7 @@ function fixtureView(env: ConsoleView["env"] = "local"): ConsoleView {
   return {
     id: "me", env, queuedMessages: [],
     spec: parseAgentSpec(example("brisk-poster")),
-    operator: { ...initialOperator(), paused: true, orders: ["Keep every job under $15."] },
+    operator: { ...initialOperator(), paused: true, orders: ["Keep every job under $15."], orderRevision: 5 }, notesRevision: 0,
     attention: [
       { kind: "uncertain", id: `bid_accept:${TASK}`, at: "2026-10-13T10:00:01Z", amount: 15 },
       { kind: "abandoned", id: "stuck", attempts: 6, event: { event_id: "stuck", event: "payment_signature_required" } },
@@ -296,7 +296,7 @@ it("edits the settings: orders, fields, and save only after y/n, with spending c
   k.run("a");
   expect(k.ui.editing).toBe("order");
   // gh#121: the server refuses a removal without the text the TUI showed at that index.
-  expect(k.run("d")).toEqual([{ kind: "call", method: "DELETE", action: "orders/0", body: { expect: "Keep every job under $15.", list: ["Keep every job under $15."] } }]);
+  expect(k.run("d")).toEqual([{ kind: "call", method: "DELETE", action: "orders/0", body: { expect: "Keep every job under $15.", revision: 5 } }]);
   // gh#123: enter on the orders panel edits the selected order on its own line.
   const editing = keys(view);
   editing.run("2", "enter");
@@ -452,4 +452,12 @@ it("takes the console link from the argument or TASKFAST_CONSOLE_URL, and never 
     expect(message).toMatch(/pnpm tui/);
     expect(message).not.toContain(token.slice(0, 16));
   }
+});
+
+it("edits a plain order beside one whose terminal-safe text differs from what is stored, using stored text and the revision", () => {
+  const view = fixtureView();
+  view.operator.orders = ["Plain order.", "Stored \x1b[2Jorder."];
+  view.operator.orderRevision = 9;
+  expect(orderEditEffect(view, 0, "Changed plain order.")).toEqual({ kind: "call", method: "PUT", action: "orders/0", body: { expect: "Plain order.", text: "Changed plain order.", revision: 9 } });
+  expect(orderEditEffect(view, 1, "Changed.")).toEqual({ kind: "call", method: "PUT", action: "orders/1", body: { expect: "Stored \x1b[2Jorder.", text: "Changed.", revision: 9 } });
 });

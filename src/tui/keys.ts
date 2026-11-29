@@ -54,6 +54,7 @@ export function messageBody(attempt: MessageAttempt) {
   return { requestId: attempt.requestId, text: attempt.text, ...(attempt.mode === "steer" ? { steer: true } : {}) };
 }
 const ALREADY_PLACED = "The agent already has this message.";
+export const orderEditEffect = (view: ConsoleView, at: number, text: string): Effect => ({ kind: "call", method: "PUT", action: `orders/${at}`, body: { expect: view.operator.orders[at], text, revision: view.operator.orderRevision } });
 export function actionError(action: string, status: number | undefined, reason: string): string {
   return (action.startsWith("steer/") || action.startsWith("messages/")) && (status === 404 || status === 409) ? ALREADY_PLACED : reason;
 }
@@ -170,7 +171,7 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
     if (key === "d" && view.operator.orders.length) {
       const at = clamp(ui.order, view.operator.orders.length);
       // The server removes only the order the TUI shows at that index.
-      return { ui, effect: call("DELETE", `orders/${at}`, { expect: view.operator.orders[at], list: view.operator.orders }) };
+      return { ui, effect: call("DELETE", `orders/${at}`, { expect: view.operator.orders[at], revision: view.operator.orderRevision }) };
     }
     if (key === "enter" && ui.panel === "fields") return { ui: { ...ui, editing: FIELDS[ui.field] } };
     if (key === "enter" && ui.panel === "orders" && view.operator.orders.length) return { ui: { ...ui, editing: "orderEdit" } };

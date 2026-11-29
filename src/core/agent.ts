@@ -82,9 +82,9 @@ export interface OperatorControls {
   steer(requestId: string): Promise<SteerResult>;
   withdraw(requestId: string): Promise<WithdrawResult>;
   addOrder(order: string): Promise<void>;
-  removeOrder(index: number, expect: string, o?: { ready?: () => boolean; list?: readonly string[] }): Promise<"done" | "changed" | "not ready">;
-  changeNote(at: { index: number; expect: string; list?: readonly string[] } | null, text: string | null, o?: { signal?: AbortSignal; ready?: () => boolean }): Promise<"done" | "changed" | "not ready">;
-  replaceOrder(index: number, expect: string, order: string, o?: { ready?: () => boolean; list?: readonly string[] }): Promise<"done" | "changed" | "not ready">;
+  removeOrder(index: number, expect: string, o?: { ready?: () => boolean; revision?: number }): Promise<"done" | "changed" | "not ready">;
+  changeNote(at: { index: number; expect: string; revision?: number } | null, text: string | null, o?: { signal?: AbortSignal; ready?: () => boolean }): Promise<"done" | "changed" | "not ready">;
+  replaceOrder(index: number, expect: string, order: string, o?: { ready?: () => boolean; revision?: number }): Promise<"done" | "changed" | "not ready">;
   markChecked(id: string): Promise<void>;
   // Admitted marketplace events by `event:<event_id>`, with their run state.
   events(): Promise<Record<string, EventWork>>;
@@ -100,7 +100,7 @@ function parameters(schema: typeof TOOLS[string]["schema"]): TSchema {
   }
   return Type.Object(fields, { additionalProperties: false });
 }
-const sameList = (current: readonly string[], rendered: readonly string[] | undefined): boolean => rendered === undefined || (current.length === rendered.length && current.every((item, at) => item === rendered[at]));
+const revisionHolds = (current: number | undefined, wanted: number | undefined): boolean => wanted === undefined || (current ?? 0) === wanted;
 function orderTarget(index: number, expect: unknown): void {
   if (!Number.isSafeInteger(index) || index < 0) throw new Error("order index must be a nonnegative whole number");
   if (typeof expect !== "string") throw new Error("expect must be the current order text");
@@ -259,15 +259,16 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       addOrder: async (order) => {
         // Each order renders as one bullet line in the system prompt; collapsing line
         // breaks keeps a multi-line order from forging extra prompt lines.
-        await conversation.commit(async (tx) => { (await tx.doc(Operator)).orders.push(oneLine(order)); }, context);
+        await conversation.commit(async (tx) => { const state = await tx.doc(Operator); state.orders.push(oneLine(order)); state.orderRevision = (state.orderRevision ?? 0) + 1; }, context);
       },
       removeOrder: async (index, expect, o = {}) => {
         orderTarget(index, expect);
         return conversation.commit(async (tx) => {
           const state = await tx.doc(Operator);
           if (o.ready && !o.ready()) return "not ready" as const;
-          if (state.orders[index] !== expect || !sameList(state.orders, o.list)) return "changed" as const;
+          if (state.orders[index] !== expect || !revisionHolds(state.orderRevision, o.revision)) return "changed" as const;
           state.orders.splice(index, 1);
+          state.orderRevision = (state.orderRevision ?? 0) + 1;
           return "done" as const;
         }, context);
       },
@@ -276,9 +277,10 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         return conversation.commit(async (tx) => {
           const state = await tx.doc(Operator);
           if (o.ready && !o.ready()) return "not ready" as const;
-          if (state.orders[index] !== expect || !sameList(state.orders, o.list)) return "changed" as const;
+          if (state.orders[index] !== expect || !revisionHolds(state.orderRevision, o.revision)) return "changed" as const;
           // One prompt line per order, as addOrder keeps it.
           state.orders[index] = oneLine(order);
+          state.orderRevision = (state.orderRevision ?? 0) + 1;
           return "done" as const;
         }, context);
       },
@@ -289,11 +291,12 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
             const state = await tx.doc(Policy);
             o.signal?.throwIfAborted();
             if (o.ready && !o.ready()) return "not ready" as const;
-            if (at && (state.memory[at.index] !== at.expect || !sameList(state.memory, at.list))) return "changed" as const;
+            if (at && (state.memory[at.index] !== at.expect || !revisionHolds(state.memoryRevision, at.revision))) return "changed" as const;
             // The console counts notes from 0; the prompt numbers them from 1.
             if (!at) addNote(state.memory, text as string);
             else if (text === null) removeNote(state.memory, at.index + 1);
             else replaceNote(state.memory, at.index + 1, text);
+            state.memoryRevision = (state.memoryRevision ?? 0) + 1;
             return "done" as const;
           }, context);
         } finally { await release(); }

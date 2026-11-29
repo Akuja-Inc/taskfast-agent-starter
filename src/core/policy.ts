@@ -12,6 +12,7 @@ import type { AgentSpec, Json, Runtime } from "./types.js";
 type PolicyState = Ledger & {
   identity: { env: Runtime["env"]; agentId: string } | null;
   memory: string[];
+  memoryRevision?: number;
 };
 
 // Session-scoped: neither resets nor compaction nor a new conversation can rewind
@@ -98,6 +99,7 @@ export function marketplacePolicy(o: PolicyOptions) {
           if (tool === "remember") addNote(state.memory, input.note as string);
           // Notes number from 1, as the prompt shows them.
           else removeNote(state.memory, input.index as number);
+          state.memoryRevision = (state.memoryRevision ?? 0) + 1;
           return { ok: true };
         });
       }

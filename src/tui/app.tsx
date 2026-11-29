@@ -8,7 +8,7 @@ import type { ConsoleView } from "../console.js";
 import { follow } from "../console-live.js";
 import { markdown, type Block, type List, type Run } from "../console-markdown.js";
 import { mentionsMoney } from "../console-orders.js";
-import { actionError, FIELDS, fieldValue, initialUi, messageAttempt, messageBody, press, setField, withdrawnSelection, type Effect, type Field, type MessageAttempt, type MessageMode, type Ui } from "./keys.js";
+import { actionError, FIELDS, fieldValue, initialUi, messageAttempt, messageBody, orderEditEffect, press, setField, withdrawnSelection, type Effect, type Field, type MessageAttempt, type MessageMode, type Ui } from "./keys.js";
 import { clean, environmentBanner, screen, startupScreen, type Screen } from "./screen.js";
 import { roster, sameAgent, startupAllowed, type Listing } from "./link.js";
 
@@ -473,7 +473,7 @@ export function App(p: AppProps) {
                     <For each={s().sidebar.orders} fallback={<text fg={MUTED}>None yet. The agent reads these on every turn and can't remove them. Orders guide the agent. Nothing enforces them.</text>}>
                       {(order, at) => <Show when={ui().editing === "orderEdit" && at() === ui().order} fallback={<text>{`${ui().panel === "orders" && at() === ui().order ? "▶ " : "  "}${at() + 1}. ${order}`}</text>}>
                         {/* Saving replaces the text in place; the server refuses it if the order moved. */}
-                        <input focused value={order} onSubmit={(text: unknown) => { if (String(text).trim()) void run({ kind: "call", method: "PUT", action: `orders/${at()}`, body: { expect: order, text: String(text).trim(), list: s().sidebar.orders } }); done(); }} />
+                        <input focused value={order} onSubmit={(text: unknown) => { if (String(text).trim()) void run(orderEditEffect(view()!, at(), String(text).trim())); done(); }} />
                       </Show>}
                     </For>
                     <Show when={ui().editing === "order"}>

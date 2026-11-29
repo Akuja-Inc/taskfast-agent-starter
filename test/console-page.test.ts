@@ -147,8 +147,8 @@ it("accepts a startup token, strips its fragment and authenticates the roster re
 
 const nodes = (root: FakeNode): FakeNode[] => [root, ...root.children.flatMap((child) => child instanceof FakeNode ? nodes(child) : [])];
 const demoView = () => ({
-  operator: { paused: true, frozen: false, messages: [], orders: [] }, queuedMessages: [],
-  events: {}, attention: [], timeline: [], actions: {}, spend: {}, notes: [],
+  operator: { paused: true, frozen: false, messages: [], orders: [], orderRevision: 7 }, queuedMessages: [],
+  events: {}, attention: [], timeline: [], actions: {}, spend: {}, notes: [], notesRevision: 4,
   spec: { role: 'poster', model: 'faux:test', instructions: 'You are Demo.', dials: { competence: 0.9, diligence: 0.9, priceSensitivity: 0.5, temperament: 'patient' }, limits: { dailyUsd: 50 } },
 });
 
@@ -1102,7 +1102,7 @@ it("gives each order a named remove square that pins the text it removes", () =>
   expect(squares.every((button) => button.getAttribute('title') === button.getAttribute('aria-label'))).toBe(true);
   expect(squares.every((button) => button.getAttribute('class') === 'sq')).toBe(true);
   squares[1].listeners.click[0]({});
-  expect(requests).toEqual([['/api/agents/shop/orders/1', { expect: '<script>alert(1)</script>', list: ['Keep **bold** [docs](https://example.com/a)', '<script>alert(1)</script>'] }]]);
+  expect(requests).toEqual([['/api/agents/shop/orders/1', { expect: '<script>alert(1)</script>', revision: 7 }]]);
 });
 
 // gh#120: an empty orders block teaches what an order is, and samples only fill the input.
@@ -1490,7 +1490,7 @@ it("offers Undo after a removal, moves focus to the next row, and Undo adds the 
   const { page, calls, notice } = ordersPage(['First', 'Second', 'Third'], ok);
   removeSquares(page)[1].listeners.click[0]({});
   await settle();
-  expect(calls).toEqual([['DELETE', '/api/agents/shop/orders/1', { expect: 'Second', list: ['First', 'Second', 'Third'] }]]);
+  expect(calls).toEqual([['DELETE', '/api/agents/shop/orders/1', { expect: 'Second', revision: 7 }]]);
   expect(notice().textContent).toContain('Order removed.');
   expect(notice().textContent).toContain('back at the end of the list');
   expect(page.document.activeElement!.getAttribute('aria-label')).toBe('Remove order 2');
@@ -1555,11 +1555,36 @@ it("edits an order in its row and saves it in place, returning focus to its penc
   editor.listeners.input[0]({ target: { value: 'Keep **bids** tiny' } });
   editor.closest('form')!.listeners.submit[0]({ preventDefault() {} });
   await settle();
-  expect(calls).toEqual([['PUT', '/api/agents/shop/orders/0', { expect: 'Keep **bids** small', text: 'Keep **bids** tiny', list: ['Keep **bids** small', 'Be brief'] }]]);
+  expect(calls).toEqual([['PUT', '/api/agents/shop/orders/0', { expect: 'Keep **bids** small', text: 'Keep **bids** tiny', revision: 7 }]]);
   expect(page.app.querySelector('#order-edit')).toBeNull();
   expect(page.app.querySelectorAll('.reads-block')[2].querySelectorAll('li').map((li) => li.textContent)).toEqual(['Keep bids tiny', 'Be brief']);
   expect(notice().textContent).toBe('Order saved. The agent reads it from its next turn.');
   expect(page.document.activeElement!.getAttribute('aria-label')).toBe('Edit order 1');
+});
+
+it("sends the revision captured when an order edit started, not the one a live refresh brought", async () => {
+  const { page, calls } = ordersPage(['Same', 'Same'], ok);
+  page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button')[0].listeners.click[0]({});
+  page.setView({ ...demoView(), operator: { ...demoView().operator, orders: ['Same'], orderRevision: 8 } });
+  page.render();
+  const editor = page.app.querySelector('#order-edit')!;
+  editor.listeners.input[0]({ target: { value: 'Changed' } });
+  editor.closest('form')!.listeners.submit[0]({ preventDefault() {} });
+  await settle();
+  expect(calls[0]).toEqual(['PUT', '/api/agents/shop/orders/0', { expect: 'Same', text: 'Changed', revision: 7 }]);
+});
+
+it("sends the advanced revision for the next change right after its own change", async () => {
+  const { page, calls } = ordersPage(['First', 'Second'], ok);
+  const removeFirst = () => page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button')[1].listeners.click[0]({});
+  removeFirst();
+  await settle();
+  removeFirst();
+  await settle();
+  expect(calls).toEqual([
+    ['DELETE', '/api/agents/shop/orders/0', { expect: 'First', revision: 7 }],
+    ['DELETE', '/api/agents/shop/orders/0', { expect: 'Second', revision: 8 }],
+  ]);
 });
 
 it("cancels an order edit with Escape or Cancel without sending anything", () => {
@@ -1601,7 +1626,7 @@ it("edits a note in place, saying it waits for the agent's turn to end", async (
   expect(notice().textContent).toBe('Saves when the agent finishes its current turn.');
   answer(new Response(null, { status: 204 }));
   await settle();
-  expect(calls).toEqual([['PUT', '/api/agents/shop/notes/0', { expect: 'Use US spelling', text: 'Use US spelling everywhere', list: ['Use US spelling'] }]]);
+  expect(calls).toEqual([['PUT', '/api/agents/shop/notes/0', { expect: 'Use US spelling', text: 'Use US spelling everywhere', revision: 4 }]]);
   expect(block().querySelectorAll('li').map((li) => li.textContent)).toEqual(['Use US spelling everywhere']);
   expect(notice().textContent).toBe('Note saved. The agent reads it from its next turn.');
   expect(page.document.activeElement!.getAttribute('aria-label')).toBe('Edit note 1');
@@ -1622,9 +1647,9 @@ it("removes a note with Undo through the owner's write path, and reports a note 
   await settle();
   expect(notice().textContent).toBe('Notes changed. The list now shows the current notes.');
   expect(calls).toEqual([
-    ['DELETE', '/api/agents/shop/notes/1', { expect: 'Second', list: ['First', 'Second'] }],
+    ['DELETE', '/api/agents/shop/notes/1', { expect: 'Second', revision: 4 }],
     ['POST', '/api/agents/shop/notes', { text: 'Second' }],
-    ['DELETE', '/api/agents/shop/notes/0', { expect: 'First', list: ['First', 'Second'] }],
+    ['DELETE', '/api/agents/shop/notes/0', { expect: 'First', revision: 6 }],
   ]);
 });
 

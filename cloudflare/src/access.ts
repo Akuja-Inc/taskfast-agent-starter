@@ -42,6 +42,7 @@ export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys, o: { dead
   const caches = new Map<string, { at: number; keys: Jwk[]; order: number }>();
   const refreshedAt = new Map<string, number>();
   const failedAt = new Map<string, number>();
+  const settledOrder = new Map<string, number>();
   const refreshing = new Map<string, { order: number; until: number }>();
   const isRefreshing = (url: string, now: number) => now < (refreshing.get(url)?.until ?? -Infinity);
   let started = 0;
@@ -68,12 +69,18 @@ export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys, o: { dead
         }),
       ]);
       if (!Array.isArray(keys)) throw new Error("certs endpoint returned no keys");
-      failedAt.delete(url);
-      refreshedAt.set(url, now);
+      if (order > (settledOrder.get(url) ?? 0)) {
+        settledOrder.set(url, order);
+        failedAt.delete(url);
+        refreshedAt.set(url, now + (Date.now() - startedAt));
+      }
       if (!((caches.get(url)?.order ?? 0) > order)) caches.set(url, { at: now, keys, order });
       return keys;
     } catch (error) {
-      failedAt.set(url, now + (timedOut ? deadline : Date.now() - startedAt));
+      if (order > (settledOrder.get(url) ?? 0)) {
+        settledOrder.set(url, order);
+        failedAt.set(url, now + (timedOut ? deadline : Date.now() - startedAt));
+      }
       throw error;
     } finally { clearTimeout(timer); if (refreshing.get(url)?.order === order) refreshing.delete(url); }
   }

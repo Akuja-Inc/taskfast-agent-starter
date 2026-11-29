@@ -398,7 +398,11 @@ async function changeList(kind, method, action, body, done) {
   // A note write waits until the agent is idle: say so in place, without a rebuild.
   const line = kind === "notes" && document.querySelector(".note-notice");
   if (line) line.textContent = "Saves when the agent finishes its current turn.";
-  try { await api(method, "/api/agents/" + encodeURIComponent(ui.agent) + "/" + action, body); focus = done(); }
+  try {
+    await api(method, "/api/agents/" + encodeURIComponent(ui.agent) + "/" + action, body);
+    if (kind === "orders") view.operator.orderRevision += 1; else view.notesRevision += 1;
+    focus = done();
+  }
   // A 409 says the list was stale (another tab, the TUI or the agent changed it): show the current one.
   catch (error) {
     ui.listNotice = { kind, text: error.status === 409 ? LISTS[kind].changed : error.message };
@@ -1276,6 +1280,7 @@ function settingsTab() {
     el("div", { class: "reads-body" }, body));
   const rows = (items, row, empty = "None yet.") => items.length ? el("ol", { class: "reads-list" }, items.map((item, index) => el("li", {}, el("div", { class: "reads-row" }, row(item, index))))) : el("div", { class: "small", text: empty });
   const items = (kind) => kind === "orders" ? view.operator.orders : view.notes;
+  const revisionOf = (kind) => kind === "orders" ? view.operator.orderRevision : view.notesRevision;
   const setItems = (kind, next) => { if (kind === "orders") view.operator.orders = next; else view.notes = next; };
   const addItem = (kind, text, notice, added = () => {}) => changeList(kind, "POST", kind, { text }, () => {
     setItems(kind, [...items(kind), text]);
@@ -1289,14 +1294,14 @@ function settingsTab() {
     document.querySelector(editing ? "#" + LISTS[kind].one + "-edit" : '[data-focus="' + LISTS[kind].one + '-edit:' + index + '"]')?.focus({ preventScroll: true });
   };
   // Numbered orders or notes: each row's text with its pencil and X squares, or its edit form.
-  const editableRows = (kind, content, empty) => rows(items(kind), (item, index) => {
+  const editableRows = (kind, content, empty) => { const revision = revisionOf(kind); return rows(items(kind), (item, index) => {
     const { one, One } = LISTS[kind], n = index + 1;
     const editing = ui.editingRow && ui.editingRow.kind === kind && ui.editingRow.index === index ? ui.editingRow : null;
     if (editing) return el("form", { class: "inline row-edit", onsubmit: (e) => {
       e.preventDefault();
       const text = editing.text.trim();
       // The edit pins the text it started from, so a list that moved under it answers 409.
-      if (text) changeList(kind, "PUT", kind + "/" + index, { expect: editing.expect, text, list: items(kind) }, () => {
+      if (text) changeList(kind, "PUT", kind + "/" + index, { expect: editing.expect, text, revision: editing.revision }, () => {
         setItems(kind, items(kind).map((at, i) => i === index ? text : at));
         ui.editingRow = null;
         ui.listNotice = { kind, text: One + " saved. The agent reads it from its next turn." };
@@ -1307,14 +1312,14 @@ function settingsTab() {
       el("button", { type: "submit", class: "primary", text: "Save" }),
       el("button", { type: "button", onclick: () => editRow(kind, null, index), text: "Cancel" }));
     return [content(item), el("span", { class: "row-actions" },
-      el("button", { class: "sq", "data-focus": one + "-edit:" + index, "aria-label": "Edit " + one + " " + n, title: "Edit " + one + " " + n, onclick: () => editRow(kind, { index, expect: item, text: item }, index) }, pict("pencil", 13)),
+      el("button", { class: "sq", "data-focus": one + "-edit:" + index, "aria-label": "Edit " + one + " " + n, title: "Edit " + one + " " + n, onclick: () => editRow(kind, { index, expect: item, text: item, revision }, index) }, pict("pencil", 13)),
       // Removal pins the exact text shown; the server refuses with a 409 when that index no longer holds it.
-      el("button", { class: "sq", "data-focus": one + "-x:" + index, "aria-label": "Remove " + one + " " + n, title: "Remove " + one + " " + n, onclick: () => changeList(kind, "DELETE", kind + "/" + index, { expect: item, list: items(kind) }, () => {
+      el("button", { class: "sq", "data-focus": one + "-x:" + index, "aria-label": "Remove " + one + " " + n, title: "Remove " + one + " " + n, onclick: () => changeList(kind, "DELETE", kind + "/" + index, { expect: item, revision }, () => {
         setItems(kind, items(kind).filter((_, at) => at !== index));
         ui.listNotice = { kind, text: One + " removed.", undo: item };
         return '[data-focus="' + one + '-x:' + index + '"]';
       }) }, pict("x", 13)))];
-  }, empty);
+  }, empty); };
   // Each list's polite status line, with Undo after a removal.
   const notice = (kind) => {
     const shown = ui.listNotice && ui.listNotice.kind === kind ? ui.listNotice : null;
