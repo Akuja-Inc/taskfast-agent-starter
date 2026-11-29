@@ -70,10 +70,20 @@ describe("accessVerifier", () => {
     await verify(mint({}, { kid: "x9" }), config, NOW + 61_000);
     expect(fetches).toBe(2);
   });
-  it("joins concurrent cold requests into one certs fetch", async () => {
+  it("starts one certs fetch for concurrent cold requests and refuses the rest until it finishes", async () => {
     const results = await Promise.all([1, 2, 3, 4, 5].map(() => check(mint())));
     expect(fetches).toBe(1);
-    expect(results.every((result) => result.ok)).toBe(true);
+    expect(results.filter((result) => result.ok)).toHaveLength(1);
+    expect(await check(mint())).toMatchObject({ ok: true });
+  });
+  it("does not let a fetch that never settles block a later fetch after the cooldown", async () => {
+    let calls = 0;
+    const stalls = accessVerifier(async () => { calls++; return calls === 1 ? new Promise<never>(() => {}) : { keys: [jwk] }; });
+    void stalls(mint(), config, NOW);
+    expect(await stalls(mint(), config, NOW + 1000)).toEqual({ ok: false, reason: "Access keys are unavailable" });
+    expect(calls).toBe(1);
+    expect(await stalls(mint(), config, NOW + 61_000)).toMatchObject({ ok: true });
+    expect(calls).toBe(2);
   });
   it("does not call a failing certs endpoint again within a minute", async () => {
     let tries = 0;

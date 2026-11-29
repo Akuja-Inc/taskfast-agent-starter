@@ -101,6 +101,12 @@ describe("agentHost", () => {
     expect(opens()).toBe(0);
   });
 
+  it("answers 404 to routes this console does not serve, whether or not the agent can open", async () => {
+    const { h } = host({ load: async () => { throw new Error("the TASKFAST_CONFIG secret is missing"); } });
+    for (const path of ["/api/agents/my-agent/stream", "/api/agents/my-agent/capabilities", "/api/agents/my-agent/messages"]) expect((await get(h, path)).status).toBe(404);
+    expect((await get(h, "/api/agents/my-agent")).status).toBe(409);
+  });
+
   it("refuses every method but GET and every other agent", async () => {
     const { h } = host();
     expect((await get(h, "/api/agents/my-agent", "POST")).status).toBe(405);

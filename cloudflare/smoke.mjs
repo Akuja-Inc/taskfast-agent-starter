@@ -78,8 +78,11 @@ try {
     // The first owner read opens the store and binds identity with `me` through the Container.
     rows.push({ check: "roster, first open", ...(await request("/api/agents", owner())) });
     rows.push({ check: "agent view", ...(await request("/api/agents/my-agent", owner())) });
-    rows.push({ check: "page path with dot segments, as written", ...(await raw("/x/../api/agents", owner())) });
-    rows.push({ check: "API path with dot segments, as written", ...(await raw("/api/x/../agents", owner())) });
+    for (const [check, path] of [["page path with dot segments, as written", "/x/../api/agents"], ["API path with dot segments, as written", "/api/x/../agents"]]) {
+      const row = { check, ...(await raw(path, owner())) };
+      rows.push(row);
+      assert.equal(row.status, 404, `${check}: expected 404, got ${row.status}; turn off incoming URL normalization for this zone`);
+    }
   });
   await withWorker(async () => {
     rows.push({ check: "roster after restart", ...(await request("/api/agents", owner())) });

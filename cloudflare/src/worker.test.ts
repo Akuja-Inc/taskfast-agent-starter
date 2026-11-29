@@ -114,9 +114,9 @@ describe("the Worker's Durable Object startup", () => {
 describe("the Worker's webhook route", () => {
   const SECRET = "whsec_test";
   const delivered: string[] = [];
-  async function post(body: string, o: { method?: string; headers?: Record<string, string>; sign?: boolean; status?: number } = {}) {
+  async function post(body: string | Uint8Array, o: { method?: string; headers?: Record<string, string>; sign?: boolean; status?: number } = {}) {
     const timestamp = new Date().toISOString();
-    const signature = createHmac("sha256", SECRET).update(`${timestamp}.${body}`).digest("hex");
+    const signature = createHmac("sha256", SECRET).update(`${timestamp}.`).update(body).digest("hex");
     const env = { AGENT_ID: "my-agent", WEBHOOK_SECRET: SECRET, AGENT: { getByName: () => ({ deliver: async (text: string) => { delivered.push(text); return o.status ?? 200; } }) } };
     const method = o.method ?? "POST";
     const request = new Request("https://agent.example/webhooks/taskfast", {
@@ -141,6 +141,11 @@ describe("the Worker's webhook route", () => {
   it("verifies the signature over the received bytes, including a byte-order mark", async () => {
     expect(await post("\uFEFF{}")).toEqual({ status: 200, body: { ok: true } });
     expect(delivered).toEqual(["{}"]);
+  });
+  it("answers 400 for a signed body that is not valid UTF-8, and never admits altered text", async () => {
+    const body = Buffer.concat([Buffer.from('{"note":"'), Buffer.from([0xff]), Buffer.from('"}')]);
+    expect(await post(body)).toEqual({ status: 400, body: { error: "body is not valid UTF-8" } });
+    expect(delivered).toEqual([]);
   });
   it("refuses a bad signature before anything reaches the agent", async () => {
     expect((await post("{}", { sign: false })).status).toBe(401);

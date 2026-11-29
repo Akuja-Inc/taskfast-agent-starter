@@ -195,7 +195,6 @@ export const pathChanges = (rawPath: string): boolean => new URL(rawPath, "http:
 export const rawPathOf = (url: string): string => url.replace(/^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i, "").split(/[?#]/, 1)[0] || "/";
 
 export function tokenProblem(token: string, authorization: string | null | undefined): ConsoleResponse | undefined {
-  // An empty token would compare equal to a missing bearer header and serve every request.
   if (!token) return reply(500, { error: "console token secret is missing or malformed" });
   if (!sameToken(authorization, token)) return reply(401, { error: "missing or wrong console token" });
 }

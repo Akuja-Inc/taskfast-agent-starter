@@ -79,6 +79,7 @@ export function agentHost(o: HostOptions): AgentHost {
       if (denied) return toResponse(denied);
       await open().catch(() => {});
       if (!o.env) return reply(503, { error: failure ?? INVALID_ENV });
+      if (!/^\/api\/agents(\/[^/]+)?$/.test(rawPathOf(request.url))) return reply(404, { error: "not found" });
       const opened = failure === undefined && opening ? await opening : undefined;
       const result = await handleConsole(
         { token: o.token, env: o.env, agents: () => opened ? [{ id: o.id, spec: opened.spec, agent: opened.agent }] : [], roster: () => [entry()] },

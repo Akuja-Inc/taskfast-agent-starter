@@ -39,7 +39,6 @@ export type AccessVerifier = (token: string | null, config: AccessConfig, now?: 
 export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys): AccessVerifier {
   let cache: { url: string; at: number; keys: Jwk[] } | undefined;
   const attempts = new Map<string, number>();
-  const pending = new Map<string, Promise<Jwk[]>>();
   async function load(url: string, now: number): Promise<Jwk[]> {
     attempts.set(url, now);
     const { keys } = await fetchKeys(url);
@@ -50,16 +49,12 @@ export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys): AccessVe
   async function keysFor(url: string, now: number, refresh: boolean): Promise<Jwk[]> {
     const fresh = cache?.url === url && now - cache.at < KEY_TTL_MS ? cache.keys : undefined;
     if (fresh && !refresh) return fresh;
-    const inflight = pending.get(url);
-    if (inflight) return inflight;
     const last = attempts.get(url);
     if (last !== undefined && now - last < REFRESH_MS) {
       if (fresh) return fresh;
       throw new Error("certs fetched too recently");
     }
-    const started = load(url, now).finally(() => pending.delete(url));
-    pending.set(url, started);
-    return started;
+    return load(url, now);
   }
 
   return async (token, config, at) => {
