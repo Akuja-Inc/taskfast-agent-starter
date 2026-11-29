@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
+import { atLeast, parseTaskfastVersion } from "./cli.js";
 import { eventProblem } from "./event.js";
 import { agentDirectory } from "./folder.js";
 import type { MarketEvent } from "./types.js";
@@ -51,15 +52,14 @@ function selectedCwd(env: NodeJS.ProcessEnv | undefined): string | undefined {
 export function assertPumpCli(bin: string, env: NodeJS.ProcessEnv = process.env): string {
   let out = "";
   try {
-    out = execFileSync(bin, ["--version"], { encoding: "utf8", env, cwd: selectedCwd(env) }).trim();
-  } catch (e) {
-    throw new Error(`cannot run ${bin} --version: ${e instanceof Error ? e.message : String(e)}`);
+    out = execFileSync(bin, ["--version"], { encoding: "utf8", env, cwd: selectedCwd(env), stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    throw new Error("cannot run `taskfast --version`");
   }
-  const m = /^taskfast (\d+)\.(\d+)\.(\d+)/.exec(out);
-  if (!m) throw new Error(`cannot read a taskfast version from ${JSON.stringify(out.slice(0, 80))}`);
-  const [major, minor] = [Number(m[1]), Number(m[2])];
-  if (major === 0 && minor < 19) throw new Error(`taskfast ${m.slice(1).join(".")} is older than 0.19.0, which added events stream --ack-stdin`);
-  return m.slice(1).join(".");
+  const version = parseTaskfastVersion(out);
+  if (!version?.semver) throw new Error("cannot read a taskfast version from `taskfast --version`");
+  if (!atLeast(version.semver, [0, 19, 0])) throw new Error(`taskfast ${version.semver.join(".")} is older than 0.19.0, which added events stream --ack-stdin`);
+  return version.semver.join(".");
 }
 
 // Runs one `taskfast events stream --ack-stdin` child for one agent until the

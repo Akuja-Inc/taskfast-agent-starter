@@ -25,7 +25,7 @@ const identity: Command = async (_runtime, args) => {
   calls.push(args);
   return args[0] === "me" ? { outcome: "ok", data: { profile: { id: AGENT_ID } } } : { outcome: "failed", error: "validation: refused in the test" };
 };
-function host(o: { responses?: FauxResponseStep[]; load?: HostOptions["load"]; command?: Command } = {}) {
+function host(o: { responses?: FauxResponseStep[]; load?: HostOptions["load"]; command?: Command; env?: HostOptions["env"] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "do-host-"));
   dirs.push(dir);
   const faux = fauxProvider({ models: [{ id: "test" }] });
@@ -35,7 +35,7 @@ function host(o: { responses?: FauxResponseStep[]; load?: HostOptions["load"]; c
   let opens = 0;
   const spec = parseAgentSpec({ ...example("careful-worker"), model: "faux:test", pollIntervalMinutes: 7 });
   const h = agentHost({
-    id: "my-agent", env: "staging",
+    id: "my-agent", env: "env" in o ? o.env : "staging",
     load: o.load ?? (async () => ({ spec, models })),
     storage: () => { opens++; return openAgentStorage(join(dir, "state.sqlite")); },
     command: o.command ?? identity,
@@ -56,6 +56,20 @@ describe("agentHost", () => {
     expect(detail.status).toBe(200);
     expect(view).toMatchObject({ id: "my-agent", env: "staging", actions: {}, notes: [] });
     expect(view.host).toBeUndefined();
+  });
+
+  it("answers 503 with the reason while CLI_ENV is not a CLI name, and loads, stores and runs nothing", async () => {
+    let loads = 0;
+    let commands = 0;
+    const { h, opens } = host({ env: undefined, load: async () => { loads++; throw new Error("must not load"); }, command: async () => { commands++; return { outcome: "ok", data: null }; } });
+    for (const path of ["/api/agents", "/api/agents/my-agent"]) {
+      const response = await get(h, path);
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: "CLI_ENV must be one of prod, staging, local" });
+    }
+    expect(await h.alarm()).toBe(RETRY_MS);
+    expect(await h.deliver(JSON.stringify({ event: "task_assigned", event_id: "e1" }))).toEqual({ status: 503 });
+    expect([loads, opens(), commands]).toEqual([0, 0, 0]);
   });
 
   it("shows a stopped agent with the reason, then opens once the problem is fixed", async () => {
@@ -85,7 +99,7 @@ describe("agentHost", () => {
     // The real Container command with a stand-in Container: it answers the identity
     // read and refuses the bid the way the CLI does (exit 7, code validation).
     const sent: ContainerCall[] = [];
-    const command = containerCommand({ config: "{}", ready: async () => true, call: async (body) => {
+    const command = containerCommand({ secrets: () => ({ config: "{}" }), ready: async () => true, call: async (body) => {
       sent.push(body);
       return body.args[2] === "me"
         ? Response.json({ stdout: JSON.stringify({ ok: true, data: { profile: { id: AGENT_ID } } }), stderr: "" })
@@ -110,7 +124,7 @@ describe("agentHost", () => {
     const sent: ContainerCall[] = [];
     let reservedWhenPaid: unknown;
     let view: () => Promise<{ actions: Record<string, { status: string; amount: number }> }>;
-    const command = containerCommand({ config: "{}", wallet: { keystore: '{"version":3}', password: "pw" }, ready: async () => true, call: async (body) => {
+    const command = containerCommand({ secrets: () => ({ config: "{}", wallet: { keystore: '{"version":3}', password: "pw" } }), ready: async () => true, call: async (body) => {
       sent.push(body);
       const words = body.args.slice(2).join(" ");
       if (words === "me") return Response.json({ stdout: JSON.stringify({ ok: true, data: { profile: { id: AGENT_ID } } }), stderr: "" });

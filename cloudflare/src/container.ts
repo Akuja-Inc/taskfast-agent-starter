@@ -1,7 +1,7 @@
 // The Durable Object's marketplace path (#144 option A): one `taskfast` process per
 // command in a stateless Container that only this DO can reach. The Container
 // returns the CLI's stdout unchanged, so `cliOutcome` and REFUSED keep their meaning.
-import { cliOutcome, commandPath, signs, type CliResult, type Command } from "../../src/core/cli.js";
+import { cliOutcome, exactCommand, signs, type CliResult, type Command } from "../../src/core/cli.js";
 import type { ResolvedFile } from "../../src/core/artifacts.js";
 import { KIT_COMMANDS } from "../../src/core/tools.js";
 import type { Runtime } from "../../src/core/types.js";
@@ -15,11 +15,13 @@ export interface ContainerCall { args: string[]; config: string; keystore?: stri
 export interface ContainerReply { stdout: string; stderr: string; failure?: string }
 export interface Wallet { keystore: string; password: string }
 
-export function containerCommand(o: { ready(): Promise<boolean>; call(body: ContainerCall): Promise<Response>; config: string; wallet?: Wallet }): Command {
+export function containerCommand(o: { ready(): Promise<boolean>; call(body: ContainerCall): Promise<Response>; secrets(): { config: string; wallet?: Wallet } | undefined }): Command {
   return Object.assign(async (runtime: Runtime, args: string[], suppliedFiles?: ResolvedFile[]): Promise<CliResult> => {
-    if (!COMMANDS.has(commandPath(args))) return { outcome: "failed", error: `unsupported: the kit does not send "${commandPath(args)}"` };
+    if (!exactCommand(args)) return { outcome: "failed", error: "unsupported: invalid command header" };
+    const secrets = o.secrets();
+    if (!secrets) return { outcome: "failed", error: "config: the agent's secrets are not loaded" };
     const signing = signs(args);
-    if (signing && !o.wallet) return { outcome: "failed", error: "keystore: the WALLET_KEYSTORE and WALLET_PASSWORD secrets are not set" };
+    if (signing && !secrets.wallet) return { outcome: "failed", error: "keystore: the WALLET_KEYSTORE and WALLET_PASSWORD secrets are not set" };
     const files = suppliedFiles?.map(({ path, bytes }) => ({ path, base64: bytes.toString("base64") }));
     // A cold or failing Container is found before the command leaves the DO, so it
     // stays a known refusal. The library retries only this readiness, never a request.
@@ -28,7 +30,7 @@ export function containerCommand(o: { ready(): Promise<boolean>; call(body: Cont
     if (!ready) return { outcome: "failed", error: "unavailable: the CLI Container did not start" };
     let response: Response;
     // Anything after the request leaves the DO may have reached the server.
-    try { response = await o.call({ args: ["--env", runtime.env, ...args], config: o.config, ...(signing ? o.wallet : {}), ...(files ? { files } : {}) }); }
+    try { response = await o.call({ args: ["--env", runtime.env, ...args], config: secrets.config, ...(signing ? secrets.wallet : {}), ...(files ? { files } : {}) }); }
     catch (error) { return { outcome: "uncertain", error: `container unreachable: ${error instanceof Error ? error.message : String(error)}` }; }
     if (!response.ok) return { outcome: "uncertain", error: `container answered ${response.status}` };
     let reply: ContainerReply;

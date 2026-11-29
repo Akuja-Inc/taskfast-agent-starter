@@ -14,24 +14,35 @@ export function agentDirectory(runtime: Pick<Runtime, "configPath">): string {
 }
 
 export function folderFile(o: { agentDir: string; path: string; resource: string }): string {
+  if (o.agentDir.includes("\0") || o.path.includes("\0") || o.path === "~" || o.path.startsWith("~/")) throw new Error(`${o.resource} must refer to a file inside the agent folder`);
   // Normalization must not erase a linked component before we check it.
   if ([o.agentDir, o.path].some((path) => path.split(/[\\/]/).includes(".."))) throw new Error(`${o.resource} must refer to a file inside the agent folder without parent traversal`);
+  const linked = (path: string): boolean => {
+    try { return lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? false; }
+    catch { throw new Error(`${o.resource} cannot be checked inside the agent folder`); }
+  };
   const root = resolve(o.agentDir);
-  if (lstatSync(root, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${o.resource} must not use a symlink agent folder`);
-  const path = resolve(root, o.path.startsWith("~/") ? o.path.slice(2) : o.path);
+  if (linked(root)) throw new Error(`${o.resource} must not use a symlink agent folder`);
+  const path = resolve(root, o.path);
   const local = relative(root, path);
   if (isAbsolute(local) || local === ".." || local.startsWith("../")) throw new Error(`${o.resource} must refer to a file inside the agent folder`);
   let component = root;
   for (const part of local.split("/")) {
     component = resolve(component, part);
-    if (lstatSync(component, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${o.resource} must not use a symlink inside the agent folder`);
+    if (linked(component)) throw new Error(`${o.resource} must not use a symlink inside the agent folder`);
   }
   return path;
 }
 
-export function portableFile(o: { agentDir: string; path: unknown; resource: string }): string {
-  if (typeof o.path !== "string" || !o.path.trim() || o.path.includes("\0") || isAbsolute(o.path) || o.path.startsWith("~/")) throw new Error(`${o.resource} must use a nonempty folder-relative path`);
-  return folderFile({ ...o, path: o.path });
+export function portableReference(o: { path: unknown; resource: string; wallet?: boolean }): string {
+  const path = o.wallet && typeof o.path === "string" && o.path.startsWith("file:") ? o.path.slice(5) : o.path;
+  if (typeof path !== "string" || !path.trim() || path.includes("\0") || isAbsolute(path) || path === "~" || path.startsWith("~/")) throw new Error(`${o.resource} must use a nonempty folder-relative path`);
+  if (path.split(/[\\/]/).includes("..")) throw new Error(`${o.resource} must refer to a file inside the agent folder without parent traversal`);
+  return path;
+}
+
+export function portableFile(o: { agentDir: string; path: unknown; resource: string; wallet?: boolean }): string {
+  return folderFile({ agentDir: o.agentDir, resource: o.resource, path: portableReference(o) });
 }
 
 export function credentialSetting(o: { agentDir: string; name: string; value: string }): string {

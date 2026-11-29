@@ -10,5 +10,5 @@
     "types": ["node"]
   },
   "include": ["src/**/*", "test/**/*", "cloudflare/src/**/*"],
-  "exclude": ["src/tui/**/*.tsx", "src/tui/node_modules", "cloudflare/src/worker.ts"]
+  "exclude": ["src/tui/**/*.tsx", "src/tui/node_modules", "cloudflare/src/worker.ts", "cloudflare/src/worker.test.ts"]
 }

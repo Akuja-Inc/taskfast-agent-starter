@@ -31,3 +31,7 @@ it("has no import cycle among host modules", () => {
   for (const file of graph.keys()) walk(file, []);
   expect([...new Set(cycles)]).toEqual([]);
 });
+
+it("keeps setup and capability management off the local host", () => {
+  for (const name of ["setup", "capabilities"]) expect(edges(join(ROOT, "src", `${name}.ts`))).not.toContain(join(ROOT, "src", "run.ts"));
+});

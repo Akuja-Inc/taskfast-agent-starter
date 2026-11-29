@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync, truncateSync, utimesSy
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
-import { cliOutcome, commandPath, runCli, signs, stageArtifacts, type Command } from "./cli.js";
+import { atLeast, cliOutcome, commandPath, exactCommand, parseTaskfastVersion, resolveTaskfastBin, runCli, signs, stageArtifacts, type Command } from "./cli.js";
 import type { Command as PolicyCommand } from "./policy.js";
 import { SAMPLES } from "../../test/cli-parity.js";
 import { TOOLS } from "./tools.js";
@@ -200,7 +200,7 @@ const TASK = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
 it.each([
   [["task", "claim", "--", TASK], "task claim"],
   [["bond", "post", "--dry-run", "--", TASK], "bond post"],
-  [["cast", "call", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"], "cast call"],
+  [["cast", "call", "--", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"], "cast call"],
   [["post", "--title=Edit"], "post"],
   [["me"], "me"],
 ])("reads the command path of %j as %s", (args, path) => {
@@ -214,7 +214,7 @@ it("signs exactly the tools that declare it, a dry run included, and nothing int
   }
   expect(Object.entries(TOOLS).filter(([, tool]) => tool.signs).map(([name]) => name).sort()).toEqual(["bond_post", "escrow_sign", "post_task", "settle"]);
   expect(signs(["bond", "post", "--dry-run", "--", TASK])).toBe(true);
-  expect(signs(["cast", "call", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"])).toBe(false);
+  expect(signs(["cast", "call", "--", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"])).toBe(false);
   expect(signs(["artifact", "delete", "--", TASK, TASK])).toBe(false);
   expect(signs(["escalate", "sign", "--", TASK])).toBe(false);
 });
@@ -226,4 +226,77 @@ it("passes the unlock file to bond post whose operand is a lowercase hyphenated 
   expect(result.outcome).toBe("ok");
   expect((result.data as { args: string[] }).args).toContain(`--wallet-password-file=${runtime.walletPasswordFile}`);
   expect(commandPath(["bond", "post", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "--dry-run"])).toBe("bond post");
+});
+
+it.each([
+  ["a release", "taskfast 0.24.0\n", { text: "0.24.0", semver: [0, 24, 0] }],
+  ["a release with no newline", "taskfast 1.2.3", { text: "1.2.3", semver: [1, 2, 3] }],
+  ["a pre-release", "taskfast 0.19.7-fixture\n", { text: "0.19.7-fixture", semver: [0, 19, 7] }],
+  ["a build with no number", "taskfast fixture\n", { text: "fixture" }],
+])("reads the version of %s", (_name, stdout, expected) => {
+  expect(parseTaskfastVersion(stdout)).toEqual(expected);
+});
+
+it.each([
+  ["nothing", ""],
+  ["another program", "other 0.24.0\n"],
+  ["no version", "taskfast \n"],
+  ["a long version", `taskfast ${"1".repeat(129)}\n`],
+])("refuses %s as a version", (_name, stdout) => {
+  expect(parseTaskfastVersion(stdout)).toBeUndefined();
+  expect(parseTaskfastVersion(stdout, { strict: true })).toBeUndefined();
+});
+
+it.each([
+  ["trailing words", "taskfast 0.24.0 extra\n"],
+  ["a build line", "taskfast 0.24.0\nbuilt 2026-11-01 abc123\n"],
+])("reads a minimum-version prefix followed by %s, and refuses it for strict provenance", (_name, stdout) => {
+  expect(parseTaskfastVersion(stdout)).toEqual({ text: "0.24.0", semver: [0, 24, 0] });
+  expect(parseTaskfastVersion(stdout, { strict: true })).toBeUndefined();
+});
+
+it("compares a version with a minimum", () => {
+  expect(atLeast([0, 26, 0], [0, 26, 0])).toBe(true);
+  expect(atLeast([0, 26, 1], [0, 26, 0])).toBe(true);
+  expect(atLeast([0, 27, 0], [0, 26, 5])).toBe(true);
+  expect(atLeast([1, 0, 0], [0, 26, 0])).toBe(true);
+  expect(atLeast([0, 25, 9], [0, 26, 0])).toBe(false);
+  expect(atLeast([0, 18, 9], [0, 19, 0])).toBe(false);
+});
+
+it("names a command only when the leading words are exactly one", () => {
+  expect(exactCommand(["task", "bids", "--", TASK])).toBe("task bids");
+  expect(exactCommand(["me"])).toBe("me");
+  expect(exactCommand(["me", "unexpected"])).toBeUndefined();
+  expect(exactCommand(["task", "bids", "extra", "--", TASK])).toBeUndefined();
+  expect(exactCommand(["unknown"])).toBeUndefined();
+  expect(exactCommand(["--env", "prod"])).toBeUndefined();
+  expect(commandPath(["me", "unexpected"])).toBe("me");
+});
+
+it("resolves a path override to an absolute path and leaves a bare name to PATH", () => {
+  expect(resolveTaskfastBin(undefined, "/base")).toBe("taskfast");
+  expect(resolveTaskfastBin("", "/base")).toBe("taskfast");
+  expect(resolveTaskfastBin("nightly", "/base")).toBe("nightly");
+  expect(resolveTaskfastBin("./bin/taskfast", "/base")).toBe("/base/bin/taskfast");
+  expect(resolveTaskfastBin("../bin/taskfast", "/base/sub")).toBe("/base/sub/../bin/taskfast");
+  expect(resolveTaskfastBin("/opt/x/../taskfast", "/base")).toBe("/opt/x/../taskfast");
+  expect(resolveTaskfastBin("/opt/taskfast", "/base")).toBe("/opt/taskfast");
+});
+
+it("keeps .. after a symlink for the OS to follow, for a relative and an absolute override", () => {
+  const base = mkdtempSync(join(tmpdir(), "taskfast-bin-"));
+  directories.push(base);
+  for (const [dir, marker] of [["real/bin", "followed"], ["bin", "collapsed"]] as const) {
+    mkdirSync(join(base, dir), { recursive: true });
+    writeFileSync(join(base, dir, "taskfast"), `#!/bin/sh\nprintf ${marker}\n`, { mode: 0o700 });
+  }
+  mkdirSync(join(base, "real/sub"));
+  symlinkSync(join(base, "real/sub"), join(base, "link"));
+  const run = (path: string) => execFileSync(path, [], { encoding: "utf8" });
+  const rel = resolveTaskfastBin("link/../bin/taskfast", base);
+  expect([rel, run(rel)]).toEqual([`${base}/link/../bin/taskfast`, "followed"]);
+  const absolute = `${base}/link/../bin/taskfast`;
+  expect(resolveTaskfastBin(absolute, "/elsewhere")).toBe(absolute);
+  expect(run(resolveTaskfastBin(absolute, "/elsewhere"))).toBe("followed");
 });

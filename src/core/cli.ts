@@ -21,7 +21,26 @@ export interface CliResult {
 // CLI error codes that mean the request was refused before it did anything.
 const REFUSED = new Set(["usage", "auth", "missing_api_key", "rate_limited", "validation", "keystore", "signing", "config", "unimplemented", "custom_api_base"]);
 
-export const taskfastBin = (): string => process.env.TASKFAST_BIN ?? "taskfast";
+export const resolveTaskfastBin = (named: string | undefined, base: string): string => {
+  if (!named) return "taskfast";
+  if (!named.includes("/") || isAbsolute(named)) return named;
+  return `${base.replace(/\/+$/, "")}/${named.replace(/^(\.\/)+/, "")}`;
+};
+export const taskfastBin = (): string => resolveTaskfastBin(process.env.TASKFAST_BIN, process.cwd());
+
+export interface TaskfastVersion { text: string; semver?: [number, number, number] }
+export function parseTaskfastVersion(stdout: string, o: { strict?: boolean } = {}): TaskfastVersion | undefined {
+  const found = /^taskfast (\S{1,128})(?=\s|$)/.exec(stdout);
+  if (!found) return undefined;
+  if (o.strict && stdout.slice(found[0].length).trim() !== "") return undefined;
+  const text = found[1]!;
+  const numbers = /^(\d+)\.(\d+)\.(\d+)/.exec(text);
+  return { text, ...(numbers ? { semver: [Number(numbers[1]), Number(numbers[2]), Number(numbers[3])] as [number, number, number] } : {}) };
+}
+export const atLeast = (found: readonly number[], need: readonly number[]): boolean => {
+  for (let i = 0; i < need.length; i++) if (found[i] !== need[i]) return found[i]! > need[i]!;
+  return true;
+};
 
 // The whole environment of a taskfast child: only its own config.
 // No model credential, wallet password or custom endpoint leaks from the host.
@@ -34,9 +53,19 @@ export function parseWalletPasswordFile(value: unknown): string {
 
 export type Command = ((runtime: Runtime, args: string[], files?: ResolvedFile[]) => Promise<CliResult>) & { bytesOnly?: true };
 
-export const commandPath = (args: string[]): string => {
+const leadingWords = (args: string[]): string[] => {
   const words: string[] = [];
   for (const arg of args) { if (!/^[a-z][a-z-]*$/.test(arg)) break; words.push(arg); }
+  return words;
+};
+
+export const exactCommand = (args: string[]): string | undefined => {
+  const head = leadingWords(args).join(" ");
+  return KIT_COMMANDS.has(head) ? head : undefined;
+};
+
+export const commandPath = (args: string[]): string => {
+  const words = leadingWords(args);
   for (let length = words.length; length > 0; length--) {
     const known = words.slice(0, length).join(" ");
     if (KIT_COMMANDS.has(known)) return known;

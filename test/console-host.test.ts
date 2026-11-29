@@ -219,6 +219,21 @@ it("keeps malformed agents visible and the console alive when all agents stop", 
   });
 });
 
+it.each([
+  ["a number", 42, /wallet reference must use a nonempty folder-relative path/],
+  ["a path through a regular file", "plain-file/synthetic-private-name", /^wallet reference cannot be checked inside the agent folder$/],
+])("keeps an agent with a bad wallet reference (%s) as a stopped agent the owner can inspect", async (_name, keystore, reason) => {
+  const dir = folders("me");
+  writeFileSync(join(dir, "me", "plain-file"), "synthetic");
+  writeFileSync(join(dir, "me", ".taskfast", "config.json"), JSON.stringify({ environment: "local", keystore_path: keystore }));
+  await host({ agentsDir: dir, console: { port: 0 } }, async (link, calls, lines) => {
+    const rows = await roster(link!);
+    expect(rows).toMatchObject([{ id: "me", state: "stopped", reason: expect.stringMatching(reason) }]);
+    expect(calls).toEqual([]);
+    expect(JSON.stringify(rows) + lines.join("\n")).not.toMatch(/synthetic-private-name|plain-file|ENOTDIR/);
+  });
+});
+
 it("skips a malformed private config without publishing JSON parser snippets", async () => {
   const dir = folders("me", "healthy");
   const secret = "synthetic-private-token-not-for-display";
@@ -227,7 +242,7 @@ it("skips a malformed private config without publishing JSON parser snippets", a
     const rows = await roster(link!);
     expect(rows).toMatchObject([{ id: "healthy", state: "ready" }]);
     expect(calls).toEqual(["open healthy"]);
-    expect(lines).toContain("me: skipped: cannot read .taskfast/config.json as JSON");
+    expect(lines).toContain("me: skipped: .taskfast/config.json is not JSON");
     expect(JSON.stringify(rows)).not.toContain(secret);
     expect(lines.join("\n")).not.toContain(secret);
     expect((await get(link!, "/")).status).toBe(200);

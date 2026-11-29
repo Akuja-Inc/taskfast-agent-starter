@@ -6,7 +6,7 @@ import { amountOf } from "../../src/core/money.js";
 import { TOOLS } from "../../src/core/tools.js";
 import { dispatched, SAMPLES } from "../../test/cli-parity.js";
 import { valid } from "../cli/server.mjs";
-import { commandPath } from "../../src/core/cli.js";
+import { exactCommand } from "../../src/core/cli.js";
 import { COMMANDS, containerCommand, type ContainerCall } from "./container.js";
 
 const runtime = { env: "staging" as const, configPath: "/bundle/agent/.taskfast/config.json" };
@@ -26,18 +26,17 @@ describe("COMMANDS", () => {
     for (const [name, tool] of Object.entries(TOOLS)) {
       if (tool.kind === "memory") continue;
       const samples = SAMPLES[name];
-      for (const input of Array.isArray(samples) ? samples : [samples]) expect(commandPath(dispatched(tool, input as never)), name).toBe(tool.command);
+      for (const input of Array.isArray(samples) ? samples : [samples]) expect(exactCommand(dispatched(tool, input as never)), name).toBe(tool.command);
     }
   });
 });
 
 describe("containerCommand", () => {
-  function command(reply: () => Promise<Response>, o: { ready?: () => Promise<boolean>; wallet?: typeof wallet | null } = {}) {
+  function command(reply: () => Promise<Response>, o: { ready?: () => Promise<boolean>; wallet?: typeof wallet | null; secrets?: null } = {}) {
     const sent: ContainerCall[] = [];
     let checks = 0;
     const run = containerCommand({
-      config: '{"api_key":"k"}',
-      ...(o.wallet === null ? {} : { wallet: o.wallet ?? wallet }),
+      secrets: () => o.secrets === null ? undefined : { config: '{"api_key":"k"}', ...(o.wallet === null ? {} : { wallet: o.wallet ?? wallet }) },
       ready: async () => { checks++; return o.ready ? o.ready() : true; },
       call: async (body) => { sent.push(body); return reply(); },
     });
@@ -51,6 +50,13 @@ describe("containerCommand", () => {
     expect(sent).toEqual([{ args: ["--env", "staging", "task", "bids", "--", TASK], config: '{"api_key":"k"}' }]);
     expect(result.outcome).toBe("ok");
     expect(result.data).toEqual(JSON.parse(capture("task-bids.json")).data);
+  });
+  it("refuses before anything leaves when the secrets are not loaded", async () => {
+    const { sent, run, checks } = command(ok, { secrets: null });
+    const result = await run(runtime, ["task", "bids", "--", TASK]);
+    expect(result).toEqual({ outcome: "failed", error: "config: the agent's secrets are not loaded" });
+    expect(sent).toEqual([]);
+    expect(checks()).toBe(0);
   });
   it("sends a write that does not sign without the wallet", async () => {
     const { sent, run } = command(ok);
@@ -119,9 +125,22 @@ describe("containerCommand", () => {
     expect(result.outcome).toBe("failed");
     expect(result.error).toMatch(/^validation: /);
   });
+  it.each([
+    [["me", "unexpected"]],
+    [["task", "bids", "extra", "--", TASK]],
+    [["cast", "call", "x"]],
+    [["wallet", "balance", "me"]],
+  ])("refuses %j, whose leading words are not exactly one command", async (args) => {
+    const { sent, run, checks } = command(ok);
+    const result = await run(runtime, args);
+    expect(result.outcome).toBe("failed");
+    expect(result.error).toBe("unsupported: invalid command header");
+    expect(sent).toEqual([]);
+    expect(checks()).toBe(0);
+  });
   it("dispatches the bond token's decimals read, without the wallet", async () => {
     const { sent, run } = command(async () => Response.json({ stdout: capture("gh70/cast-decimals.json"), stderr: "" }));
-    const result = await run(runtime, ["cast", "call", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"]);
+    const result = await run(runtime, ["cast", "call", "--", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"]);
     expect(result.outcome).toBe("ok");
     expect(sent).toHaveLength(1);
     expect(Object.keys(sent[0]!).sort()).toEqual(["args", "config"]);

@@ -2,14 +2,14 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { providerSource } from "../src/core/model.js";
 import { loadSkills } from "../src/core/skills.js";
 import { splitModel } from "../src/core/spec.js";
-import { taskfastEnv } from "../src/run.js";
 import { ADJECTIVES, agentName, installedVersion, NOUNS, parseSetupArgs, readCatalogue, setup, upsertEnv, type SetupIO, type SetupOptions } from "../src/setup.js";
 
 const ROOT = join(import.meta.dirname, "..");
+afterEach(() => vi.unstubAllEnvs());
 const CATALOGUE = readCatalogue(ROOT);
 const entry = (id: string) => {
   const p = CATALOGUE.find((p) => p.id === id);
@@ -468,10 +468,6 @@ describe("command line", () => {
     expect(parseSetupArgs(["--no-taskfast-skill"]).taskfastSkill).toBe(false);
     expect(() => parseSetupArgs(["--envv", "staging"])).toThrow(/Unknown option '--envv'/);
   });
-  it("maps only the kit environment names to TaskFast", () => {
-    expect(["production", "staging", "development"].map(taskfastEnv)).toEqual(["prod", "staging", "local"]);
-    for (const other of ["dev", "prod", "local"]) expect(() => taskfastEnv(other)).toThrow(/--env must be/);
-  });
 });
 
 describe("upsertEnv", () => {
@@ -571,6 +567,70 @@ const keyless = (opts: Parameters<typeof kit>[1] & { cli?: Parameters<typeof key
 };
 const passwordFile = (k: { root: string }) => join(k.root, "agents", "flagged", ".taskfast", "wallet-password");
 const everything = (k: { logs: string[] }) => k.logs.join("\n");
+
+describe("the taskfast binary", () => {
+  it("runs an absolute override for the skill export", async () => {
+    const k = kit([], { env: { PATH: "/usr/bin", HOME: "/home/someone", TASKFAST_BIN: "/opt/taskfast/bin/taskfast" }, capture: (cmd, args, cwd) => fakeCli(cmd === "/opt/taskfast/bin/taskfast" ? "taskfast" : cmd, args, cwd) });
+    await k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true });
+    expect(k.captured.map(({ cmd }) => cmd)).toEqual(["/opt/taskfast/bin/taskfast", "/opt/taskfast/bin/taskfast"]);
+  });
+  it("resolves a relative override against the setup root, the same for init and the skill export", async () => {
+    const exported = kit([], { env: { PATH: "/usr/bin", HOME: "/home/someone", TASKFAST_BIN: "./bin/my taskfast" }, capture: (cmd, args, cwd) => fakeCli(cmd === join(exported.root, "bin", "my taskfast") ? "taskfast" : cmd, args, cwd) });
+    await exported.run({ ...ALL, env: "staging", init: false, taskfastSkill: true });
+    const absolute = join(exported.root, "bin", "my taskfast");
+    expect(exported.captured.map(({ cmd }) => cmd)).toEqual([absolute, absolute]);
+    const init = keyless({ env: { ...KEYLESS_ENV, TASKFAST_BIN: "./bin/my taskfast" } });
+    await init.run({ ...ALL, env: "staging" });
+    expect(init.captured.map(({ cmd }) => cmd)).toEqual([join(init.root, "bin", "my taskfast"), join(init.root, "bin", "my taskfast")]);
+  });
+  it("leaves a bare override name to PATH", async () => {
+    const k = keyless({ env: { ...KEYLESS_ENV, TASKFAST_BIN: "taskfast-nightly" } });
+    await k.run({ ...ALL, env: "staging" });
+    expect(k.captured.map(({ cmd }) => cmd)).toEqual(["taskfast-nightly", "taskfast-nightly"]);
+  });
+  it("ignores the real process environment", async () => {
+    vi.stubEnv("TASKFAST_BIN", "/process/only/taskfast");
+    const k = keyless();
+    await k.run({ ...ALL, env: "staging" });
+    expect(k.captured.map(({ cmd }) => cmd)).toEqual(["taskfast", "taskfast"]);
+  });
+  it("names the same quoted executable in the prompt and in the manual retry line", async () => {
+    const k = kit(["n"], { env: { TASKFAST_BIN: "./bin/my taskfast" } });
+    await k.run({ ...ALL, env: "staging", init: undefined });
+    const quoted = `'${join(k.root, "bin", "my taskfast")}'`;
+    expect(k.asked.find((a) => a.question.startsWith("\nRun `"))?.question).toContain(`Run \`${quoted} --env staging init`);
+    expect(everything(k)).toContain(`cd agents/flagged && ${quoted} --env staging init`);
+  });
+  it("names the override in the keyless retry line and in its version message", async () => {
+    const k = keyless({ env: { ...KEYLESS_ENV, TASKFAST_BIN: "/opt/taskfast/bin/taskfast" }, cli: { version: "nonsense\n" } });
+    await k.run({ ...ALL, env: "staging" });
+    expect(everything(k)).toContain("cd agents/flagged && /opt/taskfast/bin/taskfast --env staging init");
+    expect(everything(k)).toContain("from `/opt/taskfast/bin/taskfast --version`");
+  });
+});
+
+describe("a version banner with build lines after the version", () => {
+  it("still starts keyless init", async () => {
+    const k = keyless({ cli: { version: "taskfast 0.26.0\nbuilt 2026-11-01 abc123\n" } });
+    await k.run({ ...ALL, env: "staging" });
+    expect(k.captured.map((c) => c.args)).toEqual([["--version"], INIT_ARGS]);
+  });
+});
+
+describe("a version probe that prints a version and exits nonzero", () => {
+  const failing = (...[cmd, args, cwd]: Parameters<SetupIO["capture"]>) => args[0] === "--version" ? { status: 1, stdout: "taskfast 0.26.0\n" } : fakeCli(cmd, args, cwd);
+  it("stops the skill export before it runs anything else", async () => {
+    const k = kit([], { env: { PATH: "/usr/bin", HOME: "/home/someone" }, capture: failing });
+    await expect(k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true })).rejects.toThrow("taskfast skills did not finish");
+    expect(k.captured.map(({ args }) => args)).toEqual([["--version"]]);
+  });
+  it("does not run keyless init", async () => {
+    const k = keyless({ cli: { version: "taskfast 0.26.0\n", versionStatus: 1 } });
+    await k.run({ ...ALL, env: "staging" });
+    expect(k.captured.map((c) => c.args)).toEqual([["--version"]]);
+    expect(everything(k)).toContain("Setup did not run taskfast init: it could not read a taskfast version");
+  });
+});
 
 describe("keyless first run", () => {
   it("creates the agent with no key, shows only the CLI's stderr link, and keeps every secret out of setup's output", async () => {

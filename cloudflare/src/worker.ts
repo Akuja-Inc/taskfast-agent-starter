@@ -7,14 +7,15 @@ import { Container } from "@cloudflare/containers";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { createAgentModels } from "../../src/core/model.js";
 import { parseAgentFile, parseAgentSpec } from "../../src/core/spec.js";
-import { ENVS, type Env as CliEnv } from "../../src/core/types.js";
+import { ENVS } from "../../src/core/types.js";
 // Text modules from the owner's git-ignored cloudflare/agent/ folder (wrangler.jsonc rules).
 import agentFile from "../agent/agent.json";
 import instructions from "../agent/INSTRUCTIONS.md";
 import { gate, reply } from "./gate.js";
+import { agentFolder } from "./agent-folder.js";
 import { agentHost, RETRY_MS, type AgentHost } from "./host.js";
 import { containerCommand } from "./container.js";
-import { parseSecrets } from "./secrets.js";
+import { parseSecrets, type Secrets } from "./secrets.js";
 import { MAX_WEBHOOK_BYTES, verifyWebhook, WEBHOOK_PATH } from "./webhook.js";
 
 interface Env {
@@ -35,7 +36,6 @@ interface Env {
   WEBHOOK_SECRET?: string;
 }
 
-const FOLDER = "/tmp/agent";
 
 export class Cli extends Container {
   defaultPort = 8080;
@@ -46,29 +46,25 @@ export class Agent extends DurableObject<Env> {
   host: AgentHost;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    const cliEnv = env.CLI_ENV as CliEnv;
-    // A bad secret stops the agent with its reason when it opens (load below).
-    let secrets: ReturnType<typeof parseSecrets> | undefined;
-    try { secrets = parseSecrets(env); } catch { secrets = undefined; }
+    const folder = agentFolder();
+    let secrets: Secrets | undefined;
     const cli = () => env.CLI.getByName(env.AGENT_ID);
-    mkdirSync(FOLDER, { recursive: true, mode: 0o700 });
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
     this.host = agentHost({
-      id: env.AGENT_ID, env: cliEnv,
-      load: async () => {
-        if (!ENVS.includes(cliEnv)) throw new Error(`CLI_ENV must be one of ${ENVS.join(", ")}`);
-        const { settings } = parseSecrets(env);
+      id: env.AGENT_ID, env: ENVS.find((name) => name === env.CLI_ENV),
+      load: async (cliEnv) => {
+        secrets = parseSecrets(env, cliEnv);
         const spec = parseAgentSpec({ ...parseAgentFile(agentFile), instructions });
-        return { spec, models: await createAgentModels(spec.model, { agentDir: FOLDER, settings }) };
+        return { spec, models: await createAgentModels(spec.model, { agentDir: folder, settings: secrets.settings }) };
       },
       storage: () => openDurableObjectSqliteStorage(ctx.storage),
       command: containerCommand({
-        config: secrets?.config ?? "",
-        ...(secrets?.wallet ? { wallet: secrets.wallet } : {}),
+        secrets: () => secrets,
         // One Container instance per agent, addressed only through this binding.
         ready: async () => (await cli().fetch("http://cli/health")).ok,
         call: (body) => cli().fetch("http://cli/run", { method: "POST", body: JSON.stringify(body) }),
       }),
-      folder: FOLDER,
+      folder,
       log: (line) => console.log(line),
     });
     // Each new instance opens the store, which turns an interrupted reservation into

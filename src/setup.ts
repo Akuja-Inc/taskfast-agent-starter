@@ -11,10 +11,11 @@ import input from "@inquirer/input";
 import password from "@inquirer/password";
 import { createAgentModels, providerSource } from "./core/model.js";
 import { credentialSetting, folderFile, PASSWORD_PATH, WALLET_PATH } from "./core/folder.js";
+import { atLeast, parseTaskfastVersion, resolveTaskfastBin } from "./core/cli.js";
 import { loadSkills, SKILLS_PATH } from "./core/skills.js";
 import { agentFile, INSTRUCTIONS_PATH, parseAgentFile, parseAgentSpec } from "./core/spec.js";
 import type { Role } from "./core/types.js";
-import { ENVIRONMENTS, taskfastEnv, type Environment } from "./run.js";
+import { ENVIRONMENTS, taskfastEnv, type Environment } from "./core/environment.js";
 
 // One entry of the catalogue generated from the installed pi-ai pin.
 export interface Provider {
@@ -165,17 +166,16 @@ export function agentName(random: () => number = Math.random): string {
 const KEYLESS_CLI = [0, 26, 0] as const;
 const KEYLESS_ARGS = "--no-interactive";
 
+const quoted = (word: string): string => /^[A-Za-z0-9_@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`;
+const cliBin = (io: SetupIO): string => resolveTaskfastBin(io.env.TASKFAST_BIN, io.root);
+
 function cliVersion(io: SetupIO, dir: string): number[] | null {
-  const m = /^taskfast (\d+)\.(\d+)\.(\d+)/.exec(io.capture("taskfast", ["--version"], dir, childEnv(io)).stdout);
-  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  const probe = io.capture(cliBin(io), ["--version"], dir, childEnv(io));
+  return probe.status === 0 ? parseTaskfastVersion(probe.stdout)?.semver ?? null : null;
 }
 function childEnv(io: SetupIO): NodeJS.ProcessEnv {
   return { ...(io.env.PATH === undefined ? {} : { PATH: io.env.PATH }), ...(io.env.HOME === undefined ? {} : { HOME: io.env.HOME }) };
 }
-const atLeast = (found: number[], need: readonly number[]) => {
-  for (let i = 0; i < need.length; i++) if (found[i] !== need[i]) return found[i]! > need[i]!;
-  return true;
-};
 
 function readEnvelope(stdout: string): { action?: string; code?: string; message?: string; retryAfter?: number } {
   try {
@@ -205,15 +205,16 @@ interface KeylessRun {
 }
 
 function keylessInit(io: SetupIO, c: KeylessRun): void {
-  const command = `\n  cd agents/${c.id} && taskfast ${c.initArgs.join(" ")}`;
+  const exe = quoted(cliBin(io));
+  const command = `\n  cd agents/${c.id} && ${exe} ${c.initArgs.join(" ")}`;
   const note = c.generated ? `\nA wallet password was generated and saved in agents/${c.id}/${PASSWORD_PATH}; keep a copy in a safe place.` : "";
   const stop = (why: string) => io.log(`\n${why}${command}${note}`);
   if (!c.ran) return stop("Run it yourself in your own terminal when ready. With no TaskFast API key it needs taskfast 0.26.0 or later and prints a claim link; whoever opens that link owns the agent:");
   if (!io.terminal) return stop("Setup did not run taskfast init: with no TaskFast API key it creates an agent and prints a claim link, and whoever opens that link owns the agent. Setup runs it only at a terminal. Run it yourself in your own terminal, not through a coding agent.");
   const found = cliVersion(io, c.dir);
-  if (!found) return stop("Setup did not run taskfast init: it could not read a taskfast version from `taskfast --version`. Install taskfast 0.26.0 or later (https://github.com/Akuja-Inc/taskfast-cli). Then run:");
+  if (!found) return stop(`Setup did not run taskfast init: it could not read a taskfast version from \`${exe} --version\`. Install taskfast 0.26.0 or later (https://github.com/Akuja-Inc/taskfast-cli). Then run:`);
   if (!atLeast(found, KEYLESS_CLI)) return stop(`taskfast ${found.join(".")} is installed. Creating an agent without a TaskFast API key needs taskfast 0.26.0 or later, so setup did not run taskfast init. Upgrade it (brew upgrade akuja-inc/taskfast/taskfast-cli, or see https://github.com/Akuja-Inc/taskfast-cli), or set TASKFAST_HUMAN_API_KEY to a personal API key from TaskFast's /accounts page. Then run:`);
-  const result = io.capture("taskfast", c.initArgs, c.dir, childEnv(io));
+  const result = io.capture(cliBin(io), c.initArgs, c.dir, childEnv(io));
   const reply = readEnvelope(result.stdout);
   const saved = existsSync(join(c.dir, ".taskfast/config.json"));
   const why = reply.code === undefined ? "no reason given" : `${reply.code}${reply.message ? `: ${reply.message}` : ""}`;
@@ -278,9 +279,10 @@ function exportTaskfastSkill(io: SetupIO, cliEnv: string): Bundle {
   const tmp = mkdtempSync(join(tmpdir(), "taskfast-skill-"));
   try {
     const env = { PATH: io.env.PATH ?? "", HOME: tmp };
-    const version = /^taskfast (\S+)\s*$/.exec(io.capture("taskfast", ["--version"], tmp, env).stdout)?.[1];
+    const probe = io.capture(cliBin(io), ["--version"], tmp, env);
+    const version = probe.status === 0 ? parseTaskfastVersion(probe.stdout, { strict: true })?.text : undefined;
     const args = [...(cliEnv === "prod" ? [] : ["--env", cliEnv]), `--config=${join(tmp, "absent.json")}`, "--no-trace", "skills", "--yes"];
-    if (!version || io.capture("taskfast", args, tmp, env).status !== 0) {
+    if (!version || io.capture(cliBin(io), args, tmp, env).status !== 0) {
       throw new Error("taskfast skills did not finish; install the taskfast CLI, or run setup without --taskfast-skill");
     }
     const skills = loadSkills(tmp);
@@ -501,7 +503,7 @@ export async function setup(io: SetupIO, o: SetupOptions = {}): Promise<void> {
   const keyless = !io.env.TASKFAST_API_KEY && !io.env.TASKFAST_HUMAN_API_KEY && !existsSync(join(dir, ".taskfast/config.json"));
   const name = keyless ? agentName(io.random) : "";
   const initArgs = [...(cliEnv === "prod" ? [] : ["--env", cliEnv]), "init", `--keystore-path=${WALLET_PATH}`, ...(keyless ? [KEYLESS_ARGS, `--agent-name=${name}`] : [])];
-  const initCmd = `taskfast ${initArgs.join(" ")}`;
+  const initCmd = `${quoted(cliBin(io))} ${initArgs.join(" ")}`;
   const outcome = keyless ? `creates the agent on ${environment} without a TaskFast account, sets up its wallet and prints a link you open to claim it` : `signs the agent up on ${environment} and sets up its wallet`;
   const ran = o.init ?? !/^n/i.test(await io.ask(`\nRun \`${initCmd}\` in agents/${id} now? It ${outcome}. [Y/n]: `));
   const generated = keyless && !existsSync(passwordPath) && o.walletPasswordEnv === undefined;
@@ -537,8 +539,8 @@ export async function setup(io: SetupIO, o: SetupOptions = {}): Promise<void> {
   if (ran && shellPassword) io.log(`taskfast init runs without TASKFAST_WALLET_PASSWORD, so the wallet uses agents/${id}/${PASSWORD_PATH} as the agent does.`);
   if (keyless) keylessInit(io, { id, dir, environment, initArgs, name, ran, generated });
   else {
-    const status = ran ? io.run("taskfast", initArgs, dir, initEnv) : -1;
-    if (status !== 0) io.log(`\n${ran ? "taskfast init did not finish. " : ""}Run it yourself when ready:\n  cd agents/${id} && taskfast ${initArgs.join(" ")}`);
+    const status = ran ? io.run(cliBin(io), initArgs, dir, initEnv) : -1;
+    if (status !== 0) io.log(`\n${ran ? "taskfast init did not finish. " : ""}Run it yourself when ready:\n  cd agents/${id} && ${quoted(cliBin(io))} ${initArgs.join(" ")}`);
   }
 
   io.log(`\nNext:\n  pnpm agents --env ${environment}`);
