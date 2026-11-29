@@ -10,7 +10,7 @@ export interface AccessConfig {
   audience: string;
 }
 type Jwk = JsonWebKey & { kid?: string };
-export type FetchKeys = (url: string) => Promise<{ keys: Jwk[] }>;
+export type FetchKeys = (url: string, signal?: AbortSignal) => Promise<{ keys: Jwk[] }>;
 
 const KEY_TTL_MS = 10 * 60_000;
 const REFRESH_MS = 60_000;
@@ -29,8 +29,8 @@ const json = (part: string): Record<string, unknown> => {
   return value as Record<string, unknown>;
 };
 
-export const fetchAccessKeys: FetchKeys = async (url) => {
-  const response = await fetch(url);
+export const fetchAccessKeys: FetchKeys = async (url, signal) => {
+  const response = await fetch(url, { signal });
   if (!response.ok) throw new Error(`certs endpoint answered ${response.status}`);
   return response.json() as Promise<{ keys: Jwk[] }>;
 };
@@ -51,18 +51,23 @@ export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys, o: { dead
     if (failed !== undefined && now - failed < FAILURE_BACKOFF_MS) throw new Error("certs endpoint failed recently");
     fetchedAt.set(url, now);
     const order = ++started;
+    const deadline = o.deadlineMs ?? FETCH_DEADLINE_MS;
+    const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
     try {
       const { keys } = await Promise.race([
-        fetchKeys(url),
-        new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("certs fetch timed out")), o.deadlineMs ?? FETCH_DEADLINE_MS); }),
+        fetchKeys(url, controller.signal),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => { timedOut = true; controller.abort(); reject(new Error("certs fetch timed out")); }, deadline);
+        }),
       ]);
       if (!Array.isArray(keys)) throw new Error("certs endpoint returned no keys");
       failedAt.delete(url);
       if (!((caches.get(url)?.order ?? 0) > order)) caches.set(url, { at: now, keys, order });
       return keys;
     } catch (error) {
-      failedAt.set(url, now);
+      failedAt.set(url, timedOut ? now + deadline : now);
       throw error;
     } finally { clearTimeout(timer); }
   }

@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -23,6 +24,17 @@ try:
     def post(path, body):
         request = urllib.request.Request(base.rstrip("/") + path, data=json.dumps(body).encode(), method="POST", headers={"authorization": f"Bearer {token}", "content-type": "application/json"})
         urllib.request.urlopen(request, timeout=60).close()
+
+    def roster():
+        request = urllib.request.Request(base.rstrip("/") + "/api/agents", headers={"authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.load(response)["agents"]
+
+    deadline = time.monotonic() + 60
+    while not any(agent["id"] == "shop" and agent.get("state", "ready") == "ready" for agent in roster()):
+        if time.monotonic() > deadline:
+            raise SystemExit("shop did not become ready within 60 seconds")
+        time.sleep(0.5)
 
     for text in ("Keep every bid under $20", "Skip jobs that need a phone call"):
         post("/api/agents/shop/orders", {"text": text})

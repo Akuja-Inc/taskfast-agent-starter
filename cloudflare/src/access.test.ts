@@ -110,6 +110,20 @@ describe("accessVerifier", () => {
     const hangs = accessVerifier(() => new Promise<never>(() => {}), { deadlineMs: 20 });
     expect(await hangs(mint(), config, NOW)).toEqual({ ok: false, reason: "Access keys are unavailable" });
   });
+  it("aborts a fetch that passes its deadline and does not retry it until the backoff ends", async () => {
+    const signals: AbortSignal[] = [];
+    const hangs = accessVerifier((_url, signal) => new Promise<never>((_resolve, reject) => {
+      signals.push(signal!);
+      signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+    }), { deadlineMs: 20 });
+    expect(await hangs(mint(), config, NOW)).toEqual({ ok: false, reason: "Access keys are unavailable" });
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(true);
+    expect(await hangs(mint(), config, NOW + 20)).toEqual({ ok: false, reason: "Access keys are unavailable" });
+    expect(signals).toHaveLength(1);
+    await hangs(mint(), config, NOW + 20 + 5000);
+    expect(signals).toHaveLength(2);
+  });
   it("keeps its keys per verifier, not for the whole process", async () => {
     await check(mint());
     let second = 0;
