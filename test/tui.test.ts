@@ -478,3 +478,17 @@ it("sends the order, text and revision captured when the editor opened, even aft
   const later = keys(refreshed, editor.ui);
   expect(orderEditEffect(later.ui.orderEdit!, "Changed")).toEqual({ kind: "call", method: "PUT", action: "orders/0", body: { expect: "Same", text: "Changed", revision: 5 } });
 });
+
+it("asks to select an order again instead of retargeting another row when the selected order disappeared", () => {
+  const view = fixtureView();
+  view.operator.orders = ["First order.", "Second order."];
+  view.operator.orderRevision = 3;
+  const picker = keys(view, { ...initialUi(), tab: "settings", panel: "orders", order: 1 });
+  const removed = fixtureView();
+  removed.operator.orders = ["First order."];
+  removed.operator.orderRevision = 4;
+  const later = keys(removed, picker.ui);
+  expect(later.run("d")).toEqual([{ kind: "notice", text: "Select an order first." }]);
+  expect(later.run("enter")).toEqual([{ kind: "notice", text: "Select an order first." }]);
+  expect(later.ui.editing).toBeUndefined();
+});

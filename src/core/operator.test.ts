@@ -47,6 +47,7 @@ async function open(dir = mkdtempSync(join(tmpdir(), "operator-")), dispatch?: (
   opened.push(agent);
   return { agent, calls, faux, dir };
 }
+const rev = async (kit: { agent: MarketplaceAgent }) => ({ revision: (await kit.agent.operator.state()).orderRevision });
 async function run(agent: MarketplaceAgent) { await agent.ping(); await agent.waitForIdle(); }
 
 it("keeps the operator's controls across closing and reopening the store", async () => {
@@ -178,7 +179,7 @@ it("puts standing orders in every system prompt, where the agent's own forget ca
   const kit = await open();
   await kit.agent.operator.addOrder("Keep every job under $15 this week.");
   await kit.agent.operator.addOrder("Prefer workers with at least one review.");
-  await kit.agent.operator.removeOrder(1, "Prefer workers with at least one review.");
+  await kit.agent.operator.removeOrder(1, "Prefer workers with at least one review.", await rev(kit));
   const prompts: string[] = [];
   kit.faux.setResponses([
     (ctx) => (prompts.push(JSON.stringify(ctx.messages)), fauxAssistantMessage([fauxToolCall("forget", { index: 0 })], { stopReason: "toolUse" })),
@@ -199,7 +200,7 @@ it("replaces a standing order in place, and the next prompt carries the new text
   await kit.agent.operator.addOrder("First order.");
   await kit.agent.operator.addOrder("Second order.");
   await kit.agent.operator.addOrder("Third order.");
-  await kit.agent.operator.replaceOrder(1, "Second order.", "Second,\nnow edited.");
+  await kit.agent.operator.replaceOrder(1, "Second order.", "Second,\nnow edited.", await rev(kit));
   expect((await kit.agent.operator.state()).orders).toEqual(["First order.", "Second, now edited.", "Third order."]);
   const prompts: string[] = [];
   kit.faux.setResponses([(ctx) => (prompts.push(JSON.stringify(ctx)), fauxAssistantMessage("Noted."))]);
@@ -381,11 +382,11 @@ it("refuses a stale expect inside the commit, for removing and for replacing", a
   const kit = await open();
   await kit.agent.operator.addOrder("First order.");
   await kit.agent.operator.addOrder("Second order.");
-  expect(await kit.agent.operator.removeOrder(1, "Not the second order.")).toBe("changed");
-  expect(await kit.agent.operator.replaceOrder(1, "Not the second order.", "Replacement.")).toBe("changed");
+  expect(await kit.agent.operator.removeOrder(1, "Not the second order.", await rev(kit))).toBe("changed");
+  expect(await kit.agent.operator.replaceOrder(1, "Not the second order.", "Replacement.", await rev(kit))).toBe("changed");
   expect((await kit.agent.operator.state()).orders).toEqual(["First order.", "Second order."]);
-  expect(await kit.agent.operator.replaceOrder(1, "Second order.", "Second,\nedited.")).toBe("done");
-  expect(await kit.agent.operator.removeOrder(0, "First order.")).toBe("done");
+  expect(await kit.agent.operator.replaceOrder(1, "Second order.", "Second,\nedited.", await rev(kit))).toBe("done");
+  expect(await kit.agent.operator.removeOrder(0, "First order.", await rev(kit))).toBe("done");
   expect((await kit.agent.operator.state()).orders).toEqual(["Second, edited."]);
 });
 
@@ -393,8 +394,8 @@ it("rejects a negative or fractional order index and changes nothing", async () 
   const kit = await open();
   await kit.agent.operator.addOrder("Only order.");
   for (const index of [-1, 0.5, Number.NaN]) {
-    await expect(kit.agent.operator.replaceOrder(index, "Only order.", "Changed.")).rejects.toThrow(/index/);
-    await expect(kit.agent.operator.removeOrder(index, "Only order.")).rejects.toThrow(/index/);
+    await expect(kit.agent.operator.replaceOrder(index, "Only order.", "Changed.", { revision: 0 })).rejects.toThrow(/index/);
+    await expect(kit.agent.operator.removeOrder(index, "Only order.", { revision: 0 })).rejects.toThrow(/index/);
   }
   expect((await kit.agent.operator.state()).orders).toEqual(["Only order."]);
 });
@@ -403,8 +404,8 @@ it("refuses an expectation that is not the order's text, so an absent slot never
   const kit = await open();
   await kit.agent.operator.addOrder("Only order.");
   for (const wrong of [undefined, null, 7]) {
-    await expect(kit.agent.operator.replaceOrder(1, wrong as never, "Appended.")).rejects.toThrow(/expect/);
-    await expect(kit.agent.operator.removeOrder(1, wrong as never)).rejects.toThrow(/expect/);
+    await expect(kit.agent.operator.replaceOrder(1, wrong as never, "Appended.", { revision: 0 })).rejects.toThrow(/expect/);
+    await expect(kit.agent.operator.removeOrder(1, wrong as never, { revision: 0 })).rejects.toThrow(/expect/);
   }
   expect((await kit.agent.operator.state()).orders).toEqual(["Only order."]);
 });
@@ -412,15 +413,17 @@ it("refuses an expectation that is not the order's text, so an absent slot never
 it("lets exactly one of two concurrent edits to the same order win, and stores the winner's text", async () => {
   const kit = await open();
   await kit.agent.operator.addOrder("Shared order.");
+  const shared = await rev(kit);
   const results = await Promise.all([
-    kit.agent.operator.replaceOrder(0, "Shared order.", "Edit A."),
-    kit.agent.operator.replaceOrder(0, "Shared order.", "Edit B."),
+    kit.agent.operator.replaceOrder(0, "Shared order.", "Edit A.", shared),
+    kit.agent.operator.replaceOrder(0, "Shared order.", "Edit B.", shared),
   ]);
   expect([...results].sort()).toEqual(["changed", "done"]);
   expect((await kit.agent.operator.state()).orders).toEqual([results[0] === "done" ? "Edit A." : "Edit B."]);
+  const winner = await rev(kit);
   const [removed, replaced] = await Promise.all([
-    kit.agent.operator.removeOrder(0, results[0] === "done" ? "Edit A." : "Edit B."),
-    kit.agent.operator.replaceOrder(0, results[0] === "done" ? "Edit A." : "Edit B.", "Edit C."),
+    kit.agent.operator.removeOrder(0, results[0] === "done" ? "Edit A." : "Edit B.", winner),
+    kit.agent.operator.replaceOrder(0, results[0] === "done" ? "Edit A." : "Edit B.", "Edit C.", winner),
   ]);
   expect([removed, replaced].sort()).toEqual(["changed", "done"]);
   expect((await kit.agent.operator.state()).orders).toEqual(removed === "done" ? [] : ["Edit C."]);
@@ -444,8 +447,8 @@ it("refuses an order edit whose readiness fails during the document read, and wr
     })), ctx)) as never);
     let ready = true;
     const edit = name === "remove"
-      ? kit.agent.operator.removeOrder(0, "Only order.", { ready: () => ready })
-      : kit.agent.operator.replaceOrder(0, "Only order.", "Changed.", { ready: () => ready });
+      ? kit.agent.operator.removeOrder(0, "Only order.", { ...(await rev(kit)), ready: () => ready })
+      : kit.agent.operator.replaceOrder(0, "Only order.", "Changed.", { ...(await rev(kit)), ready: () => ready });
     await entered;
     ready = false;
     proceed();
@@ -511,4 +514,19 @@ it("defaults a missing revision to 0 in direct snapshots, so two callers cannot 
   expect(await kit.agent.operator.changeNote({ index: 0, expect: "Dup note.", revision: status.memoryRevision }, null)).toBe("changed");
   expect((await kit.agent.operator.state()).orders).toEqual(["Dup order."]);
   expect((await kit.agent.status()).memory).toEqual(["Dup note."]);
+});
+
+it("refuses an indexed order or note change that omits the rendered revision, so adjacent identical rows cannot both be removed", async () => {
+  const kit = await open();
+  await kit.agent.operator.addOrder("Twin.");
+  await kit.agent.operator.addOrder("Twin.");
+  await kit.agent.operator.changeNote(null, "Twin note.");
+  await kit.agent.operator.changeNote(null, "Twin note.");
+  for (const missing of [undefined, {}, { revision: "7" }, { revision: -1 }, { revision: 1.5 }] as never[]) {
+    await expect(kit.agent.operator.removeOrder(0, "Twin.", missing)).rejects.toThrow(/revision/);
+    await expect(kit.agent.operator.replaceOrder(0, "Twin.", "Changed.", missing)).rejects.toThrow(/revision/);
+    await expect(kit.agent.operator.changeNote({ index: 0, expect: "Twin note.", ...(missing as object) } as never, null)).rejects.toThrow(/revision/);
+  }
+  expect((await kit.agent.operator.state()).orders).toEqual(["Twin.", "Twin."]);
+  expect((await kit.agent.status()).memory).toEqual(["Twin note.", "Twin note."]);
 });

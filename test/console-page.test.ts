@@ -106,7 +106,7 @@ const bootPage = (fetch: (path?: unknown, init?: unknown) => Promise<unknown> = 
   const boot = new Function(
     "document", "Node", "sessionStorage", "localStorage", "location", "history",
     "addEventListener", "ResizeObserver", "fetch", "matchMedia", "setInterval", "confirm", "innerHeight", "scrollY", "scrollBy",
-    `${script}\nreturn { header, turnCard, replyBlock, lastSaid, timelineTab, showFrom, jumpTo, onScroll, render, refresh, selectAgent, selectTab, destination, navigate, capabilities, location, history, setDiscard(value) { confirm = () => value; }, acceptView(next) { view = next; render(); }, startupAction, ui, document, app, unlock, submitMessage, promoteMessage, withdrawMessage, viaLabel, setRoster(entries) { token = 'test'; list = { env: 'local', agents: entries }; if (!ui.agent) ui.agent = entries[0]?.id; syncSelection(); render(); }, setView(next) { token = 'test'; ui.agent = 'shop'; list = { env: 'local', agents: [{ id: 'shop', name: 'Demo', role: 'poster' }] }; view = next; following.key = 'test shop 0'; following.up = true; }, setEnv(env) { list = { ...list, env }; } };`,
+    `${script}\nreturn { header, turnCard, replyBlock, lastSaid, timelineTab, showFrom, jumpTo, onScroll, render, refresh, selectAgent, selectTab, destination, navigate, capabilities, location, history, setDiscard(value) { confirm = () => value; }, acceptView(next) { view = next; viewVersion++; render(); }, startupAction, ui, document, app, unlock, submitMessage, promoteMessage, withdrawMessage, viaLabel, setRoster(entries) { token = 'test'; list = { env: 'local', agents: entries }; if (!ui.agent) ui.agent = entries[0]?.id; syncSelection(); render(); }, setView(next) { token = 'test'; ui.agent = 'shop'; list = { env: 'local', agents: [{ id: 'shop', name: 'Demo', role: 'poster' }] }; view = next; viewVersion++; following.key = 'test shop 0'; following.up = true; }, setEnv(env) { list = { ...list, env }; } };`,
   );
   return Object.assign(boot(
     fakeDocument, FakeNode, storage, storage,
@@ -1471,13 +1471,13 @@ const listServer = (orders: string[], notes: string[]) => {
     },
   };
 };
-const ordersPage = (orders: string[], answer: (method: string, path: string, body: unknown) => Response) => {
+const ordersPage = (orders: string[], answer: (method: string, path: string, body: unknown) => Response, beforeDetail?: () => Promise<void>) => {
   const calls: [string, string, unknown][] = [];
   const server = listServer(orders, []);
   const page = bootPage(async (path: unknown, init?: unknown) => {
     const { method = 'GET', body } = (init ?? {}) as RequestInit;
     if (path === '/api/agents') return new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', name: 'Demo', role: 'poster' }] }));
-    if (method === 'GET' && path === '/api/agents/shop') return new Response(JSON.stringify(server.view()));
+    if (method === 'GET' && path === '/api/agents/shop') { const snapshot = server.view(); await beforeDetail?.(); return new Response(JSON.stringify(snapshot)); }
     const parsed = body ? JSON.parse(String(body)) : undefined;
     calls.push([method, String(path), parsed]);
     const response = await answer(method, String(path), parsed);
@@ -1618,6 +1618,31 @@ it("shows the authoritative view when the live view carries a deletion before th
   expect(page.app.querySelectorAll('.reads-block')[2].querySelectorAll('li').map((li) => li.textContent)).toEqual(['Second']);
 });
 
+it("discards the post-write read when a newer live view arrived while it was in flight", async () => {
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { page, calls } = ordersPage(['First', 'Second', 'Third'], ok, async () => held);
+  page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button')[1].listeners.click[0]({});
+  await settle();
+  expect(calls).toHaveLength(1);
+  page.acceptView({ ...demoView(), operator: { ...demoView().operator, orders: ['Third'], orderRevision: 9 } });
+  release();
+  await settle();
+  expect(page.app.querySelectorAll('.reads-block')[2].querySelectorAll('li').map((li) => li.textContent)).toEqual(['Third']);
+});
+
+it("keeps an unrelated order editor and its text when a note removal comes back stale", async () => {
+  let answer: (response: Response) => void = () => {};
+  const pending = new Promise<Response>((resolve) => { answer = resolve; });
+  const { page } = notesPage(['First', 'Second'], () => pending, ['Keep bids small']);
+  page.app.querySelectorAll('.reads-block')[1].querySelectorAll('.row-actions button')[1].listeners.click[0]({});
+  page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button')[0].listeners.click[0]({});
+  page.app.querySelector('#order-edit')!.listeners.input[0]({ target: { value: 'Half-typed order' } });
+  answer(new Response(JSON.stringify({ error: 'notes changed; refresh' }), { status: 409 }));
+  await settle();
+  expect(page.app.querySelector('#order-edit')!.getAttribute('value')).toBe('Half-typed order');
+});
+
 it("cancels an order edit with Escape or Cancel without sending anything", () => {
   const { page, calls } = ordersPage(['Be brief'], ok);
   page.app.querySelector('.row-actions button')!.listeners.click[0]({});
@@ -1631,9 +1656,9 @@ it("cancels an order edit with Escape or Cancel without sending anything", () =>
 });
 
 // gh#125: the owner edits and removes the agent's notes; each write waits for the agent's turn to end.
-const notesPage = (notes: string[], answer: () => Promise<Response>) => {
+const notesPage = (notes: string[], answer: () => Promise<Response>, orders: string[] = []) => {
   const calls: [string, string, unknown][] = [];
-  const server = listServer([], notes);
+  const server = listServer(orders, notes);
   const page = bootPage(async (path: unknown, init?: unknown) => {
     const { method = 'GET', body } = (init ?? {}) as RequestInit;
     if (path === '/api/agents') return new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', name: 'Demo', role: 'poster' }] }));

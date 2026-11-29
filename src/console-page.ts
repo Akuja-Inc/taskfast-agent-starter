@@ -270,7 +270,7 @@ history.replaceState({ consoleNavigation: navigationIndex }, "", navigationUrl);
 let token = store.get("token");
 const ui = { agent: initialDestination.agent || (initialDestination.invalid ? null : store.get("agent")), tab: initialDestination.tab, capability: initialDestination.capability, invalidDestination: initialDestination.invalid, open: new Set(initialDestination.open), raw: new Set(initialDestination.raw), folds: new Set(), checks: new Set(), draft: "", attempt: null, messageError: "", promotions: new Map(), withdrawals: new Map(), notices: new Map(), orderDraft: "", error: "", specDraft: null, reopening: false, focusComposer: true, scrollComposer: false, windowN: 12 };
 let revealLinkedPanels = true;
-let list = null, view = null;
+let list = null, view = null, viewVersion = 0;
 const drafts = new Map(), startupRequests = new Map();
 const selected = () => list && list.agents.find((a) => a.id === ui.agent);
 const stateOf = (entry) => entry ? entry.state || "ready" : "missing";
@@ -393,7 +393,7 @@ const LISTS = {
   orders: { one: "order", One: "Order", changed: "Orders changed. The list now shows the current orders." },
   notes: { one: "note", One: "Note", changed: "Notes changed. The list now shows the current notes." },
 };
-async function changeList(kind, method, action, body, done) {
+async function changeList(kind, method, action, body, done, editor) {
   const key = selectionKey();
   const agent = ui.agent;
   let focus = null;
@@ -403,7 +403,8 @@ async function changeList(kind, method, action, body, done) {
   try {
     await api(method, "/api/agents/" + encodeURIComponent(agent) + "/" + action, body);
     if (selectionKey() !== key) return;
-    try { const next = await api("GET", "/api/agents/" + encodeURIComponent(agent)); if (selectionKey() === key) view = next; } catch {}
+    const seen = viewVersion;
+    try { const next = await api("GET", "/api/agents/" + encodeURIComponent(agent)); if (selectionKey() === key && viewVersion === seen) { view = next; viewVersion++; } } catch {}
     if (selectionKey() !== key) return;
     focus = done();
   }
@@ -411,12 +412,13 @@ async function changeList(kind, method, action, body, done) {
   catch (error) {
     if (selectionKey() !== key) return;
     ui.listNotice = { kind, text: error.status === 409 ? LISTS[kind].changed : error.message };
-    if (error.status === 409) ui.editingRow = null;
+    if (error.status === 409 && editor && ui.editingRow === editor) ui.editingRow = null;
   }
   await refresh();
   if (selectionKey() !== key) return;
   render(true);
   // With no row left to take it, focus goes to the add input, or to the last note.
+  if (ui.editingRow && ui.editingRow !== editor) return;
   (focus && document.querySelector(focus) || document.querySelector(kind === "orders" ? "#order-input" : '[data-focus="note-x:' + (view.notes.length - 1) + '"]'))?.focus({ preventScroll: true });
 }
 ${LIVE}
@@ -533,7 +535,7 @@ function syncSelection() {
   ui.windowN = 12; timelineLength = 0; toEnd = !ui.open.size && !ui.raw.size;
   following = { key, up: false, stop: () => {} };
   if (key) following.stop = follow("/api/agents/" + encodeURIComponent(ui.agent) + "/stream", token,
-    (next) => { if (selectionKey() !== key || following.key !== key) return; view = next; following.up = true; render(); },
+    (next) => { if (selectionKey() !== key || following.key !== key) return; view = next; viewVersion++; following.up = true; render(); },
     () => { if (selectionKey() !== key || following.key !== key) return; following.up = false; refreshDetail(); });
 }
 async function refreshDetail() {
@@ -543,7 +545,7 @@ async function refreshDetail() {
   detailRequest = controller;
   try {
     const next = await api("GET", "/api/agents/" + encodeURIComponent(ui.agent), undefined, controller.signal);
-    if (!controller.signal.aborted && selectionKey() === key && following.key === key && !following.up) { view = next; render(); }
+    if (!controller.signal.aborted && selectionKey() === key && following.key === key && !following.up) { view = next; viewVersion++; render(); }
   } catch (error) {
     if (!controller.signal.aborted && selectionKey() === key) { ui.error = error.message; render(); }
   } finally { if (detailRequest === controller) detailRequest = null; }
@@ -1306,10 +1308,14 @@ function settingsTab() {
       const text = editing.text.trim();
       // The edit pins the text it started from, so a list that moved under it answers 409.
       if (text) changeList(kind, "PUT", kind + "/" + index, { expect: editing.expect, text, revision: editing.revision }, () => {
-        ui.editingRow = null;
+        let focus = null;
+        if (ui.editingRow === editing) {
+          if (editing.text.trim() === text) { ui.editingRow = null; focus = '[data-focus="' + one + '-edit:' + index + '"]'; }
+          else { editing.expect = text; editing.revision = revisionOf(kind); }
+        }
         ui.listNotice = { kind, text: One + " saved. The agent reads it from its next turn." };
-        return '[data-focus="' + one + '-edit:' + index + '"]';
-      });
+        return focus;
+      }, editing);
     } },
       el("input", { id: one + "-edit", type: "text", maxlength: 4000, "aria-label": One + " " + n, value: editing.text, oninput: (e) => { editing.text = e.target.value; }, onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); editRow(kind, null, index); } } }),
       el("button", { type: "submit", class: "primary", text: "Save" }),

@@ -116,7 +116,7 @@ it("applies the owner's changeNote by the prompt's numbers, refuses a stale expe
   expect((await agent.status()).memory).toEqual(["Alpha", "Beta"]);
   await agent.ping(); await agent.waitForIdle();
   expect(prompts[0]).toContain("1: Alpha\\n2: Beta");
-  const edit = (at: { index: number; expect: string } | null, text: string | null) => agent.operator.changeNote(at, text);
+  const edit = async (at: { index: number; expect: string } | null, text: string | null) => agent.operator.changeNote(at && { ...at, revision: (await agent.status()).memoryRevision }, text);
   expect(await edit({ index: 1, expect: "Beta" }, "Beta\r\ntwo")).toBe("done");
   expect(await edit({ index: 1, expect: "Stale" }, "nope")).toBe("changed");
   expect(await edit(null, "Gamma")).toBe("done");

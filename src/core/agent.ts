@@ -82,9 +82,9 @@ export interface OperatorControls {
   steer(requestId: string): Promise<SteerResult>;
   withdraw(requestId: string): Promise<WithdrawResult>;
   addOrder(order: string): Promise<void>;
-  removeOrder(index: number, expect: string, o?: { ready?: () => boolean; revision?: number }): Promise<"done" | "changed" | "not ready">;
-  changeNote(at: { index: number; expect: string; revision?: number } | null, text: string | null, o?: { signal?: AbortSignal; ready?: () => boolean }): Promise<"done" | "changed" | "not ready">;
-  replaceOrder(index: number, expect: string, order: string, o?: { ready?: () => boolean; revision?: number }): Promise<"done" | "changed" | "not ready">;
+  removeOrder(index: number, expect: string, o: { revision: number; ready?: () => boolean }): Promise<"done" | "changed" | "not ready">;
+  changeNote(at: { index: number; expect: string; revision: number } | null, text: string | null, o?: { signal?: AbortSignal; ready?: () => boolean }): Promise<"done" | "changed" | "not ready">;
+  replaceOrder(index: number, expect: string, order: string, o: { revision: number; ready?: () => boolean }): Promise<"done" | "changed" | "not ready">;
   markChecked(id: string): Promise<void>;
   // Admitted marketplace events by `event:<event_id>`, with their run state.
   events(): Promise<Record<string, EventWork>>;
@@ -100,8 +100,10 @@ function parameters(schema: typeof TOOLS[string]["schema"]): TSchema {
   }
   return Type.Object(fields, { additionalProperties: false });
 }
-const revisionHolds = (current: number | undefined, wanted: number | undefined): boolean => wanted === undefined || (current ?? 0) === wanted;
-function orderTarget(index: number, expect: unknown): void {
+const revisionHolds = (current: number | undefined, wanted: number): boolean => (current ?? 0) === wanted;
+const listRevision = (revision: unknown): void => { if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) throw new Error("revision must be the list revision the caller rendered"); };
+function orderTarget(index: number, expect: unknown, revision: unknown): void {
+  listRevision(revision);
   if (!Number.isSafeInteger(index) || index < 0) throw new Error("order index must be a nonnegative whole number");
   if (typeof expect !== "string") throw new Error("expect must be the current order text");
 }
@@ -261,8 +263,8 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         // breaks keeps a multi-line order from forging extra prompt lines.
         await conversation.commit(async (tx) => { const state = await tx.doc(Operator); state.orders.push(oneLine(order)); state.orderRevision = (state.orderRevision ?? 0) + 1; }, context);
       },
-      removeOrder: async (index, expect, o = {}) => {
-        orderTarget(index, expect);
+      removeOrder: async (index, expect, o) => {
+        orderTarget(index, expect, o?.revision);
         return conversation.commit(async (tx) => {
           const state = await tx.doc(Operator);
           if (o.ready && !o.ready()) return "not ready" as const;
@@ -272,8 +274,8 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
           return "done" as const;
         }, context);
       },
-      replaceOrder: async (index, expect, order, o = {}) => {
-        orderTarget(index, expect);
+      replaceOrder: async (index, expect, order, o) => {
+        orderTarget(index, expect, o?.revision);
         return conversation.commit(async (tx) => {
           const state = await tx.doc(Operator);
           if (o.ready && !o.ready()) return "not ready" as const;
@@ -285,6 +287,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         }, context);
       },
       changeNote: async (at, text, o = {}) => {
+        if (at) listRevision(at.revision);
         const release = await quiesce(o.signal ?? new AbortController().signal);
         try {
           return await conversation.commit(async (tx) => {
