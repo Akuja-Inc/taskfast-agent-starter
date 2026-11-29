@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { agentDirectory, folderFile, portableFile, providerSettings } from "./folder.js";
+import { agentDirectory, folderFile, portableFile, portableReference, providerSettings } from "./folder.js";
 
 const roots: string[] = [];
 function folder() {
@@ -98,6 +98,32 @@ describe("portableFile", () => {
     symlinkSync(root, join(dir, "linked"));
     expect(() => portableFile({ agentDir: dir, path: "../k.json", resource: "wallet" })).toThrow("without parent traversal");
     expect(() => portableFile({ agentDir: dir, path: "linked/k.json", resource: "wallet" })).toThrow("symlink");
+  });
+});
+
+describe("a wallet reference with the CLI's file: prefix", () => {
+  it("is checked as the path the CLI opens, and not rewritten", () => {
+    const { dir } = folder();
+    expect(portableReference({ path: "file:.taskfast/wallet.json", resource: "wallet" })).toBe(".taskfast/wallet.json");
+    expect(portableFile({ agentDir: dir, path: "file:.taskfast/wallet.json", resource: "wallet" })).toBe(join(dir, ".taskfast/wallet.json"));
+  });
+  it.each(["file:/etc/passwd", "file:../k.json", "file:~/k.json", "file:~", "file:", "file:   "])("refuses %s", (path) => {
+    expect(() => portableReference({ path, resource: "wallet" })).toThrow(/^wallet must /);
+  });
+  it("refuses a symlink that leaves the folder", () => {
+    const { root, dir } = folder();
+    writeFileSync(join(root, "k.json"), "synthetic");
+    symlinkSync(join(root, "k.json"), join(dir, "link.json"));
+    expect(() => portableFile({ agentDir: dir, path: "file:link.json", resource: "wallet" })).toThrow("wallet must not use a symlink inside the agent folder");
+  });
+  it("strips the prefix once", () => {
+    expect(portableReference({ path: "file:file:k.json", resource: "wallet" })).toBe("file:k.json");
+  });
+});
+
+describe("a bare home-directory reference", () => {
+  it.each(["~", "file:~"])("is refused for %s", (path) => {
+    expect(() => portableReference({ path, resource: "wallet" })).toThrow("wallet must use a nonempty folder-relative path");
   });
 });
 

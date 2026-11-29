@@ -208,7 +208,7 @@ describe("runAgents", () => {
     expect(() => statSync(join(dir, "me", ".pi-state"))).toThrow();
   });
 
-  it.each(["external", "absolute-inside", "escaped", "linked", "cancelled-link", "empty", "invalid"])("refuses a nonportable wallet reference %s before any agent opens", async (kind) => {
+  it.each(["external", "absolute-inside", "escaped", "linked", "cancelled-link", "empty", "invalid", "file-absolute", "file-linked", "file-escaped"])("refuses a nonportable wallet reference %s before any agent opens", async (kind) => {
     const dir = agents(true);
     const home = join(dir, "me");
     const outside = join(dir, "other-wallet.json");
@@ -218,7 +218,7 @@ describe("runAgents", () => {
     symlinkSync(outside, join(home, "linked-wallet.json"));
     mkdirSync(join(dir, "nested"));
     symlinkSync(join(dir, "nested"), join(home, "parent-link"));
-    const references: Record<string, unknown> = { external: outside, "absolute-inside": inside, escaped: "../other-wallet.json", linked: "linked-wallet.json", "cancelled-link": "parent-link/../other-wallet.json", empty: "", invalid: 42 };
+    const references: Record<string, unknown> = { external: outside, "absolute-inside": inside, escaped: "../other-wallet.json", linked: "linked-wallet.json", "cancelled-link": "parent-link/../other-wallet.json", empty: "", invalid: 42, "file-absolute": `file:${outside}`, "file-linked": "file:linked-wallet.json", "file-escaped": "file:../other-wallet.json" };
     writeFileSync(join(home, ".taskfast", "config.json"), JSON.stringify({ environment: "staging", keystore_path: references[kind] }));
     let opens = 0;
     await expect(runAgents({ agentsDir: dir, env: "staging", signal: AbortSignal.abort(), log: () => {}, listen: () => ({ close: async () => {} }), openAgent: async () => {

@@ -240,12 +240,19 @@ it.each([
 it.each([
   ["nothing", ""],
   ["another program", "other 0.24.0\n"],
-  ["trailing words", "taskfast 0.24.0 extra\n"],
-  ["a second line", "taskfast 0.24.0\nmore\n"],
   ["no version", "taskfast \n"],
   ["a long version", `taskfast ${"1".repeat(129)}\n`],
 ])("refuses %s as a version", (_name, stdout) => {
   expect(parseTaskfastVersion(stdout)).toBeUndefined();
+  expect(parseTaskfastVersion(stdout, { strict: true })).toBeUndefined();
+});
+
+it.each([
+  ["trailing words", "taskfast 0.24.0 extra\n"],
+  ["a build line", "taskfast 0.24.0\nbuilt 2026-11-01 abc123\n"],
+])("reads a minimum-version prefix followed by %s, and refuses it for strict provenance", (_name, stdout) => {
+  expect(parseTaskfastVersion(stdout)).toEqual({ text: "0.24.0", semver: [0, 24, 0] });
+  expect(parseTaskfastVersion(stdout, { strict: true })).toBeUndefined();
 });
 
 it("compares a version with a minimum", () => {

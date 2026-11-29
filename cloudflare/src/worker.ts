@@ -12,6 +12,7 @@ import { ENVS } from "../../src/core/types.js";
 import agentFile from "../agent/agent.json";
 import instructions from "../agent/INSTRUCTIONS.md";
 import { gate, reply } from "./gate.js";
+import { agentFolder } from "./agent-folder.js";
 import { agentHost, RETRY_MS, type AgentHost } from "./host.js";
 import { containerCommand } from "./container.js";
 import { parseSecrets, type Secrets } from "./secrets.js";
@@ -21,7 +22,6 @@ interface Env {
   AGENT: DurableObjectNamespace<Agent>;
   CLI: DurableObjectNamespace<Cli>;
   AGENT_ID: string;
-  AGENT_FOLDER?: string;
   CLI_ENV: string;
   ACCESS_TEAM_DOMAIN: string;
   ACCESS_AUD: string;
@@ -36,7 +36,6 @@ interface Env {
   WEBHOOK_SECRET?: string;
 }
 
-const DEFAULT_FOLDER = "/tmp/agent";
 
 export class Cli extends Container {
   defaultPort = 8080;
@@ -47,7 +46,7 @@ export class Agent extends DurableObject<Env> {
   host: AgentHost;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    const folder = env.AGENT_FOLDER ?? DEFAULT_FOLDER;
+    const folder = agentFolder();
     let secrets: Secrets | undefined;
     const cli = () => env.CLI.getByName(env.AGENT_ID);
     mkdirSync(folder, { recursive: true, mode: 0o700 });

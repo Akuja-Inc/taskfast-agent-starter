@@ -563,7 +563,7 @@ export class CapabilityManager {
       const options = { cwd: tmp, env: { PATH: process.env.PATH ?? "", HOME: home }, encoding: "utf8" as const, timeout: 10_000, maxBuffer: 64 * 1024 };
       const version = spawnSync(taskfastBin(), ["--version"], options);
       if (version.error || version.status !== 0) fail("TaskFast CLI version check failed");
-      const parsedVersion = parseTaskfastVersion(version.stdout);
+      const parsedVersion = parseTaskfastVersion(version.stdout, { strict: true });
       if (!parsedVersion) fail("TaskFast CLI returned an invalid version");
       const exported = spawnSync(taskfastBin(), ["--env", this.options.env, `--config=${join(tmp, "absent.json")}`, "--no-trace", "skills", "--yes"], options);
       if (exported.error || exported.status !== 0) fail("TaskFast skill export failed");

@@ -35,9 +35,10 @@ export function folderFile(o: { agentDir: string; path: string; resource: string
 }
 
 export function portableReference(o: { path: unknown; resource: string }): string {
-  if (typeof o.path !== "string" || !o.path.trim() || o.path.includes("\0") || isAbsolute(o.path) || o.path.startsWith("~/")) throw new Error(`${o.resource} must use a nonempty folder-relative path`);
-  if (o.path.split(/[\\/]/).includes("..")) throw new Error(`${o.resource} must refer to a file inside the agent folder without parent traversal`);
-  return o.path;
+  const path = typeof o.path === "string" && o.path.startsWith("file:") ? o.path.slice(5) : o.path;
+  if (typeof path !== "string" || !path.trim() || path.includes("\0") || isAbsolute(path) || path === "~" || path.startsWith("~/")) throw new Error(`${o.resource} must use a nonempty folder-relative path`);
+  if (path.split(/[\\/]/).includes("..")) throw new Error(`${o.resource} must refer to a file inside the agent folder without parent traversal`);
+  return path;
 }
 
 export function portableFile(o: { agentDir: string; path: unknown; resource: string }): string {

@@ -28,9 +28,11 @@ export const resolveTaskfastBin = (named: string | undefined, base: string): str
 export const taskfastBin = (): string => resolveTaskfastBin(process.env.TASKFAST_BIN, process.cwd());
 
 export interface TaskfastVersion { text: string; semver?: [number, number, number] }
-export function parseTaskfastVersion(stdout: string): TaskfastVersion | undefined {
-  const text = /^taskfast (\S{1,128})\s*$/.exec(stdout)?.[1];
-  if (!text) return undefined;
+export function parseTaskfastVersion(stdout: string, o: { strict?: boolean } = {}): TaskfastVersion | undefined {
+  const found = /^taskfast (\S{1,128})(?=\s|$)/.exec(stdout);
+  if (!found) return undefined;
+  if (o.strict && stdout.slice(found[0].length).trim() !== "") return undefined;
+  const text = found[1]!;
   const numbers = /^(\d+)\.(\d+)\.(\d+)/.exec(text);
   return { text, ...(numbers ? { semver: [Number(numbers[1]), Number(numbers[2]), Number(numbers[3])] as [number, number, number] } : {}) };
 }

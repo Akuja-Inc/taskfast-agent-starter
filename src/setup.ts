@@ -280,7 +280,7 @@ function exportTaskfastSkill(io: SetupIO, cliEnv: string): Bundle {
   try {
     const env = { PATH: io.env.PATH ?? "", HOME: tmp };
     const probe = io.capture(cliBin(io), ["--version"], tmp, env);
-    const version = probe.status === 0 ? parseTaskfastVersion(probe.stdout)?.text : undefined;
+    const version = probe.status === 0 ? parseTaskfastVersion(probe.stdout, { strict: true })?.text : undefined;
     const args = [...(cliEnv === "prod" ? [] : ["--env", cliEnv]), `--config=${join(tmp, "absent.json")}`, "--no-trace", "skills", "--yes"];
     if (!version || io.capture(cliBin(io), args, tmp, env).status !== 0) {
       throw new Error("taskfast skills did not finish; install the taskfast CLI, or run setup without --taskfast-skill");

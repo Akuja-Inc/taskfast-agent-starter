@@ -40,6 +40,8 @@ describe("parseSecrets", () => {
     ["a keystore path that is not text", { TASKFAST_CONFIG: JSON.stringify({ environment: "staging", keystore_path: 7 }) }, "keystore_path in the TASKFAST_CONFIG secret must use a nonempty folder-relative path"],
     ["an empty keystore path", { TASKFAST_CONFIG: JSON.stringify({ environment: "staging", keystore_path: "" }) }, "keystore_path in the TASKFAST_CONFIG secret must use a nonempty folder-relative path"],
     ["a home-directory keystore path", { TASKFAST_CONFIG: JSON.stringify({ environment: "staging", keystore_path: "~/wallet.json" }) }, "keystore_path in the TASKFAST_CONFIG secret must use a nonempty folder-relative path"],
+    ["a bare home-directory keystore path", { TASKFAST_CONFIG: JSON.stringify({ environment: "staging", keystore_path: "~" }) }, "keystore_path in the TASKFAST_CONFIG secret must use a nonempty folder-relative path"],
+    ["a file: absolute keystore path", { TASKFAST_CONFIG: JSON.stringify({ environment: "staging", keystore_path: "file:/home/me/wallet.json" }) }, "keystore_path in the TASKFAST_CONFIG secret must use a nonempty folder-relative path"],
     ["a relative keystore path other than the kit's, to sign", { TASKFAST_CONFIG: JSON.stringify({ environment: "staging", keystore_path: "other/wallet.json" }), WALLET_KEYSTORE: keystore, WALLET_PASSWORD: "pw" }, 'TASKFAST_CONFIG must have keystore_path ".taskfast/wallet.json" to sign'],
   ])("refuses %s", (_name, env, reason) => {
     let error: Error | undefined;

@@ -609,6 +609,14 @@ describe("the taskfast binary", () => {
   });
 });
 
+describe("a version banner with build lines after the version", () => {
+  it("still starts keyless init", async () => {
+    const k = keyless({ cli: { version: "taskfast 0.26.0\nbuilt 2026-11-01 abc123\n" } });
+    await k.run({ ...ALL, env: "staging" });
+    expect(k.captured.map((c) => c.args)).toEqual([["--version"], INIT_ARGS]);
+  });
+});
+
 describe("a version probe that prints a version and exits nonzero", () => {
   const failing = (...[cmd, args, cwd]: Parameters<SetupIO["capture"]>) => args[0] === "--version" ? { status: 1, stdout: "taskfast 0.26.0\n" } : fakeCli(cmd, args, cwd);
   it("stops the skill export before it runs anything else", async () => {

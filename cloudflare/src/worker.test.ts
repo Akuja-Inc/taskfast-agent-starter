@@ -16,6 +16,8 @@ vi.mock("../../src/core/model.js", () => ({
   },
 }));
 
+vi.mock("./agent-folder.js", () => ({ agentFolder: () => join(store.dir, "agent-folder") }));
+
 const { Agent } = await import("./worker.js");
 
 const AGENT_ID = "33333333-3333-4333-8333-333333333333";
@@ -39,7 +41,7 @@ function worker(vars: Record<string, unknown> = {}) {
       return Response.json({ stdout: JSON.stringify({ ok: true, data: { profile: { id: AGENT_ID } } }), stderr: "" });
     },
   };
-  const env = { AGENT_ID: "my-agent", AGENT_FOLDER: folder(), CLI_ENV: "staging", TASKFAST_CONFIG: config, CLI: { getByName: () => container }, ...vars };
+  const env = { AGENT_ID: "my-agent", CLI_ENV: "staging", TASKFAST_CONFIG: config, CLI: { getByName: () => container }, ...vars };
   const ctx = { storage: { getAlarm: async () => null, setAlarm: async () => {} }, blockConcurrencyWhile: async (work: () => Promise<void>) => work(), waitUntil: () => {} };
   const agent = new Agent(ctx as never, env as never);
   agents.push(agent);
