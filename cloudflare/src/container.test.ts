@@ -125,9 +125,22 @@ describe("containerCommand", () => {
     expect(result.outcome).toBe("failed");
     expect(result.error).toMatch(/^validation: /);
   });
+  it.each([
+    [["me", "unexpected"]],
+    [["task", "bids", "extra", "--", TASK]],
+    [["cast", "call", "x"]],
+    [["wallet", "balance", "me"]],
+  ])("refuses %j, whose leading words are not exactly one command", async (args) => {
+    const { sent, run, checks } = command(ok);
+    const result = await run(runtime, args);
+    expect(result.outcome).toBe("failed");
+    expect(result.error).toMatch(/^unsupported: /);
+    expect(sent).toEqual([]);
+    expect(checks()).toBe(0);
+  });
   it("dispatches the bond token's decimals read, without the wallet", async () => {
     const { sent, run } = command(async () => Response.json({ stdout: capture("gh70/cast-decimals.json"), stderr: "" }));
-    const result = await run(runtime, ["cast", "call", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"]);
+    const result = await run(runtime, ["cast", "call", "--", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"]);
     expect(result.outcome).toBe("ok");
     expect(sent).toHaveLength(1);
     expect(Object.keys(sent[0]!).sort()).toEqual(["args", "config"]);

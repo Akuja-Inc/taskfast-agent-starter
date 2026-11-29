@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync, truncateSync, utimesSy
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
-import { atLeast, cliOutcome, commandPath, parseTaskfastVersion, runCli, signs, stageArtifacts, type Command } from "./cli.js";
+import { atLeast, cliOutcome, commandPath, exactCommand, parseTaskfastVersion, runCli, signs, stageArtifacts, type Command } from "./cli.js";
 import type { Command as PolicyCommand } from "./policy.js";
 import { SAMPLES } from "../../test/cli-parity.js";
 import { TOOLS } from "./tools.js";
@@ -200,7 +200,7 @@ const TASK = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
 it.each([
   [["task", "claim", "--", TASK], "task claim"],
   [["bond", "post", "--dry-run", "--", TASK], "bond post"],
-  [["cast", "call", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"], "cast call"],
+  [["cast", "call", "--", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"], "cast call"],
   [["post", "--title=Edit"], "post"],
   [["me"], "me"],
 ])("reads the command path of %j as %s", (args, path) => {
@@ -214,7 +214,7 @@ it("signs exactly the tools that declare it, a dry run included, and nothing int
   }
   expect(Object.entries(TOOLS).filter(([, tool]) => tool.signs).map(([name]) => name).sort()).toEqual(["bond_post", "escrow_sign", "post_task", "settle"]);
   expect(signs(["bond", "post", "--dry-run", "--", TASK])).toBe(true);
-  expect(signs(["cast", "call", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"])).toBe(false);
+  expect(signs(["cast", "call", "--", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"])).toBe(false);
   expect(signs(["artifact", "delete", "--", TASK, TASK])).toBe(false);
   expect(signs(["escalate", "sign", "--", TASK])).toBe(false);
 });
@@ -255,4 +255,14 @@ it("compares a version with a minimum", () => {
   expect(atLeast([1, 0, 0], [0, 26, 0])).toBe(true);
   expect(atLeast([0, 25, 9], [0, 26, 0])).toBe(false);
   expect(atLeast([0, 18, 9], [0, 19, 0])).toBe(false);
+});
+
+it("names a command only when the leading words are exactly one", () => {
+  expect(exactCommand(["task", "bids", "--", TASK])).toBe("task bids");
+  expect(exactCommand(["me"])).toBe("me");
+  expect(exactCommand(["me", "unexpected"])).toBeUndefined();
+  expect(exactCommand(["task", "bids", "extra", "--", TASK])).toBeUndefined();
+  expect(exactCommand(["unknown"])).toBeUndefined();
+  expect(exactCommand(["--env", "prod"])).toBeUndefined();
+  expect(commandPath(["me", "unexpected"])).toBe("me");
 });

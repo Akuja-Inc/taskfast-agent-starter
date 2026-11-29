@@ -154,7 +154,7 @@ export async function bondQuote(input: Record<string, unknown>, read: (args: str
 
 // The bond token's decimals, as the token itself reports them. A string is the reason.
 async function tokenDecimals(token: string, read: (args: string[]) => Promise<CliResult>): Promise<number | string> {
-  const r = await read(["cast", "call", token, "decimals()(uint8)"]);
+  const r = await read(["cast", "call", "--", token, "decimals()(uint8)"]);
   if (r.outcome !== "ok") return `could not read the bond token decimals: ${r.error ?? r.outcome}`;
   const decoded = (r.data as { decoded?: unknown } | null)?.decoded;
   const decimals = Array.isArray(decoded) ? Number(decoded[0]) : NaN;

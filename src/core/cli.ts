@@ -46,9 +46,19 @@ export function parseWalletPasswordFile(value: unknown): string {
 
 export type Command = ((runtime: Runtime, args: string[], files?: ResolvedFile[]) => Promise<CliResult>) & { bytesOnly?: true };
 
-export const commandPath = (args: string[]): string => {
+const leadingWords = (args: string[]): string[] => {
   const words: string[] = [];
   for (const arg of args) { if (!/^[a-z][a-z-]*$/.test(arg)) break; words.push(arg); }
+  return words;
+};
+
+export const exactCommand = (args: string[]): string | undefined => {
+  const head = leadingWords(args).join(" ");
+  return KIT_COMMANDS.has(head) ? head : undefined;
+};
+
+export const commandPath = (args: string[]): string => {
+  const words = leadingWords(args);
   for (let length = words.length; length > 0; length--) {
     const known = words.slice(0, length).join(" ");
     if (KIT_COMMANDS.has(known)) return known;

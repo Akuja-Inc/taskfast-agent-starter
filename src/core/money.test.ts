@@ -179,7 +179,7 @@ describe("amountOf", () => {
     expect(await amountOf("bondStake", { task_id: T }, f.read)).toBe(2.5);
     expect(f.calls).toEqual([
       ["bond", "post", "--dry-run", "--", T],
-      ["cast", "call", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"],
+      ["cast", "call", "--", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"],
     ]);
   });
 

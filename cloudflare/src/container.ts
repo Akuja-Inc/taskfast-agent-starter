@@ -1,7 +1,7 @@
 // The Durable Object's marketplace path (#144 option A): one `taskfast` process per
 // command in a stateless Container that only this DO can reach. The Container
 // returns the CLI's stdout unchanged, so `cliOutcome` and REFUSED keep their meaning.
-import { cliOutcome, commandPath, signs, type CliResult, type Command } from "../../src/core/cli.js";
+import { cliOutcome, commandPath, exactCommand, signs, type CliResult, type Command } from "../../src/core/cli.js";
 import type { ResolvedFile } from "../../src/core/artifacts.js";
 import { KIT_COMMANDS } from "../../src/core/tools.js";
 import type { Runtime } from "../../src/core/types.js";
@@ -17,7 +17,8 @@ export interface Wallet { keystore: string; password: string }
 
 export function containerCommand(o: { ready(): Promise<boolean>; call(body: ContainerCall): Promise<Response>; secrets(): { config: string; wallet?: Wallet } | undefined }): Command {
   return Object.assign(async (runtime: Runtime, args: string[], suppliedFiles?: ResolvedFile[]): Promise<CliResult> => {
-    if (!COMMANDS.has(commandPath(args))) return { outcome: "failed", error: `unsupported: the kit does not send "${commandPath(args)}"` };
+    const head = exactCommand(args);
+    if (!head || !COMMANDS.has(head)) return { outcome: "failed", error: `unsupported: the kit does not send "${commandPath(args)}"` };
     const secrets = o.secrets();
     if (!secrets) return { outcome: "failed", error: "config: the agent's secrets are not loaded" };
     const signing = signs(args);
