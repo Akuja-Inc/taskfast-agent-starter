@@ -23,7 +23,7 @@ const object = (text: string, name: string): Record<string, unknown> => {
 export function parseSecrets(env: SecretEnv, cliEnv: Env): Secrets {
   if (!env.TASKFAST_CONFIG) throw new Error("the TASKFAST_CONFIG secret is missing");
   const config = parseTaskfastConfig(env.TASKFAST_CONFIG, cliEnv, "the TASKFAST_CONFIG secret", "add an environment (prod, staging or local) to the TASKFAST_CONFIG secret and redeploy");
-  if (config.keystore_path !== undefined) portableReference({ path: config.keystore_path, resource: "keystore_path in the TASKFAST_CONFIG secret" });
+  if (config.keystore_path !== undefined) portableReference({ path: config.keystore_path, resource: "keystore_path in the TASKFAST_CONFIG secret", wallet: true });
   const settings = env.MODEL_SETTINGS ? object(env.MODEL_SETTINGS, "MODEL_SETTINGS") : {};
   if (Object.values(settings).some((value) => typeof value !== "string")) throw new Error("the MODEL_SETTINGS secret must map names to strings");
   if (!env.WALLET_KEYSTORE !== !env.WALLET_PASSWORD) throw new Error("set both WALLET_KEYSTORE and WALLET_PASSWORD, or neither");

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute } from "node:path";
 import type { Json, Runtime } from "./types.js";
 import { agentDirectory } from "./folder.js";
 import { writeArtifactFiles, type ResolvedFile } from "./artifacts.js";
@@ -23,7 +23,8 @@ const REFUSED = new Set(["usage", "auth", "missing_api_key", "rate_limited", "va
 
 export const resolveTaskfastBin = (named: string | undefined, base: string): string => {
   if (!named) return "taskfast";
-  return named.includes("/") ? resolve(base, named) : named;
+  if (!named.includes("/") || isAbsolute(named)) return named;
+  return `${base.replace(/\/+$/, "")}/${named.replace(/^(\.\/)+/, "")}`;
 };
 export const taskfastBin = (): string => resolveTaskfastBin(process.env.TASKFAST_BIN, process.cwd());
 

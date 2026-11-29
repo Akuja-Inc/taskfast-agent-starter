@@ -104,26 +104,46 @@ describe("portableFile", () => {
 describe("a wallet reference with the CLI's file: prefix", () => {
   it("is checked as the path the CLI opens, and not rewritten", () => {
     const { dir } = folder();
-    expect(portableReference({ path: "file:.taskfast/wallet.json", resource: "wallet" })).toBe(".taskfast/wallet.json");
-    expect(portableFile({ agentDir: dir, path: "file:.taskfast/wallet.json", resource: "wallet" })).toBe(join(dir, ".taskfast/wallet.json"));
+    expect(portableReference({ path: "file:.taskfast/wallet.json", resource: "wallet", wallet: true })).toBe(".taskfast/wallet.json");
+    expect(portableFile({ agentDir: dir, path: "file:.taskfast/wallet.json", resource: "wallet", wallet: true })).toBe(join(dir, ".taskfast/wallet.json"));
   });
   it.each(["file:/etc/passwd", "file:../k.json", "file:~/k.json", "file:~", "file:", "file:   "])("refuses %s", (path) => {
-    expect(() => portableReference({ path, resource: "wallet" })).toThrow(/^wallet must /);
+    expect(() => portableReference({ path, resource: "wallet", wallet: true })).toThrow(/^wallet must /);
   });
   it("refuses a symlink that leaves the folder", () => {
     const { root, dir } = folder();
     writeFileSync(join(root, "k.json"), "synthetic");
     symlinkSync(join(root, "k.json"), join(dir, "link.json"));
-    expect(() => portableFile({ agentDir: dir, path: "file:link.json", resource: "wallet" })).toThrow("wallet must not use a symlink inside the agent folder");
+    expect(() => portableFile({ agentDir: dir, path: "file:link.json", resource: "wallet", wallet: true })).toThrow("wallet must not use a symlink inside the agent folder");
   });
   it("strips the prefix once", () => {
-    expect(portableReference({ path: "file:file:k.json", resource: "wallet" })).toBe("file:k.json");
+    expect(portableReference({ path: "file:file:k.json", resource: "wallet", wallet: true })).toBe("file:k.json");
+  });
+});
+
+describe("a provider credential path that starts with file:", () => {
+  it("stays a literal folder-relative name, as the model opener treats it", () => {
+    const { root, dir } = folder();
+    mkdirSync(join(dir, "keys"));
+    writeFileSync(join(root, "real.json"), "synthetic");
+    symlinkSync(join(root, "real.json"), join(dir, "keys", "adc.json"));
+    writeFileSync(join(dir, ".env"), "GOOGLE_APPLICATION_CREDENTIALS=file:keys/adc.json\n");
+    expect(providerSettings(dir)).toEqual({ GOOGLE_APPLICATION_CREDENTIALS: "file:keys/adc.json" });
+    expect(() => portableReference({ path: "file:keys/adc.json", resource: "wallet" })).not.toThrow();
+    expect(portableReference({ path: "file:keys/adc.json", resource: "wallet" })).toBe("file:keys/adc.json");
+  });
+  it("is not checked as the path after the prefix", () => {
+    const { root, dir } = folder();
+    mkdirSync(join(dir, "keys"));
+    symlinkSync(root, join(dir, "linked"));
+    writeFileSync(join(dir, ".env"), "AWS_SHARED_CREDENTIALS_FILE=file:linked/k.json\n");
+    expect(providerSettings(dir)).toEqual({ AWS_SHARED_CREDENTIALS_FILE: "file:linked/k.json" });
   });
 });
 
 describe("a bare home-directory reference", () => {
   it.each(["~", "file:~"])("is refused for %s", (path) => {
-    expect(() => portableReference({ path, resource: "wallet" })).toThrow("wallet must use a nonempty folder-relative path");
+    expect(() => portableReference({ path, resource: "wallet", wallet: true })).toThrow("wallet must use a nonempty folder-relative path");
   });
 });
 

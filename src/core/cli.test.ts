@@ -279,6 +279,24 @@ it("resolves a path override to an absolute path and leaves a bare name to PATH"
   expect(resolveTaskfastBin("", "/base")).toBe("taskfast");
   expect(resolveTaskfastBin("nightly", "/base")).toBe("nightly");
   expect(resolveTaskfastBin("./bin/taskfast", "/base")).toBe("/base/bin/taskfast");
-  expect(resolveTaskfastBin("../bin/taskfast", "/base/sub")).toBe("/base/bin/taskfast");
+  expect(resolveTaskfastBin("../bin/taskfast", "/base/sub")).toBe("/base/sub/../bin/taskfast");
+  expect(resolveTaskfastBin("/opt/x/../taskfast", "/base")).toBe("/opt/x/../taskfast");
   expect(resolveTaskfastBin("/opt/taskfast", "/base")).toBe("/opt/taskfast");
+});
+
+it("keeps .. after a symlink for the OS to follow, for a relative and an absolute override", () => {
+  const base = mkdtempSync(join(tmpdir(), "taskfast-bin-"));
+  directories.push(base);
+  for (const [dir, marker] of [["real/bin", "followed"], ["bin", "collapsed"]] as const) {
+    mkdirSync(join(base, dir), { recursive: true });
+    writeFileSync(join(base, dir, "taskfast"), `#!/bin/sh\nprintf ${marker}\n`, { mode: 0o700 });
+  }
+  mkdirSync(join(base, "real/sub"));
+  symlinkSync(join(base, "real/sub"), join(base, "link"));
+  const run = (path: string) => execFileSync(path, [], { encoding: "utf8" });
+  const rel = resolveTaskfastBin("link/../bin/taskfast", base);
+  expect([rel, run(rel)]).toEqual([`${base}/link/../bin/taskfast`, "followed"]);
+  const absolute = `${base}/link/../bin/taskfast`;
+  expect(resolveTaskfastBin(absolute, "/elsewhere")).toBe(absolute);
+  expect(run(resolveTaskfastBin(absolute, "/elsewhere"))).toBe("followed");
 });

@@ -108,7 +108,7 @@ export async function runAgents(o: RunOptions): Promise<void> {
     const spec = parseAgentSpec({ ...parsed, instructions: readFileSync(instructionsPath, "utf8") });
     const previous = [resolve(o.agentsDir, "..", ".pi-state", o.env, id, "state.sqlite"), resolve(".pi-state", o.env, id, "state.sqlite")];
     if (previous.some((path) => ["", ".owner", "-wal", "-shm"].some((suffix) => existsSync(path + suffix)))) throw new Error(`${id}: prior shared store exists; preserve it, do not start a blank ledger`);
-    if (config.keystore_path !== undefined) portableFile({ agentDir, path: config.keystore_path, resource: "wallet reference" });
+    if (config.keystore_path !== undefined) portableFile({ agentDir, path: config.keystore_path, resource: "wallet reference", wallet: true });
     providerSettings(agentDir);
     const file = findUnlockFile(agentDir);
     return { id, agentDir, spec, specPath, instructionsPath, storePath: folderFile({ agentDir, path: `.pi-state/${o.env}/state.sqlite`, resource: "permanent state" }), runtime: { env: o.env, configPath, ...(file === undefined ? {} : { walletPasswordFile: file }) } };

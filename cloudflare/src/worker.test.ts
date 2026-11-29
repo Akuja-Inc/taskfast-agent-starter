@@ -16,15 +16,21 @@ vi.mock("../../src/core/model.js", () => ({
   },
 }));
 
+vi.mock("./secrets.js", async (original) => {
+  const actual = await original<typeof import("./secrets.js")>();
+  return { ...actual, parseSecrets: vi.fn(actual.parseSecrets) };
+});
+
 vi.mock("./agent-folder.js", () => ({ agentFolder: () => join(store.dir, "agent-folder") }));
 
 const { Agent } = await import("./worker.js");
+const { parseSecrets } = await import("./secrets.js");
 
 const AGENT_ID = "33333333-3333-4333-8333-333333333333";
 const config = JSON.stringify({ environment: "staging", api_key: "synthetic-key" });
 const agents: InstanceType<typeof Agent>[] = [];
 let dir = "";
-beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "worker-smoke-")); store.dir = dir; store.opens = 0; });
+beforeEach(() => { vi.mocked(parseSecrets).mockClear(); dir = mkdtempSync(join(tmpdir(), "worker-smoke-")); store.dir = dir; store.opens = 0; });
 const folder = () => join(dir, "agent-folder");
 afterEach(async () => {
   await Promise.all(agents.splice(0).map((agent) => agent.host.close()));
@@ -92,8 +98,10 @@ describe("the Worker's Durable Object startup", () => {
   });
   it("sends a matching config to the Container with the environment first", async () => {
     const { agent, sent, health } = worker();
+    expect(parseSecrets).toHaveBeenCalledTimes(0);
     await agent.alarm();
     const body = await (await roster(agent)).json();
+    expect(parseSecrets).toHaveBeenCalledTimes(1);
     expect(body).toEqual({ env: "staging", agents: [{ id: "my-agent", generation: 1, state: "ready", role: "worker" }] });
     expect(sent[0]).toMatchObject({ args: ["--env", "staging", "me"], config });
     expect(health()).toBeGreaterThan(0);
