@@ -224,7 +224,7 @@ describe("runAgents", () => {
     await expect(runAgents({ agentsDir: dir, env: "staging", signal: AbortSignal.abort(), log: () => {}, listen: () => ({ close: async () => {} }), openAgent: async () => {
       opens++;
       return { closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, ping: async () => {}, close: async () => {} };
-    } })).rejects.toThrow(/relative|inside the agent folder|symlink/);
+    } })).rejects.toThrow(/relative|inside the agent folder|symlink|keystore_path in .taskfast\/config.json must be a string/);
     expect(opens).toBe(0);
     expect(readFileSync(outside, "utf8")).toBe("synthetic wallet outside");
     expect(() => statSync(join(home, ".pi-state"))).toThrow();

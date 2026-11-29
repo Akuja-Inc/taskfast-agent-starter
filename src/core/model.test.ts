@@ -73,6 +73,20 @@ describe("createAgentModels", () => {
     await expect(createAgentModels("google-vertex:gemini-2.5-flash", { agentDir: "/tmp/agent", settings: { GOOGLE_APPLICATION_CREDENTIALS: "/tmp/another-agent/key.json" } })).rejects.toThrow("inside the agent folder");
   });
 
+  it("finds Vertex default credentials inside the agent folder when no credential file is set", async () => {
+    const root = mkdtempSync(join(tmpdir(), "vertex-adc-"));
+    const agentDir = join(root, "agent");
+    mkdirSync(join(agentDir, ".config/gcloud"), { recursive: true });
+    const settings = { GOOGLE_CLOUD_PROJECT: "synthetic-project", GOOGLE_CLOUD_LOCATION: "us-central1" };
+    try {
+      const without = await createAgentModels("google-vertex:gemini-2.5-flash", { agentDir, settings });
+      expect(await without.getAuth("google-vertex")).toBeUndefined();
+      writeFileSync(join(agentDir, ".config/gcloud/application_default_credentials.json"), "{}");
+      const present = await createAgentModels("google-vertex:gemini-2.5-flash", { agentDir, settings });
+      expect(await present.getAuth("google-vertex")).toBeDefined();
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it("refuses escaping credential and settings symlinks without reading their targets", async () => {
     const root = mkdtempSync(join(tmpdir(), "credential-links-"));
     const agentDir = join(root, "one");

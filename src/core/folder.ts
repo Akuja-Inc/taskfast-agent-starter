@@ -14,11 +14,12 @@ export function agentDirectory(runtime: Pick<Runtime, "configPath">): string {
 }
 
 export function folderFile(o: { agentDir: string; path: string; resource: string }): string {
+  if (o.agentDir.includes("\0") || o.path.includes("\0") || o.path === "~" || o.path.startsWith("~/")) throw new Error(`${o.resource} must refer to a file inside the agent folder`);
   // Normalization must not erase a linked component before we check it.
   if ([o.agentDir, o.path].some((path) => path.split(/[\\/]/).includes(".."))) throw new Error(`${o.resource} must refer to a file inside the agent folder without parent traversal`);
   const root = resolve(o.agentDir);
   if (lstatSync(root, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${o.resource} must not use a symlink agent folder`);
-  const path = resolve(root, o.path.startsWith("~/") ? o.path.slice(2) : o.path);
+  const path = resolve(root, o.path);
   const local = relative(root, path);
   if (isAbsolute(local) || local === ".." || local.startsWith("../")) throw new Error(`${o.resource} must refer to a file inside the agent folder`);
   let component = root;
