@@ -77,6 +77,14 @@ describe("tool and CLI parity", () => {
 
   // gh#91's "deliberately not tools", plus the artifact steps that run inside a submit.
   // A tool that ran one would fail above as "EXCLUDED names ..., which a tool runs".
+  it("accepts the code-owned --amount and --token that policy adds to the paid bond post", () => {
+    const options = surface.get("bond post")!.options;
+    expect(options.has("amount")).toBe(true);
+    expect(options.has("token")).toBe(true);
+    expect(TOOLS.bond_post!.args({ task_id: "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b" }).some((arg) => /^--(amount|token)\b/.test(arg))).toBe(false);
+    expect(Object.keys(TOOLS.bond_post!.schema.properties)).toEqual(["task_id"]);
+  });
+
   it("keeps exactly the commands no model tool may run", () => {
     expect(Object.keys(EXCLUDED)).toEqual([
       "init", "config", "skills", "ping", "events", "webhook", "cast", "backer", "agent update-me", "escalate", "fee retry",

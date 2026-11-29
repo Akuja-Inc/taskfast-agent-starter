@@ -72,8 +72,8 @@ describe("readRegularFile size", () => {
     writeFileSync(path, "");
     truncateSync(path, MAX_FILE_BYTES + 1);
     expect(() => readRegularFile(path, "media", "leaf")).toThrow("is larger than");
-    writeFileSync(path, "small");
-    expect(readRegularFile(path, "media", "leaf")?.toString()).toBe("small");
+    truncateSync(path, MAX_FILE_BYTES);
+    expect(readRegularFile(path, "media", "leaf")?.length).toBe(MAX_FILE_BYTES);
   });
 });
 

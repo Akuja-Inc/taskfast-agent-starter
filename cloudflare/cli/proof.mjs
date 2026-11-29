@@ -41,6 +41,10 @@ try {
   const TOKEN = "0x20c0000000000000000000000000000000000000";
   const paid = await run({ args: [...cli, "bond", "post", "--amount=2500000", `--token=${TOKEN}`, "--", TASK], config, keystore, password: "testpassword" });
   const below = await run({ args: [...cli, "bond", "post", "--amount=1", `--token=${TOKEN}`, "--", TASK], config, keystore, password: "testpassword" });
+  assert.equal(paid.envelope.ok, true, paid.stdout + paid.stderr);
+  assert.equal(paid.envelope.data.status, "posted");
+  assert.equal(paid.envelope.data.amount, 2500000);
+  assert.equal(paid.envelope.data.token, TOKEN);
   assert.equal(below.envelope.ok, false);
   assert.match(below.envelope.error.message, /below the quoted required_amount/);
   const ARTIFACT = `.pi-state/artifacts/${TASK}/abc123/results.json`;
