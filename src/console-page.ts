@@ -1,4 +1,5 @@
 import { capabilitiesPage, CAPABILITIES_CSS, readCapabilityFolder } from "./console-capabilities-page.js";
+import { mayApplyView, producedRevision, startWrite, writeIsCurrent } from "./console-list.js";
 import { follow } from "./console-live.js";
 import { consoleNavigation } from "./console-navigation.js";
 import { markdown } from "./console-markdown.js";
@@ -9,6 +10,7 @@ import { MAX_INSTRUCTIONS, POLL_MINUTES } from "./core/spec.js";
 // The page runs the same stream follower and markdown subset as the terminal UI.
 export const LIVE = follow.toString();
 const MARKDOWN = markdown.toString();
+const LIST_RULE = [mayApplyView, startWrite, writeIsCurrent, producedRevision].map((rule) => rule.toString()).join("\n");
 const MENTIONS_MONEY = mentionsMoney.toString();
 const FOLD_POLLS = foldPolls.toString();
 
@@ -270,7 +272,12 @@ history.replaceState({ consoleNavigation: navigationIndex }, "", navigationUrl);
 let token = store.get("token");
 const ui = { agent: initialDestination.agent || (initialDestination.invalid ? null : store.get("agent")), tab: initialDestination.tab, capability: initialDestination.capability, invalidDestination: initialDestination.invalid, open: new Set(initialDestination.open), raw: new Set(initialDestination.raw), folds: new Set(), checks: new Set(), draft: "", attempt: null, messageError: "", promotions: new Map(), withdrawals: new Map(), notices: new Map(), orderDraft: "", error: "", specDraft: null, reopening: false, focusComposer: true, scrollComposer: false, windowN: 12 };
 let revealLinkedPanels = true;
-let list = null, view = null, viewVersion = 0;
+let list = null, view = null, viewVersion = 0, selectionEpoch = 0;
+function applyView(next) {
+  if (!mayApplyView(view, next)) return false;
+  view = next; viewVersion++;
+  return true;
+}
 const drafts = new Map(), startupRequests = new Map();
 const selected = () => list && list.agents.find((a) => a.id === ui.agent);
 const stateOf = (entry) => entry ? entry.state || "ready" : "missing";
@@ -394,35 +401,41 @@ const LISTS = {
   notes: { one: "note", One: "Note", changed: "Notes changed. The list now shows the current notes." },
 };
 async function changeList(kind, method, action, body, done, editor) {
-  const key = selectionKey();
+  const at = Number(action.slice(action.lastIndexOf("/") + 1));
+  const write = startWrite(selectionKey(), selectionEpoch, kind, Number.isInteger(at) ? at : -1, body && body.expect, body && body.revision);
+  const current = () => writeIsCurrent(write, selectionKey(), selectionEpoch);
   const agent = ui.agent;
+  const editorId = "#" + LISTS[kind].one + "-edit";
+  const hadFocus = !!editor && !!document.activeElement && ("#" + document.activeElement.getAttribute("id")) === editorId;
   let focus = null;
   // A note write waits until the agent is idle: say so in place, without a rebuild.
   const line = kind === "notes" && document.querySelector(".note-notice");
   if (line) line.textContent = "Saves when the agent finishes its current turn.";
   try {
     await api(method, "/api/agents/" + encodeURIComponent(agent) + "/" + action, body);
-    if (selectionKey() !== key) return;
+    if (!current()) return;
     const seen = viewVersion;
-    try { const next = await api("GET", "/api/agents/" + encodeURIComponent(agent)); if (selectionKey() === key && viewVersion === seen) { view = next; viewVersion++; } } catch {}
-    if (selectionKey() !== key) return;
-    focus = done();
+    try { const next = await api("GET", "/api/agents/" + encodeURIComponent(agent)); if (current() && viewVersion === seen) applyView(next); } catch {}
+    if (!current()) return;
+    focus = done(write);
   }
   // A 409 says the list was stale (another tab, the TUI or the agent changed it): show the current one.
   catch (error) {
-    if (selectionKey() !== key) return;
+    if (!current()) return;
     ui.listNotice = { kind, text: error.status === 409 ? LISTS[kind].changed : error.message };
     if (error.status === 409 && editor && ui.editingRow === editor) ui.editingRow = null;
   }
   await refresh();
-  if (selectionKey() !== key) return;
+  if (!current()) return;
   render(true);
-  // With no row left to take it, focus goes to the add input, or to the last note.
+  if (editor && ui.editingRow === editor) { if (hadFocus) document.querySelector(editorId)?.focus({ preventScroll: true }); return; }
   if (ui.editingRow && ui.editingRow !== editor) return;
+  // With no row left to take it, focus goes to the add input, or to the last note.
   (focus && document.querySelector(focus) || document.querySelector(kind === "orders" ? "#order-input" : '[data-focus="note-x:' + (view.notes.length - 1) + '"]'))?.focus({ preventScroll: true });
 }
 ${LIVE}
 ${MARKDOWN}
+${LIST_RULE}
 ${FOLD_POLLS}
 ${MENTIONS_MONEY}
 const ORDER_SAMPLES = ${JSON.stringify(ORDER_SAMPLES)};
@@ -527,6 +540,7 @@ function syncSelection() {
   const key = selectionKey();
   ui.reopening = !!ui.agent && !selected();
   if (key === following.key) return;
+  selectionEpoch++;
   following.stop();
   if (detailRequest) detailRequest.abort();
   detailRequest = null; view = null;
@@ -535,7 +549,7 @@ function syncSelection() {
   ui.windowN = 12; timelineLength = 0; toEnd = !ui.open.size && !ui.raw.size;
   following = { key, up: false, stop: () => {} };
   if (key) following.stop = follow("/api/agents/" + encodeURIComponent(ui.agent) + "/stream", token,
-    (next) => { if (selectionKey() !== key || following.key !== key) return; view = next; viewVersion++; following.up = true; render(); },
+    (next) => { if (selectionKey() !== key || following.key !== key) return; applyView(next); following.up = true; render(); },
     () => { if (selectionKey() !== key || following.key !== key) return; following.up = false; refreshDetail(); });
 }
 async function refreshDetail() {
@@ -545,7 +559,7 @@ async function refreshDetail() {
   detailRequest = controller;
   try {
     const next = await api("GET", "/api/agents/" + encodeURIComponent(ui.agent), undefined, controller.signal);
-    if (!controller.signal.aborted && selectionKey() === key && following.key === key && !following.up) { view = next; viewVersion++; render(); }
+    if (!controller.signal.aborted && selectionKey() === key && following.key === key && !following.up) { applyView(next); render(); }
   } catch (error) {
     if (!controller.signal.aborted && selectionKey() === key) { ui.error = error.message; render(); }
   } finally { if (detailRequest === controller) detailRequest = null; }
@@ -1307,11 +1321,11 @@ function settingsTab() {
       e.preventDefault();
       const text = editing.text.trim();
       // The edit pins the text it started from, so a list that moved under it answers 409.
-      if (text) changeList(kind, "PUT", kind + "/" + index, { expect: editing.expect, text, revision: editing.revision }, () => {
+      if (text) changeList(kind, "PUT", kind + "/" + index, { expect: editing.expect, text, revision: editing.revision }, (write) => {
         let focus = null;
         if (ui.editingRow === editing) {
           if (editing.text.trim() === text) { ui.editingRow = null; focus = '[data-focus="' + one + '-edit:' + index + '"]'; }
-          else { editing.expect = text; editing.revision = revisionOf(kind); }
+          else { editing.expect = text; editing.revision = producedRevision(write); }
         }
         ui.listNotice = { kind, text: One + " saved. The agent reads it from its next turn." };
         return focus;
@@ -1355,7 +1369,7 @@ function settingsTab() {
             editableRows("orders", (order) => el("span", {}, inlineMarkdown(order)), "None yet. Anything you add here is the last thing the agent reads before it acts."),
             op.orders.length ? null : el("div", { class: "samples" }, el("span", { class: "samples-label", text: "Try:" }),
               ORDER_SAMPLES[view.spec.role].map((sample) => el("button", { type: "button", class: "sample", onclick: () => draftOrder(sample, document.querySelector("#order-input")), text: sample }))),
-            el("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); const text = ui.orderDraft.trim(); if (text) addItem("orders", text, "Order added. The agent reads it from its next turn.", () => { ui.orderDraft = ""; }); } },
+            el("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); const submitted = ui.orderDraft; const text = submitted.trim(); if (text) addItem("orders", text, "Order added. The agent reads it from its next turn.", () => { if (ui.orderDraft === submitted) ui.orderDraft = ""; }); } },
               // 4,000 characters, the server's limit for an order.
               el("label", {}, "Add at the end of what the agent reads", el("input", { id: "order-input", type: "text", maxlength: 4000, value: ui.orderDraft, oninput: (e) => draftOrder(e.target.value) })),
               el("button", { type: "submit", class: "primary", text: "Add" })),

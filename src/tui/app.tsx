@@ -5,6 +5,7 @@ import type { ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard, useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { ConsoleView } from "../console.js";
+import { mayApplyView } from "../console-list.js";
 import { follow } from "../console-live.js";
 import { markdown, type Block, type List, type Run } from "../console-markdown.js";
 import { mentionsMoney } from "../console-orders.js";
@@ -136,7 +137,7 @@ export function App(p: AppProps) {
     setUi({ ...ui(), confirm: undefined, editing: undefined });
     const entry = agent();
     if (entry?.state !== "ready") return;
-    const accept = (next: unknown) => { if (current(entry, g)) { setView(next as ConsoleView); setDown(undefined); } };
+    const accept = (next: unknown) => { if (current(entry, g)) { setView((previous) => previous && !mayApplyView(previous, next as ConsoleView) ? previous : next as ConsoleView); setDown(undefined); } };
     const fail = (error: unknown) => { if (current(entry, g)) { setView(undefined); setDown(message(error)); } };
     void api("GET", agentPath(entry.id)).then((next) => {
       if (!current(entry, g)) return;
@@ -471,11 +472,15 @@ export function App(p: AppProps) {
                 <box flexDirection="column" flexGrow={1}>
                   <box flexDirection="column" border borderColor={ui().panel === "orders" ? ACCENT : MUTED} title=" Standing orders · a add · d delete " paddingX={1}>
                     <For each={s().sidebar.orders} fallback={<text fg={MUTED}>None yet. The agent reads these on every turn and can't remove them. Orders guide the agent. Nothing enforces them.</text>}>
-                      {(order, at) => <Show when={ui().editing === "orderEdit" && at() === ui().order} fallback={<text>{`${ui().panel === "orders" && at() === ui().order ? "▶ " : "  "}${at() + 1}. ${order}`}</text>}>
-                        {/* Saving replaces the text in place; the server refuses it if the order moved. */}
-                        <input focused value={order} onSubmit={(text: unknown) => { if (String(text).trim()) { const edit = ui().orderEdit; if (edit) void run(orderEditEffect(edit, String(text).trim())); } done(); }} />
-                      </Show>}
+                      {(order, at) => <text>{`${ui().panel === "orders" && at() === ui().order ? "▶ " : "  "}${at() + 1}. ${order}`}</text>}
                     </For>
+                    <Show when={ui().editing === "orderEdit" && ui().orderEdit}>
+                      {(edit) => <box flexDirection="column">
+                        {/* The editor mounts from what was captured when it opened, so a live update cannot unmount it. */}
+                        <text fg={MUTED}>{`Editing order ${edit().index + 1}: ${edit().expect}`}</text>
+                        <input focused value={edit().expect} onSubmit={(text: unknown) => { if (String(text).trim()) void run(orderEditEffect(edit(), String(text).trim())); done(); }} />
+                      </box>}
+                    </Show>
                     <Show when={ui().editing === "order"}>
                       <input focused placeholder="New standing order; enter adds it" onInput={(text: string) => setOrderDraft(text)} onSubmit={(text: unknown) => { void sendOrder(String(text)); setOrderDraft(""); done(); }} />
                       <Show when={mentionsMoney(orderDraft())}><text fg={WARN}>Orders guide the agent. Nothing enforces them. The cap that holds is the spending limits below.</text></Show>

@@ -192,7 +192,10 @@ export interface ConsoleRequest {
   signal: AbortSignal;
 }
 export type ConsoleHandlerOptions = Pick<ConsoleOptions, "token" | "env" | "agents" | "roster" | "startup" | "capabilities">;
-export const pathChanges = (rawPath: string): boolean => new URL(rawPath, "http://console").pathname !== rawPath;
+export const pathChanges = (rawPath: string): boolean => {
+  if (rawPath.startsWith("//")) return true;
+  try { return new URL(rawPath, "http://console").pathname !== rawPath; } catch { return true; }
+};
 export const rawPathOf = (url: string): string => url.replace(/^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i, "").split(/[?#]/, 1)[0] || "/";
 
 export function tokenProblem(token: string, authorization: string | null | undefined): ConsoleResponse | undefined {

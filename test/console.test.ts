@@ -789,3 +789,8 @@ it("deletes from a list far over the request limit with only the revision in the
   expect(response.status).toBe(204);
   expect(seen).toBe(20);
 });
+
+it("answers 404 for a path that starts with two slashes instead of throwing", async () => {
+  const { port } = await serve();
+  for (const path of ["//", "//api/agents", "///x"]) expect((await call(port, path, { headers: auth })).status).toBe(404);
+});

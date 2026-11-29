@@ -1,4 +1,7 @@
 import { expect, it, vi } from "vitest";
+import type { ConsoleView } from "../src/console.js";
+import { initialUi, orderEditEffect, press, type Ui } from "../src/tui/keys.js";
+import { mayApplyView } from "../src/console-list.js";
 import { LIVE, PAGE } from "../src/console-page.js";
 
 // The page script expects a browser. A tiny fake DOM is enough to boot it and inspect
@@ -106,14 +109,14 @@ const bootPage = (fetch: (path?: unknown, init?: unknown) => Promise<unknown> = 
   const boot = new Function(
     "document", "Node", "sessionStorage", "localStorage", "location", "history",
     "addEventListener", "ResizeObserver", "fetch", "matchMedia", "setInterval", "confirm", "innerHeight", "scrollY", "scrollBy",
-    `${script}\nreturn { header, turnCard, replyBlock, lastSaid, timelineTab, showFrom, jumpTo, onScroll, render, refresh, selectAgent, selectTab, destination, navigate, capabilities, location, history, setDiscard(value) { confirm = () => value; }, acceptView(next) { view = next; viewVersion++; render(); }, startupAction, ui, document, app, unlock, submitMessage, promoteMessage, withdrawMessage, viaLabel, setRoster(entries) { token = 'test'; list = { env: 'local', agents: entries }; if (!ui.agent) ui.agent = entries[0]?.id; syncSelection(); render(); }, setView(next) { token = 'test'; ui.agent = 'shop'; list = { env: 'local', agents: [{ id: 'shop', name: 'Demo', role: 'poster' }] }; view = next; viewVersion++; following.key = 'test shop 0'; following.up = true; }, setEnv(env) { list = { ...list, env }; } };`,
+    `${script}\nreturn { header, turnCard, replyBlock, lastSaid, timelineTab, showFrom, jumpTo, onScroll, render, refresh, selectAgent, selectTab, destination, navigate, capabilities, location, history, setDiscard(value) { confirm = () => value; }, acceptView(next) { view = next; viewVersion++; render(); }, applyView, selectionEpoch: () => selectionEpoch, startupAction, ui, document, app, unlock, submitMessage, promoteMessage, withdrawMessage, viaLabel, setRoster(entries) { token = 'test'; list = { env: 'local', agents: entries }; if (!ui.agent) ui.agent = entries[0]?.id; syncSelection(); render(); }, setView(next) { token = 'test'; ui.agent = 'shop'; list = { env: 'local', agents: [{ id: 'shop', name: 'Demo', role: 'poster' }] }; view = next; viewVersion++; following.key = 'test shop 0'; following.up = true; }, setEnv(env) { list = { ...list, env }; } };`,
   );
   return Object.assign(boot(
     fakeDocument, FakeNode, storage, storage,
     location, history,
     (name: string, listener: (event: unknown) => void) => { events.set(name, listener); }, class { observe() {} disconnect() {} },
     fetch, () => ({ matches: false }), () => 0, () => discard, 800, 0, (_x: number, y: number) => { fakeDocument.scrollMoves.push(y); },
-  ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; refresh: () => Promise<void>; selectAgent: (id: string) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean }; viaLabel: (via: string | undefined) => string }, { events, values });
+  ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; applyView: (view: unknown) => boolean; selectionEpoch: () => number; refresh: () => Promise<void>; selectAgent: (id: string) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean }; viaLabel: (via: string | undefined) => string }, { events, values });
 };
 
 it("reloads automatically on a valid token hashchange without installing it in the old document", () => {
@@ -1641,6 +1644,104 @@ it("keeps an unrelated order editor and its text when a note removal comes back 
   answer(new Response(JSON.stringify({ error: 'notes changed; refresh' }), { status: 409 }));
   await settle();
   expect(page.app.querySelector('#order-edit')!.getAttribute('value')).toBe('Half-typed order');
+});
+
+it("advances a saved edit's revision only to the one its own write produced, never to a later read", async () => {
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { page, calls } = ordersPage(['A', 'B'], ok, async () => held);
+  page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button')[0].listeners.click[0]({});
+  let editor = page.app.querySelector('#order-edit')!;
+  editor.listeners.input[0]({ target: { value: 'B' } });
+  editor.closest('form')!.listeners.submit[0]({ preventDefault() {} });
+  await settle();
+  editor.listeners.input[0]({ target: { value: 'Bx' } });
+  page.applyView({ ...demoView(), operator: { ...demoView().operator, orders: ['B'], orderRevision: 9 } });
+  release();
+  await settle();
+  editor = page.app.querySelector('#order-edit')!;
+  editor.closest('form')!.listeners.submit[0]({ preventDefault() {} });
+  await settle();
+  expect(calls[1]).toEqual(['PUT', '/api/agents/shop/orders/0', { expect: 'B', text: 'Bx', revision: 8 }]);
+});
+
+it("rejects a view whose list revision is older than the one already shown, from any source", () => {
+  const { page } = ordersPage(['First', 'Second'], ok);
+  expect(page.applyView({ ...demoView(), operator: { ...demoView().operator, orders: ['Second'], orderRevision: 8 } })).toBe(true);
+  expect(page.applyView({ ...demoView(), operator: { ...demoView().operator, orders: ['First', 'Second'], orderRevision: 7 } })).toBe(false);
+  expect(page.applyView({ ...demoView(), operator: { ...demoView().operator, orders: ['Second'], orderRevision: 8 }, notesRevision: 3 })).toBe(false);
+  page.render();
+  expect(page.app.querySelectorAll('.reads-block')[2].querySelectorAll('li').map((li) => li.textContent)).toEqual(['Second']);
+});
+
+it("puts focus back in an edit that stays open after its save, not in the add-order field", async () => {
+  let acknowledge: (response: Response) => void = () => {};
+  const pending = new Promise<Response>((resolve) => { acknowledge = resolve; });
+  let first = true;
+  const { page } = ordersPage(['A', 'B'], (() => { if (first) { first = false; return pending; } return ok(); }) as never);
+  page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button')[0].listeners.click[0]({});
+  const editor = page.app.querySelector('#order-edit')!;
+  editor.listeners.input[0]({ target: { value: 'A2' } });
+  editor.closest('form')!.listeners.submit[0]({ preventDefault() {} });
+  editor.listeners.input[0]({ target: { value: 'A2 more' } });
+  acknowledge(ok());
+  await settle();
+  expect(page.document.activeElement).toBe(page.app.querySelector('#order-edit'));
+});
+
+it("ignores an add-order acknowledgement from before the selection left and came back, and keeps a newer draft", async () => {
+  let acknowledge: (response: Response) => void = () => {};
+  const pending = new Promise<Response>((resolve) => { acknowledge = resolve; });
+  const { page } = ordersPage([], (() => pending) as never);
+  const input = () => page.app.querySelector('#order-input')!;
+  input().listeners.input[0]({ target: { value: 'First draft' } });
+  input().closest('form')!.listeners.submit[0]({ preventDefault() {} });
+  const before = page.selectionEpoch();
+  page.ui.agent = 'other'; await page.refresh();
+  page.ui.agent = 'shop'; await page.refresh();
+  await settle();
+  expect(page.selectionEpoch()).toBeGreaterThan(before);
+  input().listeners.input[0]({ target: { value: 'New draft' } });
+  acknowledge(ok());
+  await settle();
+  expect((page.ui as Record<string, unknown>).orderDraft).toBe('New draft');
+});
+
+type Step = { view: [number, string[]] } | { edit: number } | { submit: string };
+const sequences: { name: string; start: string[]; steps: Step[]; shown?: string[]; body?: { expect: string; text: string; revision: number } }[] = [
+  { name: "a late poll after a newer view", start: ['First', 'Second'], steps: [{ view: [8, ['Second']] }, { view: [7, ['First', 'Second']] }], shown: ['Second'] },
+  { name: "a live update during an edit", start: ['Same', 'Same'], steps: [{ edit: 0 }, { view: [9, ['Same']] }, { submit: 'X' }], body: { expect: 'Same', text: 'X', revision: 7 } },
+  { name: "an edit started after a stale view", start: ['Same', 'Same'], steps: [{ view: [8, ['Same', 'Same']] }, { view: [7, ['Same']] }, { edit: 0 }, { submit: 'X' }], body: { expect: 'Same', text: 'X', revision: 8 } },
+];
+const browser = (start: string[]) => {
+  const { page, calls } = ordersPage(start, ok);
+  return {
+    view: (revision: number, orders: string[]) => { page.applyView({ ...demoView(), operator: { ...demoView().operator, orders, orderRevision: revision } }); page.render(); },
+    edit: (index: number) => { page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button')[index * 2].listeners.click[0]({}); },
+    submit: async (text: string) => { const editor = page.app.querySelector('#order-edit')!; editor.listeners.input[0]({ target: { value: text } }); editor.closest('form')!.listeners.submit[0]({ preventDefault() {} }); await settle(); return calls.at(-1)?.[2]; },
+    shown: () => page.app.querySelectorAll('.reads-block')[2].querySelectorAll('li').map((li) => li.textContent),
+  };
+};
+const terminal = (start: string[]) => {
+  let current = { ...demoView(), operator: { ...demoView().operator, orders: start, orderRevision: 7 } } as never as ConsoleView;
+  let ui: Ui = { ...initialUi(), tab: 'settings', panel: 'orders' };
+  return {
+    view: (revision: number, orders: string[]) => { const next = { ...current, operator: { ...current.operator, orders, orderRevision: revision } } as ConsoleView; if (mayApplyView(current, next)) current = next; },
+    edit: (index: number) => { ui = press({ ...ui, order: index }, 'enter', current, 2).ui; },
+    submit: async (text: string) => { const effect = orderEditEffect(ui.orderEdit!, text); return effect.kind === 'call' ? effect.body : undefined; },
+    shown: () => current.operator.orders,
+  };
+};
+it.each(sequences.flatMap((sequence) => (['browser', 'terminal'] as const).map((client) => [sequence.name, client, sequence] as const)))("applies the client write rule to %s in the %s client", async (_name, client, sequence) => {
+  const subject = client === 'browser' ? browser(sequence.start) : terminal(sequence.start);
+  let sent: unknown;
+  for (const step of sequence.steps) {
+    if ('view' in step) subject.view(...step.view);
+    else if ('edit' in step) subject.edit(step.edit);
+    else sent = await subject.submit(step.submit);
+  }
+  if (sequence.shown) expect(subject.shown()).toEqual(sequence.shown);
+  if (sequence.body) expect(sent).toEqual(sequence.body);
 });
 
 it("cancels an order edit with Escape or Cancel without sending anything", () => {
