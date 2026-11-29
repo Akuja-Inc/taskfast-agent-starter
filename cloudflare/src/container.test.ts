@@ -6,7 +6,7 @@ import { amountOf } from "../../src/core/money.js";
 import { TOOLS } from "../../src/core/tools.js";
 import { dispatched, SAMPLES } from "../../test/cli-parity.js";
 import { valid } from "../cli/server.mjs";
-import { commandPath } from "../../src/core/cli.js";
+import { exactCommand } from "../../src/core/cli.js";
 import { COMMANDS, containerCommand, type ContainerCall } from "./container.js";
 
 const runtime = { env: "staging" as const, configPath: "/bundle/agent/.taskfast/config.json" };
@@ -26,7 +26,7 @@ describe("COMMANDS", () => {
     for (const [name, tool] of Object.entries(TOOLS)) {
       if (tool.kind === "memory") continue;
       const samples = SAMPLES[name];
-      for (const input of Array.isArray(samples) ? samples : [samples]) expect(commandPath(dispatched(tool, input as never)), name).toBe(tool.command);
+      for (const input of Array.isArray(samples) ? samples : [samples]) expect(exactCommand(dispatched(tool, input as never)), name).toBe(tool.command);
     }
   });
 });

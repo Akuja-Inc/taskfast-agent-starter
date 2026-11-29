@@ -11,6 +11,7 @@ import { FIXTURE, approve, expectGone } from "./mcp-fixture.js";
 const dirs: string[] = [];
 const managers: CapabilityManager[] = [];
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(managers.splice(0).map((m) => m.close()));
   dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
 });
@@ -210,7 +211,7 @@ it("stages the captured CLI bundle through an isolated real export subprocess wi
   const bundle = join(import.meta.dirname, "fixtures/cli/skills/taskfast-agent");
   const log = join(bin, "export.json");
   writeFileSync(join(bin, "taskfast"), `#!${process.execPath}\nimport { cpSync, mkdirSync, writeFileSync } from 'node:fs';\nif (process.argv.includes('--version')) console.log('taskfast 0.19.7-fixture');\nelse { cpSync(${JSON.stringify(bundle)}, '.agents/skills/taskfast-agent', { recursive: true }); mkdirSync('.taskfast'); writeFileSync('.taskfast/config.json', 'must not publish'); writeFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), env: process.env })); }\n`, { mode: 0o700 });
-  const path = process.env.PATH; process.env.PATH = `${bin}:${path}`; process.env.CAPABILITY_TEST_HOST_SECRET = "never-inherit";
+  vi.stubEnv("TASKFAST_BIN", join(bin, "taskfast")); vi.stubEnv("CAPABILITY_TEST_HOST_SECRET", "never-inherit");
   try {
     const previewed = await cmd(m, "preview-taskfast");
     expect(previewed.pending).toBe(false); expect(previewed.skillPreview?.skill.name).toBe("taskfast-agent");
@@ -236,21 +237,21 @@ it("stages the captured CLI bundle through an isolated real export subprocess wi
     expect((await m.view()).skills[0]!.modifiedFiles).toEqual(["SKILL.md"]);
     expect((await m.view()).activeSkills[0]!.modifiedFiles).toEqual([]);
     expect((await m.view()).pending).toBe(false);
-  } finally { process.env.PATH = path; delete process.env.CAPABILITY_TEST_HOST_SECRET; }
+  } finally { vi.unstubAllEnvs(); }
 });
 it("rejects garbage CLI version output rather than recording false provenance", async () => {
   const bin = folder(); const m = manager();
   writeFileSync(join(bin, "taskfast"), `#!${process.execPath}\nconsole.log('not a taskfast version');\n`, { mode: 0o700 });
-  const path = process.env.PATH; process.env.PATH = `${bin}:${path}`;
+  vi.stubEnv("TASKFAST_BIN", join(bin, "taskfast"));
   try { await expect(cmd(m, "taskfast-skill", { replace: false, enabled: true })).rejects.toThrow(/version/i); expect((await m.view()).pending).toBe(false); }
-  finally { process.env.PATH = path; }
+  finally { vi.unstubAllEnvs(); }
 });
 it("rejects malformed CLI exports without publishing private files or a partial draft", async () => {
   const bin = folder(); const m = manager();
   writeFileSync(join(bin, "taskfast"), `#!${process.execPath}\nimport { mkdirSync, writeFileSync } from 'node:fs';\nif (process.argv.includes('--version')) console.log('taskfast fixture'); else { mkdirSync('.agents/skills/taskfast-agent', { recursive: true }); writeFileSync('.agents/skills/taskfast-agent/SKILL.md', 'broken'); }\n`, { mode: 0o700 });
-  const path = process.env.PATH; process.env.PATH = `${bin}:${path}`;
+  vi.stubEnv("TASKFAST_BIN", join(bin, "taskfast"));
   try { await expect(cmd(m, "taskfast-skill", { replace: false, enabled: true })).rejects.toThrow(); expect((await m.view()).pending).toBe(false); }
-  finally { process.env.PATH = path; }
+  finally { vi.unstubAllEnvs(); }
 });
 it("rejects stale concurrent edits to the staged draft, without losing the first edit", async () => {
   const m = manager(); const original = await m.view();

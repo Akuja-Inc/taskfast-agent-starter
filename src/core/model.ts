@@ -110,7 +110,7 @@ export async function createAgentModels(id: string, scope?: { agentDir: string; 
   const models = createModels(scope && settings ? { authContext: {
     env: async (name) => settings[name],
     fileExists: async (path) => {
-      try { return existsSync(folderFile({ agentDir: scope.agentDir, path: path.startsWith("~/") ? path.slice(2) : path, resource: "provider credential" })); }
+      try { return existsSync(folderFile({ agentDir: scope.agentDir, path, resource: "provider credential" })); }
       catch { return false; }
     },
   } } : undefined);
