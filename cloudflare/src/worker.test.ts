@@ -114,10 +114,10 @@ describe("the Worker's Durable Object startup", () => {
 describe("the Worker's webhook route", () => {
   const SECRET = "whsec_test";
   const delivered: string[] = [];
-  async function post(body: string | Uint8Array, o: { method?: string; headers?: Record<string, string>; sign?: boolean; status?: number } = {}) {
+  async function post(body: string | Uint8Array, o: { method?: string; headers?: Record<string, string>; sign?: boolean; status?: number; reject?: boolean } = {}) {
     const timestamp = new Date().toISOString();
     const signature = createHmac("sha256", SECRET).update(`${timestamp}.`).update(body).digest("hex");
-    const env = { AGENT_ID: "my-agent", WEBHOOK_SECRET: SECRET, AGENT: { getByName: () => ({ deliver: async (text: string) => { delivered.push(text); return o.status ?? 200; } }) } };
+    const env = { AGENT_ID: "my-agent", WEBHOOK_SECRET: SECRET, AGENT: { getByName: () => ({ deliver: async (text: string) => { delivered.push(text); if (o.reject) throw new Error("rpc failed"); return o.status ?? 200; } }) } };
     const method = o.method ?? "POST";
     const request = new Request("https://agent.example/webhooks/taskfast", {
       method, ...(method === "GET" ? {} : { body }),
@@ -137,6 +137,9 @@ describe("the Worker's webhook route", () => {
   it("refuses a content-length that is not a whole number", async () => {
     expect((await post("{}", { headers: { "content-length": "abc" } })).status).toBe(400);
     expect(delivered).toEqual([]);
+  });
+  it("answers the retry response when the agent's delivery rejects", async () => {
+    expect(await post("{}", { reject: true })).toEqual({ status: 503, body: { error: "not admitted; retry" } });
   });
   it("verifies the signature over the received bytes, including a byte-order mark", async () => {
     expect(await post("\uFEFF{}")).toEqual({ status: 200, body: { ok: true } });

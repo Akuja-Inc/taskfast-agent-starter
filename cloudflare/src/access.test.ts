@@ -100,6 +100,16 @@ describe("accessVerifier", () => {
     expect(await verifier(mint({}, { kid: "k2", key: other.privateKey }), config, NOW + 2000)).toMatchObject({ ok: true });
     expect(calls).toBe(2);
   });
+  it("backs off after a failed certs fetch and gives each fetch a deadline", async () => {
+    let tries = 0;
+    const down = accessVerifier(async () => { tries++; throw new Error("down"); });
+    for (let i = 0; i < 5; i++) expect(await down(mint(), config, NOW + i * 1000)).toEqual({ ok: false, reason: "Access keys are unavailable" });
+    expect(tries).toBe(1);
+    await down(mint(), config, NOW + 6000);
+    expect(tries).toBe(2);
+    const hangs = accessVerifier(() => new Promise<never>(() => {}), { deadlineMs: 20 });
+    expect(await hangs(mint(), config, NOW)).toEqual({ ok: false, reason: "Access keys are unavailable" });
+  });
   it("keeps its keys per verifier, not for the whole process", async () => {
     await check(mint());
     let second = 0;

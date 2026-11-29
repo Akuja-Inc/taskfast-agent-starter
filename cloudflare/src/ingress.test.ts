@@ -46,13 +46,13 @@ describe("workerIngress console route", () => {
     expect(await status(await check("/api/agents/my-agent", { ...api, origin: "https://evil.example" }))).toBe(403);
     expect(await check("/api/agents/my-agent", { ...api, origin: "https://agent.example" })).toBe("forward");
   });
-  it("checks the path as written, before URL parsing collapses dot segments", async () => {
+  it("checks the path of the URL it is given, before URL parsing collapses dot segments", async () => {
     for (const path of ["/x/../api/agents", "/agents/x/../my-agent"]) {
       const request = { url: `https://agent.example${path}`, method: "GET", headers: new Headers(api) } as Request;
       expect(await status(await ingress()(request).then(decide))).toBe(404);
     }
   });
-  it("refuses an API path that changes when parsed, before forwarding", async () => {
+  it("refuses an API path in the given URL that changes when parsed, before forwarding", async () => {
     for (const path of ["/api/x/../agents", "/api/agents/%2e%2e/agents"]) {
       const request = { url: `https://agent.example${path}`, method: "GET", headers: new Headers(api) } as Request;
       expect(await status(await ingress()(request).then(decide))).toBe(404);

@@ -53,7 +53,8 @@ export function workerIngress(o: IngressOptions): (request: Request) => Promise<
     if (!signed.ok) return reply(401, { error: signed.reason });
     let text: string;
     try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return reply(400, { error: "body is not valid UTF-8" }); }
-    const status = await o.deliver(text);
+    let status: number;
+    try { status = await o.deliver(text); } catch { status = 503; }
     return reply(status, status === 200 ? { ok: true } : status === 400 ? { error: "body is not JSON" } : { error: "not admitted; retry" });
   }
 

@@ -15,6 +15,8 @@ export type FetchKeys = (url: string) => Promise<{ keys: Jwk[] }>;
 const KEY_TTL_MS = 10 * 60_000;
 const REFRESH_MS = 60_000;
 const SKEW_S = 60;
+const FETCH_DEADLINE_MS = 5000;
+const FAILURE_BACKOFF_MS = 5000;
 
 const decoder = new TextDecoder();
 function base64url(text: string): Uint8Array<ArrayBuffer> {
@@ -36,20 +38,33 @@ export const fetchAccessKeys: FetchKeys = async (url) => {
 export type AccessResult = { ok: true; email?: string } | { ok: false; reason: string };
 export type AccessVerifier = (token: string | null, config: AccessConfig, now?: number) => Promise<AccessResult>;
 
-export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys): AccessVerifier {
+export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys, o: { deadlineMs?: number } = {}): AccessVerifier {
   const caches = new Map<string, { at: number; keys: Jwk[]; order: number }>();
   const fetchedAt = new Map<string, number>();
+  const failedAt = new Map<string, number>();
   let started = 0;
   async function keysFor(url: string, now: number, refresh: boolean): Promise<Jwk[]> {
     const cached = caches.get(url);
     const usable = cached && now - cached.at < KEY_TTL_MS ? cached.keys : undefined;
     if (usable && (!refresh || now - (fetchedAt.get(url) ?? -Infinity) < REFRESH_MS)) return usable;
+    const failed = failedAt.get(url);
+    if (failed !== undefined && now - failed < FAILURE_BACKOFF_MS) throw new Error("certs endpoint failed recently");
     fetchedAt.set(url, now);
     const order = ++started;
-    const { keys } = await fetchKeys(url);
-    if (!Array.isArray(keys)) throw new Error("certs endpoint returned no keys");
-    if (!((caches.get(url)?.order ?? 0) > order)) caches.set(url, { at: now, keys, order });
-    return keys;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const { keys } = await Promise.race([
+        fetchKeys(url),
+        new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("certs fetch timed out")), o.deadlineMs ?? FETCH_DEADLINE_MS); }),
+      ]);
+      if (!Array.isArray(keys)) throw new Error("certs endpoint returned no keys");
+      failedAt.delete(url);
+      if (!((caches.get(url)?.order ?? 0) > order)) caches.set(url, { at: now, keys, order });
+      return keys;
+    } catch (error) {
+      failedAt.set(url, now);
+      throw error;
+    } finally { clearTimeout(timer); }
   }
   return async (token, config, at) => {
     if (!token) return { ok: false, reason: "missing Access token" };
