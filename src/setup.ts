@@ -14,7 +14,7 @@ import { credentialSetting, folderFile, PASSWORD_PATH, WALLET_PATH } from "./cor
 import { loadSkills, SKILLS_PATH } from "./core/skills.js";
 import { agentFile, INSTRUCTIONS_PATH, parseAgentFile, parseAgentSpec } from "./core/spec.js";
 import type { Role } from "./core/types.js";
-import { ENVIRONMENTS, taskfastEnv, type Environment } from "./run.js";
+import { ENVIRONMENTS, taskfastEnv, type Environment } from "./core/environment.js";
 
 // One entry of the catalogue generated from the installed pi-ai pin.
 export interface Provider {

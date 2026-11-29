@@ -10,7 +10,7 @@ it("keeps pending removals reviewable after a stopped-agent refresh without leak
   mkdirSync(join(dir, ".agents/skills/research"), { recursive: true });
   writeFileSync(join(dir, ".agents/skills/research/SKILL.md"), `---\nname: research\ndescription: Read references\n---\nDo not expose ${secret}.\n`);
   writeFileSync(join(dir, ".mcp.env"), `SOURCE_TOKEN='${secret}'\n`, { mode: 0o600 });
-  const options = { agentDir: dir, env: "local", active: false, activate: async () => {} };
+  const options = { agentDir: dir, env: "local" as const, active: false, activate: async () => {} };
   let manager = new CapabilityManager(options);
   try {
     const initial = await manager.view();

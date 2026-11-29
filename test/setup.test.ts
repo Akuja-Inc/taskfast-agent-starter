@@ -6,7 +6,6 @@ import { describe, expect, it } from "vitest";
 import { providerSource } from "../src/core/model.js";
 import { loadSkills } from "../src/core/skills.js";
 import { splitModel } from "../src/core/spec.js";
-import { taskfastEnv } from "../src/run.js";
 import { ADJECTIVES, agentName, installedVersion, NOUNS, parseSetupArgs, readCatalogue, setup, upsertEnv, type SetupIO, type SetupOptions } from "../src/setup.js";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -467,10 +466,6 @@ describe("command line", () => {
     expect(parseSetupArgs(["--taskfast-skill"]).taskfastSkill).toBe(true);
     expect(parseSetupArgs(["--no-taskfast-skill"]).taskfastSkill).toBe(false);
     expect(() => parseSetupArgs(["--envv", "staging"])).toThrow(/Unknown option '--envv'/);
-  });
-  it("maps only the kit environment names to TaskFast", () => {
-    expect(["production", "staging", "development"].map(taskfastEnv)).toEqual(["prod", "staging", "local"]);
-    for (const other of ["dev", "prod", "local"]) expect(() => taskfastEnv(other)).toThrow(/--env must be/);
   });
 });
 

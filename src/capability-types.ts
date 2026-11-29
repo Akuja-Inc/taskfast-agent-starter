@@ -1,4 +1,5 @@
 // Browser-safe contracts. Credential values never occur in a view.
+import type { Env } from "./core/types.js";
 export type CapabilityServerConfig =
   | { command: string; args?: string[]; cwd?: string; env?: Record<string, string> }
   | { url: string; headers?: Record<string, string> };
@@ -39,7 +40,7 @@ export interface CapabilityActivation {
   afterCommit(action: () => Promise<void>, onFailure?: (restored: boolean) => Promise<void>): void;
 }
 export interface CapabilityManagerOptions {
-  agentDir: string; env: string;
+  agentDir: string; env: Env;
   activate: (options: CapabilityActivation) => Promise<void>;
   // Set false for stopped agents; otherwise the initial actual configuration is active.
   active?: boolean;

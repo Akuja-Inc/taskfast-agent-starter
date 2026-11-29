@@ -559,13 +559,12 @@ export class CapabilityManager {
     const tmp = mkdtempSync(join(safeDirectory(this.dir, PRIVATE), "export-"));
     try {
       const home = join(tmp, "home"); mkdirSync(home, { mode: 0o700 });
-      const env = this.options.env === "production" || this.options.env === "prod" ? "prod" : this.options.env === "development" ? "local" : this.options.env;
       const options = { cwd: tmp, env: { PATH: process.env.PATH ?? "", HOME: home }, encoding: "utf8" as const, timeout: 10_000, maxBuffer: 64 * 1024 };
       const version = spawnSync("taskfast", ["--version"], options);
       if (version.error || version.status !== 0) fail("TaskFast CLI version check failed");
       const parsedVersion = /^taskfast (\S+)\s*$/.exec(version.stdout);
       if (!parsedVersion || parsedVersion[1]!.length > 128) fail("TaskFast CLI returned an invalid version");
-      const exported = spawnSync("taskfast", ["--env", env, `--config=${join(tmp, "absent.json")}`, "--no-trace", "skills", "--yes"], options);
+      const exported = spawnSync("taskfast", ["--env", this.options.env, `--config=${join(tmp, "absent.json")}`, "--no-trace", "skills", "--yes"], options);
       if (exported.error || exported.status !== 0) fail("TaskFast skill export failed");
       const skills = loadSkills(tmp);
       if (skills.length !== 1 || skills[0]!.name !== "taskfast-agent") fail("CLI did not export exactly the TaskFast skill");
