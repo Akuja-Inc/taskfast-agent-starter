@@ -20,6 +20,10 @@ describe("parseSecrets", () => {
     const text = JSON.stringify({ environment: "staging", keystore_path: "other/wallet.json" });
     expect(parseSecrets({ TASKFAST_CONFIG: text }, "staging")).toEqual({ config: text, settings: {} });
   });
+  it("signs with a file: reference to the kit's keystore path, as portableReference accepts it", () => {
+    const text = JSON.stringify({ environment: "staging", api_key: "k", keystore_path: "file:.taskfast/wallet.json" });
+    expect(parseSecrets({ TASKFAST_CONFIG: text, WALLET_KEYSTORE: keystore, WALLET_PASSWORD: "pw" }, "staging").wallet).toEqual({ keystore, password: "pw" });
+  });
   it("refuses a config for another environment than the one selected", () => {
     expect(() => parseSecrets({ TASKFAST_CONFIG: config }, "prod")).toThrow("configured for staging, selected prod");
   });

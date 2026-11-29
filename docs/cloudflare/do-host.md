@@ -4,12 +4,14 @@ This is how one owner's agent runs on their own Cloudflare account (#144). It co
 
 ## Parts
 
-- **The Worker** (`cloudflare/src/worker.ts`) receives every request. `gate()` in `cloudflare/src/gate.ts` checks the Cloudflare Access token, then the console token, before any DO is touched.
+- **The Worker** (`cloudflare/src/worker.ts`) receives every request. `workerIngress()` in `cloudflare/src/ingress.ts` frames the webhook (method, UTF-8 byte limit, `content-length`, HMAC) and checks the Cloudflare Access token, the origin and then the console token, before any DO is touched. It reads the path of the URL it is given. The only module-level state in the Worker is the Access key cache in `worker.ts`, kept for the life of the isolate; while usable keys are cached, a refetch for an unknown key id happens at most once a minute.
 - **The Agent DO** owns the agent's store. `agentHost()` in `cloudflare/src/host.ts` opens it with `openMarketplaceAgent`, on the DO's SQLite storage through Pi's `openDurableObjectSqliteStorage`. A DO is single-instance, so it takes the place of the local owner lock.
 - **The CLI Container** (`cloudflare/cli/`) runs the pinned `taskfast` release behind `GET /health` and `POST /run`. Each call gets a fresh folder holding the agent's TaskFast config and, for a signing command only, the keystore and password, laid out as `.taskfast/wallet.json` and `.taskfast/wallet-password`. The Container deletes the folder afterwards. Only the Agent DO's binding reaches it.
 - **The marketplace path** is `containerCommand()` in `cloudflare/src/container.ts`. It sends only the commands the kit sends (`COMMANDS`: every tool's, plus policy's upload cleanup and the bond token read) and refuses anything else before it leaves the DO. It sends the wallet only with `post`, `settle`, `escrow sign` and `bond post`, the commands `signs()` in `src/core/cli.ts` names. It maps the CLI's stdout with the same `cliOutcome` as the local host, so `REFUSED` keeps its meaning.
 
-Secrets, set with `wrangler secret put`: `CONSOLE_TOKEN` (64 hex characters, the console page's bearer token), `TASKFAST_CONFIG` (the text of the agent's `.taskfast/config.json`), `WEBHOOK_SECRET` (the signing secret `taskfast webhook register` returns once), `MODEL_SETTINGS` (a JSON object of provider settings, like the folder's `.env`), and `WALLET_KEYSTORE` and `WALLET_PASSWORD` (the text of `.taskfast/wallet.json` and the one-line password) for an agent that signs. The config's `environment` must be set and must match `CLI_ENV`; the agent stops with its reason otherwise. The CLI's `production` alias is read as `prod`. Signing needs `keystore_path` set to `.taskfast/wallet.json` in the config. Vars in `wrangler.jsonc`: `AGENT_ID`, `CLI_ENV` (`prod`, `staging` or `local`), `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`. The owner's `agent.json` and `INSTRUCTIONS.md` go in the git-ignored `cloudflare/agent/` folder and are bundled at deploy.
+Access and console caveats. A signing key that rotates within a minute of the last certs fetch is refused until the minute passes; the cooldown applies only to an unknown key id while usable keys are cached, the one-minute limit starts after a successful refresh, and while a rotation refresh is running or backing off after a failure a request with an unknown key id gets a retryable 503, not a 403. A cold or expired cache lets each request fetch and verify its own token, each fetch has a 5 second deadline, and a failed fetch backs off for 5 seconds, so during a certs outage requests are refused without a new fetch inside that window. The newest certs fetch to start keeps its keys when two finish out of order. The DO host checks the console token itself and serves the same replies as the local console through `handleConsole`. It answers 405 to any method but GET and 404 to the event stream, until #144 enables writes. The webhook signature is checked over the received bytes, so a body that starts with a byte-order mark still verifies, and a signed body that is not valid UTF-8 answers 400. The path check covers only the URL delivered to the Worker. The unit tests in `cloudflare/src/ingress.test.ts` hand the ingress a request-shaped stub and prove what it does with that URL, dot segments included. Cloudflare edge normalization, on by default for a zone, and `wrangler dev` can collapse dot segments before the Worker runs, and the Worker cannot read the path the client sent. Rejecting a path exactly as the client wrote it is therefore not covered here. Access and the webhook HMAC still apply to every request that reaches the Worker.
+
+Secrets, set with `wrangler secret put`: `CONSOLE_TOKEN` (64 hex characters, the console page's bearer token), `TASKFAST_CONFIG` (the text of the agent's `.taskfast/config.json`), `WEBHOOK_SECRET` (the signing secret `taskfast webhook register` returns once), `MODEL_SETTINGS` (a JSON object of provider settings, like the folder's `.env`), and `WALLET_KEYSTORE` and `WALLET_PASSWORD` (the text of `.taskfast/wallet.json` and the one-line password) for an agent that signs. The config's `environment` must be set and must match `CLI_ENV`; the agent stops with its reason otherwise. The CLI's `production` alias is read as `prod`. Signing needs `keystore_path` set to `.taskfast/wallet.json` or `file:.taskfast/wallet.json` in the config. Vars in `wrangler.jsonc`: `AGENT_ID`, `CLI_ENV` (`prod`, `staging` or `local`), `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`. The owner's `agent.json` and `INSTRUCTIONS.md` go in the git-ignored `cloudflare/agent/` folder and are bundled at deploy.
 
 A provider setting that names a file, such as a Google Vertex credentials file, does not work from a secret. Use a provider whose key is a plain setting. Artifacts need no R2. Policy resolves files in memory through `artifacts.ts` before reservation and, because the Container adapter sets `bytesOnly`, writes nothing here, then passes the exact resolved `{ path, bytes }` files as the third `Command` argument at dispatch. `containerCommand` base64-encodes those supplied bytes into `ContainerCall.files`, without parsing `--artifact` flags or reading disk. Nothing on this host reads the DO's folder back, because the bytes travel in the call, so a submit with files leaves nothing in the DO's `/tmp`. The Container writes the files into its private per-call folder. Five text files of 256 KiB fit in the Container's 2 MiB body limit. The DO's `/tmp` is memory and is lost on eviction; an interrupted reservation still becomes `uncertain` and never replays.
 
@@ -46,19 +48,19 @@ The Container library retries only its readiness ping (`waitForPort`), never a p
 
 | Request | Outcome | Test |
 |---|---|---|
-| No `Cf-Access-Jwt-Assertion` header | 403; no DO is touched | `gate.test.ts`, `smoke.mjs` |
+| No `Cf-Access-Jwt-Assertion` header | 403; no DO is touched | `ingress.test.ts`, `smoke.mjs` |
 | Malformed token, `alg` other than RS256 | 403 | `access.test.ts` |
-| Signed by an unknown key or another key | 403; an unknown key ID refetches the team's keys once | `access.test.ts` |
+| Signed by an unknown key or another key | 403; with usable keys cached, an unknown key ID refetches the team's keys at most once a minute; with none, each request fetches under a 5 second deadline and backs off 5 seconds after a failure | `access.test.ts` |
 | Expired, or not valid yet | 403 | `access.test.ts`, `smoke.mjs` |
 | Wrong `aud` | 403 | `access.test.ts`, `smoke.mjs` |
 | Wrong `iss` | 403 | `access.test.ts` |
 | The team's certs endpoint fails | 403 | `access.test.ts` |
-| Valid, page path | The console page with its content policy | `gate.test.ts` |
-| Valid, `/api/` without the console token | 401 | `gate.test.ts`, `smoke.mjs` |
-| Valid, any method but GET | 405 | `gate.test.ts`, `smoke.mjs` |
-| Valid, another site's `Origin` | 403 | `gate.test.ts` |
-| Valid, `/api/agents` or `/api/agents/<id>` | Forwarded to the Agent DO | `gate.test.ts`, `host.test.ts` |
-| `CONSOLE_TOKEN` secret missing or malformed | 500 | `gate.test.ts` |
+| Valid, page path | The console page with its content policy | `ingress.test.ts` |
+| Valid, `/api/` without the console token | 401 | `ingress.test.ts`, `smoke.mjs` |
+| Valid, any method but GET | 405 | `ingress.test.ts`, `smoke.mjs` |
+| Valid, another site's `Origin` | 403 | `ingress.test.ts` |
+| Valid, `/api/agents` or `/api/agents/<id>` | Forwarded to the Agent DO | `ingress.test.ts`, `host.test.ts` |
+| `CONSOLE_TOKEN` secret missing or malformed | 500 | `ingress.test.ts` |
 
 ## Webhooks
 
@@ -66,8 +68,8 @@ TaskFast posts each marketplace event to `POST /webhooks/taskfast`. That one pat
 
 | Request | Outcome | Test |
 |---|---|---|
-| Any method but POST | 405 | `worker.ts` |
-| Body over 1 MiB | 413; no DO touched | `worker.ts` |
+| Any method but POST | 405 | `worker.test.ts` |
+| Body over 1 MiB of UTF-8, or a `content-length` that is not a whole number | 413 or 400; no DO touched | `worker.test.ts` |
 | `WEBHOOK_SECRET` not set | 401; no DO touched | `webhook.test.ts` |
 | Missing signature or timestamp | 401; no DO touched | `webhook.test.ts` |
 | Signature not lowercase hex HMAC-SHA256 of `<timestamp>.<body>` | 401; no DO touched | `webhook.test.ts` |

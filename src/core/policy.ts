@@ -12,6 +12,7 @@ import type { AgentSpec, Json, Runtime } from "./types.js";
 type PolicyState = Ledger & {
   identity: { env: Runtime["env"]; agentId: string } | null;
   memory: string[];
+  memoryRevision?: number;
 };
 
 // Session-scoped: neither resets nor compaction nor a new conversation can rewind
@@ -62,7 +63,7 @@ export function marketplacePolicy(o: PolicyOptions) {
   async function snapshot() {
     const state = await o.read.snapshot(Policy, context);
     if (!state?.identity) throw new Error("marketplace policy is not initialized");
-    return state;
+    return { ...state, memoryRevision: state.memoryRevision ?? 0 };
   }
   async function initialize(): Promise<void> {
     const result = await command(o.runtime, ["me"]);
@@ -95,9 +96,11 @@ export function marketplacePolicy(o: PolicyOptions) {
       if (spec.kind === "memory") {
         return commit(async (tx): Promise<Json> => {
           const state = await tx.doc(Policy);
+          const before = state.memory.length;
           if (tool === "remember") addNote(state.memory, input.note as string);
           // Notes number from 1, as the prompt shows them.
           else removeNote(state.memory, input.index as number);
+          if (state.memory.length !== before) state.memoryRevision = (state.memoryRevision ?? 0) + 1;
           return { ok: true };
         });
       }

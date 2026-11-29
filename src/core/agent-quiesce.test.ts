@@ -121,3 +121,52 @@ it("opens a recovered event dormant until its new registry is committed and expl
   expect(writes).toHaveBeenCalledTimes(1);
   expect(Object.values((await replacement.status()).actions).map(({ status }) => status)).toEqual(["done"]);
 });
+
+it("changeNote waits for the running turn, checks readiness after idle, and writes nothing when cancelled or not ready", async () => {
+  const model = gate();
+  const { agent, faux } = await kit();
+  faux.setResponses([async () => { await model.promise; return fauxAssistantMessage("Done."); }]);
+  try {
+    await agent.ping();
+    await vi.waitFor(() => expect(faux.state.callCount).toBe(1));
+    const order: string[] = [];
+    const writing = agent.operator.changeNote(null, "Use US spelling.", { signal: new AbortController().signal, ready: () => { order.push("ready"); return true; } }).then((result) => { order.push(result); return result; });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(order).toEqual([]);
+    expect((await agent.status()).memory).toEqual([]);
+    model.release();
+    expect(await writing).toBe("done");
+    expect(order).toEqual(["ready", "done"]);
+    expect((await agent.status()).memory).toEqual(["Use US spelling."]);
+    expect(await agent.operator.changeNote(null, "Never written.", { signal: new AbortController().signal, ready: () => false })).toBe("not ready");
+    const cancel = new AbortController();
+    cancel.abort();
+    await expect(agent.operator.changeNote(null, "Never written.", { signal: cancel.signal })).rejects.toThrow();
+    expect((await agent.status()).memory).toEqual(["Use US spelling."]);
+  } finally { model.release(); }
+});
+
+it("changeNote checks cancellation and readiness after the document read, not before it", async () => {
+  const { agent } = await kit();
+  const commit = agent.conversation.commit.bind(agent.conversation);
+  for (const [name, cancelled] of [["cancelled", true], ["not ready", false]] as const) {
+    const reading = gate();
+    const entered = gate();
+    vi.spyOn(agent.conversation, "commit").mockImplementationOnce(((work: (tx: object) => Promise<unknown>, ctx: never) => commit(async (tx) => work(new Proxy(tx, {
+      get(target, key) {
+        const value: unknown = Reflect.get(target, key);
+        if (key !== "doc" || typeof value !== "function") return value;
+        return async (...args: unknown[]) => { entered.release(); await reading.promise; return value.apply(target, args); };
+      },
+    })), ctx)) as never);
+    const cancel = new AbortController();
+    let stillReady = true;
+    const outcome = agent.operator.changeNote(null, `Never written (${name}).`, { signal: cancel.signal, ready: () => stillReady }).then((result) => result, (error: unknown) => error);
+    await entered.promise;
+    if (cancelled) cancel.abort(); else stillReady = false;
+    reading.release();
+    const result = await outcome;
+    expect(cancelled ? result instanceof Error : result).toBe(cancelled ? true : "not ready");
+    expect((await agent.status()).memory).toEqual([]);
+  }
+});

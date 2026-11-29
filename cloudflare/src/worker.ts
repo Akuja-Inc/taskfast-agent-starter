@@ -11,12 +11,12 @@ import { ENVS } from "../../src/core/types.js";
 // Text modules from the owner's git-ignored cloudflare/agent/ folder (wrangler.jsonc rules).
 import agentFile from "../agent/agent.json";
 import instructions from "../agent/INSTRUCTIONS.md";
-import { gate, reply } from "./gate.js";
+import { accessVerifier } from "./access.js";
+import { workerIngress } from "./ingress.js";
 import { agentFolder } from "./agent-folder.js";
 import { agentHost, RETRY_MS, type AgentHost } from "./host.js";
 import { containerCommand } from "./container.js";
 import { parseSecrets, type Secrets } from "./secrets.js";
-import { MAX_WEBHOOK_BYTES, verifyWebhook, WEBHOOK_PATH } from "./webhook.js";
 
 interface Env {
   AGENT: DurableObjectNamespace<Agent>;
@@ -51,7 +51,7 @@ export class Agent extends DurableObject<Env> {
     const cli = () => env.CLI.getByName(env.AGENT_ID);
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     this.host = agentHost({
-      id: env.AGENT_ID, env: ENVS.find((name) => name === env.CLI_ENV),
+      id: env.AGENT_ID, token: env.CONSOLE_TOKEN, env: ENVS.find((name) => name === env.CLI_ENV),
       load: async (cliEnv) => {
         secrets = parseSecrets(env, cliEnv);
         const spec = parseAgentSpec({ ...parseAgentFile(agentFile), instructions });
@@ -90,21 +90,15 @@ export class Agent extends DurableObject<Env> {
   }
 }
 
+const verifier = accessVerifier();
+
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    // Outside Access: TaskFast posts here, and the HMAC is the only credential.
-    if (new URL(request.url).pathname === WEBHOOK_PATH) {
-      if (request.method !== "POST") return reply(405, { error: "POST only" });
-      if (Number(request.headers.get("content-length") ?? 0) > MAX_WEBHOOK_BYTES) return reply(413, { error: "too large" });
-      const body = await request.text();
-      if (body.length > MAX_WEBHOOK_BYTES) return reply(413, { error: "too large" });
-      const signed = verifyWebhook(body, request.headers, env.WEBHOOK_SECRET ?? "");
-      if (!signed.ok) return reply(401, { error: signed.reason });
-      const status = await env.AGENT.getByName(env.AGENT_ID).deliver(body);
-      return reply(status, status === 200 ? { ok: true } : { error: "not admitted; retry" });
-    }
-    const decision = await gate(request, { access: { teamDomain: env.ACCESS_TEAM_DOMAIN, audience: env.ACCESS_AUD }, token: env.CONSOLE_TOKEN });
-    if (decision !== "forward") return decision;
-    return env.AGENT.getByName(env.AGENT_ID).fetch(request);
+  fetch(request: Request, env: Env): Promise<Response> {
+    const agent = () => env.AGENT.getByName(env.AGENT_ID);
+    return workerIngress({
+      access: { teamDomain: env.ACCESS_TEAM_DOMAIN, audience: env.ACCESS_AUD }, token: env.CONSOLE_TOKEN, webhookSecret: env.WEBHOOK_SECRET ?? "", verifier,
+      deliver: (body) => agent().deliver(body),
+      forward: (forwarded) => agent().fetch(forwarded),
+    })(request);
   },
 } satisfies ExportedHandler<Env>;

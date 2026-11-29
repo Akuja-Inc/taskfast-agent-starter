@@ -37,7 +37,7 @@ function fixtureView(env: ConsoleView["env"] = "local"): ConsoleView {
   return {
     id: "me", env, queuedMessages: [],
     spec: parseAgentSpec(example("brisk-poster")),
-    operator: { ...initialOperator(), paused: true, orders: ["Keep every job under $15."] },
+    operator: { ...initialOperator(), paused: true, orders: ["Keep every job under $15."], orderRevision: 5 }, notesRevision: 0,
     attention: [
       { kind: "uncertain", id: `bid_accept:${TASK}`, at: "2026-10-13T10:00:01Z", amount: 15 },
       { kind: "abandoned", id: "stuck", attempts: 6, event: { event_id: "stuck", event: "payment_signature_required" } },
@@ -296,7 +296,7 @@ it("edits the settings: orders, fields, and save only after y/n, with spending c
   k.run("a");
   expect(k.ui.editing).toBe("order");
   // gh#121: the server refuses a removal without the text the TUI showed at that index.
-  expect(k.run("d")).toEqual([{ kind: "call", method: "DELETE", action: "orders/0", body: { expect: "Keep every job under $15." } }]);
+  expect(k.run("d")).toEqual([{ kind: "call", method: "DELETE", action: "orders/0", body: { expect: "Keep every job under $15.", revision: 5 } }]);
   // gh#123: enter on the orders panel edits the selected order on its own line.
   const editing = keys(view);
   editing.run("2", "enter");
@@ -452,4 +452,12 @@ it("takes the console link from the argument or TASKFAST_CONSOLE_URL, and never 
     expect(message).toMatch(/pnpm tui/);
     expect(message).not.toContain(token.slice(0, 16));
   }
+});
+
+it("says no order is selected when d or enter is pressed on an empty orders list", () => {
+  const view = fixtureView();
+  view.operator.orders = [];
+  const k = keys(view, { ...initialUi(), tab: "settings", panel: "orders" });
+  expect(k.run("d")).toEqual([{ kind: "notice", text: "Select an order first." }]);
+  expect(k.run("enter")).toEqual([{ kind: "notice", text: "Select an order first." }]);
 });

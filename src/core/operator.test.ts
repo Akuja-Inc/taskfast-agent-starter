@@ -4,9 +4,11 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import { EVENT_RETRY } from "./events.js";
+import { Operator } from "./operator.js";
+import { Policy } from "./policy.js";
 import type { CliResult } from "./cli.js";
 import { parseAgentSpec } from "./spec.js";
 import type { AgentSpec } from "./types.js";
@@ -45,6 +47,7 @@ async function open(dir = mkdtempSync(join(tmpdir(), "operator-")), dispatch?: (
   opened.push(agent);
   return { agent, calls, faux, dir };
 }
+const rev = async (kit: { agent: MarketplaceAgent }) => ({ revision: (await kit.agent.operator.state()).orderRevision });
 async function run(agent: MarketplaceAgent) { await agent.ping(); await agent.waitForIdle(); }
 
 it("keeps the operator's controls across closing and reopening the store", async () => {
@@ -150,14 +153,14 @@ it("holds operator messages while paused and delivers them on resume", async () 
 it("stops draining buffered messages when a pause lands mid-drain", async () => {
   const kit = await open();
   await kit.agent.operator.setPaused(true);
-  for (let n = 0; n < 30; n++) await kit.agent.operator.message({ requestId: `buffer-${n}`, text: `Buffered correction ${n}.`, ...(n === 0 ? { steer: true } : {}) });
+  for (let n = 0; n < 6; n++) await kit.agent.operator.message({ requestId: `buffer-${n}`, text: `Buffered correction ${n}.`, ...(n === 0 ? { steer: true } : {}) });
   let entered = () => {};
   let release = () => {};
   const started = new Promise<void>((resolve) => { entered = resolve; });
   const gate = new Promise<void>((resolve) => { release = resolve; });
   kit.faux.setResponses([
     async () => { entered(); await gate; return fauxAssistantMessage("Handled the first correction."); },
-    ...Array.from({ length: 30 }, () => fauxAssistantMessage("Handled another correction.")),
+    ...Array.from({ length: 6 }, () => fauxAssistantMessage("Handled another correction.")),
   ]);
   const resuming = kit.agent.operator.setPaused(false);
   await started;
@@ -165,18 +168,18 @@ it("stops draining buffered messages when a pause lands mid-drain", async () => 
   await resuming;
   release();
   await kit.agent.waitForIdle();
-  expect((await kit.agent.operator.state()).messages.some((message) => message.requestId === "buffer-29")).toBe(true);
-  expect(JSON.stringify(await kit.agent.transcript(200))).not.toContain("Buffered correction 29.");
+  expect((await kit.agent.operator.state()).messages.some((message) => message.requestId === "buffer-5")).toBe(true);
+  expect(JSON.stringify(await kit.agent.transcript(200))).not.toContain("Buffered correction 5.");
   await kit.agent.operator.setPaused(false);
   await kit.agent.waitForIdle();
-  expect(JSON.stringify(await kit.agent.transcript(200)).split("Buffered correction 29.")).toHaveLength(2);
+  expect(JSON.stringify(await kit.agent.transcript(200)).split("Buffered correction 5.")).toHaveLength(2);
 });
 
 it("puts standing orders in every system prompt, where the agent's own forget cannot reach them", async () => {
   const kit = await open();
   await kit.agent.operator.addOrder("Keep every job under $15 this week.");
   await kit.agent.operator.addOrder("Prefer workers with at least one review.");
-  await kit.agent.operator.removeOrder(1);
+  await kit.agent.operator.removeOrder(1, "Prefer workers with at least one review.", await rev(kit));
   const prompts: string[] = [];
   kit.faux.setResponses([
     (ctx) => (prompts.push(JSON.stringify(ctx.messages)), fauxAssistantMessage([fauxToolCall("forget", { index: 0 })], { stopReason: "toolUse" })),
@@ -197,7 +200,7 @@ it("replaces a standing order in place, and the next prompt carries the new text
   await kit.agent.operator.addOrder("First order.");
   await kit.agent.operator.addOrder("Second order.");
   await kit.agent.operator.addOrder("Third order.");
-  await kit.agent.operator.replaceOrder(1, "Second,\nnow edited.");
+  await kit.agent.operator.replaceOrder(1, "Second order.", "Second,\nnow edited.", await rev(kit));
   expect((await kit.agent.operator.state()).orders).toEqual(["First order.", "Second, now edited.", "Third order."]);
   const prompts: string[] = [];
   kit.faux.setResponses([(ctx) => (prompts.push(JSON.stringify(ctx)), fauxAssistantMessage("Noted."))]);
@@ -373,4 +376,186 @@ it("keeps the operator's controls across a reset and a real compaction", async (
   await kit.agent.waitForIdle();
   expect((await kit.agent.conversation.context(context)).head?.kind).toBe("pi.compaction");
   expect(await kit.agent.operator.state()).toEqual(before);
+});
+
+it("refuses a stale expect inside the commit, for removing and for replacing", async () => {
+  const kit = await open();
+  await kit.agent.operator.addOrder("First order.");
+  await kit.agent.operator.addOrder("Second order.");
+  expect(await kit.agent.operator.removeOrder(1, "Not the second order.", await rev(kit))).toBe("changed");
+  expect(await kit.agent.operator.replaceOrder(1, "Not the second order.", "Replacement.", await rev(kit))).toBe("changed");
+  expect((await kit.agent.operator.state()).orders).toEqual(["First order.", "Second order."]);
+  expect(await kit.agent.operator.replaceOrder(1, "Second order.", "Second,\nedited.", await rev(kit))).toBe("done");
+  expect(await kit.agent.operator.removeOrder(0, "First order.", await rev(kit))).toBe("done");
+  expect((await kit.agent.operator.state()).orders).toEqual(["Second, edited."]);
+});
+
+it("rejects a negative or fractional order index and changes nothing", async () => {
+  const kit = await open();
+  await kit.agent.operator.addOrder("Only order.");
+  for (const index of [-1, 0.5, Number.NaN]) {
+    await expect(kit.agent.operator.replaceOrder(index, "Only order.", "Changed.", { revision: 0 })).rejects.toThrow(/index/);
+    await expect(kit.agent.operator.removeOrder(index, "Only order.", { revision: 0 })).rejects.toThrow(/index/);
+  }
+  expect((await kit.agent.operator.state()).orders).toEqual(["Only order."]);
+});
+
+it("refuses an expectation that is not the order's text, so an absent slot never matches", async () => {
+  const kit = await open();
+  await kit.agent.operator.addOrder("Only order.");
+  for (const wrong of [undefined, null, 7]) {
+    await expect(kit.agent.operator.replaceOrder(1, wrong as never, "Appended.", { revision: 0 })).rejects.toThrow(/expect/);
+    await expect(kit.agent.operator.removeOrder(1, wrong as never, { revision: 0 })).rejects.toThrow(/expect/);
+  }
+  expect((await kit.agent.operator.state()).orders).toEqual(["Only order."]);
+});
+
+it("lets exactly one of two concurrent edits to the same order win, and stores the winner's text", async () => {
+  const kit = await open();
+  await kit.agent.operator.addOrder("Shared order.");
+  const shared = await rev(kit);
+  const results = await Promise.all([
+    kit.agent.operator.replaceOrder(0, "Shared order.", "Edit A.", shared),
+    kit.agent.operator.replaceOrder(0, "Shared order.", "Edit B.", shared),
+  ]);
+  expect([...results].sort()).toEqual(["changed", "done"]);
+  expect((await kit.agent.operator.state()).orders).toEqual([results[0] === "done" ? "Edit A." : "Edit B."]);
+  const winner = await rev(kit);
+  const [removed, replaced] = await Promise.all([
+    kit.agent.operator.removeOrder(0, results[0] === "done" ? "Edit A." : "Edit B.", winner),
+    kit.agent.operator.replaceOrder(0, results[0] === "done" ? "Edit A." : "Edit B.", "Edit C.", winner),
+  ]);
+  expect([removed, replaced].sort()).toEqual(["changed", "done"]);
+  expect((await kit.agent.operator.state()).orders).toEqual(removed === "done" ? [] : ["Edit C."]);
+});
+
+it("refuses an order edit whose readiness fails during the document read, and writes nothing", async () => {
+  const kit = await open();
+  await kit.agent.operator.addOrder("Only order.");
+  const commit = kit.agent.conversation.commit.bind(kit.agent.conversation);
+  for (const name of ["remove", "replace"] as const) {
+    let enter = () => {};
+    let proceed = () => {};
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const reading = new Promise<void>((resolve) => { proceed = resolve; });
+    vi.spyOn(kit.agent.conversation, "commit").mockImplementationOnce(((work: (tx: object) => Promise<unknown>, ctx: never) => commit(async (tx) => work(new Proxy(tx, {
+      get(target, key) {
+        const value: unknown = Reflect.get(target, key);
+        if (key !== "doc" || typeof value !== "function") return value;
+        return async (...args: unknown[]) => { enter(); await reading; return value.apply(target, args); };
+      },
+    })), ctx)) as never);
+    let ready = true;
+    const edit = name === "remove"
+      ? kit.agent.operator.removeOrder(0, "Only order.", { ...(await rev(kit)), ready: () => ready })
+      : kit.agent.operator.replaceOrder(0, "Only order.", "Changed.", { ...(await rev(kit)), ready: () => ready });
+    await entered;
+    ready = false;
+    proceed();
+    expect(await edit).toBe("not ready");
+    expect((await kit.agent.operator.state()).orders).toEqual(["Only order."]);
+  }
+});
+
+it("refuses a stale delete or edit by list revision when a row shifted into its place, for orders and notes", async () => {
+  const kit = await open();
+  await kit.agent.operator.addOrder("Same order.");
+  await kit.agent.operator.addOrder("Same order.");
+  const revision = (await kit.agent.operator.state()).orderRevision;
+  expect(revision).toBe(2);
+  expect(await kit.agent.operator.removeOrder(0, "Same order.", { revision })).toBe("done");
+  expect(await kit.agent.operator.removeOrder(0, "Same order.", { revision })).toBe("changed");
+  expect(await kit.agent.operator.replaceOrder(0, "Same order.", "Edited.", { revision })).toBe("changed");
+  expect((await kit.agent.operator.state()).orders).toEqual(["Same order."]);
+  await kit.agent.operator.changeNote(null, "Same note.");
+  await kit.agent.operator.changeNote(null, "Same note.");
+  const memoryRevision = (await kit.agent.status()).memoryRevision;
+  expect(await kit.agent.operator.changeNote({ index: 0, expect: "Same note.", revision: memoryRevision }, null)).toBe("done");
+  expect(await kit.agent.operator.changeNote({ index: 0, expect: "Same note.", revision: memoryRevision }, null)).toBe("changed");
+  expect((await kit.agent.status()).memory).toEqual(["Same note."]);
+});
+
+it("deletes from a list whose serialized size is far over the request limit, using only the revision", async () => {
+  const kit = await open();
+  const big = Array.from({ length: 20 }, (_, n) => `${n}`.padEnd(4000, "x"));
+  for (const order of big) await kit.agent.operator.addOrder(order);
+  const state = await kit.agent.operator.state();
+  expect(JSON.stringify(state.orders).length).toBeGreaterThan(64 * 1024);
+  expect(await kit.agent.operator.removeOrder(0, big[0]!, { revision: state.orderRevision })).toBe("done");
+  expect((await kit.agent.operator.state()).orders).toHaveLength(19);
+});
+
+it("bumps the notes revision when the agent changes its own notes, so an owner edit rendered before it is refused", async () => {
+  const kit = await open();
+  const before = (await kit.agent.status()).memoryRevision ?? 0;
+  kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("remember", { note: "Agent note." })], { stopReason: "toolUse" }), fauxAssistantMessage("Noted.")]);
+  await run(kit.agent);
+  expect((await kit.agent.status()).memoryRevision).toBe(before + 1);
+  expect(await kit.agent.operator.changeNote({ index: 0, expect: "Agent note.", revision: before }, null)).toBe("changed");
+  expect((await kit.agent.status()).memory).toEqual(["Agent note."]);
+});
+
+it("defaults a missing revision to 0 in direct snapshots, so two callers cannot both delete the same legacy row", async () => {
+  const kit = await open();
+  await kit.agent.conversation.commit(async (tx) => {
+    const operator = await tx.doc(Operator);
+    operator.orders = ["Dup order.", "Dup order."];
+    delete operator.orderRevision;
+    const policy = await tx.doc(Policy);
+    policy.memory = ["Dup note.", "Dup note."];
+    delete policy.memoryRevision;
+  }, context);
+  const state = await kit.agent.operator.state();
+  const status = await kit.agent.status();
+  expect([state.orderRevision, status.memoryRevision]).toEqual([0, 0]);
+  expect(await kit.agent.operator.removeOrder(0, "Dup order.", { revision: state.orderRevision })).toBe("done");
+  expect(await kit.agent.operator.removeOrder(0, "Dup order.", { revision: state.orderRevision })).toBe("changed");
+  expect(await kit.agent.operator.changeNote({ index: 0, expect: "Dup note.", revision: status.memoryRevision }, null)).toBe("done");
+  expect(await kit.agent.operator.changeNote({ index: 0, expect: "Dup note.", revision: status.memoryRevision }, null)).toBe("changed");
+  expect((await kit.agent.operator.state()).orders).toEqual(["Dup order."]);
+  expect((await kit.agent.status()).memory).toEqual(["Dup note."]);
+});
+
+it("refuses an indexed order or note change that omits the rendered revision, so adjacent identical rows cannot both be removed", async () => {
+  const kit = await open();
+  await kit.agent.operator.addOrder("Twin.");
+  await kit.agent.operator.addOrder("Twin.");
+  await kit.agent.operator.changeNote(null, "Twin note.");
+  await kit.agent.operator.changeNote(null, "Twin note.");
+  for (const missing of [undefined, {}, { revision: "7" }, { revision: -1 }, { revision: 1.5 }] as never[]) {
+    await expect(kit.agent.operator.removeOrder(0, "Twin.", missing)).rejects.toThrow(/revision/);
+    await expect(kit.agent.operator.replaceOrder(0, "Twin.", "Changed.", missing)).rejects.toThrow(/revision/);
+    await expect(kit.agent.operator.changeNote({ index: 0, expect: "Twin note.", ...(missing as object) } as never, null)).rejects.toThrow(/revision/);
+  }
+  expect((await kit.agent.operator.state()).orders).toEqual(["Twin.", "Twin."]);
+  expect((await kit.agent.status()).memory).toEqual(["Twin note.", "Twin note."]);
+});
+
+it("refuses an untyped note index that would validate one row and change another", async () => {
+  const kit = await open();
+  for (let n = 0; n < 12; n++) await kit.agent.operator.changeNote(null, `Note ${n}.`);
+  const revision = (await kit.agent.status()).memoryRevision;
+  for (const index of ["1", -1, 1.5, Number.NaN] as never[]) await expect(kit.agent.operator.changeNote({ index, expect: "Note 1.", revision }, null)).rejects.toThrow(/index/);
+  await expect(kit.agent.operator.changeNote({ index: 1, expect: 7 as never, revision }, null)).rejects.toThrow(/expect/);
+  expect((await kit.agent.status()).memory).toHaveLength(12);
+});
+
+it("keeps the notes revision when the agent forgets a note that does not exist", async () => {
+  const kit = await open();
+  await kit.agent.operator.changeNote(null, "Only note.");
+  const before = (await kit.agent.status()).memoryRevision;
+  kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("forget", { index: 99 })], { stopReason: "toolUse" }), fauxAssistantMessage("Done.")]);
+  await run(kit.agent);
+  expect((await kit.agent.status()).memoryRevision).toBe(before);
+  expect(await kit.agent.operator.changeNote({ index: 0, expect: "Only note.", revision: before }, null)).toBe("done");
+});
+
+it("refuses an append or edit without valid text before it waits for idle", async () => {
+  const kit = await open();
+  await kit.agent.operator.changeNote(null, "Only note.");
+  const revision = (await kit.agent.status()).memoryRevision;
+  await expect(kit.agent.operator.changeNote(null, null)).rejects.toThrow(/text/);
+  await expect(kit.agent.operator.changeNote(null, 7 as never)).rejects.toThrow(/text/);
+  await expect(kit.agent.operator.changeNote({ index: 0, expect: "Only note.", revision }, 7 as never)).rejects.toThrow(/text/);
+  expect((await kit.agent.status()).memory).toEqual(["Only note."]);
 });

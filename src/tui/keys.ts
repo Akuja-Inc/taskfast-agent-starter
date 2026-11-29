@@ -167,10 +167,11 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
   }
   if (ui.tab === "settings") {
     if (key === "a") return { ui: { ...ui, editing: "order" } };
+    if ((key === "d" || (key === "enter" && ui.panel === "orders")) && !view.operator.orders.length) return { ui, effect: { kind: "notice", text: "Select an order first." } };
     if (key === "d" && view.operator.orders.length) {
       const at = clamp(ui.order, view.operator.orders.length);
       // The server removes only the order the TUI shows at that index.
-      return { ui, effect: call("DELETE", `orders/${at}`, { expect: view.operator.orders[at] }) };
+      return { ui, effect: call("DELETE", `orders/${at}`, { expect: view.operator.orders[at], revision: view.operator.orderRevision }) };
     }
     if (key === "enter" && ui.panel === "fields") return { ui: { ...ui, editing: FIELDS[ui.field] } };
     if (key === "enter" && ui.panel === "orders" && view.operator.orders.length) return { ui: { ...ui, editing: "orderEdit" } };

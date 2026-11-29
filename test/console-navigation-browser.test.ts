@@ -39,7 +39,7 @@ async function fixture() {
     spec: { role: "worker", model: "faux:fixture", instructions: "You are " + id + ", a careful copy editor.", dials: { competence: 0.9, diligence: 0.95, priceSensitivity: 0.5, temperament: "exacting" }, limits: { perJobUsd: 20, dailyUsd: 50 } },
     saveSpec: record(id, "saveSpec"),
     agent: {
-      status: async () => ({ identity: { env: "local", agentId: "33333333-3333-4333-8333-333333333333" }, actions: {}, spend: {}, memory: [] }),
+      status: async () => ({ identity: { env: "local", agentId: "33333333-3333-4333-8333-333333333333" }, actions: {}, spend: {}, memory: [], memoryRevision: 0 }),
       transcript: async () => transcript,
       changes: (listener) => { listeners.add(listener); return () => void listeners.delete(listener); },
       operator: {
@@ -47,7 +47,7 @@ async function fixture() {
         steer: async (requestId) => { calls.push({ agent: id, action: "steer", body: requestId }); return "steered"; },
         withdraw: async (requestId) => { calls.push({ agent: id, action: "withdraw", body: requestId }); return "withdrawn"; },
         setFrozen: record(id, "setFrozen"), setPaused: record(id, "setPaused"), message: record(id, "message"),
-        addOrder: record(id, "addOrder"), removeOrder: record(id, "removeOrder"), replaceOrder: record(id, "replaceOrder"), changeNote: async () => "done" as const, markChecked: record(id, "markChecked"), retryEvent: record(id, "retryEvent"),
+        addOrder: record(id, "addOrder"), removeOrder: async (...args) => { await record(id, "removeOrder")(...args); return "done" as const; }, replaceOrder: async (...args) => { await record(id, "replaceOrder")(...args); return "done" as const; }, changeNote: async () => "done" as const, markChecked: record(id, "markChecked"), retryEvent: record(id, "retryEvent"),
       },
     },
   }));

@@ -25,6 +25,7 @@ const identity: Command = async (_runtime, args) => {
   calls.push(args);
   return args[0] === "me" ? { outcome: "ok", data: { profile: { id: AGENT_ID } } } : { outcome: "failed", error: "validation: refused in the test" };
 };
+const TOKEN = "ab".repeat(32);
 function host(o: { responses?: FauxResponseStep[]; load?: HostOptions["load"]; command?: Command; env?: HostOptions["env"] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "do-host-"));
   dirs.push(dir);
@@ -35,7 +36,7 @@ function host(o: { responses?: FauxResponseStep[]; load?: HostOptions["load"]; c
   let opens = 0;
   const spec = parseAgentSpec({ ...example("careful-worker"), model: "faux:test", pollIntervalMinutes: 7 });
   const h = agentHost({
-    id: "my-agent", env: "env" in o ? o.env : "staging",
+    id: "my-agent", token: TOKEN, env: "env" in o ? o.env : "staging",
     load: o.load ?? (async () => ({ spec, models })),
     storage: () => { opens++; return openAgentStorage(join(dir, "state.sqlite")); },
     command: o.command ?? identity,
@@ -44,7 +45,7 @@ function host(o: { responses?: FauxResponseStep[]; load?: HostOptions["load"]; c
   hosts.push(h);
   return { h, faux, opens: () => opens };
 }
-const get = (h: AgentHost, path: string, method = "GET") => h.fetch(new Request(`https://agent.example${path}`, { method }));
+const get = (h: AgentHost, path: string, method = "GET", headers: Record<string, string> = { authorization: `Bearer ${TOKEN}` }) => h.fetch(new Request(`https://agent.example${path}`, { method, headers }));
 
 describe("agentHost", () => {
   it("opens the store once for concurrent requests and shows the agent", async () => {
@@ -86,6 +87,35 @@ describe("agentHost", () => {
     expect(await h.alarm()).toBe(RETRY_MS);
     broken = false;
     expect((await get(h, "/api/agents/my-agent")).status).toBe(200);
+  });
+
+  it("checks the console token itself, with the local console's headers, and reads nothing without it", async () => {
+    const { h, opens } = host();
+    for (const headers of [{} as Record<string, string>, { authorization: `Bearer ${"cd".repeat(32)}` }, { authorization: "Bearer " }]) {
+      const response = await get(h, "/api/agents/my-agent", "GET", headers);
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: "missing or wrong console token" });
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    }
+    expect(opens()).toBe(0);
+  });
+
+  it("answers 404 to routes this console does not serve, whether or not the agent can open", async () => {
+    const { h } = host({ load: async () => { throw new Error("the TASKFAST_CONFIG secret is missing"); } });
+    for (const path of ["/api/agents/my-agent/stream", "/api/agents/my-agent/capabilities", "/api/agents/my-agent/messages"]) expect((await get(h, path)).status).toBe(404);
+    expect((await get(h, "/api/agents/my-agent")).status).toBe(409);
+  });
+
+  it("rejects routes this console does not serve before it loads or opens anything", async () => {
+    let loads = 0;
+    const { h, opens } = host({ load: async () => { loads++; throw new Error("must not load"); } });
+    for (const path of ["/api/agents/my-agent/stream", "/api/agents/my-agent/capabilities", "/api/agents/my-agent/messages", "/api/agents/other", "/api/agents/%E0", "//", "//api/agents", "/nope"]) expect((await get(h, path)).status).toBe(404);
+    for (const path of ["/api/x/../agents", "/api/agents/%2e%2e/agents"]) {
+      const stub = { url: `https://agent.example${path}`, method: "GET", headers: new Headers({ authorization: `Bearer ${TOKEN}` }), signal: new AbortController().signal } as Request;
+      expect((await h.fetch(stub)).status).toBe(404);
+    }
+    expect([loads, opens()]).toEqual([0, 0]);
   });
 
   it("refuses every method but GET and every other agent", async () => {
