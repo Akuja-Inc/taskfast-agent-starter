@@ -9,7 +9,7 @@ import { mayApplyView } from "../console-list.js";
 import { follow } from "../console-live.js";
 import { markdown, type Block, type List, type Run } from "../console-markdown.js";
 import { mentionsMoney } from "../console-orders.js";
-import { actionError, FIELDS, fieldValue, initialUi, messageAttempt, messageBody, orderEditDisplay, orderEditEffect, press, setField, withdrawnSelection, type Effect, type Field, type MessageAttempt, type MessageMode, type Ui } from "./keys.js";
+import { actionError, FIELDS, fieldValue, initialUi, messageAttempt, afterOrderWrite, messageBody, orderEditDisplay, orderEditEffect, press, setField, withdrawnSelection, type Effect, type Field, type MessageAttempt, type MessageMode, type Ui } from "./keys.js";
 import { clean, environmentBanner, screen, startupScreen, type Screen } from "./screen.js";
 import { roster, sameAgent, startupAllowed, type Listing } from "./link.js";
 
@@ -218,8 +218,8 @@ export function App(p: AppProps) {
         setNotice("Message withdrawn.");
       }
       if (effect.action.startsWith("steer/")) setNotice("Message set to Steer.");
-      if (effect.method === "DELETE" && effect.action.startsWith("orders/")) { setNotice("Order removed."); setUi({ ...ui(), orderRevision: undefined }); }
-      if (effect.method === "PUT" && effect.action.startsWith("orders/")) { setNotice("Order saved."); setUi({ ...ui(), orderRevision: undefined }); }
+      if (effect.method === "DELETE" && effect.action.startsWith("orders/")) { setNotice("Order removed."); setUi(afterOrderWrite(ui())); }
+      if (effect.method === "PUT" && effect.action.startsWith("orders/")) { setNotice("Order saved."); setUi(afterOrderWrite(ui())); }
       if (effect.action === "spec") {
         setUi({ ...ui(), draft: undefined });
         setNotice("Saved. Only this agent reopened.");
@@ -477,7 +477,7 @@ export function App(p: AppProps) {
                     <Show when={ui().editing === "orderEdit" && ui().orderEdit}>
                       {(edit) => <box flexDirection="column">
                         <text fg={MUTED}>{orderEditDisplay(edit()).label}</text>
-                        <input focused value={orderEditDisplay(edit()).value} onSubmit={(text: unknown) => { if (String(text).trim()) void run(orderEditEffect(edit(), String(text).trim())); done(); }} />
+                        <input focused value={edit().draft ?? orderEditDisplay(edit()).value} onInput={(text: string) => setUi({ ...ui(), orderEdit: { ...edit(), draft: text } })} onSubmit={(text: unknown) => { if (String(text).trim()) void run(orderEditEffect(edit(), String(text).trim())); }} />
                       </box>}
                     </Show>
                     <Show when={ui().editing === "order"}>

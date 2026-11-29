@@ -421,7 +421,10 @@ async function changeList(kind, method, action, body, done, editor) {
   catch (error) {
     if (!current()) return;
     ui.listNotice = { kind, text: error.status === 409 ? LISTS[kind].changed : error.message };
-    if (error.status === 409 && editor && ui.editingRow === editor && editor.text.trim() === (body && body.text)) ui.editingRow = null;
+    if (error.status === 409 && editor && ui.editingRow === editor) {
+      if (editor.text.trim() !== (body && body.text)) (ui.staleDrafts = ui.staleDrafts || []).push({ kind, text: editor.text });
+      ui.editingRow = null;
+    }
   }
   await refresh();
   if (!current()) return;
@@ -463,7 +466,7 @@ function navigate(next, traversed = false) {
   if (leaving) {
     if (settingsDirty() && !confirm("Discard unsaved Settings edits?")) return false;
     if (!capabilities.leave()) return false;
-    ui.specDraft = null; ui.orderDraft = ""; ui.editingRow = null; ui.limitsDraft = null;
+    ui.specDraft = null; ui.orderDraft = ""; ui.editingRow = null; ui.staleDrafts = []; ui.limitsDraft = null;
   }
   if (next.agent !== ui.agent) {
     ui.listNotice = null;
@@ -1312,7 +1315,7 @@ function settingsTab() {
     document.querySelector(editing ? "#" + LISTS[kind].one + "-edit" : '[data-focus="' + LISTS[kind].one + '-edit:' + index + '"]')?.focus({ preventScroll: true });
   };
   // Numbered orders or notes: each row's text with its pencil and X squares, or its edit form.
-  const editableRows = (kind, content, empty) => { const revision = revisionOf(kind); return rows(items(kind), (item, index) => {
+  const editableRows = (kind, content, empty) => { const revision = revisionOf(kind); const list = rows(items(kind), (item, index) => {
     const { one, One } = LISTS[kind], n = index + 1;
     const editing = ui.editingRow && ui.editingRow.kind === kind && ui.editingRow.index === index ? ui.editingRow : null;
     if (editing) return el("form", { class: "inline row-edit", onsubmit: (e) => {
@@ -1339,7 +1342,12 @@ function settingsTab() {
         ui.listNotice = { kind, text: One + " removed.", undo: item };
         return '[data-focus="' + one + '-x:' + index + '"]';
       }) }, pict("x", 13)))];
-  }, empty); };
+  }, empty);
+    const stale = (ui.staleDrafts || []).filter((draft) => draft.kind === kind);
+    return stale.length ? [list, ...stale.map((draft) => el("div", { class: "small stale-draft", role: "status" },
+      "Your unsaved " + LISTS[kind].one + " edit. The list changed, so it cannot be saved as it is. Copy it, then open the row's edit again to save.",
+      el("input", { type: "text", "aria-label": "Unsaved " + LISTS[kind].one + " edit", value: draft.text, readonly: "" }),
+      el("button", { type: "button", onclick: () => { ui.staleDrafts = ui.staleDrafts.filter((at) => at !== draft); render(true); }, text: "Discard" })))] : list; };
   // Each list's polite status line, with Undo after a removal.
   const notice = (kind) => {
     const shown = ui.listNotice && ui.listNotice.kind === kind ? ui.listNotice : null;

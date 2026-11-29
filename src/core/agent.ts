@@ -287,7 +287,11 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         }, context);
       },
       changeNote: async (at, text, o = {}) => {
-        if (at) listRevision(at.revision);
+        if (at) {
+          listRevision(at.revision);
+          if (!Number.isSafeInteger(at.index) || at.index < 0) throw new Error("note index must be a nonnegative whole number");
+          if (typeof at.expect !== "string") throw new Error("expect must be the current note text");
+        }
         const release = await quiesce(o.signal ?? new AbortController().signal);
         try {
           return await conversation.commit(async (tx) => {

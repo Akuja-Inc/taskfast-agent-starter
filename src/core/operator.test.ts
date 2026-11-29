@@ -530,3 +530,22 @@ it("refuses an indexed order or note change that omits the rendered revision, so
   expect((await kit.agent.operator.state()).orders).toEqual(["Twin.", "Twin."]);
   expect((await kit.agent.status()).memory).toEqual(["Twin note.", "Twin note."]);
 });
+
+it("refuses an untyped note index that would validate one row and change another", async () => {
+  const kit = await open();
+  for (let n = 0; n < 12; n++) await kit.agent.operator.changeNote(null, `Note ${n}.`);
+  const revision = (await kit.agent.status()).memoryRevision;
+  for (const index of ["1", -1, 1.5, Number.NaN] as never[]) await expect(kit.agent.operator.changeNote({ index, expect: "Note 1.", revision }, null)).rejects.toThrow(/index/);
+  await expect(kit.agent.operator.changeNote({ index: 1, expect: 7 as never, revision }, null)).rejects.toThrow(/expect/);
+  expect((await kit.agent.status()).memory).toHaveLength(12);
+});
+
+it("keeps the notes revision when the agent forgets a note that does not exist", async () => {
+  const kit = await open();
+  await kit.agent.operator.changeNote(null, "Only note.");
+  const before = (await kit.agent.status()).memoryRevision;
+  kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("forget", { index: 99 })], { stopReason: "toolUse" }), fauxAssistantMessage("Done.")]);
+  await run(kit.agent);
+  expect((await kit.agent.status()).memoryRevision).toBe(before);
+  expect(await kit.agent.operator.changeNote({ index: 0, expect: "Only note.", revision: before }, null)).toBe("done");
+});

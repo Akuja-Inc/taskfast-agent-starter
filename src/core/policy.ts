@@ -96,10 +96,11 @@ export function marketplacePolicy(o: PolicyOptions) {
       if (spec.kind === "memory") {
         return commit(async (tx): Promise<Json> => {
           const state = await tx.doc(Policy);
+          const before = state.memory.join("\n") + state.memory.length;
           if (tool === "remember") addNote(state.memory, input.note as string);
           // Notes number from 1, as the prompt shows them.
           else removeNote(state.memory, input.index as number);
-          state.memoryRevision = (state.memoryRevision ?? 0) + 1;
+          if (state.memory.join("\n") + state.memory.length !== before) state.memoryRevision = (state.memoryRevision ?? 0) + 1;
           return { ok: true };
         });
       }

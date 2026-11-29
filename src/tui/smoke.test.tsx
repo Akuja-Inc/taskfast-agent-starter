@@ -602,12 +602,14 @@ test("reports an added and a removed order on the notice line", async () => {
     keys.pressEnter();
     await until((frame) => frame.includes("Order added.") && frame.includes("1. Skip phone jobs"));
     // gh#123: enter edits the selected order in place.
+    keys.pressKey("k");
     keys.pressEnter();
     await until(() => setup.renderer.currentFocusedEditor !== null);
     keys.pressKey("e", { ctrl: true }); // End of the line.
     await keys.typeText(" today");
     keys.pressEnter();
     await until((frame) => frame.includes("Order saved.") && frame.includes("1. Skip phone jobs today"));
+    keys.pressKey("k");
     keys.pressKey("d");
     await until((frame) => frame.includes("Order removed.") && !frame.includes("1. Skip phone jobs"));
   } finally { setup.renderer.destroy(); other.host.kill("SIGTERM"); }
@@ -625,6 +627,7 @@ test("keeps an order editor open and its keys working when another client remove
     await keys.typeText("Skip phone jobs");
     keys.pressEnter();
     await until((frame) => frame.includes("Order added.") && frame.includes("1. Skip phone jobs"));
+    keys.pressKey("k");
     keys.pressEnter();
     await until((frame) => frame.includes("Editing order 1: Skip phone jobs"));
     await keys.typeText(" today");
@@ -638,6 +641,35 @@ test("keeps an order editor open and its keys working when another client remove
     await until(() => setup.renderer.currentFocusedEditor === null);
     keys.pressKey("a");
     await until(() => setup.renderer.currentFocusedEditor !== null);
+  } finally { setup.renderer.destroy(); other.host.kill("SIGTERM"); }
+}, 30_000);
+
+test("keeps the typed order draft when the save comes back as a conflict", async () => {
+  const other = await startHost();
+  const otherToken = other.link.hash.slice("#token=".length);
+  const { setup, until, keys } = await draw(130, 48, other.link.origin, otherToken);
+  try {
+    await until((frame) => frame.includes("A new bid arrived"));
+    keys.pressKey("2");
+    keys.pressKey("a");
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    await keys.typeText("Skip phone jobs");
+    keys.pressEnter();
+    await until((frame) => frame.includes("Order added.") && frame.includes("1. Skip phone jobs"));
+    keys.pressKey("k");
+    keys.pressEnter();
+    await until((frame) => frame.includes("Editing order 1: Skip phone jobs"));
+    const added = await fetch(other.link.origin + "/api/agents/shop/orders", { method: "POST", headers: { authorization: `Bearer ${otherToken}`, "content-type": "application/json" }, body: JSON.stringify({ text: "Another client's order" }) });
+    expect(added.status).toBe(204);
+    await until((frame) => frame.includes("2. Another client's order"));
+    await keys.typeText(" today");
+    keys.pressEnter();
+    const frame = await until((text) => text.includes("orders changed"));
+    expect(frame).toContain("Editing order 1: Skip phone jobs");
+    expect(frame).toContain("today");
+    expect(setup.renderer.currentFocusedEditor).not.toBeNull();
+    keys.pressEscape();
+    await until(() => setup.renderer.currentFocusedEditor === null);
   } finally { setup.renderer.destroy(); other.host.kill("SIGTERM"); }
 }, 30_000);
 
