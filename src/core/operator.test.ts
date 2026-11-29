@@ -375,7 +375,6 @@ it("keeps the operator's controls across a reset and a real compaction", async (
   expect(await kit.agent.operator.state()).toEqual(before);
 });
 
-// gh#176: the expect check runs inside the commit, so a stale render cannot change the wrong order.
 it("refuses a stale expect inside the commit, for removing and for replacing", async () => {
   const kit = await open();
   await kit.agent.operator.addOrder("First order.");
@@ -394,6 +393,16 @@ it("rejects a negative or fractional order index and changes nothing", async () 
   for (const index of [-1, 0.5, Number.NaN]) {
     await expect(kit.agent.operator.replaceOrder(index, "Only order.", "Changed.")).rejects.toThrow(/index/);
     await expect(kit.agent.operator.removeOrder(index, "Only order.")).rejects.toThrow(/index/);
+  }
+  expect((await kit.agent.operator.state()).orders).toEqual(["Only order."]);
+});
+
+it("refuses an expectation that is not the order's text, so an absent slot never matches", async () => {
+  const kit = await open();
+  await kit.agent.operator.addOrder("Only order.");
+  for (const wrong of [undefined, null, 7]) {
+    await expect(kit.agent.operator.replaceOrder(1, wrong as never, "Appended.")).rejects.toThrow(/expect/);
+    await expect(kit.agent.operator.removeOrder(1, wrong as never)).rejects.toThrow(/expect/);
   }
   expect((await kit.agent.operator.state()).orders).toEqual(["Only order."]);
 });

@@ -13,8 +13,6 @@ type Jwk = JsonWebKey & { kid?: string };
 export type FetchKeys = (url: string) => Promise<{ keys: Jwk[] }>;
 
 const KEY_TTL_MS = 10 * 60_000;
-// A key id the cache has not seen may be a rotation, so it earns one refetch; more than one
-// a minute is a caller choosing key ids to make this Worker call the certs endpoint.
 const REFRESH_MS = 60_000;
 const SKEW_S = 60;
 
@@ -38,21 +36,32 @@ export const fetchAccessKeys: FetchKeys = async (url) => {
 export type AccessResult = { ok: true; email?: string } | { ok: false; reason: string };
 export type AccessVerifier = (token: string | null, config: AccessConfig, now?: number) => Promise<AccessResult>;
 
-// A verifier that owns its keys: the cache lives and dies with it, so tests and Workers
-// share nothing by accident. It returns the verified identity, or why the token was
-// refused, and never throws on bad input.
 export function accessVerifier(fetchKeys: FetchKeys = fetchAccessKeys): AccessVerifier {
   let cache: { url: string; at: number; keys: Jwk[] } | undefined;
-  let fetchedAt = -Infinity;
-  async function keysFor(url: string, now: number, refresh: boolean): Promise<Jwk[]> {
-    // A key id the cache has not seen earns a refetch only once the last fetch is old enough.
-    if (cache?.url === url && now - cache.at < KEY_TTL_MS && (!refresh || now - fetchedAt < REFRESH_MS)) return cache.keys;
-    fetchedAt = now;
+  const attempts = new Map<string, number>();
+  const pending = new Map<string, Promise<Jwk[]>>();
+  async function load(url: string, now: number): Promise<Jwk[]> {
+    attempts.set(url, now);
     const { keys } = await fetchKeys(url);
     if (!Array.isArray(keys)) throw new Error("certs endpoint returned no keys");
     cache = { url, at: now, keys };
     return keys;
   }
+  async function keysFor(url: string, now: number, refresh: boolean): Promise<Jwk[]> {
+    const fresh = cache?.url === url && now - cache.at < KEY_TTL_MS ? cache.keys : undefined;
+    if (fresh && !refresh) return fresh;
+    const inflight = pending.get(url);
+    if (inflight) return inflight;
+    const last = attempts.get(url);
+    if (last !== undefined && now - last < REFRESH_MS) {
+      if (fresh) return fresh;
+      throw new Error("certs fetched too recently");
+    }
+    const started = load(url, now).finally(() => pending.delete(url));
+    pending.set(url, started);
+    return started;
+  }
+
   return async (token, config, at) => {
     if (!token) return { ok: false, reason: "missing Access token" };
     const parts = token.split(".");

@@ -59,18 +59,29 @@ describe("accessVerifier", () => {
     await check(mint());
     await check(mint());
     expect(fetches).toBe(1);
-    // Under a minute since the fetch: an unseen key id does not fetch again.
     await check(mint({}, { kid: "k9" }));
     expect(fetches).toBe(1);
     await verify(mint({}, { kid: "k9" }), config, NOW + 61_000);
     expect(fetches).toBe(2);
   });
-  // gh#176: an attacker's unknown key ids must not turn every request into a certs fetch.
   it("fetches keys at most once a minute for unknown key ids", async () => {
     for (let i = 0; i < 5; i++) await verify(mint({}, { kid: `x${i}` }), config, NOW + i * 1000);
     expect(fetches).toBe(1);
     await verify(mint({}, { kid: "x9" }), config, NOW + 61_000);
     expect(fetches).toBe(2);
+  });
+  it("joins concurrent cold requests into one certs fetch", async () => {
+    const results = await Promise.all([1, 2, 3, 4, 5].map(() => check(mint())));
+    expect(fetches).toBe(1);
+    expect(results.every((result) => result.ok)).toBe(true);
+  });
+  it("does not call a failing certs endpoint again within a minute", async () => {
+    let tries = 0;
+    const down = accessVerifier(async () => { tries++; throw new Error("down"); });
+    for (let i = 0; i < 5; i++) expect(await down(mint(), config, NOW + i * 1000)).toEqual({ ok: false, reason: "Access keys are unavailable" });
+    expect(tries).toBe(1);
+    await down(mint(), config, NOW + 61_000);
+    expect(tries).toBe(2);
   });
   it("keeps its keys per verifier, not for the whole process", async () => {
     await check(mint());

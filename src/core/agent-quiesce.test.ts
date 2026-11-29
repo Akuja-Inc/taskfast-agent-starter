@@ -122,7 +122,6 @@ it("opens a recovered event dormant until its new registry is committed and expl
   expect(Object.values((await replacement.status()).actions).map(({ status }) => status)).toEqual(["done"]);
 });
 
-// gh#176: the agent interface owns the wait, so no caller can write a note mid-turn.
 it("changeNote waits for the running turn, checks readiness after idle, and writes nothing when cancelled or not ready", async () => {
   const model = gate();
   const { agent, faux } = await kit();

@@ -14,7 +14,6 @@ import { reply, toResponse } from "./ingress.js";
 
 export interface HostOptions {
   id: string;
-  // The console page's bearer token. The Worker checks it too; the DO never trusts that it did.
   token: string;
   env: Env | undefined;
   // Reads and checks agent.json, INSTRUCTIONS.md and the secrets; throws why it cannot.
@@ -76,7 +75,6 @@ export function agentHost(o: HostOptions): AgentHost {
     async fetch(request) {
       if (request.method !== "GET") return reply(405, { error: "this console is read-only for now" });
       const authorization = request.headers.get("authorization");
-      // Open the agent only for a caller that holds the token.
       const denied = tokenProblem(o.token, authorization);
       if (denied) return toResponse(denied);
       await open().catch(() => {});
@@ -86,7 +84,6 @@ export function agentHost(o: HostOptions): AgentHost {
         { token: o.token, env: o.env, agents: () => opened ? [{ id: o.id, spec: opened.spec, agent: opened.agent }] : [], roster: () => [entry()] },
         { method: "GET", rawPath: rawPathOf(request.url), authorization, body: async () => undefined, signal: request.signal },
       );
-      // A stream needs the local server's socket; this console is read-only for now.
       return "stream" in result ? reply(404, { error: "not found" }) : toResponse(result);
     },
     async alarm() {

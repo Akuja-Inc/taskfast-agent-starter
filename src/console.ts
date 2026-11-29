@@ -162,7 +162,6 @@ const { read: readDestination } = consoleNavigation();
 
 // The page may run only its own inline code and talk only to this server.
 export const PAGE_POLICY = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-// One reply for every host: the Node server writes it to a socket, the Cloudflare host to a Response.
 export interface ConsoleResponse { status: number; headers: Record<string, string>; text: string }
 export function reply(status: number, body: unknown, type = "application/json"): ConsoleResponse {
   return {
@@ -186,33 +185,28 @@ export function sameToken(header: string | null | undefined, token: string): boo
 
 export interface ConsoleRequest {
   method: string;
-  // The target before "?", as the host received it. URL parsing would collapse dot
-  // segments or turn backslashes into slashes, so the page check reads this form.
   rawPath: string;
   authorization: string | null | undefined;
-  // The JSON body read up to `maximum` bytes; undefined when it is absent, too large or malformed.
   body(maximum?: number): Promise<unknown>;
-  // Aborts when the client leaves, which stops a write that is still waiting for the agent.
   signal: AbortSignal;
 }
 export type ConsoleHandlerOptions = Pick<ConsoleOptions, "token" | "env" | "agents" | "roster" | "startup" | "capabilities">;
-// The path of a Fetch request's URL as written, not as `new URL` normalizes it.
+export const pathChanges = (rawPath: string): boolean => new URL(rawPath, "http://console").pathname !== rawPath;
 export const rawPathOf = (url: string): string => url.replace(/^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i, "").split(/[?#]/, 1)[0] || "/";
 
-// The refusal for a missing or wrong bearer token, or undefined when it holds.
 export function tokenProblem(token: string, authorization: string | null | undefined): ConsoleResponse | undefined {
   // An empty token would compare equal to a missing bearer header and serve every request.
   if (!token) return reply(500, { error: "console token secret is missing or malformed" });
   if (!sameToken(authorization, token)) return reply(401, { error: "missing or wrong console token" });
 }
 
-// Routing, token check, action validation and generation fencing, for every host.
-// The host checks who may connect (Host, Origin, Access) and writes the reply.
-export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleRequest): Promise<ConsoleResponse | { stream: ConsoleAgent }> {
+export interface ConsoleStream { stream: ConsoleAgent; ready(): boolean }
+export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleRequest): Promise<ConsoleResponse | ConsoleStream> {
     if (req.method === "GET" && !readDestination(req.rawPath, "").invalid) return reply(200, PAGE, "text/html");
   const path = new URL(req.rawPath, "http://console").pathname;
   const denied = tokenProblem(o.token, req.authorization);
   if (denied) return denied;
+  if (pathChanges(req.rawPath)) return reply(404, { error: "not found" });
   if (req.method === "GET" && path === "/api/agents") {
     return reply(200, { env: o.env, agents: o.roster?.() ?? o.agents().map(({ id, spec }) => ({ id, role: spec.role })) });
   }
@@ -247,7 +241,6 @@ export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleReques
   // This one-shot read is not drained by closeStreams, so a fetch racing a spec-save
   // reopen can transiently 500; Pi's serialized queue keeps storage safe.
   if (req.method === "GET" && !action) return reply(200, await view(o.env, item));
-  if (req.method === "GET" && action === "stream" && arg === undefined) return { stream: item };
   const controls = item.agent.operator;
   // Reading a body (or state) yields to a concurrent reopen. Never act through
   // controls captured before that transition, even if the replacement is ready.
@@ -256,6 +249,7 @@ export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleReques
     return (!entry || (now?.state === "ready" && now.generation === entry.generation))
       && o.agents().some((candidate) => candidate.id === id && candidate.agent.operator === controls);
   };
+  if (req.method === "GET" && action === "stream" && arg === undefined) return { stream: item, ready: stillReady };
   if (req.method === "DELETE" && action === "messages" && arg !== undefined) {
     if (!validRequestId(arg)) return reply(400, { error: REQUEST_ID_PROBLEM });
     const result = await controls.withdraw(arg);
@@ -270,7 +264,7 @@ export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleReques
   // POST appends (Undo). Each waits until the agent is idle and holds new turns until it
   // commits, so the numbering a turn's forget reads never moves under it.
   if (action === "notes" && (req.method === "POST" ? arg === undefined : (req.method === "PUT" || req.method === "DELETE") && arg !== undefined)) {
-    if (arg !== undefined && !/^\d+$/.test(arg)) return reply(400, { error: "note index must be a whole number" });
+    if (arg !== undefined && (!/^\d+$/.test(arg) || !Number.isSafeInteger(Number(arg)))) return reply(400, { error: "note index must be a whole number" });
     const body = await req.body();
     const expected = field(body, "expect"), text = field(body, "text");
     if (arg !== undefined && typeof expected !== "string") return reply(400, { error: "expect must be the current note text" });
@@ -373,7 +367,10 @@ export async function startConsole(o: ConsoleOptions): Promise<{ url: string; po
       method: req.method ?? "GET", rawPath: (req.url ?? "/").split("?", 1)[0], authorization: req.headers.authorization,
       body: (maximum) => readJson(req, maximum), signal: gone.signal,
     });
-    if ("stream" in result) return watch(result.stream, res);
+    if ("stream" in result) {
+      if (!result.ready()) return send(res, 409, { error: "agent lifecycle changed; refresh before trying again" });
+      return watch(result.stream, res);
+    }
     res.writeHead(result.status, result.headers);
     res.end(result.text);
   }

@@ -111,7 +111,6 @@ describe("the Worker's Durable Object startup", () => {
   });
 });
 
-// gh#176: the webhook is the one route outside Access; its framing runs here, under tsc and vitest.
 describe("the Worker's webhook route", () => {
   const SECRET = "whsec_test";
   const delivered: string[] = [];
@@ -132,13 +131,16 @@ describe("the Worker's webhook route", () => {
     expect((await post("{}", { method: "GET" })).status).toBe(405);
   });
   it("counts the size limit in UTF-8 bytes, not UTF-16 code units", async () => {
-    // 600,000 two-byte characters: 1.2 MB on the wire, 600,000 code units.
     expect((await post("é".repeat(600_000))).status).toBe(413);
     expect(delivered).toEqual([]);
   });
   it("refuses a content-length that is not a whole number", async () => {
     expect((await post("{}", { headers: { "content-length": "abc" } })).status).toBe(400);
     expect(delivered).toEqual([]);
+  });
+  it("verifies the signature over the received bytes, including a byte-order mark", async () => {
+    expect(await post("\uFEFF{}")).toEqual({ status: 200, body: { ok: true } });
+    expect(delivered).toEqual(["{}"]);
   });
   it("refuses a bad signature before anything reaches the agent", async () => {
     expect((await post("{}", { sign: false })).status).toBe(401);

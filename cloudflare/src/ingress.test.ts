@@ -1,6 +1,6 @@
 import { createSign, generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { workerIngress } from "./ingress.js";
+import { reply, workerIngress } from "./ingress.js";
 
 const access = { teamDomain: "https://owner.cloudflareaccess.com", audience: "aud-tag" };
 const NOW = Date.parse("2026-10-23T12:00:00Z");
@@ -12,7 +12,6 @@ const head = b64({ alg: "RS256", kid: "k1" });
 const body = b64({ iss: access.teamDomain, aud: [access.audience], exp: NOW / 1000 + 600 });
 const jwt = `${head}.${body}.${createSign("RSA-SHA256").update(`${head}.${body}`).sign(pair.privateKey).toString("base64url")}`;
 
-// A forwarded request answers 299, so a test can tell it from every refusal.
 const ingress = (token = TOKEN) => workerIngress({ access, token, webhookSecret: "", deliver: async () => 200, forward: async () => new Response(null, { status: 299 }), now: () => NOW, fetchKeys: async () => keys });
 const decide = async (response: Response): Promise<Response | "forward"> => response.status === 299 ? "forward" : response;
 const check = (path: string, headers: Record<string, string> = {}, method = "GET", token = TOKEN) =>
@@ -48,11 +47,22 @@ describe("workerIngress console route", () => {
     expect(await check("/api/agents/my-agent", { ...api, origin: "https://agent.example" })).toBe("forward");
   });
   it("checks the path as written, before URL parsing collapses dot segments", async () => {
-    // A request-shaped stub: whatever the runtime puts in `url` is what the gate must read.
     for (const path of ["/x/../api/agents", "/agents/x/../my-agent"]) {
       const request = { url: `https://agent.example${path}`, method: "GET", headers: new Headers(api) } as Request;
       expect(await status(await ingress()(request).then(decide))).toBe(404);
     }
+  });
+  it("refuses an API path that changes when parsed, before forwarding", async () => {
+    for (const path of ["/api/x/../agents", "/api/agents/%2e%2e/agents"]) {
+      const request = { url: `https://agent.example${path}`, method: "GET", headers: new Headers(api) } as Request;
+      expect(await status(await ingress()(request).then(decide))).toBe(404);
+    }
+    expect(await check("/api/agents", api)).toBe("forward");
+  });
+  it("serializes a reply that forbids a body", async () => {
+    const response = reply(204, "");
+    expect(response.status).toBe(204);
+    expect(response.body).toBeNull();
   });
   it("refuses to serve without a well-formed console token secret", async () => {
     expect(await status(await check("/api/agents", api, "GET", ""))).toBe(500);

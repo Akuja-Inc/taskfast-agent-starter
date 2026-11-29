@@ -678,7 +678,6 @@ it("changes a note only inside quiesce, refusing stale or malformed requests", a
 it("rechecks readiness after waiting for idle and writes no note when the agent changed", async () => {
   const fake = fakeAgent();
   let generation = 1;
-  // The lifecycle changes while the agent waits for idle, before it checks readiness.
   const change = fake.agent.agent.operator.changeNote;
   fake.agent.agent.operator.changeNote = (...args) => { generation++; return change(...args); };
   const { port } = await serve([fake.agent], { roster: () => [{ id: "foo", generation, state: "ready" as const }] });
@@ -694,7 +693,6 @@ it("replaces an order in place only when the rendered text still matches and the
   const put = (index: number | string, body: unknown) =>
     call(port, `/api/agents/foo/orders/${index}`, { method: "PUT", headers: { ...auth, "content-type": "application/json" }, body });
   expect((await put("x", { expect: "Be brief.", text: "Be briefer." })).status).toBe(400);
-  // Past the safe integers the index no longer names one order: a refusal, not a server error.
   expect((await put("99999999999999999999", { expect: "Be brief.", text: "Be briefer." })).status).toBe(400);
   expect((await put(1, { text: "Be briefer." })).status).toBe(400);
   for (const text of ["", "   ", "x".repeat(4001), 7]) expect((await put(1, { expect: "Be brief.", text })).status).toBe(400);
@@ -707,4 +705,46 @@ it("replaces an order in place only when the rendered text still matches and the
     ["replaceOrder", 1, "Keep jobs small.", "Be briefer."], ["replaceOrder", 5, "Be brief.", "Be briefer."],
     ["replaceOrder", 1, "Be brief.", "Be briefer,\nalways."],
   ]);
+});
+
+it("refuses a stream when its agent was retired after routing and before subscribing", async () => {
+  const fake = fakeAgent();
+  let reads = 0;
+  const { port } = await serve([], { agents: () => (++reads === 1 ? [fake.agent] : []) });
+  const response = await call(port, "/api/agents/foo/stream", { headers: auth });
+  expect(response.status).toBe(409);
+  expect(fake.listeners.size).toBe(0);
+});
+
+it("refuses an API path that changes when parsed, even with a valid token", async () => {
+  const { port } = await serve();
+  for (const path of ["/api/x/../agents", "/api/agents/%2e%2e/agents"]) expect((await call(port, path, { headers: auth })).status).toBe(404);
+  expect((await call(port, "/api/agents", { headers: auth })).status).toBe(200);
+});
+
+it("refuses a note index past the safe integers without waiting for the agent", async () => {
+  const fake = fakeAgent();
+  const { port } = await serve([fake.agent]);
+  const response = await call(port, "/api/agents/foo/notes/99999999999999999999", { method: "PUT", headers: { ...auth, "content-type": "application/json" }, body: { expect: "Use US spelling.", text: "Use UK spelling." } });
+  expect(response.status).toBe(400);
+  expect(fake.asked).toEqual([]);
+});
+
+it("aborts the agent's wait when the client leaves a note write, and serves the next request", async () => {
+  const fake = fakeAgent();
+  let seen: AbortSignal | undefined;
+  fake.agent.agent.operator.changeNote = (_at, _text, o) => new Promise((_resolve, reject) => {
+    seen = o?.signal;
+    o?.signal?.addEventListener("abort", () => reject(o.signal?.reason), { once: true });
+  });
+  const { port } = await serve([fake.agent]);
+  const body = JSON.stringify({ expect: "Use US spelling.", text: "Use UK spelling." });
+  const req = request({ host: "127.0.0.1", port, path: "/api/agents/foo/notes/0", method: "PUT", headers: { host: `127.0.0.1:${port}`, ...auth, "content-type": "application/json", "content-length": String(Buffer.byteLength(body)) } });
+  req.on("error", () => {});
+  req.end(body);
+  await vi.waitFor(() => expect(seen).toBeDefined());
+  expect(seen?.aborted).toBe(false);
+  req.destroy();
+  await vi.waitFor(() => expect(seen?.aborted).toBe(true));
+  expect((await call(port, "/api/agents/foo", { headers: auth })).status).toBe(200);
 });

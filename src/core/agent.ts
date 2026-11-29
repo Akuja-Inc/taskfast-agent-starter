@@ -82,16 +82,9 @@ export interface OperatorControls {
   steer(requestId: string): Promise<SteerResult>;
   withdraw(requestId: string): Promise<WithdrawResult>;
   addOrder(order: string): Promise<void>;
-  // Removes the order at `index` when it still holds `expect`, checked inside the commit.
-  // A negative or fractional index is refused.
   removeOrder(index: number, expect: string): Promise<"done" | "changed">;
   // The owner's write to the agent's notes: replace or remove the note at `at` when it
-  // still holds `expect`, or append when `at` is null. It waits until the agent is idle and
-  // holds new turns until it commits, so a turn's numbering never moves under the agent's
-  // forget. `signal` stops the wait (nothing is written); `ready` is checked once idle and
-  // answers "not ready" without writing when it returns false.
   changeNote(at: { index: number; expect: string } | null, text: string | null, o?: { signal?: AbortSignal; ready?: () => boolean }): Promise<"done" | "changed" | "not ready">;
-  // Replaces one order's text in place when it still holds `expect`, in one commit, so no turn runs without it.
   replaceOrder(index: number, expect: string, order: string): Promise<"done" | "changed">;
   markChecked(id: string): Promise<void>;
   // Admitted marketplace events by `event:<event_id>`, with their run state.
@@ -108,8 +101,9 @@ function parameters(schema: typeof TOOLS[string]["schema"]): TSchema {
   }
   return Type.Object(fields, { additionalProperties: false });
 }
-function orderIndex(index: number): void {
+function orderTarget(index: number, expect: unknown): void {
   if (!Number.isSafeInteger(index) || index < 0) throw new Error("order index must be a nonnegative whole number");
+  if (typeof expect !== "string") throw new Error("expect must be the current order text");
 }
 function parseRuntime(runtime: Runtime): Runtime {
   if (!runtime || !ENVS.includes(runtime.env)) throw new Error(`runtime.env must be one of ${ENVS.join(", ")}`);
@@ -268,7 +262,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         await conversation.commit(async (tx) => { (await tx.doc(Operator)).orders.push(oneLine(order)); }, context);
       },
       removeOrder: async (index, expect) => {
-        orderIndex(index);
+        orderTarget(index, expect);
         return conversation.commit(async (tx) => {
           const state = await tx.doc(Operator);
           if (state.orders[index] !== expect) return "changed" as const;
@@ -277,7 +271,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         }, context);
       },
       replaceOrder: async (index, expect, order) => {
-        orderIndex(index);
+        orderTarget(index, expect);
         return conversation.commit(async (tx) => {
           const state = await tx.doc(Operator);
           if (state.orders[index] !== expect) return "changed" as const;
@@ -326,8 +320,6 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       waitForIdle: () => conversation.waitForIdle(context),
       quiesce,
       close: async () => {
-        // A call that arrives while a close runs joins it and sees its outcome; a call
-        // after it settled, even by failing, never retries cleanup.
         if (closed) return;
         closing ??= (async () => {
           clearInterval(timer);

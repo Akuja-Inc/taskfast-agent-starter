@@ -7,7 +7,7 @@
 import { spawn } from "node:child_process";
 import { createSign, generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
@@ -59,6 +59,12 @@ const request = async (path, headers = {}, method = "GET") => {
   const response = await fetch(base + path, { method, headers });
   return { status: response.status, body: await response.json().catch(() => null), ms: Math.round(performance.now() - started) };
 };
+const raw = (path, headers) => new Promise((done, fail) => {
+  const started = performance.now();
+  const req = httpRequest({ host: "127.0.0.1", port, path, headers }, (res) => { res.resume(); res.on("end", () => done({ status: res.statusCode, body: null, ms: Math.round(performance.now() - started) })); });
+  req.on("error", fail);
+  req.end();
+});
 const owner = () => ({ "cf-access-jwt-assertion": jwt(), authorization: `Bearer ${token}` });
 
 const rows = [];
@@ -72,6 +78,8 @@ try {
     // The first owner read opens the store and binds identity with `me` through the Container.
     rows.push({ check: "roster, first open", ...(await request("/api/agents", owner())) });
     rows.push({ check: "agent view", ...(await request("/api/agents/my-agent", owner())) });
+    rows.push({ check: "page path with dot segments, as written", ...(await raw("/x/../api/agents", owner())) });
+    rows.push({ check: "API path with dot segments, as written", ...(await raw("/api/x/../agents", owner())) });
   });
   await withWorker(async () => {
     rows.push({ check: "roster after restart", ...(await request("/api/agents", owner())) });

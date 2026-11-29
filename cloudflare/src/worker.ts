@@ -90,8 +90,6 @@ export class Agent extends DurableObject<Env> {
   }
 }
 
-// The one module-level state in the Worker: Access keys, kept for the isolate so each
-// request does not fetch them again. Everything else is built per request from `env`.
 const verifier = accessVerifier();
 
 export default {
