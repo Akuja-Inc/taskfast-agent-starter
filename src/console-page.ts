@@ -1,5 +1,4 @@
 import { capabilitiesPage, CAPABILITIES_CSS, readCapabilityFolder } from "./console-capabilities-page.js";
-import { advancesView, mayApplyView, producedRevision, startWrite, writeIsCurrent } from "./console-list.js";
 import { follow } from "./console-live.js";
 import { consoleNavigation } from "./console-navigation.js";
 import { markdown } from "./console-markdown.js";
@@ -10,7 +9,6 @@ import { MAX_INSTRUCTIONS, POLL_MINUTES } from "./core/spec.js";
 // The page runs the same stream follower and markdown subset as the terminal UI.
 export const LIVE = follow.toString();
 const MARKDOWN = markdown.toString();
-const LIST_RULE = [mayApplyView, advancesView, startWrite, writeIsCurrent, producedRevision].map((rule) => rule.toString()).join("\n");
 const MENTIONS_MONEY = mentionsMoney.toString();
 const FOLD_POLLS = foldPolls.toString();
 
@@ -272,13 +270,7 @@ history.replaceState({ consoleNavigation: navigationIndex }, "", navigationUrl);
 let token = store.get("token");
 const ui = { agent: initialDestination.agent || (initialDestination.invalid ? null : store.get("agent")), tab: initialDestination.tab, capability: initialDestination.capability, invalidDestination: initialDestination.invalid, open: new Set(initialDestination.open), raw: new Set(initialDestination.raw), folds: new Set(), checks: new Set(), draft: "", attempt: null, messageError: "", promotions: new Map(), withdrawals: new Map(), notices: new Map(), orderDraft: "", error: "", specDraft: null, reopening: false, focusComposer: true, scrollComposer: false, windowN: 12 };
 let revealLinkedPanels = true;
-let list = null, view = null, viewVersion = 0, selectionEpoch = 0;
-const revisionOf = (kind) => kind === "orders" ? view.operator.orderRevision : view.notesRevision;
-function applyView(next) {
-  if (!mayApplyView(view, next)) return false;
-  view = next; viewVersion++;
-  return true;
-}
+let list = null, view = null;
 const drafts = new Map(), startupRequests = new Map();
 const selected = () => list && list.agents.find((a) => a.id === ui.agent);
 const stateOf = (entry) => entry ? entry.state || "ready" : "missing";
@@ -395,49 +387,30 @@ async function act(method, action, body) {
 }
 // Orders and the owner's note writes apply from the agent's next turn, apart from Save &
 // reopen, so a change reports beside its list rather than in the page error. done()
-// sets its notice and may name the control to focus next.
+// applies a success to the shown list at once, sets its notice and may name the control
+// to focus next.
 const LISTS = {
   orders: { one: "order", One: "Order", changed: "Orders changed. The list now shows the current orders." },
   notes: { one: "note", One: "Note", changed: "Notes changed. The list now shows the current notes." },
 };
-async function changeList(kind, method, action, body, done, editor) {
-  const write = startWrite(selectionKey(), selectionEpoch, body && body.revision);
-  const current = () => writeIsCurrent(write, selectionKey(), selectionEpoch);
-  const agent = ui.agent;
-  const editorId = "#" + LISTS[kind].one + "-edit";
-  const hadFocus = !!editor && !!document.activeElement && ("#" + document.activeElement.getAttribute("id")) === editorId;
+async function changeList(kind, method, action, body, done) {
   let focus = null;
   // A note write waits until the agent is idle: say so in place, without a rebuild.
   const line = kind === "notes" && document.querySelector(".note-notice");
   if (line) line.textContent = "Saves when the agent finishes its current turn.";
-  try {
-    await api(method, "/api/agents/" + encodeURIComponent(agent) + "/" + action, body);
-    if (!current()) return;
-    const seen = viewVersion;
-    try { const next = await api("GET", "/api/agents/" + encodeURIComponent(agent)); if (current() && (viewVersion === seen || advancesView(view, next))) applyView(next); } catch {}
-    if (!current()) return;
-    focus = done(write);
-  }
+  try { await api(method, "/api/agents/" + encodeURIComponent(ui.agent) + "/" + action, body); if (body && body.revision !== undefined) { if (kind === "orders") view.operator.orderRevision += 1; else view.notesRevision += 1; } focus = done(); }
   // A 409 says the list was stale (another tab, the TUI or the agent changed it): show the current one.
   catch (error) {
-    if (!current()) return;
     ui.listNotice = { kind, text: error.status === 409 ? LISTS[kind].changed : error.message };
-    if (error.status === 409 && editor && ui.editingRow === editor) {
-      (ui.staleDrafts = ui.staleDrafts || []).push({ kind, text: editor.text });
-      ui.editingRow = null;
-    }
+    if (error.status === 409) ui.editingRow = null;
   }
   await refresh();
-  if (!current()) return;
   render(true);
-  if (editor && ui.editingRow === editor) { if (hadFocus) document.querySelector(editorId)?.focus({ preventScroll: true }); return; }
-  if (ui.editingRow && ui.editingRow !== editor) return;
   // With no row left to take it, focus goes to the add input, or to the last note.
   (focus && document.querySelector(focus) || document.querySelector(kind === "orders" ? "#order-input" : '[data-focus="note-x:' + (view.notes.length - 1) + '"]'))?.focus({ preventScroll: true });
 }
 ${LIVE}
 ${MARKDOWN}
-${LIST_RULE}
 ${FOLD_POLLS}
 ${MENTIONS_MONEY}
 const ORDER_SAMPLES = ${JSON.stringify(ORDER_SAMPLES)};
@@ -461,13 +434,13 @@ function writeDestination(replace = false) {
 const withoutLimits = (spec) => JSON.stringify({ ...spec, limits: undefined });
 const LIMITS = [["perJobUsd", "Per job", "Per job limit", "on one job."], ["dailyUsd", "Daily (UTC)", "Daily limit", "in a day."]];
 const limitChanges = () => ui.limitsDraft && view ? LIMITS.filter(([key]) => ui.limitsDraft[key] !== (view.spec.limits || {})[key]) : [];
-function settingsDirty() { return (!!ui.specDraft && (!view || withoutLimits(ui.specDraft) !== withoutLimits(view.spec))) || !!ui.orderDraft.trim() || !!(ui.staleDrafts && ui.staleDrafts.length) || (!!ui.editingRow && ui.editingRow.text.trim() !== ui.editingRow.expect) || limitChanges().length > 0; }
+function settingsDirty() { return (!!ui.specDraft && (!view || withoutLimits(ui.specDraft) !== withoutLimits(view.spec))) || !!ui.orderDraft.trim() || limitChanges().length > 0; }
 function navigate(next, traversed = false) {
   const leaving = next.agent !== ui.agent || next.tab !== ui.tab || JSON.stringify(next.capability) !== JSON.stringify(ui.capability) || next.invalid !== ui.invalidDestination;
   if (leaving) {
     if (settingsDirty() && !confirm("Discard unsaved Settings edits?")) return false;
     if (!capabilities.leave()) return false;
-    ui.specDraft = null; ui.orderDraft = ""; ui.editingRow = null; ui.staleDrafts = []; ui.limitsDraft = null;
+    ui.specDraft = null; ui.orderDraft = ""; ui.editingRow = null; ui.limitsDraft = null;
   }
   if (next.agent !== ui.agent) {
     ui.listNotice = null;
@@ -542,7 +515,6 @@ function syncSelection() {
   const key = selectionKey();
   ui.reopening = !!ui.agent && !selected();
   if (key === following.key) return;
-  selectionEpoch++;
   following.stop();
   if (detailRequest) detailRequest.abort();
   detailRequest = null; view = null;
@@ -551,7 +523,7 @@ function syncSelection() {
   ui.windowN = 12; timelineLength = 0; toEnd = !ui.open.size && !ui.raw.size;
   following = { key, up: false, stop: () => {} };
   if (key) following.stop = follow("/api/agents/" + encodeURIComponent(ui.agent) + "/stream", token,
-    (next) => { if (selectionKey() !== key || following.key !== key) return; applyView(next); following.up = true; render(); },
+    (next) => { if (selectionKey() !== key || following.key !== key) return; view = next; following.up = true; render(); },
     () => { if (selectionKey() !== key || following.key !== key) return; following.up = false; refreshDetail(); });
 }
 async function refreshDetail() {
@@ -561,7 +533,7 @@ async function refreshDetail() {
   detailRequest = controller;
   try {
     const next = await api("GET", "/api/agents/" + encodeURIComponent(ui.agent), undefined, controller.signal);
-    if (!controller.signal.aborted && selectionKey() === key && following.key === key && !following.up) { applyView(next); render(); }
+    if (!controller.signal.aborted && selectionKey() === key && following.key === key && !following.up) { view = next; render(); }
   } catch (error) {
     if (!controller.signal.aborted && selectionKey() === key) { ui.error = error.message; render(); }
   } finally { if (detailRequest === controller) detailRequest = null; }
@@ -1304,7 +1276,10 @@ function settingsTab() {
     el("div", { class: "reads-body" }, body));
   const rows = (items, row, empty = "None yet.") => items.length ? el("ol", { class: "reads-list" }, items.map((item, index) => el("li", {}, el("div", { class: "reads-row" }, row(item, index))))) : el("div", { class: "small", text: empty });
   const items = (kind) => kind === "orders" ? view.operator.orders : view.notes;
+  const revisionOf = (kind) => kind === "orders" ? view.operator.orderRevision : view.notesRevision;
+  const setItems = (kind, next) => { if (kind === "orders") view.operator.orders = next; else view.notes = next; };
   const addItem = (kind, text, notice, added = () => {}) => changeList(kind, "POST", kind, { text }, () => {
+    setItems(kind, [...items(kind), text]);
     ui.listNotice = { kind, text: notice };
     added();
   });
@@ -1315,45 +1290,32 @@ function settingsTab() {
     document.querySelector(editing ? "#" + LISTS[kind].one + "-edit" : '[data-focus="' + LISTS[kind].one + '-edit:' + index + '"]')?.focus({ preventScroll: true });
   };
   // Numbered orders or notes: each row's text with its pencil and X squares, or its edit form.
-  const editableRows = (kind, content, empty) => {
-    const revision = revisionOf(kind);
-    if (ui.editingRow && ui.editingRow.kind === kind && ui.editingRow.revision !== revision) {
-      (ui.staleDrafts = ui.staleDrafts || []).push({ kind, text: ui.editingRow.text });
-      ui.editingRow = null;
-    }
-    const list = rows(items(kind), (item, index) => {
+  const editableRows = (kind, content, empty) => rows(items(kind), (item, index) => {
     const { one, One } = LISTS[kind], n = index + 1;
     const editing = ui.editingRow && ui.editingRow.kind === kind && ui.editingRow.index === index ? ui.editingRow : null;
     if (editing) return el("form", { class: "inline row-edit", onsubmit: (e) => {
       e.preventDefault();
       const text = editing.text.trim();
       // The edit pins the text it started from, so a list that moved under it answers 409.
-      if (text) changeList(kind, "PUT", kind + "/" + index, { expect: editing.expect, text, revision: editing.revision }, (write) => {
-        let focus = null;
-        if (ui.editingRow === editing) {
-          if (editing.text.trim() === text) { ui.editingRow = null; focus = '[data-focus="' + one + '-edit:' + index + '"]'; }
-          else { editing.expect = text; editing.revision = producedRevision(write); }
-        }
+      if (text) changeList(kind, "PUT", kind + "/" + index, { expect: editing.expect, text, revision: revisionOf(kind) }, () => {
+        setItems(kind, items(kind).map((at, i) => i === index ? text : at));
+        ui.editingRow = null;
         ui.listNotice = { kind, text: One + " saved. The agent reads it from its next turn." };
-        return focus;
-      }, editing);
+        return '[data-focus="' + one + '-edit:' + index + '"]';
+      });
     } },
       el("input", { id: one + "-edit", type: "text", maxlength: 4000, "aria-label": One + " " + n, value: editing.text, oninput: (e) => { editing.text = e.target.value; }, onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); editRow(kind, null, index); } } }),
       el("button", { type: "submit", class: "primary", text: "Save" }),
       el("button", { type: "button", onclick: () => editRow(kind, null, index), text: "Cancel" }));
     return [content(item), el("span", { class: "row-actions" },
-      el("button", { class: "sq", "data-focus": one + "-edit:" + index, "aria-label": "Edit " + one + " " + n, title: "Edit " + one + " " + n, onclick: () => editRow(kind, { index, expect: item, text: item, revision }, index) }, pict("pencil", 13)),
+      el("button", { class: "sq", "data-focus": one + "-edit:" + index, "aria-label": "Edit " + one + " " + n, title: "Edit " + one + " " + n, onclick: () => editRow(kind, { index, expect: item, text: item }, index) }, pict("pencil", 13)),
       // Removal pins the exact text shown; the server refuses with a 409 when that index no longer holds it.
-      el("button", { class: "sq", "data-focus": one + "-x:" + index, "aria-label": "Remove " + one + " " + n, title: "Remove " + one + " " + n, onclick: () => changeList(kind, "DELETE", kind + "/" + index, { expect: item, revision }, () => {
+      el("button", { class: "sq", "data-focus": one + "-x:" + index, "aria-label": "Remove " + one + " " + n, title: "Remove " + one + " " + n, onclick: () => changeList(kind, "DELETE", kind + "/" + index, { expect: item, revision: revisionOf(kind) }, () => {
+        setItems(kind, items(kind).filter((_, at) => at !== index));
         ui.listNotice = { kind, text: One + " removed.", undo: item };
         return '[data-focus="' + one + '-x:' + index + '"]';
       }) }, pict("x", 13)))];
   }, empty);
-    const stale = (ui.staleDrafts || []).filter((draft) => draft.kind === kind);
-    return stale.length ? [list, ...stale.map((draft) => el("div", { class: "small stale-draft", role: "status" },
-      "Your unsaved " + LISTS[kind].one + " edit. The list changed, so it cannot be saved as it is. Copy it, then open the row's edit again to save.",
-      el("input", { type: "text", "aria-label": "Unsaved " + LISTS[kind].one + " edit", value: draft.text, readonly: "" }),
-      el("button", { type: "button", onclick: () => { ui.staleDrafts = ui.staleDrafts.filter((at) => at !== draft); render(true); }, text: "Discard" })))] : list; };
   // Each list's polite status line, with Undo after a removal.
   const notice = (kind) => {
     const shown = ui.listNotice && ui.listNotice.kind === kind ? ui.listNotice : null;
@@ -1381,7 +1343,7 @@ function settingsTab() {
             editableRows("orders", (order) => el("span", {}, inlineMarkdown(order)), "None yet. Anything you add here is the last thing the agent reads before it acts."),
             op.orders.length ? null : el("div", { class: "samples" }, el("span", { class: "samples-label", text: "Try:" }),
               ORDER_SAMPLES[view.spec.role].map((sample) => el("button", { type: "button", class: "sample", onclick: () => draftOrder(sample, document.querySelector("#order-input")), text: sample }))),
-            el("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); const submitted = ui.orderDraft; const text = submitted.trim(); if (text) addItem("orders", text, "Order added. The agent reads it from its next turn.", () => { if (ui.orderDraft === submitted) ui.orderDraft = ""; }); } },
+            el("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); const text = ui.orderDraft.trim(); if (text) addItem("orders", text, "Order added. The agent reads it from its next turn.", () => { ui.orderDraft = ""; }); } },
               // 4,000 characters, the server's limit for an order.
               el("label", {}, "Add at the end of what the agent reads", el("input", { id: "order-input", type: "text", maxlength: 4000, value: ui.orderDraft, oninput: (e) => draftOrder(e.target.value) })),
               el("button", { type: "submit", class: "primary", text: "Add" })),
@@ -1446,7 +1408,6 @@ function unlock() {
 
 let renderedSelection = null, timelineLength = 0;
 function render(force = false) {
-  force = force || (!!view && !!ui.editingRow && ui.editingRow.revision !== revisionOf(ui.editingRow.kind));
   const entry = selected();
   const current = [token, ui.agent, stateOf(entry), generationOf(entry), entry?.phase, entry?.reason, !!view].join("/");
   const changed = force || current !== renderedSelection;

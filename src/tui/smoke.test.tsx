@@ -602,131 +602,15 @@ test("reports an added and a removed order on the notice line", async () => {
     keys.pressEnter();
     await until((frame) => frame.includes("Order added.") && frame.includes("1. Skip phone jobs"));
     // gh#123: enter edits the selected order in place.
-    keys.pressKey("k");
     keys.pressEnter();
     await until(() => setup.renderer.currentFocusedEditor !== null);
     keys.pressKey("e", { ctrl: true }); // End of the line.
     await keys.typeText(" today");
     keys.pressEnter();
     await until((frame) => frame.includes("Order saved.") && frame.includes("1. Skip phone jobs today"));
-    keys.pressKey("k");
     keys.pressKey("d");
     await until((frame) => frame.includes("Order removed.") && !frame.includes("1. Skip phone jobs"));
   } finally { setup.renderer.destroy(); other.host.kill("SIGTERM"); }
-}, 30_000);
-
-test("keeps an order editor open and its keys working when another client removes the row", async () => {
-  const other = await startHost();
-  const otherToken = other.link.hash.slice("#token=".length);
-  const { setup, until, keys } = await draw(130, 48, other.link.origin, otherToken);
-  try {
-    await until((frame) => frame.includes("A new bid arrived"));
-    keys.pressKey("2");
-    keys.pressKey("a");
-    await until(() => setup.renderer.currentFocusedEditor !== null);
-    await keys.typeText("Skip phone jobs");
-    keys.pressEnter();
-    await until((frame) => frame.includes("Order added.") && frame.includes("1. Skip phone jobs"));
-    keys.pressKey("k");
-    keys.pressEnter();
-    await until((frame) => frame.includes("Editing order 1: Skip phone jobs"));
-    await keys.typeText(" today");
-    const view = await (await fetch(other.link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${otherToken}` } })).json() as ConsoleView;
-    const removed = await fetch(other.link.origin + "/api/agents/shop/orders/0", { method: "DELETE", headers: { authorization: `Bearer ${otherToken}`, "content-type": "application/json" }, body: JSON.stringify({ expect: "Skip phone jobs", revision: view.operator.orderRevision }) });
-    expect(removed.status).toBe(204);
-    const frame = await until((text) => !text.includes("1. Skip phone jobs"));
-    expect(frame).toContain("Editing order 1: Skip phone jobs");
-    expect(setup.renderer.currentFocusedEditor).not.toBeNull();
-    keys.pressEscape();
-    await until(() => setup.renderer.currentFocusedEditor === null);
-    keys.pressKey("a");
-    await until(() => setup.renderer.currentFocusedEditor !== null);
-  } finally { setup.renderer.destroy(); other.host.kill("SIGTERM"); }
-}, 30_000);
-
-test("keeps the typed order draft when the save comes back as a conflict", async () => {
-  const other = await startHost();
-  const otherToken = other.link.hash.slice("#token=".length);
-  const { setup, until, keys } = await draw(130, 48, other.link.origin, otherToken);
-  try {
-    await until((frame) => frame.includes("A new bid arrived"));
-    keys.pressKey("2");
-    keys.pressKey("a");
-    await until(() => setup.renderer.currentFocusedEditor !== null);
-    await keys.typeText("Skip phone jobs");
-    keys.pressEnter();
-    await until((frame) => frame.includes("Order added.") && frame.includes("1. Skip phone jobs"));
-    keys.pressKey("k");
-    keys.pressEnter();
-    await until((frame) => frame.includes("Editing order 1: Skip phone jobs"));
-    const added = await fetch(other.link.origin + "/api/agents/shop/orders", { method: "POST", headers: { authorization: `Bearer ${otherToken}`, "content-type": "application/json" }, body: JSON.stringify({ text: "Another client's order" }) });
-    expect(added.status).toBe(204);
-    await until((frame) => frame.includes("2. Another client's order"));
-    await keys.typeText(" today");
-    keys.pressEnter();
-    const frame = await until((text) => text.includes("orders changed"));
-    expect(frame).toContain("Editing order 1: Skip phone jobs");
-    expect(frame).toContain("today");
-    expect(setup.renderer.currentFocusedEditor).not.toBeNull();
-    keys.pressEscape();
-    await until(() => setup.renderer.currentFocusedEditor === null);
-  } finally { setup.renderer.destroy(); other.host.kill("SIGTERM"); }
-}, 30_000);
-
-test("keeps the typed new order when the server rejects it", async () => {
-  const other = await startHost();
-  const proxy = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const url = new URL(req.url);
-    if (req.method === "POST" && url.pathname.endsWith("/orders")) return Response.json({ error: "cannot add orders now" }, { status: 500 });
-    const headers = new Headers(req.headers);
-    headers.delete("host");
-    const upstream = await fetch(other.link.origin + url.pathname + url.search, { method: req.method, headers, body: req.method === "GET" ? undefined : await req.text() });
-    return new Response(upstream.body, { status: upstream.status, headers: upstream.headers });
-  } });
-  const { setup, until, keys } = await draw(130, 48, `http://127.0.0.1:${proxy.port}`, other.link.hash.slice("#token=".length));
-  try {
-    await until((frame) => frame.includes("A new bid arrived"));
-    keys.pressKey("2");
-    keys.pressKey("a");
-    await until(() => setup.renderer.currentFocusedEditor !== null);
-    await keys.typeText("Skip phone jobs");
-    keys.pressEnter();
-    const frame = await until((text) => text.includes("cannot add orders now"));
-    expect(frame).toContain("Skip phone jobs");
-    expect(setup.renderer.currentFocusedEditor).not.toBeNull();
-  } finally { setup.renderer.destroy(); proxy.stop(true); other.host.kill("SIGTERM"); }
-}, 30_000);
-
-test("a delayed delete acknowledgement does not close the editor opened for another row", async () => {
-  const other = await startHost();
-  const otherToken = other.link.hash.slice("#token=".length);
-  let releaseDelete = () => {};
-  const held = new Promise<void>((resolve) => { releaseDelete = resolve; });
-  const proxy = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const url = new URL(req.url);
-    const headers = new Headers(req.headers);
-    headers.delete("host");
-    const upstream = await fetch(other.link.origin + url.pathname + url.search, { method: req.method, headers, body: req.method === "GET" ? undefined : await req.text() });
-    if (req.method === "DELETE") await held;
-    return new Response(upstream.body, { status: upstream.status, headers: upstream.headers });
-  } });
-  const api = { authorization: `Bearer ${otherToken}`, "content-type": "application/json" };
-  for (const text of ["First order", "Second order"]) await fetch(other.link.origin + "/api/agents/shop/orders", { method: "POST", headers: api, body: JSON.stringify({ text }) });
-  const { setup, until, keys } = await draw(130, 48, `http://127.0.0.1:${proxy.port}`, otherToken);
-  try {
-    await until((frame) => frame.includes("A new bid arrived"));
-    keys.pressKey("2");
-    await until((frame) => frame.includes("1. First order") && frame.includes("2. Second order"));
-    keys.pressKey("d");
-    await until((frame) => frame.includes("1. Second order") && !frame.includes("First order"));
-    keys.pressKey("k");
-    keys.pressEnter();
-    await until((frame) => frame.includes("Editing order 1: Second order"));
-    releaseDelete();
-    const frame = await until((text) => text.includes("Order removed."));
-    expect(frame).toContain("Editing order 1: Second order");
-    expect(setup.renderer.currentFocusedEditor).not.toBeNull();
-  } finally { releaseDelete(); setup.renderer.destroy(); proxy.stop(true); other.host.kill("SIGTERM"); }
 }, 30_000);
 
 test("drops a stale view for the can't-reach screen when the host stops", async () => {

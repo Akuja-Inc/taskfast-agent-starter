@@ -7,7 +7,7 @@ import { eventProblem } from "../src/core/event.js";
 import { initialOperator, MESSAGE_PREFIX } from "../src/core/operator.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import { buildTimeline } from "../src/core/timeline.js";
-import { actionError, afterOrderDelete, afterOrderSave, initialUi, messageAttempt, messageBody, orderEditDisplay, orderEditEffect, press, setField, withdrawnSelection, type Effect, type Ui } from "../src/tui/keys.js";
+import { actionError, initialUi, messageAttempt, messageBody, press, setField, withdrawnSelection, type Effect, type Ui } from "../src/tui/keys.js";
 import { roster, sameAgent, startupAllowed, parseLink } from "../src/tui/link.js";
 import { clean, screen, startupScreen } from "../src/tui/screen.js";
 import { example } from "./example.js";
@@ -454,66 +454,10 @@ it("takes the console link from the argument or TASKFAST_CONSOLE_URL, and never 
   }
 });
 
-it("edits a plain order beside one whose terminal-safe text differs from what is stored, using stored text and the revision", () => {
+it("says no order is selected when d or enter is pressed on an empty orders list", () => {
   const view = fixtureView();
-  view.operator.orders = ["Plain order.", "Stored \x1b[2Jorder."];
-  view.operator.orderRevision = 9;
-  const first = keys(view);
-  first.run("2", "enter");
-  expect(orderEditEffect(first.ui.orderEdit!, "Changed plain order.")).toEqual({ kind: "call", method: "PUT", action: "orders/0", body: { expect: "Plain order.", text: "Changed plain order.", revision: 9 } });
-  const second = keys(view, { ...initialUi(), order: 1 });
-  second.run("2", "enter");
-  expect(orderEditEffect(second.ui.orderEdit!, "Changed.")).toEqual({ kind: "call", method: "PUT", action: "orders/1", body: { expect: "Stored \x1b[2Jorder.", text: "Changed.", revision: 9 } });
-});
-
-it("sends the order, text and revision captured when the editor opened, even after a live refresh", () => {
-  const before = fixtureView();
-  before.operator.orders = ["Same", "Same"];
-  before.operator.orderRevision = 5;
-  const editor = keys(before);
-  editor.run("2", "enter");
-  const refreshed = fixtureView();
-  refreshed.operator.orders = ["Same"];
-  refreshed.operator.orderRevision = 6;
-  const later = keys(refreshed, editor.ui);
-  expect(orderEditEffect(later.ui.orderEdit!, "Changed")).toEqual({ kind: "call", method: "PUT", action: "orders/0", body: { expect: "Same", text: "Changed", revision: 5 } });
-});
-
-it("asks to select an order again when the selected middle order was removed and the next one slid into its place", () => {
-  const view = fixtureView();
-  view.operator.orders = ["First order.", "Middle order.", "Last order."];
-  view.operator.orderRevision = 3;
-  const picker = keys(view, { ...initialUi(), tab: "settings", panel: "orders", order: 1, orderRevision: 3 });
-  const removed = fixtureView();
-  removed.operator.orders = ["First order.", "Last order."];
-  removed.operator.orderRevision = 4;
-  const later = keys(removed, picker.ui);
-  expect(later.run("d")).toEqual([{ kind: "notice", text: "Select an order first." }]);
-  expect(later.run("enter")).toEqual([{ kind: "notice", text: "Select an order first." }]);
-  expect(later.ui.editing).toBeUndefined();
-  later.run("j");
-  expect(later.run("d")).toEqual([{ kind: "call", method: "DELETE", action: "orders/1", body: { expect: "Last order.", revision: 4 } }]);
-});
-
-it("shows an open order editor safe text while the request keeps the stored text", () => {
-  const edit = { index: 0, expect: "Stored \x1b[2Jorder.", revision: 9 };
-  expect(orderEditDisplay(edit)).toEqual({ label: "Editing order 1: Stored order.", value: "Stored order." });
-  expect(orderEditEffect(edit, "Changed.")).toEqual({ kind: "call", method: "PUT", action: "orders/0", body: { expect: "Stored \x1b[2Jorder.", text: "Changed.", revision: 9 } });
-});
-
-it("refuses a second d after the delete was acknowledged and the updated list arrived, since no row is selected", () => {
-  const view = fixtureView();
-  view.operator.orders = ["First order.", "Second order."];
-  view.operator.orderRevision = 3;
-  const first = keys(view);
-  expect(first.run("2", "d")).toEqual([{ kind: "call", method: "DELETE", action: "orders/0", body: { expect: "First order.", revision: 3 } }]);
-  const acknowledged = afterOrderDelete(first.ui, first.ui.orderRevision);
-  const updated = fixtureView();
-  updated.operator.orders = ["Second order."];
-  updated.operator.orderRevision = 4;
-  const later = keys(updated, acknowledged);
-  expect(later.run("d")).toEqual([{ kind: "notice", text: "Select an order first." }]);
-  expect(later.run("enter")).toEqual([{ kind: "notice", text: "Select an order first." }]);
-  later.run("k");
-  expect(later.run("d")).toEqual([{ kind: "call", method: "DELETE", action: "orders/0", body: { expect: "Second order.", revision: 4 } }]);
+  view.operator.orders = [];
+  const k = keys(view, { ...initialUi(), tab: "settings", panel: "orders" });
+  expect(k.run("d")).toEqual([{ kind: "notice", text: "Select an order first." }]);
+  expect(k.run("enter")).toEqual([{ kind: "notice", text: "Select an order first." }]);
 });

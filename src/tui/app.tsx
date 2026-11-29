@@ -5,11 +5,10 @@ import type { ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard, useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { ConsoleView } from "../console.js";
-import { mayApplyView } from "../console-list.js";
 import { follow } from "../console-live.js";
 import { markdown, type Block, type List, type Run } from "../console-markdown.js";
 import { mentionsMoney } from "../console-orders.js";
-import { actionError, FIELDS, fieldValue, initialUi, messageAttempt, afterOrderDelete, afterOrderSave, messageBody, orderEditDisplay, orderEditEffect, press, setField, withdrawnSelection, type Effect, type Field, type MessageAttempt, type MessageMode, type Ui } from "./keys.js";
+import { actionError, FIELDS, fieldValue, initialUi, messageAttempt, messageBody, press, setField, withdrawnSelection, type Effect, type Field, type MessageAttempt, type MessageMode, type Ui } from "./keys.js";
 import { clean, environmentBanner, screen, startupScreen, type Screen } from "./screen.js";
 import { roster, sameAgent, startupAllowed, type Listing } from "./link.js";
 
@@ -137,7 +136,7 @@ export function App(p: AppProps) {
     setUi({ ...ui(), confirm: undefined, editing: undefined });
     const entry = agent();
     if (entry?.state !== "ready") return;
-    const accept = (next: unknown) => { if (current(entry, g)) { setView((previous) => previous && !mayApplyView(previous, next as ConsoleView) ? previous : next as ConsoleView); setDown(undefined); } };
+    const accept = (next: unknown) => { if (current(entry, g)) { setView(next as ConsoleView); setDown(undefined); } };
     const fail = (error: unknown) => { if (current(entry, g)) { setView(undefined); setDown(message(error)); } };
     void api("GET", agentPath(entry.id)).then((next) => {
       if (!current(entry, g)) return;
@@ -200,8 +199,6 @@ export function App(p: AppProps) {
     const actionKey = `${id}/${effect.method}/${effect.action}`;
     if (pending.has(actionKey)) return;
     pending.add(actionKey);
-    const orderBody = effect.body as { text?: string; revision?: number } | undefined;
-    const orderWrite = effect.action.startsWith("orders/") ? { selection: ui().orderRevision, sent: { index: Number(effect.action.slice("orders/".length)), revision: orderBody?.revision ?? -1, text: String(orderBody?.text ?? "") } } : undefined;
     const withdrawal = effect.method === "DELETE" && effect.action.startsWith("messages/")
       ? { requestId: decodeURIComponent(effect.action.slice("messages/".length)), before: view()?.queuedMessages ?? [] }
       : undefined;
@@ -220,8 +217,8 @@ export function App(p: AppProps) {
         setNotice("Message withdrawn.");
       }
       if (effect.action.startsWith("steer/")) setNotice("Message set to Steer.");
-      if (effect.method === "DELETE" && effect.action.startsWith("orders/")) { setNotice("Order removed."); if (orderWrite) setUi(afterOrderDelete(ui(), orderWrite.selection)); }
-      if (effect.method === "PUT" && effect.action.startsWith("orders/")) { setNotice("Order saved."); if (orderWrite) setUi(afterOrderSave(ui(), orderWrite.sent)); }
+      if (effect.method === "DELETE" && effect.action.startsWith("orders/")) setNotice("Order removed.");
+      if (effect.method === "PUT" && effect.action.startsWith("orders/")) setNotice("Order saved.");
       if (effect.action === "spec") {
         setUi({ ...ui(), draft: undefined });
         setNotice("Saved. Only this agent reopened.");
@@ -255,7 +252,7 @@ export function App(p: AppProps) {
     const entry = agent(), epoch = gen;
     const id = entry?.id;
     if (!id || entry?.state !== "ready" || !view() || !text.trim()) return;
-    try { await api("POST", `${agentPath(id)}/orders`, { text: text.trim() }); if (current(entry, epoch)) { setNotice("Order added."); if (orderDraft().trim() === text.trim()) { setOrderDraft(""); done(); } } }
+    try { await api("POST", `${agentPath(id)}/orders`, { text: text.trim() }); if (current(entry, epoch)) setNotice("Order added."); }
     catch (error) { if (current(entry, epoch)) setNotice(message(error)); }
   }
   // Leaves the line after this key event, so its enter isn't also read as a command.
@@ -474,16 +471,13 @@ export function App(p: AppProps) {
                 <box flexDirection="column" flexGrow={1}>
                   <box flexDirection="column" border borderColor={ui().panel === "orders" ? ACCENT : MUTED} title=" Standing orders · a add · d delete " paddingX={1}>
                     <For each={s().sidebar.orders} fallback={<text fg={MUTED}>None yet. The agent reads these on every turn and can't remove them. Orders guide the agent. Nothing enforces them.</text>}>
-                      {(order, at) => <text>{`${ui().panel === "orders" && at() === ui().order && ui().orderRevision === view()?.operator.orderRevision ? "▶ " : "  "}${at() + 1}. ${order}`}</text>}
+                      {(order, at) => <Show when={ui().editing === "orderEdit" && at() === ui().order} fallback={<text>{`${ui().panel === "orders" && at() === ui().order ? "▶ " : "  "}${at() + 1}. ${order}`}</text>}>
+                        {/* Saving replaces the text in place; the server refuses it if the order moved. */}
+                        <input focused value={order} onSubmit={(text: unknown) => { if (String(text).trim()) void run({ kind: "call", method: "PUT", action: `orders/${at()}`, body: { expect: order, text: String(text).trim(), revision: view()?.operator.orderRevision } }); done(); }} />
+                      </Show>}
                     </For>
-                    <Show when={ui().editing === "orderEdit" && ui().orderEdit}>
-                      {(edit) => <box flexDirection="column">
-                        <text fg={MUTED}>{orderEditDisplay(edit()).label}</text>
-                        <input focused value={edit().draft ?? orderEditDisplay(edit()).value} onInput={(text: string) => setUi({ ...ui(), orderEdit: { ...edit(), draft: text } })} onSubmit={(text: unknown) => { if (String(text).trim()) void run(orderEditEffect(edit(), String(text).trim())); }} />
-                      </box>}
-                    </Show>
                     <Show when={ui().editing === "order"}>
-                      <input focused placeholder="New standing order; enter adds it" onInput={(text: string) => setOrderDraft(text)} onSubmit={(text: unknown) => { void sendOrder(String(text)); }} />
+                      <input focused placeholder="New standing order; enter adds it" onInput={(text: string) => setOrderDraft(text)} onSubmit={(text: unknown) => { void sendOrder(String(text)); setOrderDraft(""); done(); }} />
                       <Show when={mentionsMoney(orderDraft())}><text fg={WARN}>Orders guide the agent. Nothing enforces them. The cap that holds is the spending limits below.</text></Show>
                     </Show>
                   </box>

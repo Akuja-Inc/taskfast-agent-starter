@@ -282,7 +282,6 @@ export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleReques
     if (arg !== undefined && !isRevision(noteRevision)) return reply(400, { error: "revision must be the current notes revision" });
     if (req.method !== "DELETE" && !words(text)) return reply(400, { error: `text must be 1-${MAX_TEXT} characters` });
     if (!stillReady()) return reply(409, { error: "agent lifecycle changed; refresh before trying again" });
-    // A client that leaves stops the wait; nothing is written without an answer.
     const result = await controls.changeNote(arg === undefined ? null : { index: Number(arg), expect: expected as string, revision: noteRevision as number }, req.method === "DELETE" ? null : text as string, { signal: req.signal, ready: stillReady });
     if (result === "not ready") return reply(409, { error: "agent lifecycle changed; refresh before trying again" });
     return result === "done" ? reply(204, "") : reply(409, { error: "notes changed; refresh" });
