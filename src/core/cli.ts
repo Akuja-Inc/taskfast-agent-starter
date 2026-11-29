@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { isAbsolute } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import type { Json, Runtime } from "./types.js";
 import { agentDirectory } from "./folder.js";
 import { writeArtifactFiles, type ResolvedFile } from "./artifacts.js";
@@ -21,7 +21,11 @@ export interface CliResult {
 // CLI error codes that mean the request was refused before it did anything.
 const REFUSED = new Set(["usage", "auth", "missing_api_key", "rate_limited", "validation", "keystore", "signing", "config", "unimplemented", "custom_api_base"]);
 
-export const taskfastBin = (): string => process.env.TASKFAST_BIN ?? "taskfast";
+export const resolveTaskfastBin = (named: string | undefined, base: string): string => {
+  if (!named) return "taskfast";
+  return named.includes("/") ? resolve(base, named) : named;
+};
+export const taskfastBin = (): string => resolveTaskfastBin(process.env.TASKFAST_BIN, process.cwd());
 
 export interface TaskfastVersion { text: string; semver?: [number, number, number] }
 export function parseTaskfastVersion(stdout: string): TaskfastVersion | undefined {

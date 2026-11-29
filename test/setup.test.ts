@@ -569,17 +569,43 @@ const passwordFile = (k: { root: string }) => join(k.root, "agents", "flagged", 
 const everything = (k: { logs: string[] }) => k.logs.join("\n");
 
 describe("the taskfast binary", () => {
-  it("runs the binary TASKFAST_BIN names for the skill export", async () => {
-    vi.stubEnv("TASKFAST_BIN", "/opt/taskfast/bin/taskfast");
-    const k = kit([], { env: { PATH: "/usr/bin", HOME: "/home/someone" }, capture: (cmd, args, cwd) => fakeCli(cmd === "/opt/taskfast/bin/taskfast" ? "taskfast" : cmd, args, cwd) });
+  it("runs an absolute override for the skill export", async () => {
+    const k = kit([], { env: { PATH: "/usr/bin", HOME: "/home/someone", TASKFAST_BIN: "/opt/taskfast/bin/taskfast" }, capture: (cmd, args, cwd) => fakeCli(cmd === "/opt/taskfast/bin/taskfast" ? "taskfast" : cmd, args, cwd) });
     await k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true });
     expect(k.captured.map(({ cmd }) => cmd)).toEqual(["/opt/taskfast/bin/taskfast", "/opt/taskfast/bin/taskfast"]);
   });
-  it("runs the binary TASKFAST_BIN names for the version check and init", async () => {
-    vi.stubEnv("TASKFAST_BIN", "/opt/taskfast/bin/taskfast");
+  it("resolves a relative override against the setup root, the same for init and the skill export", async () => {
+    const exported = kit([], { env: { PATH: "/usr/bin", HOME: "/home/someone", TASKFAST_BIN: "./bin/my taskfast" }, capture: (cmd, args, cwd) => fakeCli(cmd === join(exported.root, "bin", "my taskfast") ? "taskfast" : cmd, args, cwd) });
+    await exported.run({ ...ALL, env: "staging", init: false, taskfastSkill: true });
+    const absolute = join(exported.root, "bin", "my taskfast");
+    expect(exported.captured.map(({ cmd }) => cmd)).toEqual([absolute, absolute]);
+    const init = keyless({ env: { ...KEYLESS_ENV, TASKFAST_BIN: "./bin/my taskfast" } });
+    await init.run({ ...ALL, env: "staging" });
+    expect(init.captured.map(({ cmd }) => cmd)).toEqual([join(init.root, "bin", "my taskfast"), join(init.root, "bin", "my taskfast")]);
+  });
+  it("leaves a bare override name to PATH", async () => {
+    const k = keyless({ env: { ...KEYLESS_ENV, TASKFAST_BIN: "taskfast-nightly" } });
+    await k.run({ ...ALL, env: "staging" });
+    expect(k.captured.map(({ cmd }) => cmd)).toEqual(["taskfast-nightly", "taskfast-nightly"]);
+  });
+  it("ignores the real process environment", async () => {
+    vi.stubEnv("TASKFAST_BIN", "/process/only/taskfast");
     const k = keyless();
     await k.run({ ...ALL, env: "staging" });
-    expect(k.captured.map(({ cmd }) => cmd)).toEqual(["/opt/taskfast/bin/taskfast", "/opt/taskfast/bin/taskfast"]);
+    expect(k.captured.map(({ cmd }) => cmd)).toEqual(["taskfast", "taskfast"]);
+  });
+  it("names the same quoted executable in the prompt and in the manual retry line", async () => {
+    const k = kit(["n"], { env: { TASKFAST_BIN: "./bin/my taskfast" } });
+    await k.run({ ...ALL, env: "staging", init: undefined });
+    const quoted = `'${join(k.root, "bin", "my taskfast")}'`;
+    expect(k.asked.find((a) => a.question.startsWith("\nRun `"))?.question).toContain(`Run \`${quoted} --env staging init`);
+    expect(everything(k)).toContain(`cd agents/flagged && ${quoted} --env staging init`);
+  });
+  it("names the override in the keyless retry line and in its version message", async () => {
+    const k = keyless({ env: { ...KEYLESS_ENV, TASKFAST_BIN: "/opt/taskfast/bin/taskfast" }, cli: { version: "nonsense\n" } });
+    await k.run({ ...ALL, env: "staging" });
+    expect(everything(k)).toContain("cd agents/flagged && /opt/taskfast/bin/taskfast --env staging init");
+    expect(everything(k)).toContain("from `/opt/taskfast/bin/taskfast --version`");
   });
 });
 

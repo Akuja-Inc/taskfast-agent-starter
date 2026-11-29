@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync, truncateSync, utimesSy
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
-import { atLeast, cliOutcome, commandPath, exactCommand, parseTaskfastVersion, runCli, signs, stageArtifacts, type Command } from "./cli.js";
+import { atLeast, cliOutcome, commandPath, exactCommand, parseTaskfastVersion, resolveTaskfastBin, runCli, signs, stageArtifacts, type Command } from "./cli.js";
 import type { Command as PolicyCommand } from "./policy.js";
 import { SAMPLES } from "../../test/cli-parity.js";
 import { TOOLS } from "./tools.js";
@@ -265,4 +265,13 @@ it("names a command only when the leading words are exactly one", () => {
   expect(exactCommand(["unknown"])).toBeUndefined();
   expect(exactCommand(["--env", "prod"])).toBeUndefined();
   expect(commandPath(["me", "unexpected"])).toBe("me");
+});
+
+it("resolves a path override to an absolute path and leaves a bare name to PATH", () => {
+  expect(resolveTaskfastBin(undefined, "/base")).toBe("taskfast");
+  expect(resolveTaskfastBin("", "/base")).toBe("taskfast");
+  expect(resolveTaskfastBin("nightly", "/base")).toBe("nightly");
+  expect(resolveTaskfastBin("./bin/taskfast", "/base")).toBe("/base/bin/taskfast");
+  expect(resolveTaskfastBin("../bin/taskfast", "/base/sub")).toBe("/base/bin/taskfast");
+  expect(resolveTaskfastBin("/opt/taskfast", "/base")).toBe("/opt/taskfast");
 });

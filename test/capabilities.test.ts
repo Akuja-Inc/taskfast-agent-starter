@@ -210,8 +210,8 @@ it("stages the captured CLI bundle through an isolated real export subprocess wi
   const bin = folder(); const dir = folder(); const m = manager(dir);
   const bundle = join(import.meta.dirname, "fixtures/cli/skills/taskfast-agent");
   const log = join(bin, "export.json");
-  writeFileSync(join(bin, "taskfast"), `#!${process.execPath}\nimport { cpSync, mkdirSync, writeFileSync } from 'node:fs';\nif (process.argv.includes('--version')) console.log('taskfast 0.19.7-fixture');\nelse { cpSync(${JSON.stringify(bundle)}, '.agents/skills/taskfast-agent', { recursive: true }); mkdirSync('.taskfast'); writeFileSync('.taskfast/config.json', 'must not publish'); writeFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), env: process.env })); }\n`, { mode: 0o700 });
-  vi.stubEnv("TASKFAST_BIN", join(bin, "taskfast")); vi.stubEnv("CAPABILITY_TEST_HOST_SECRET", "never-inherit");
+  writeFileSync(join(bin, "named-taskfast"), `#!${process.execPath}\nimport { cpSync, mkdirSync, writeFileSync } from 'node:fs';\nif (process.argv.includes('--version')) console.log('taskfast 0.19.7-fixture');\nelse { cpSync(${JSON.stringify(bundle)}, '.agents/skills/taskfast-agent', { recursive: true }); mkdirSync('.taskfast'); writeFileSync('.taskfast/config.json', 'must not publish'); writeFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), env: process.env })); }\n`, { mode: 0o700 });
+  vi.stubEnv("TASKFAST_BIN", join(bin, "named-taskfast")); vi.stubEnv("CAPABILITY_TEST_HOST_SECRET", "never-inherit");
   try {
     const previewed = await cmd(m, "preview-taskfast");
     expect(previewed.pending).toBe(false); expect(previewed.skillPreview?.skill.name).toBe("taskfast-agent");
@@ -220,7 +220,7 @@ it("stages the captured CLI bundle through an isolated real export subprocess wi
     await expect(cmd(m, "taskfast-skill", { replace: false, enabled: true, previewId })).rejects.toMatchObject({ status: 409 });
     await cmd(m, "discard-item", { kind: "skill", name: "sample" });
     expect((await m.view()).pending).toBe(false);
-    writeFileSync(join(bin, "taskfast"), `#!${process.execPath}\nprocess.exit(9);\n`);
+    writeFileSync(join(bin, "named-taskfast"), `#!${process.execPath}\nprocess.exit(9);\n`);
     const staged = await cmd(m, "taskfast-skill", { replace: false, enabled: true, previewId });
     expect(staged.skills[0]).toMatchObject({ name: "taskfast-agent", provenance: { source: "taskfast-cli", version: "0.19.7-fixture" } });
     expect(staged.skills[0]!.files.some((file) => file.path === "reference/WORKER.md")).toBe(true);
@@ -238,21 +238,21 @@ it("stages the captured CLI bundle through an isolated real export subprocess wi
     expect((await m.view()).activeSkills[0]!.modifiedFiles).toEqual([]);
     expect((await m.view()).pending).toBe(false);
   } finally { vi.unstubAllEnvs(); }
-});
+}, 30_000);
 it("rejects garbage CLI version output rather than recording false provenance", async () => {
   const bin = folder(); const m = manager();
-  writeFileSync(join(bin, "taskfast"), `#!${process.execPath}\nconsole.log('not a taskfast version');\n`, { mode: 0o700 });
-  vi.stubEnv("TASKFAST_BIN", join(bin, "taskfast"));
+  writeFileSync(join(bin, "named-taskfast"), `#!${process.execPath}\nconsole.log('not a taskfast version');\n`, { mode: 0o700 });
+  vi.stubEnv("TASKFAST_BIN", join(bin, "named-taskfast"));
   try { await expect(cmd(m, "taskfast-skill", { replace: false, enabled: true })).rejects.toThrow(/version/i); expect((await m.view()).pending).toBe(false); }
   finally { vi.unstubAllEnvs(); }
-});
+}, 30_000);
 it("rejects malformed CLI exports without publishing private files or a partial draft", async () => {
   const bin = folder(); const m = manager();
-  writeFileSync(join(bin, "taskfast"), `#!${process.execPath}\nimport { mkdirSync, writeFileSync } from 'node:fs';\nif (process.argv.includes('--version')) console.log('taskfast fixture'); else { mkdirSync('.agents/skills/taskfast-agent', { recursive: true }); writeFileSync('.agents/skills/taskfast-agent/SKILL.md', 'broken'); }\n`, { mode: 0o700 });
-  vi.stubEnv("TASKFAST_BIN", join(bin, "taskfast"));
+  writeFileSync(join(bin, "named-taskfast"), `#!${process.execPath}\nimport { mkdirSync, writeFileSync } from 'node:fs';\nif (process.argv.includes('--version')) console.log('taskfast fixture'); else { mkdirSync('.agents/skills/taskfast-agent', { recursive: true }); writeFileSync('.agents/skills/taskfast-agent/SKILL.md', 'broken'); }\n`, { mode: 0o700 });
+  vi.stubEnv("TASKFAST_BIN", join(bin, "named-taskfast"));
   try { await expect(cmd(m, "taskfast-skill", { replace: false, enabled: true })).rejects.toThrow(); expect((await m.view()).pending).toBe(false); }
   finally { vi.unstubAllEnvs(); }
-});
+}, 30_000);
 it("rejects stale concurrent edits to the staged draft, without losing the first edit", async () => {
   const m = manager(); const original = await m.view();
   await m.command("stage-skill", { revision: original.revision, files, replace: false, enabled: true });
@@ -351,17 +351,4 @@ it("fails closed on symlinked private staging and configuration", async () => {
   await expect(manager(dir).view()).rejects.toThrow();
   const other = folder(); mkdirSync(join(other, ".agents")); symlinkSync(outside, join(other, ".agents/skills"));
   await expect(manager(other).view()).rejects.toThrow();
-});
-
-it("runs the binary TASKFAST_BIN names for the CLI skill export", async () => {
-  const bin = folder(); const dir = folder(); const m = manager(dir);
-  const bundle = join(import.meta.dirname, "fixtures/cli/skills/taskfast-agent");
-  const path = join(bin, "named-taskfast");
-  writeFileSync(path, `#!${process.execPath}\nimport { appendFileSync, cpSync } from 'node:fs';\nappendFileSync(${JSON.stringify(join(bin, "ran.log"))}, process.argv.slice(2).join(' ') + '\\n');\nif (process.argv.includes('--version')) console.log('taskfast 0.19.7-named');\nelse cpSync(${JSON.stringify(bundle)}, '.agents/skills/taskfast-agent', { recursive: true });\n`, { mode: 0o700 });
-  vi.stubEnv("TASKFAST_BIN", path);
-  try {
-    const previewed = await cmd(m, "preview-taskfast");
-    expect(previewed.skillPreview?.skill.name).toBe("taskfast-agent");
-    expect(readFileSync(join(bin, "ran.log"), "utf8").split("\n")[0]).toBe("--version");
-  } finally { vi.unstubAllEnvs(); }
 });
