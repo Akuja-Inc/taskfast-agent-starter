@@ -167,7 +167,8 @@ const KEYLESS_CLI = [0, 26, 0] as const;
 const KEYLESS_ARGS = "--no-interactive";
 
 function cliVersion(io: SetupIO, dir: string): number[] | null {
-  return parseTaskfastVersion(io.capture(taskfastBin(), ["--version"], dir, childEnv(io)).stdout)?.semver ?? null;
+  const probe = io.capture(taskfastBin(), ["--version"], dir, childEnv(io));
+  return probe.status === 0 ? parseTaskfastVersion(probe.stdout)?.semver ?? null : null;
 }
 function childEnv(io: SetupIO): NodeJS.ProcessEnv {
   return { ...(io.env.PATH === undefined ? {} : { PATH: io.env.PATH }), ...(io.env.HOME === undefined ? {} : { HOME: io.env.HOME }) };
@@ -274,7 +275,8 @@ function exportTaskfastSkill(io: SetupIO, cliEnv: string): Bundle {
   const tmp = mkdtempSync(join(tmpdir(), "taskfast-skill-"));
   try {
     const env = { PATH: io.env.PATH ?? "", HOME: tmp };
-    const version = parseTaskfastVersion(io.capture(taskfastBin(), ["--version"], tmp, env).stdout)?.text;
+    const probe = io.capture(taskfastBin(), ["--version"], tmp, env);
+    const version = probe.status === 0 ? parseTaskfastVersion(probe.stdout)?.text : undefined;
     const args = [...(cliEnv === "prod" ? [] : ["--env", cliEnv]), `--config=${join(tmp, "absent.json")}`, "--no-trace", "skills", "--yes"];
     if (!version || io.capture(taskfastBin(), args, tmp, env).status !== 0) {
       throw new Error("taskfast skills did not finish; install the taskfast CLI, or run setup without --taskfast-skill");

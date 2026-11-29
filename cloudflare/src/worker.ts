@@ -51,8 +51,8 @@ export class Agent extends DurableObject<Env> {
     mkdirSync(FOLDER, { recursive: true, mode: 0o700 });
     this.host = agentHost({
       id: env.AGENT_ID, env: ENVS.find((name) => name === env.CLI_ENV),
-      load: async () => {
-        secrets = parseSecrets(env);
+      load: async (cliEnv) => {
+        secrets = parseSecrets(env, cliEnv);
         const spec = parseAgentSpec({ ...parseAgentFile(agentFile), instructions });
         return { spec, models: await createAgentModels(spec.model, { agentDir: FOLDER, settings: secrets.settings }) };
       },

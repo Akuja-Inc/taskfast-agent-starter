@@ -8,7 +8,7 @@ import { openMarketplaceAgent, type MarketplaceAgent } from "../../src/core/agen
 import { eventProblem } from "../../src/core/event.js";
 import type { Command } from "../../src/core/cli.js";
 import { POLL_MINUTES } from "../../src/core/spec.js";
-import type { AgentSpec, Env, MarketEvent } from "../../src/core/types.js";
+import { ENVS, type AgentSpec, type Env, type MarketEvent } from "../../src/core/types.js";
 import { view } from "../../src/console.js";
 import { reply } from "./gate.js";
 
@@ -16,7 +16,7 @@ export interface HostOptions {
   id: string;
   env: Env | undefined;
   // Reads and checks agent.json, INSTRUCTIONS.md and the secrets; throws why it cannot.
-  load(): Promise<{ spec: AgentSpec; models: Models }>;
+  load(env: Env): Promise<{ spec: AgentSpec; models: Models }>;
   storage(): Promise<Storage>;
   command: Command;
   folder: string;
@@ -34,6 +34,7 @@ export interface AgentHost {
 }
 
 export const RETRY_MS = 60_000;
+const INVALID_ENV = `CLI_ENV must be one of ${ENVS.join(", ")}`;
 
 export function agentHost(o: HostOptions): AgentHost {
   const log = (line: string) => o.log?.(`${o.id}: ${line}`);
@@ -45,10 +46,11 @@ export function agentHost(o: HostOptions): AgentHost {
   const configPath = join(o.folder, ".taskfast", "config.json");
   function open() {
     return opening ??= (async () => {
-      const { spec, models } = await o.load();
-      if (!o.env) throw new Error("CLI_ENV must be one of prod, staging, local");
+      const env = o.env;
+      if (!env) throw new Error(INVALID_ENV);
+      const { spec, models } = await o.load(env);
       role = spec.role;
-      const agent = await openMarketplaceAgent({ spec, models, runtime: { env: o.env, configPath }, storePath: join(o.folder, "state"), openStorage: () => o.storage(), command: o.command, log });
+      const agent = await openMarketplaceAgent({ spec, models, runtime: { env, configPath }, storePath: join(o.folder, "state"), openStorage: () => o.storage(), command: o.command, log });
       failure = undefined;
       void agent.closed.then((end) => {
         if (end.reason !== "failed") return;
@@ -73,7 +75,7 @@ export function agentHost(o: HostOptions): AgentHost {
       const path = new URL(request.url).pathname;
       if (request.method !== "GET") return reply(405, { error: "this console is read-only for now" });
       await open().catch(() => {});
-      if (!o.env) return reply(503, { error: failure ?? "CLI_ENV must be one of prod, staging, local" });
+      if (!o.env) return reply(503, { error: failure ?? INVALID_ENV });
       if (path === "/api/agents") return reply(200, { env: o.env, agents: [entry()] });
       const match = /^\/api\/agents\/([^/]+)$/.exec(path);
       let id: string | undefined;

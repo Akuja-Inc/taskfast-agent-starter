@@ -58,14 +58,18 @@ describe("agentHost", () => {
     expect(view.host).toBeUndefined();
   });
 
-  it("answers 503 with the reason while CLI_ENV is not a CLI name, and never a roster", async () => {
-    const { h } = host({ env: undefined, load: async () => { throw new Error("CLI_ENV must be one of prod, staging, local"); } });
+  it("answers 503 with the reason while CLI_ENV is not a CLI name, and loads, stores and runs nothing", async () => {
+    let loads = 0;
+    let commands = 0;
+    const { h, opens } = host({ env: undefined, load: async () => { loads++; throw new Error("must not load"); }, command: async () => { commands++; return { outcome: "ok", data: null }; } });
     for (const path of ["/api/agents", "/api/agents/my-agent"]) {
       const response = await get(h, path);
       expect(response.status).toBe(503);
       expect(await response.json()).toEqual({ error: "CLI_ENV must be one of prod, staging, local" });
     }
     expect(await h.alarm()).toBe(RETRY_MS);
+    expect(await h.deliver(JSON.stringify({ event: "task_assigned", event_id: "e1" }))).toEqual({ status: 503 });
+    expect([loads, opens(), commands]).toEqual([0, 0, 0]);
   });
 
   it("shows a stopped agent with the reason, then opens once the problem is fixed", async () => {

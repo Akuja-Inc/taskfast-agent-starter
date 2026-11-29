@@ -83,7 +83,7 @@ export async function runAgents(o: RunOptions): Promise<void> {
   function selectedConfig(id: string) {
     const configPath = folderFile({ agentDir: resolve(o.agentsDir, id), path: ".taskfast/config.json", resource: "TaskFast config" });
     if (!existsSync(configPath)) throw new Error(`no ${configPath}; run \`taskfast --env ${o.env} init\` in ${join(o.agentsDir, id)}`);
-    const config = parseTaskfastConfig(readFileSync(configPath, "utf8"), o.env, ".taskfast/config.json");
+    const config = parseTaskfastConfig(readFileSync(configPath, "utf8"), o.env, ".taskfast/config.json", "set it explicitly with taskfast config set environment prod|staging|local in this folder after checking the account");
     return { configPath, config };
   }
   const discovered = existsSync(o.agentsDir) ? readdirSync(o.agentsDir).filter((id) => existsSync(join(o.agentsDir, id, "agent.json"))) : [];

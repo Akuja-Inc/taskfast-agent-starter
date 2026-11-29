@@ -583,6 +583,21 @@ describe("the taskfast binary", () => {
   });
 });
 
+describe("a version probe that prints a version and exits nonzero", () => {
+  const failing = (...[cmd, args, cwd]: Parameters<SetupIO["capture"]>) => args[0] === "--version" ? { status: 1, stdout: "taskfast 0.26.0\n" } : fakeCli(cmd, args, cwd);
+  it("stops the skill export before it runs anything else", async () => {
+    const k = kit([], { env: { PATH: "/usr/bin", HOME: "/home/someone" }, capture: failing });
+    await expect(k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true })).rejects.toThrow("taskfast skills did not finish");
+    expect(k.captured.map(({ args }) => args)).toEqual([["--version"]]);
+  });
+  it("does not run keyless init", async () => {
+    const k = keyless({ cli: { version: "taskfast 0.26.0\n", versionStatus: 1 } });
+    await k.run({ ...ALL, env: "staging" });
+    expect(k.captured.map((c) => c.args)).toEqual([["--version"]]);
+    expect(everything(k)).toContain("Setup did not run taskfast init: it could not read a taskfast version");
+  });
+});
+
 describe("keyless first run", () => {
   it("creates the agent with no key, shows only the CLI's stderr link, and keeps every secret out of setup's output", async () => {
     const k = keyless();

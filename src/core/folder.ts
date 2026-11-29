@@ -17,15 +17,19 @@ export function folderFile(o: { agentDir: string; path: string; resource: string
   if (o.agentDir.includes("\0") || o.path.includes("\0") || o.path === "~" || o.path.startsWith("~/")) throw new Error(`${o.resource} must refer to a file inside the agent folder`);
   // Normalization must not erase a linked component before we check it.
   if ([o.agentDir, o.path].some((path) => path.split(/[\\/]/).includes(".."))) throw new Error(`${o.resource} must refer to a file inside the agent folder without parent traversal`);
+  const linked = (path: string): boolean => {
+    try { return lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? false; }
+    catch { throw new Error(`${o.resource} cannot be checked inside the agent folder`); }
+  };
   const root = resolve(o.agentDir);
-  if (lstatSync(root, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${o.resource} must not use a symlink agent folder`);
+  if (linked(root)) throw new Error(`${o.resource} must not use a symlink agent folder`);
   const path = resolve(root, o.path);
   const local = relative(root, path);
   if (isAbsolute(local) || local === ".." || local.startsWith("../")) throw new Error(`${o.resource} must refer to a file inside the agent folder`);
   let component = root;
   for (const part of local.split("/")) {
     component = resolve(component, part);
-    if (lstatSync(component, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${o.resource} must not use a symlink inside the agent folder`);
+    if (linked(component)) throw new Error(`${o.resource} must not use a symlink inside the agent folder`);
   }
   return path;
 }

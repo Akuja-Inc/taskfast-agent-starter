@@ -63,6 +63,23 @@ describe("folderFile", () => {
   });
 });
 
+describe("filesystem errors", () => {
+  it("names the resource, never the path, when a component is a regular file", () => {
+    const { dir } = folder();
+    writeFileSync(join(dir, "plain"), "synthetic");
+    let error: Error | undefined;
+    try { folderFile({ agentDir: dir, path: "plain/synthetic-private-name", resource: "the wallet keystore" }); } catch (e) { error = e as Error; }
+    expect(error?.message).toBe("the wallet keystore cannot be checked inside the agent folder");
+    expect(error?.message).not.toMatch(/plain|synthetic|ENOTDIR|\//);
+  });
+  it("applies to provider credential files too", () => {
+    const { dir } = folder();
+    writeFileSync(join(dir, "plain"), "synthetic");
+    writeFileSync(join(dir, ".env"), "GOOGLE_APPLICATION_CREDENTIALS=plain/synthetic-private-name\n");
+    expect(() => providerSettings(dir)).toThrow("GOOGLE_APPLICATION_CREDENTIALS cannot be checked inside the agent folder");
+  });
+});
+
 describe("portableFile", () => {
   it("returns a folder-relative path inside the folder", () => {
     const { dir } = folder();
