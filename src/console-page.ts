@@ -402,10 +402,11 @@ async function changeList(kind, method, action, body, done) {
   const sentTo = ui.agent, sentAt = view ? revisionOf(kind) : undefined;
   try {
     await api(method, "/api/agents/" + encodeURIComponent(sentTo) + "/" + action, body);
-    if (ui.agent === sentTo && view && revisionOf(kind) === sentAt) {
-      if (kind === "orders") view.operator.orderRevision += 1; else view.notesRevision += 1;
-      focus = done();
-    } else if (method === "PUT") ui.editingRow = null;
+    if (ui.agent === sentTo && view) {
+      const applied = revisionOf(kind) === sentAt;
+      if (applied) { if (kind === "orders") view.operator.orderRevision += 1; else view.notesRevision += 1; }
+      focus = done(applied);
+    }
   }
   // A 409 says the list was stale (another tab, the TUI or the agent changed it): show the current one.
   catch (error) {
@@ -1285,8 +1286,8 @@ function settingsTab() {
   const rows = (items, row, empty = "None yet.") => items.length ? el("ol", { class: "reads-list" }, items.map((item, index) => el("li", {}, el("div", { class: "reads-row" }, row(item, index))))) : el("div", { class: "small", text: empty });
   const items = (kind) => kind === "orders" ? view.operator.orders : view.notes;
   const setItems = (kind, next) => { if (kind === "orders") view.operator.orders = next; else view.notes = next; };
-  const addItem = (kind, text, notice, added = () => {}) => changeList(kind, "POST", kind, { text }, () => {
-    setItems(kind, [...items(kind), text]);
+  const addItem = (kind, text, notice, added = () => {}) => changeList(kind, "POST", kind, { text }, (applied) => {
+    if (applied) setItems(kind, [...items(kind), text]);
     ui.listNotice = { kind, text: notice };
     added();
   });
@@ -1304,8 +1305,8 @@ function settingsTab() {
       e.preventDefault();
       const text = editing.text.trim();
       // The edit pins the text it started from, so a list that moved under it answers 409.
-      if (text) changeList(kind, "PUT", kind + "/" + index, { expect: editing.expect, text, revision: revisionOf(kind) }, () => {
-        setItems(kind, items(kind).map((at, i) => i === index ? text : at));
+      if (text) changeList(kind, "PUT", kind + "/" + index, { expect: editing.expect, text, revision: revisionOf(kind) }, (applied) => {
+        if (applied) setItems(kind, items(kind).map((at, i) => i === index ? text : at));
         ui.editingRow = null;
         ui.listNotice = { kind, text: One + " saved. The agent reads it from its next turn." };
         return '[data-focus="' + one + '-edit:' + index + '"]';
@@ -1317,8 +1318,8 @@ function settingsTab() {
     return [content(item), el("span", { class: "row-actions" },
       el("button", { class: "sq", "data-focus": one + "-edit:" + index, "aria-label": "Edit " + one + " " + n, title: "Edit " + one + " " + n, onclick: () => editRow(kind, { index, expect: item, text: item }, index) }, pict("pencil", 13)),
       // Removal pins the exact text shown; the server refuses with a 409 when that index no longer holds it.
-      el("button", { class: "sq", "data-focus": one + "-x:" + index, "aria-label": "Remove " + one + " " + n, title: "Remove " + one + " " + n, onclick: () => changeList(kind, "DELETE", kind + "/" + index, { expect: item, revision: revisionOf(kind) }, () => {
-        setItems(kind, items(kind).filter((_, at) => at !== index));
+      el("button", { class: "sq", "data-focus": one + "-x:" + index, "aria-label": "Remove " + one + " " + n, title: "Remove " + one + " " + n, onclick: () => changeList(kind, "DELETE", kind + "/" + index, { expect: item, revision: revisionOf(kind) }, (applied) => {
+        if (applied) setItems(kind, items(kind).filter((_, at) => at !== index));
         ui.listNotice = { kind, text: One + " removed.", undo: item };
         return '[data-focus="' + one + '-x:' + index + '"]';
       }) }, pict("x", 13)))];

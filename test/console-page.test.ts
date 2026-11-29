@@ -1609,6 +1609,22 @@ it("keeps the live view when it shows a save before its response arrives, so the
   expect(calls.at(-1)).toEqual(['DELETE', '/api/agents/shop/orders/2', { expect: 'C', revision: 8 }]);
 });
 
+it("offers Undo for a note delete whose live update arrived before the response, and Undo restores it", async () => {
+  let release: (response: Response) => void = () => {};
+  const held = new Promise<Response>((resolve) => { release = resolve; });
+  let first = true;
+  const { page, calls, block } = notesPage(['First', 'Second'], (() => { if (first) { first = false; return held; } return Promise.resolve(new Response(null, { status: 204 })); }) as never);
+  block().querySelectorAll('.row-actions button')[3].listeners.click[0]({});
+  page.acceptView({ ...demoView(), notes: ['First'], notesRevision: 5 });
+  release(new Response(null, { status: 204 }));
+  await settle();
+  const undo = nodes(block()).find((node) => node.tagName === 'BUTTON' && node.textContent === 'Undo');
+  expect(undo).toBeTruthy();
+  undo!.listeners.click[0]({});
+  await settle();
+  expect(calls.at(-1)).toEqual(['POST', '/api/agents/shop/notes', { text: 'Second' }]);
+});
+
 it("cancels an order edit with Escape or Cancel without sending anything", () => {
   const { page, calls } = ordersPage(['Be brief'], ok);
   page.app.querySelector('.row-actions button')!.listeners.click[0]({});
