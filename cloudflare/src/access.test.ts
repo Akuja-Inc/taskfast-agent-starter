@@ -1,6 +1,6 @@
 import { generateKeyPairSync, createSign } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
-import { resetAccessKeys, verifyAccess, type FetchKeys } from "./access.js";
+import { accessVerifier, type FetchKeys } from "./access.js";
 
 const config = { teamDomain: "https://owner.cloudflareaccess.com", audience: "aud-tag" };
 const NOW = Date.parse("2026-10-23T12:00:00Z");
@@ -21,11 +21,12 @@ const fetchKeys: FetchKeys = async (url) => {
   fetches++;
   return { keys: [jwk] };
 };
-const check = (token: string | null) => verifyAccess(token, config, { fetchKeys, now: NOW });
+let verify = accessVerifier(fetchKeys);
+const check = (token: string | null) => verify(token, config, NOW);
 
-beforeEach(() => { resetAccessKeys(); fetches = 0; });
+beforeEach(() => { verify = accessVerifier(fetchKeys); fetches = 0; });
 
-describe("verifyAccess", () => {
+describe("accessVerifier", () => {
   it("accepts a token signed by the team for this application", async () => {
     expect(await check(mint())).toEqual({ ok: true, email: "owner@example.com" });
   });
@@ -54,15 +55,31 @@ describe("verifyAccess", () => {
   it("accepts a string audience", async () => {
     expect((await check(mint({ aud: config.audience }))).ok).toBe(true);
   });
-  it("caches keys, and refetches once for an unseen key id", async () => {
+  it("caches keys, and refetches an unseen key id once the fetch is a minute old", async () => {
     await check(mint());
     await check(mint());
     expect(fetches).toBe(1);
+    // Under a minute since the fetch: an unseen key id does not fetch again.
     await check(mint({}, { kid: "k9" }));
+    expect(fetches).toBe(1);
+    await verify(mint({}, { kid: "k9" }), config, NOW + 61_000);
     expect(fetches).toBe(2);
   });
+  // gh#176: an attacker's unknown key ids must not turn every request into a certs fetch.
+  it("fetches keys at most once a minute for unknown key ids", async () => {
+    for (let i = 0; i < 5; i++) await verify(mint({}, { kid: `x${i}` }), config, NOW + i * 1000);
+    expect(fetches).toBe(1);
+    await verify(mint({}, { kid: "x9" }), config, NOW + 61_000);
+    expect(fetches).toBe(2);
+  });
+  it("keeps its keys per verifier, not for the whole process", async () => {
+    await check(mint());
+    let second = 0;
+    await accessVerifier(async () => { second++; return { keys: [jwk] }; })(mint(), config, NOW);
+    expect(second).toBe(1);
+  });
   it("refuses when the certs endpoint fails", async () => {
-    const result = await verifyAccess(mint(), config, { fetchKeys: async () => { throw new Error("down"); }, now: NOW });
+    const result = await accessVerifier(async () => { throw new Error("down"); })(mint(), config, NOW);
     expect(result).toEqual({ ok: false, reason: "Access keys are unavailable" });
   });
 });

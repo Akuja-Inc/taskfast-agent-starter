@@ -10,7 +10,7 @@ import type { Command } from "../../src/core/cli.js";
 import { POLL_MINUTES } from "../../src/core/spec.js";
 import { ENVS, type AgentSpec, type Env, type MarketEvent } from "../../src/core/types.js";
 import { handleConsole, rawPathOf, tokenProblem } from "../../src/console.js";
-import { reply, toResponse } from "./gate.js";
+import { reply, toResponse } from "./ingress.js";
 
 export interface HostOptions {
   id: string;
