@@ -194,3 +194,31 @@ it("tells the adapter which call starts a queue request, so a finishing request 
   await session.withdraw("shop", "a");
   expect(seen).toEqual([["queue", true], ["queue", false]]);
 });
+
+it("keeps every unresolved attempt by trimmed text, so a retry of a lost send reuses its own ID and mode", async () => {
+  const lost = deferred(), later = deferred();
+  const replies = [lost, later];
+  let n = 0;
+  const { session, calls } = make(() => replies[n++]?.promise ?? Promise.resolve(null));
+  const first = session.send("shop", "A", "followUp");
+  const second = session.send("shop", "B", "steer");
+  later.resolve();
+  expect((await second).status).toBe("sent");
+  lost.reject(new Error("link lost"));
+  expect((await first).status).toBe("failed");
+  expect((await session.send("shop", " A ", "steer")).attempt).toEqual({ requestId: "id-1", text: "A", mode: "followUp" });
+  expect(calls[2].body).toEqual({ requestId: "id-1", text: "A" });
+  expect(session.busy("shop", "A")).toBe(false);
+});
+
+it("says whether this exact draft is already being sent", async () => {
+  const gate = deferred();
+  const { session } = make(() => gate.promise);
+  const running = session.send("shop", "A", "followUp");
+  expect(session.busy("shop", " A ")).toBe(true);
+  expect(session.busy("shop", "B")).toBe(false);
+  expect(session.busy("bakery", "A")).toBe(false);
+  gate.resolve();
+  await running;
+  expect(session.busy("shop", "A")).toBe(false);
+});

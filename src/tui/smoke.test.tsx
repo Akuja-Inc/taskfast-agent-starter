@@ -590,6 +590,12 @@ test("the last queue notice clears when the next withdrawal starts", async () =>
     await until((frame) => frame.includes("Queued messages · 2"));
     keys.pressKey("w");
     await until((frame) => frame.includes("Message withdrawn."));
+    await until((frame) => frame.includes("Queued messages \u00b7 1"));
+    if (!setup.captureCharFrame().includes("\u25b6 Follow-up")) {
+      keys.pressTab();
+      keys.pressTab();
+      await until((frame) => frame.includes("\u25b6 Follow-up"));
+    }
     keys.pressKey("w");
     await until(() => deletions.length === 2);
     await setup.renderOnce();

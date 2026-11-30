@@ -1053,7 +1053,7 @@ function updateMessageStatus() {
   const sending = session.state().composer[ui.agent];
   if (status) { status.textContent = ui.messageError || (sending && sending.pending ? "Sending " + modeLabel(sending.attempt.mode) + "…" : ""); status.className = "message-status " + (ui.messageError ? "error" : "small"); }
   const send = document.querySelector("form.composer .send");
-  if (send) send.setAttribute("aria-disabled", String(!ready() || !view || !!(sending && sending.pending)));
+  if (send) send.setAttribute("aria-disabled", String(!ready() || !view || session.busy(ui.agent, ui.draft)));
 }
 
 // A click the session ignores keeps the notice it would have replaced.

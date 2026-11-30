@@ -18,6 +18,7 @@ export function consoleSession(deps: SessionDeps) {
   const queue: Record<string, Record<string, Row>> = Object.create(null);
   const changed = (scope: "composer" | "queue", started: boolean) => deps.changed?.(scope, started);
   const sending: Record<string, Set<string>> = Object.create(null);
+  const unresolved: Record<string, Map<string, Attempt>> = Object.create(null);
   const base = (agent: string) => "/api/agents/" + encodeURIComponent(agent);
   const reason = (error: unknown) => error instanceof Error ? error.message : String(error);
   const statusOf = (error: unknown) => (error as { status?: number } | null)?.status;
@@ -33,14 +34,19 @@ export function consoleSession(deps: SessionDeps) {
     const state: Composer = composer[agent] ??= { pending: false, error: "" };
     const running = sending[agent] ??= new Set();
     if (!trimmed || running.has(trimmed)) return { status: "skipped" as const };
-    const attempt = state.attempt?.text === trimmed ? state.attempt : state.attempt = { requestId: deps.id(), text: trimmed, mode };
+    const open = unresolved[agent] ??= new Map();
+    const attempt = open.get(trimmed) ?? { requestId: deps.id(), text: trimmed, mode };
+    open.set(trimmed, attempt);
+    state.attempt = attempt;
     running.add(trimmed);
     state.pending = true;
     state.error = "";
     changed("composer", true);
     try {
       await deps.request("POST", base(agent) + "/messages", { requestId: attempt.requestId, text: attempt.text, ...(attempt.mode === "steer" ? { steer: true } : {}) });
-      if (state.attempt === attempt) delete composer[agent];
+      open.delete(trimmed);
+      if (!open.size) { delete unresolved[agent]; delete composer[agent]; }
+      else if (state.attempt === attempt) state.attempt = [...open.values()].pop();
       return { status: "sent" as const, attempt };
     } catch (error) {
       if (state.attempt === attempt) state.error = reason(error);
@@ -101,6 +107,7 @@ export function consoleSession(deps: SessionDeps) {
 
   return {
     send,
+    busy: (agent: string, text: string) => !!sending[agent]?.has(text.trim()),
     steer: (agent: string, requestId: string) => act(agent, requestId, "steer", "/steer/" + encodeURIComponent(requestId), "POST", "Could not steer this message. Try again. "),
     withdraw: (agent: string, requestId: string) => act(agent, requestId, "withdraw", "/messages/" + encodeURIComponent(requestId), "DELETE", "Could not withdraw this message. Try again. "),
     observe,

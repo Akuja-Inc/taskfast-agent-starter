@@ -825,6 +825,22 @@ it("sends a steer from an edited draft while a follow-up is still sending", asyn
   expect(posts[0].requestId).not.toBe(posts[1].requestId);
 });
 
+it("keeps Send available for a new draft while an earlier one is still sending, and disables it for the same draft", async () => {
+  const page = bootPage((path, init) => {
+    const request = init as RequestInit;
+    if (request.method === 'POST' && String(path).endsWith('/messages')) return new Promise<Response>(() => {});
+    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+  });
+  page.setView(demoView()); page.render();
+  page.ui.draft = 'A'; void page.submitMessage('followUp');
+  page.render();
+  expect(page.app.querySelector('.send')?.getAttribute('aria-disabled')).toBe('true');
+  page.ui.draft = 'B'; page.render();
+  expect(page.app.querySelector('.send')?.getAttribute('aria-disabled')).toBe('false');
+  page.ui.draft = ' A '; page.render();
+  expect(page.app.querySelector('.send')?.getAttribute('aria-disabled')).toBe('true');
+});
+
 it("keeps the steer disabled and confirmed when a later withdrawal of the same row fails", async () => {
   const page = bootPage((_path, init) => {
     const request = init as RequestInit;
