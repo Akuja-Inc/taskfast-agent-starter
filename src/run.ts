@@ -1,18 +1,17 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { PING_MS, startConsole, type ConsoleAgent, type HostFacts, type Ledger } from "./console.js";
+import { startConsole, type ConsoleAgent, type Ledger } from "./console.js";
+import { HostFactCache, streamStatus } from "./host-facts.js";
 import type { AgentRosterEntry, StartupAction } from "./console-lifecycle.js";
 import { CapabilityManager, recoverCapabilities } from "./capabilities.js";
 import type { CapabilityActivation } from "./capability-types.js";
-import { isMarketEvent } from "./core/event.js";
 import { runCli } from "./core/cli.js";
 import { CleanupError } from "./core/cleanup-error.js";
 import type { Command } from "./core/cli.js";
-import { UUID } from "./core/tools.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./core/agent.js";
 import { startListener } from "./core/listener.js";
 import { createAgentModels } from "./core/model.js";
@@ -37,32 +36,7 @@ export interface RunOptions {
   pingEveryMs?: number;
 }
 
-const READ_TTL_MS = 60_000;
-// Slightly less than an SSE ping, so every idle ping can refresh the wallet.
-const WALLET_TTL_MS = PING_MS - 1_000;
-const PAYMENTS = new Set(["payment_held", "payment_released", "payment_disbursed", "dispute_resolved"]);
-function moves({ actions, events }: Ledger): number {
-  const settled = Object.values(actions).filter((action) => action.amount > 0 && (action.status === "done" || action.status === "uncertain"));
-  const paid = Object.values(events).filter(({ event }) => isMarketEvent(event) && PAYMENTS.has(event.event));
-  return settled.length + paid.length;
-}
-function streamStatus(line: string): HostFacts["stream"] | undefined {
-  if (line === "sentinel connected" || line === "sentinel resumed") return "connected";
-  if (line === "sentinel reconnecting") return "reconnecting";
-  if (line === "sentinel auth_failed") return "auth failed";
-  if (line.startsWith("stream exited")) return "restarting";
-  return undefined;
-}
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
-
-function deadLetter(line: string): HostFacts["deadLetters"][number] | undefined {
-  let value: unknown;
-  try { value = JSON.parse(line); } catch { return undefined; }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
-  if (typeof record.at !== "string" || typeof record.reason !== "string" || typeof record.line !== "string") return undefined;
-  return { at: record.at, reason: record.reason, line: record.line };
-}
 
 export async function runAgents(o: RunOptions): Promise<void> {
   const walletPasswordFile = o.walletPasswordFile === undefined ? undefined : parseWalletPasswordFile(o.walletPasswordFile);
@@ -104,11 +78,10 @@ export async function runAgents(o: RunOptions): Promise<void> {
     return { id, agentDir, spec, specPath, instructionsPath, storePath: folderFile({ agentDir, path: `.pi-state/${o.env}/state.sqlite`, resource: "permanent state" }), runtime: { env: o.env, configPath, ...(file === undefined ? {} : { walletPasswordFile: file }) } };
   }
   type Item = ReturnType<typeof load>;
-  type Read = { at: number; moves: number; running: boolean; done: Promise<void>; value: unknown };
   type Owned = {
     item: Item; agent: AgentHandle; listener?: ReturnType<typeof startListener>;
-    poll: AbortController; polling?: Promise<void>; stream: HostFacts["stream"];
-    reads: Map<string, Read>; updates: Set<() => void>; active: boolean; streamsClosed?: Promise<void>;
+    poll: AbortController; polling?: Promise<void>; cache: HostFactCache;
+    active: boolean; streamsClosed?: Promise<void>;
   };
   type Slot = {
     entry: AgentRosterEntry; pending: Promise<void>; controller?: AbortController;
@@ -143,7 +116,7 @@ export async function runAgents(o: RunOptions): Promise<void> {
     if (slot.owned === owned) slot.owned = undefined;
     try {
       await closeStreams(owned);
-      await Promise.allSettled([...owned.reads.values()].map((read) => read.done));
+      await owned.cache.close();
       await owned.agent.close();
       await owned.polling;
     } catch (error) {
@@ -183,12 +156,17 @@ export async function runAgents(o: RunOptions): Promise<void> {
       if (error instanceof CleanupError) slot.cleanupFailed = true;
       throw error;
     }
-    const owned: Owned = { item, agent, poll: new AbortController(), stream: "starting", reads: new Map(), updates: new Set(), active: false };
+    const cache = new HostFactCache({
+      run: (args) => (o.command ?? runCli)(item.runtime, args), live: () => owned.active && !ended(),
+      unlockFile: () => findUnlockFile(item.agentDir), pollIntervalMs: pollIntervalMs(item.spec),
+      deadLetterPath: join(dirname(item.runtime.configPath), "dead-letter.jsonl"),
+    });
+    const owned: Owned = { item, agent, poll: new AbortController(), active: false, cache };
     if (!current(slot, generation)) { await closeOwned(slot, owned); return; }
     try {
       owned.listener = (o.listen ?? startListener)({ runtime: item.runtime, deliver: (event) => agent.deliver(event), log: (line) => {
         const stream = streamStatus(line);
-        if (stream) owned.stream = stream;
+        if (stream) owned.cache.stream = stream;
         o.log(`${item.id}: ${line}`);
       } });
     } catch (error) { await closeOwned(slot, owned); throw error; }
@@ -234,48 +212,6 @@ export async function runAgents(o: RunOptions): Promise<void> {
     return true;
   }
 
-  // Each generation owns its read cache. Return the last known result immediately;
-  // complete remote reads in the background and announce them like local commits.
-  // Invalidations queue behind an existing child, preserving per-command singleflight.
-  function read(owned: Owned, args: string[], ttlMs = READ_TTL_MS, moved = 0): unknown {
-    const key = args.join(" ");
-    const cached = owned.reads.get(key);
-    if (!owned.active || ended()) return cached?.value;
-    if (cached && cached.moves >= moved && (cached.running || Date.now() - cached.at < ttlMs)) return cached.value;
-    const entry: Read = { at: Date.now(), moves: Math.max(moved, cached?.moves ?? 0), running: true, done: Promise.resolve(), value: cached?.value };
-    owned.reads.set(key, entry);
-    entry.done = (cached?.running ? cached.done : Promise.resolve()).then(async () => {
-      if (!owned.active || ended()) return;
-      const result = await (o.command ?? runCli)(owned.item.runtime, args);
-      entry.value = result.outcome === "ok" ? result.data ?? null : { error: result.error ?? result.outcome };
-      entry.running = false;
-      if (owned.active && owned.reads.get(key) === entry) owned.updates.forEach((listener) => listener());
-    }).catch(() => {
-      if (owned.reads.get(key) === entry) owned.reads.delete(key);
-    });
-    return entry.value;
-  }
-  const deadLetterCache = new Map<string, { stat: { mtimeMs: number; size: number }; lines: HostFacts["deadLetters"] }>();
-  function readDeadLetters(path: string): HostFacts["deadLetters"] {
-    let stat: { mtimeMs: number; size: number };
-    try { stat = statSync(path); } catch { return []; }
-    const cached = deadLetterCache.get(path);
-    if (cached && cached.stat.mtimeMs === stat.mtimeMs && cached.stat.size === stat.size) return cached.lines;
-    const lines = readFileSync(path, "utf8").split("\n").filter(Boolean).flatMap((line) => deadLetter(line) ?? []);
-    deadLetterCache.set(path, { stat: { mtimeMs: stat.mtimeMs, size: stat.size }, lines });
-    return lines;
-  }
-  async function facts(owned: Owned, taskIds: string[], seen: Ledger): Promise<HostFacts> {
-    const item = owned.item;
-    const unlock = findUnlockFile(item.agentDir);
-    return {
-      unlockFile: unlock !== undefined && existsSync(unlock), stream: owned.stream,
-      wallet: read(owned, ["wallet", "balance"], WALLET_TTL_MS, moves(seen)),
-      tasks: Object.fromEntries(taskIds.filter((id) => UUID.test(id)).map((id) => [id, read(owned, ["task", "get", "--", id])])),
-      deadLetters: readDeadLetters(join(dirname(item.runtime.configPath), "dead-letter.jsonl")),
-      pollIntervalMs: pollIntervalMs(item.spec),
-    };
-  }
   // Settings saves and startup intents share one slot. Lock the intent before the
   // first await, and keep it locked through file rollback and ownership cleanup.
   async function reopen(slot: Slot, owned: Owned, spec: AgentSpec): Promise<void> {
@@ -430,9 +366,9 @@ export async function runAgents(o: RunOptions): Promise<void> {
           const changes = agent.changes;
           return [{ id: item.id, spec: item.spec, agent: { operator: agent.operator, status: agent.status, transcript: agent.transcript, changes: (listener: () => void) => {
             const off = changes(listener);
-            owned.updates.add(listener);
-            return () => { owned.updates.delete(listener); off(); };
-          } }, saveSpec: (next: AgentSpec) => reopen(slot, owned, next), host: (taskIds: string[], seen: Ledger) => facts(owned, taskIds, seen) }];
+            const unsubscribe = owned.cache.subscribe(listener);
+            return () => { unsubscribe(); off(); };
+          } }, saveSpec: (next: AgentSpec) => reopen(slot, owned, next), host: (taskIds: string[], seen: Ledger) => owned.cache.facts(taskIds, seen) }];
         }),
       });
       o.log(`console: ${consoleServer.url}`);
