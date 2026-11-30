@@ -317,6 +317,7 @@ const limits: { name: string; mode: string; error: RegExp }[] = [
   { name: "a reviewed definition over 48 KiB", mode: "limit-wide", error: /mcp docs: tool search's definition is larger than 49152 characters/ },
   { name: "a tool name over 128 characters", mode: "limit-name", error: /mcp docs: a tool name must be 1-128 characters/ },
   { name: "two tools of one server that normalize to one name", mode: "limit-collide", error: /mcp docs: tool sea_rch would be named mcp_docs_sea_rch, which another tool already uses/ },
+  { name: "a deeply nested input schema over 16 KiB", mode: "limit-deep", error: /mcp docs: tool search's input schema is larger than 16384 characters/ },
   { name: "more than 100 tools", mode: "limit-many", error: /mcp docs: the server offers more than 100 tools/ },
   { name: "a non-object input schema", mode: "limit-loose", error: /mcp docs: tool search's input schema must be an object schema/ },
   { name: "an input schema over 16 KiB", mode: "limit-bigin", error: /mcp docs: tool search's input schema is larger than 16384 characters/ },
@@ -348,4 +349,12 @@ it("serializes each tool once for its credential scan, however many credentials 
     await discoverMcp(loadMcpConfig(dir)[0]!);
     expect(stringify.mock.calls.filter(([value]) => typeof value === "object" && value !== null && "_meta" in value)).toHaveLength(1);
   } finally { stringify.mockRestore(); }
+});
+
+it("shows a tool name's line breaks and terminal controls escaped, on one line, in discovery and startup errors", async () => {
+  const dir = agentDir();
+  writeMcp(dir, { docs: local({ search: "a".repeat(64) }, { env: { FIXTURE_MODE: "MODE" } }) }, { MODE: "limit-newline" });
+  const escaped = /mcp docs: tool sea\\u000arch\\u001b\[2J's description is longer than 1024 characters/;
+  const found = await Promise.all([discoverMcp(loadMcpConfig(dir)[0]!), connectMcp(loadMcpConfig(dir), { log: () => {}, reserved: [] })].map((run) => run.then(() => "", (error: Error) => error.message)));
+  for (const message of found) { expect(message).toMatch(escaped); expect(message).not.toMatch(/[\u0000-\u001f]/); }
 });

@@ -5,7 +5,7 @@ import { saveMedia, AV_LIMIT } from "./artifacts.js";
 import { CleanupError } from "./cleanup-error.js";
 import type { TSchema } from "@earendil-works/pi-ai";
 import { defineTool, ROOT_CONVERSATION_ID, type ToolRegistration } from "@earendil-works/pi-durable";
-import { mcpToolName, redact, toolHash, type McpServer } from "./mcp-config.js";
+import { label, mcpToolName, redact, toolHash, type McpServer } from "./mcp-config.js";
 import type { Capability } from "./capability.js";
 
 // Owner-approved read tools from an agent's MCP servers. Each server gets its own client
@@ -42,8 +42,8 @@ function transport(server: McpServer): McpTransport {
 // A tool's input schema as Pi's validator takes it; anything but a bounded object schema is refused.
 function parameters(tool: Tool, where: string): TSchema {
   const schema = tool.inputSchema;
-  if (schema?.type !== "object") throw new Error(`${where}: tool ${tool.name}'s input schema must be an object schema`);
-  if (JSON.stringify(schema).length > MAX_SCHEMA) throw new Error(`${where}: tool ${tool.name}'s input schema is larger than ${MAX_SCHEMA} characters`);
+  if (schema?.type !== "object") throw new Error(`${where}: tool ${label(tool.name)}'s input schema must be an object schema`);
+  if (JSON.stringify(schema).length > MAX_SCHEMA) throw new Error(`${where}: tool ${label(tool.name)}'s input schema is larger than ${MAX_SCHEMA} characters`);
   return { ...schema, properties: schema.properties ?? {} } as unknown as TSchema;
 }
 
@@ -97,17 +97,17 @@ function checkTools(server: McpServer, listed: Tool[]): CheckedTool[] {
     }
     if (!tool.name || tool.name.length > 128) throw new Error(`${where}: a tool name must be 1-128 characters`);
     const shown = tool.description ?? tool.title ?? "";
-    if (typeof shown !== "string") throw new Error(`${where}: tool ${tool.name}'s description must be text`);
-    if (shown.length > MAX_DESCRIPTION) throw new Error(`${where}: tool ${tool.name}'s description is longer than ${MAX_DESCRIPTION} characters`);
+    if (typeof shown !== "string") throw new Error(`${where}: tool ${label(tool.name)}'s description must be text`);
+    if (shown.length > MAX_DESCRIPTION) throw new Error(`${where}: tool ${label(tool.name)}'s description is longer than ${MAX_DESCRIPTION} characters`);
     // Only the reviewed fields count, so a size refusal always comes with a new fingerprint.
     const { name, title, description, inputSchema, outputSchema, annotations } = tool;
-    if (JSON.stringify({ name, title, description, inputSchema, outputSchema, annotations }).length > MAX_DEFINITION) throw new Error(`${where}: tool ${tool.name}'s definition is larger than ${MAX_DEFINITION} characters`);
-    if (outputSchema !== undefined && JSON.stringify(outputSchema).length > MAX_SCHEMA) throw new Error(`${where}: tool ${tool.name}'s output schema is larger than ${MAX_SCHEMA} characters`);
+    if (JSON.stringify({ name, title, description, inputSchema, outputSchema, annotations }).length > MAX_DEFINITION) throw new Error(`${where}: tool ${label(tool.name)}'s definition is larger than ${MAX_DEFINITION} characters`);
+    if (outputSchema !== undefined && JSON.stringify(outputSchema).length > MAX_SCHEMA) throw new Error(`${where}: tool ${label(tool.name)}'s output schema is larger than ${MAX_SCHEMA} characters`);
     const modelName = mcpToolName(server.name, tool.name);
-    if (names.has(modelName)) throw new Error(`${where}: tool ${tool.name} would be named ${modelName}, which another tool already uses`);
+    if (names.has(modelName)) throw new Error(`${where}: tool ${label(tool.name)} would be named ${modelName}, which another tool already uses`);
     names.add(modelName);
     return {
-      tool, name: modelName, shown, hash: toolHash(tool), parameters: parameters(tool, where),
+      tool, name: modelName, shown, parameters: parameters(tool, where), hash: toolHash(tool),
       blocked: annotations?.readOnlyHint === false || annotations?.destructiveHint === true,
     };
   });
@@ -148,13 +148,13 @@ function approvedTools(server: McpServer, client: McpClient, listed: Tool[], o: 
   for (const { tool, name, hash, blocked, parameters: schema, shown } of checked) {
     const approved = server.tools[tool.name];
     if (approved === undefined) {
-      o.log(`${where}: tool ${tool.name} is not approved; to approve it, add ${JSON.stringify(tool.name)}: "${hash}" to servers.${server.name}.tools in mcp.json`);
+      o.log(`${where}: tool ${label(tool.name)} is not approved; to approve it, add ${JSON.stringify(tool.name)}: "${hash}" to servers.${server.name}.tools in mcp.json`);
       continue;
     }
-    if (approved !== hash) throw new Error(`${where}: tool ${tool.name} changed since you approved it; review it, then approve its new fingerprint ${hash}`);
+    if (approved !== hash) throw new Error(`${where}: tool ${label(tool.name)} changed since you approved it; review it, then approve its new fingerprint ${hash}`);
     // A server's own claim that a tool writes is believed; its claim that a tool only reads approves nothing.
-    if (blocked) throw new Error(`${where}: tool ${tool.name} is marked by its server as a write; only reads can be approved`);
-    if (o.taken.has(name)) throw new Error(`${where}: tool ${tool.name} would be named ${name}, which another tool already uses`);
+    if (blocked) throw new Error(`${where}: tool ${label(tool.name)} is marked by its server as a write; only reads can be approved`);
+    if (o.taken.has(name)) throw new Error(`${where}: tool ${label(tool.name)} would be named ${name}, which another tool already uses`);
     o.taken.add(name);
     // The call keeps only the server's name for the tool, not its whole definition.
     const remote = tool.name;

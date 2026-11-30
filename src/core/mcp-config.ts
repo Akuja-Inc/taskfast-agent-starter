@@ -123,10 +123,12 @@ export function toolHash(tool: { name: string; title?: string; description?: str
   return createHash("sha256").update(JSON.stringify(sorted({ name, title, description, inputSchema, outputSchema, annotations }))).digest("hex");
 }
 
+export const label = (name: string) => name.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
 // Providers accept at most 64 characters of [A-Za-z0-9_-]; a longer name is refused, not cut.
 export function mcpToolName(server: string, tool: string): string {
   const name = `mcp_${server}_${tool}`.replace(/[^A-Za-z0-9_-]/g, "_");
-  if (name.length > 64) bad(`tool ${server}/${tool} becomes ${name}, longer than 64 characters`);
+  if (name.length > 64) bad(`tool ${server}/${label(tool)} becomes ${name}, longer than 64 characters`);
   return name;
 }
 
