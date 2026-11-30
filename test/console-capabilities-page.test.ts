@@ -4,6 +4,7 @@ import { PAGE } from "../src/console-page.js";
 import { readCapabilityFolder } from "../src/console-capabilities-page.js";
 import type { CapabilityView } from "../src/capability-types.js";
 import { browser as openBrowser, browserPath } from "./browser.js";
+import { roster } from "./roster.js";
 
 const text = "---\nname: research\ndescription: Read source material.\n---\n<img src=https://invalid.test/x onerror=alert(1)>\n";
 const file = (path = "research/SKILL.md", content = text, size = Buffer.byteLength(content)) => ({
@@ -86,7 +87,7 @@ it.skipIf(!browserPath)("exercises real browser consent, read approvals, apply s
   const server = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url === "/") { res.setHeader("content-type", "text/html"); res.end(PAGE); return; }
-    if (req.url === "/api/agents") { res.end(JSON.stringify({ env: "local", agents: [{ id: "alpha", name: "Alpha", state: "stopped", generation: 1 }, { id: "beta", name: "Beta", state: "stopped", generation: 1 }] })); return; }
+    if (req.url === "/api/agents") { res.end(JSON.stringify(roster({ id: "alpha", name: "Alpha", state: "stopped", reason: "held", generation: 1 }, { id: "beta", name: "Beta", state: "stopped", reason: "held", generation: 1 }))); return; }
     const route = /^\/api\/agents\/(alpha|beta)\/capabilities(?:\/([a-z-]+))?$/.exec(req.url || "");
     if (!route) { res.writeHead(404); res.end("{}"); return; }
     const id = route[1]!, action = route[2] || "", view = views[id]!;
@@ -114,7 +115,7 @@ it.skipIf(!browserPath)("exercises real browser consent, read approvals, apply s
   // All controls are operated through the shipped page, not a success-shaped fixture.
   await page.evaluate(`window.click = text => { const node = [...document.querySelectorAll('button,a')].find(node => node.textContent === text); if (!node) throw Error('Missing: '+text); node.click(); }; window.input = (label,value) => { const input = [...document.querySelectorAll('label')].find(node => node.firstChild.textContent === label)?.querySelector('input'); if (!input) throw Error('Missing field: '+label); input.value = value; input.dispatchEvent(new Event('input',{bubbles:true})); }; click('Capabilities');`);
   await page.until("document.body.innerText.includes('No skills installed')");
-  expect(await page.evaluate("document.body.innerText.includes('Capabilities · Alpha')")).toBe(true);
+  expect(await page.evaluate("document.body.innerText.includes('Capabilities · alpha')")).toBe(true);
   await page.evaluate("click('Add MCP server'); input('Server name','sources'); input('Remote URL','https://sources.invalid/mcp'); click('Add credential binding'); input('HTTP header','Authorization'); input('Private binding name','SOURCE_TOKEN'); input('New credential value','synthetic-private-value'); click('Continue to test and review tools');");
   expect(await page.evaluate("[...document.querySelectorAll('button')].find(n=>n.textContent==='Test connection').disabled")).toBe(true);
   expect(requests.filter((entry) => entry.action === "test")).toHaveLength(0);
@@ -146,7 +147,7 @@ it.skipIf(!browserPath)("exercises real browser consent, read approvals, apply s
   expect(await page.evaluate("document.activeElement===focused && focused.selectionStart===1 && focused.selectionEnd===4")).toBe(true);
   // Switching agents discards credentials and tests only after explicit navigation confirmation.
   await page.evaluate("window.confirm=()=>true; const selector=document.querySelector('select[aria-label=Agent]'); selector.value='beta'; selector.dispatchEvent(new Event('change',{bubbles:true}));");
-  await page.until("document.body.innerText.includes('Capabilities · Beta')");
+  await page.until("document.body.innerText.includes('Capabilities · beta')");
   expect(await page.evaluate("document.body.innerText.includes('unsaved')")).toBe(false);
   await page.evaluate("click('Add MCP server'); input('Server name','beta-server'); input('Remote URL','https://beta.invalid'); click('Continue to test and review tools'); click('Continue to review and save');");
   expect(await page.evaluate("[...document.querySelectorAll('button')].find(n=>n.textContent==='Save and enable after apply').disabled")).toBe(true);
@@ -161,7 +162,7 @@ it.skipIf(!browserPath)("exercises real browser consent, read approvals, apply s
   await page.evaluate("click('Back to capabilities'); click('Add MCP server'); input('Server name','beta-late'); input('Remote URL','https://beta.invalid/mcp'); click('Continue to test and review tools'); document.querySelector('.cap-check input').click(); click('Test connection');");
   await page.until("document.body.innerText.includes('Testing connection and discovering tools')");
   await page.evaluate("{ const selector=document.querySelector('select[aria-label=Agent]'); selector.value='alpha'; selector.dispatchEvent(new Event('change',{bubbles:true})); }");
-  await page.until("document.body.innerText.includes('Capabilities · Alpha')");
+  await page.until("document.body.innerText.includes('Capabilities · alpha')");
   expect(requests.filter((entry) => entry.action === "test").at(-1)?.agent).toBe("beta");
   releaseTest?.();
   await page.evaluate("click('Import folder'); const transfer=new DataTransfer(); const file=new File([" + JSON.stringify(text) + "],'SKILL.md',{type:'text/plain'}); Object.defineProperty(file,'webkitRelativePath',{value:'research/SKILL.md'}); transfer.items.add(file); const picker=document.querySelector('input[type=file]'); picker.files=transfer.files; picker.dispatchEvent(new Event('change',{bubbles:true}));");
@@ -202,7 +203,7 @@ it.skipIf(!browserPath)("previews exact CLI bundles, reviews item and credential
   const server = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url === "/") { res.setHeader("content-type", "text/html"); res.end(PAGE); return; }
-    if (req.url === "/api/agents") { res.end(JSON.stringify({ env: "local", agents: [{ id: "alpha", name: "Alpha", state: "stopped", generation: 1 }, { id: "beta", name: "Beta", state: "stopped", generation: 1 }] })); return; }
+    if (req.url === "/api/agents") { res.end(JSON.stringify(roster({ id: "alpha", name: "Alpha", state: "stopped", reason: "held", generation: 1 }, { id: "beta", name: "Beta", state: "stopped", reason: "held", generation: 1 }))); return; }
     const route = /^\/api\/agents\/(alpha|beta)\/capabilities(?:\/([a-z-]+))?$/.exec(req.url || "");
     if (!route) { res.writeHead(404); res.end("{}"); return; }
     const id = route[1]!, action = route[2] || "", view = views[id]!;
@@ -258,7 +259,7 @@ it.skipIf(!browserPath)("previews exact CLI bundles, reviews item and credential
   await page.until("document.querySelector('[data-cap-name=taskfast-agent]')!==null");
   expect(requests.filter((entry) => entry.action === "taskfast-skill").at(-1)!.body.enabled).toBe(false);
   await page.evaluate("switchAgent('beta');");
-  await page.until("document.body.innerText.includes('Capabilities · Beta') && document.querySelector('[data-cap-name=catalog]')!==null");
+  await page.until("document.body.innerText.includes('Capabilities · beta') && document.querySelector('[data-cap-name=catalog]')!==null");
   expect(await page.evaluate("document.querySelector('.cap-health').textContent")).toBe("Connection: Connected");
   views.beta!.connections = [{ name: "catalog", state: "disconnected" }];
   await page.until("document.querySelector('.cap-health').textContent==='Connection: Disconnected'");
@@ -312,7 +313,7 @@ it.skipIf(!browserPath)("keeps stopped-agent removals reviewable after reload an
     // Match the real host's shell route when the browser reloads its canonical agent URL.
     const pathname = new URL(req.url || "/", "http://console").pathname;
     if (req.method === "GET" && (pathname === "/" || pathname === "/agents/stopped")) { res.setHeader("content-type", "text/html"); res.end(PAGE); return; }
-    if (req.url === "/api/agents") { res.end(JSON.stringify({ env: "local", agents: [{ id: "stopped", name: "Stopped agent", state: "stopped", generation: 1 }] })); return; }
+    if (req.url === "/api/agents") { res.end(JSON.stringify(roster({ id: "stopped", name: "Stopped agent", state: "stopped", reason: "held", generation: 1 }))); return; }
     const route = /^\/api\/agents\/stopped\/capabilities(?:\/([a-z-]+))?$/.exec(req.url || "");
     if (!route) { res.writeHead(404); res.end("{}"); return; }
     if (req.method === "POST") {

@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { COALESCE_MS, MAX_STREAMS, PING_MS, startConsole, type ConsoleAgent } from "../src/console.js";
 import { initialOperator, type OperatorState } from "../src/core/operator.js";
 import { parseAgentSpec } from "../src/core/spec.js";
+import { initialUi, press, setField } from "../src/tui/keys.js";
 import { example } from "./example.js";
 
 const token = "a".repeat(64);
@@ -793,4 +794,26 @@ it("deletes from a list far over the request limit with only the revision in the
 it("answers 404 for a path that starts with two slashes instead of throwing", async () => {
   const { port } = await serve();
   for (const path of ["//", "//api/agents", "///x"]) expect((await call(port, path, { headers: auth })).status).toBe(404);
+});
+
+it("answers 409 to a terminal UI save drafted against limits another client has since changed", async () => {
+  const fake = fakeAgent();
+  const saved: unknown[] = [];
+  fake.agent.saveSpec = async (spec) => { saved.push(spec); fake.agent.spec = spec; };
+  const { port } = await serve([fake.agent]);
+  const headers = { ...auth, "content-type": "application/json" };
+  const read = async () => JSON.parse((await call(port, "/api/agents/foo", { headers: auth })).text);
+  const opened = await read();
+  const drafting = setField({ ...initialUi(), tab: "settings" }, opened, "temperament", "curt");
+  const other = { ...fake.agent.spec, limits: { perJobUsd: 15, dailyUsd: 50 } };
+  expect((await call(port, "/api/agents/foo/spec", { method: "PUT", headers, body: other })).status).toBe(204);
+  const refreshed = await read();
+  expect(refreshed.spec.limits).toEqual({ perJobUsd: 15, dailyUsd: 50 });
+  const confirming = press(drafting, "ctrl+s", refreshed, 1);
+  const sent = press(confirming.ui, "y", refreshed, 1).effect;
+  if (sent?.kind !== "call") throw new Error("the save sent nothing");
+  const refused = await call(port, "/api/agents/foo/" + sent.action, { method: sent.method, headers, body: sent.body });
+  expect(refused.status).toBe(409);
+  expect(saved).toEqual([other]);
+  expect((await read()).spec.limits).toEqual({ perJobUsd: 15, dailyUsd: 50 });
 });
