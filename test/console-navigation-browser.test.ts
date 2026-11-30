@@ -261,6 +261,7 @@ describe.skipIf(!browserPath)("console URL navigation in Chromium", () => {
     await page.evaluate("navTest.input('Console token', " + JSON.stringify(token) + "); document.querySelector('.unlock form').requestSubmit()");
     await page.until("document.querySelector('article.turn[data-i=\"0\"] .calls') !== null && document.querySelector('article.turn[data-i=\"3\"] > .head[aria-expanded=true]') !== null");
     expect(await page.path()).toBe(destination);
+    expect(await page.evaluate("document.body.innerText.includes('The console token was refused')")).toBe(false);
     expect(await page.evaluate("location.href.includes(" + JSON.stringify(token) + ")")).toBe(false);
     await page.reload();
     await page.until("document.querySelector('article.turn[data-i=\"0\"] .calls') !== null");

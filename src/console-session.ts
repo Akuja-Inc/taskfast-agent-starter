@@ -36,7 +36,7 @@ export function consoleSession(deps: SessionDeps) {
   const startups: Record<string, Startup> = Object.create(null);
   const timers = deps.timers ?? { setTimeout: (run: () => void, ms: number) => setTimeout(run, ms), clearTimeout: (id: any) => clearTimeout(id), setInterval: (run: () => void, ms: number) => setInterval(run, ms), clearInterval: (id: any) => clearInterval(id) };
   let list: Listing | undefined, key: string | null | undefined, epoch = 0, revoked = false, ticker: any;
-  let stopStream = () => {}, viewRun: AbortController | undefined, rosterRun: AbortController | undefined, rosterTimer: any;
+  let stopStream = () => {}, viewRun: AbortController | undefined, rosterRun: AbortController | undefined, rosterTimer: any, reload: (() => void) | undefined;
   const who = () => deps.credential ? deps.credential() : "";
   const base = (agent: string) => "/api/agents/" + encodeURIComponent(agent);
   const reason = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -150,6 +150,7 @@ export function consoleSession(deps: SessionDeps) {
   const shown = () => deps.list ? deps.list() : list;
   const entry = () => shown()?.agents.find((agent) => agent.id === deps.selected?.());
   const failed = (error: unknown, scope: "roster" | "view", run: AbortController) => {
+    if (revoked) return;
     if (statusOf(error) !== 401) deps.fail?.(run.signal.aborted ? "Cannot refresh agent status. Retrying…" : reason(error), scope);
   };
 
@@ -162,24 +163,26 @@ export function consoleSession(deps: SessionDeps) {
     timers.clearInterval(ticker);
     ticker = undefined;
     key = undefined;
+    reload = undefined;
   }
 
   function sync(force = false) {
     if (revoked) return;
     const target = entry(), credential = who();
     const next = credential !== null && target?.state === "ready" ? credential + " " + target.id + " " + target.generation : null;
-    if (next === key && !force) return;
+    if (next === key && !force) { reload?.(); return; }
     stopStream();
     stopStream = () => {};
     viewRun?.abort();
     key = next;
+    reload = undefined;
     epoch++;
     deps.view?.(null);
     if (next === null || !target) return;
     const path = base(target.id);
     const run = viewRun = new AbortController();
     const current = () => key === next && !run.signal.aborted;
-    let pushes = 0, reading: AbortController | undefined;
+    let pushes = 0, delivered = false, reading: AbortController | undefined;
     const load = async () => {
       if (reading) return;
       const read = reading = new AbortController();
@@ -187,10 +190,11 @@ export function consoleSession(deps: SessionDeps) {
       run.signal.addEventListener("abort", abort);
       const timer = timers.setTimeout(abort, 5000);
       const started = pushes;
-      try { const view = await call("GET", path, undefined, read.signal); if (current() && pushes === started) deps.view?.(view); } catch (error) { if (current() && pushes === started) failed(error, "view", read); }
+      try { const view = await call("GET", path, undefined, read.signal); if (current() && pushes === started) { delivered = true; deps.view?.(view); } } catch (error) { if (current() && pushes === started) failed(error, "view", read); }
       finally { timers.clearTimeout(timer); run.signal.removeEventListener("abort", abort); if (reading === read) reading = undefined; }
     };
-    stopStream = deps.follow!(path + "/stream", (view) => { if (current()) { pushes++; deps.view?.(view); } }, () => { if (current()) void load(); });
+    stopStream = deps.follow!(path + "/stream", (view) => { if (current()) { pushes++; delivered = true; deps.view?.(view); } }, () => { if (current()) void load(); });
+    reload = () => { if (!delivered) void load(); };
     void load();
   }
 

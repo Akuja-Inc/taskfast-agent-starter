@@ -439,6 +439,7 @@ const session = (${SESSION})({
     if (!ui.agent && !ui.invalidDestination) ui.agent = list.agents[0] ? list.agents[0].id : null;
     if (!ui.invalidDestination) writeDestination(true);
     ui.reopening = !!ui.agent && !selected();
+    if (ui.error.startsWith("The console token was refused")) ui.error = "";
   },
   settled: (differs) => { if (differs) render(); },
   view: (next) => {

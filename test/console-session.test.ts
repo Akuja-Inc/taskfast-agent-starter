@@ -355,11 +355,14 @@ it("clears its interval, aborts a running poll and stops its follower when it st
   time.advance(1000);
   await flush();
   expect(log.follows).toHaveLength(1);
-  const slow = live(() => new Promise(() => {}));
+  let slowSignal: AbortSignal | undefined;
+  const slow = live((_m, _p, _b, s) => { slowSignal = s; return new Promise(() => {}); });
   slow.session.start(1000);
   slow.time.advance(1000);
   expect(slow.log.requests).toHaveLength(1);
+  expect(slowSignal?.aborted).toBe(false);
   slow.session.stop();
+  expect(slowSignal?.aborted).toBe(true);
   expect(slow.time.count()).toBe(0);
   session.stop();
   expect(time.count()).toBe(0);
@@ -472,4 +475,45 @@ it("clears the view and opens no stream while the token is refused, even when th
   session.sync(true);
   await flush();
   expect(log.follows).toHaveLength(1);
+});
+
+it("retries the view on later roster polls while the stream has said nothing, after a temporary view error", async () => {
+  let failing = true, reads = 0;
+  const { session, log } = live(async (_m, path) => {
+    if (path === "/api/agents") return listing({ id: "shop", generation: 1, state: "ready" });
+    reads++;
+    if (failing) throw new Error("temporary");
+    return { id: "shop" };
+  });
+  await session.poll();
+  await flush();
+  expect(log.views.filter(Boolean)).toEqual([]);
+  failing = false;
+  await session.poll();
+  await flush();
+  expect(log.views.filter(Boolean)).toEqual([{ id: "shop" }]);
+  await session.poll();
+  await flush();
+  expect(reads).toBe(2);
+});
+
+it("reports no roster error once a view read has revoked the token, even for the roster read that stopping aborts", async () => {
+  const viewGate = deferred();
+  let rosterReads = 0;
+  const { session, log } = live(async (_m, path, _b, signal) => {
+    if (path === "/api/agents") {
+      if (++rosterReads === 1) return listing({ id: "shop", generation: 1, state: "ready" });
+      return new Promise((_, reject) => { signal?.addEventListener("abort", () => reject(new Error("aborted"))); });
+    }
+    await viewGate.promise;
+    throw Object.assign(new Error("The console token was refused."), { status: 401 });
+  });
+  await session.poll();
+  await flush();
+  const second = session.poll();
+  viewGate.resolve();
+  await second;
+  await flush();
+  expect(log.unauthorized).toEqual(["The console token was refused."]);
+  expect(log.fails).toEqual([]);
 });
