@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { parseEnv } from "node:util";
 import { parseTaskfastVersion, taskfastBin } from "./core/cli.js";
 import { folderFile } from "./core/folder.js";
-import { loadSkills } from "./core/skills.js";
+import { loadSkills, parseSkills, SKILLS_PATH, type SkillEntry } from "./core/skills.js";
 import { loadMcpConfig, parseMcpConfig, redact } from "./core/mcp-config.js";
 import { discoverMcp } from "./core/mcp.js";
 import type { CapabilityApply, CapabilityManagerOptions, CapabilityServer, CapabilityServerConfig, CapabilitySkill, CapabilityTest, CapabilityView } from "./capability-types.js";
@@ -270,6 +270,7 @@ export class CapabilityManager {
   private latestTest: CapabilityTest | undefined;
   private previews = new Map<string, SkillPreview>();
   private latestPreview: string | undefined;
+  private skillViews = new Map<string, CapabilitySkill[]>();
   private initializeError: unknown;
   private recoveryBlocked = false;
   private closed = false;
@@ -317,28 +318,36 @@ export class CapabilityManager {
   private draft(current: Snapshot): Pending {
     return clone(this.hasDraft() ? this.pending! : { version: 1, baseRevision: revision(current), snapshot: current, requests: this.pending?.requests ?? {} });
   }
-  private async skillView(snapshot: Snapshot): Promise<CapabilitySkill[]> {
-    // Validate in a private agent-local scratch folder, using the runtime's loader.
-    const tmp = mkdtempSync(join(safeDirectory(this.dir, PRIVATE), "inspect-"));
-    try {
-      for (const [path, image] of Object.entries(snapshot)) if (path.startsWith(".agents/")) atomic(tmp, path, image);
-      const all = loadSkills(tmp, { includeDisabled: true });
-      const off = disabled(snapshot); const provenance = object(json(snapshot, ".agents/provenance.json"));
-      return all.map((skill) => {
-        const row: CapabilitySkill = { name: skill.name, description: skill.description, enabled: !off.includes(skill.name), files: [...skill.files].map(([path, text]) => ({ path, text })) };
-        const source = Object.hasOwn(provenance, skill.name) ? provenance[skill.name] : undefined;
-        if (source !== undefined) {
-          const info = object(source); const hashes = object(info.files);
-          if (typeof info.source !== "string" || typeof info.version !== "string" || !Object.values(hashes).every((value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value))) fail("Invalid skill provenance");
-          row.provenance = { source: info.source, version: info.version, files: hashes as Record<string, string> };
-          row.modifiedFiles = [...new Set([...Object.keys(hashes), ...skill.files.keys()])].filter((path) => {
-            const content = skill.files.get(path);
-            return content === undefined || hashes[path] !== createHash("sha256").update(content).digest("hex");
-          }).sort();
-        }
-        return row;
-      });
-    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  private async skillView(snapshot: Snapshot, cache = true): Promise<CapabilitySkill[]> {
+    const agentFiles = Object.fromEntries(Object.entries(snapshot).filter(([path]) => path.startsWith(".agents/")));
+    const key = revision(agentFiles);
+    const cached = this.skillViews.get(key);
+    if (cached) return cached;
+    const disabledFile = snapshot[".agents/disabled-skills.json"];
+    if (disabledFile && Buffer.byteLength(disabledFile.text) > 8192) fail("disabled-skills.json must be a small regular file");
+    const prefix = `${SKILLS_PATH}/`;
+    const entries: SkillEntry[] = Object.entries(snapshot).filter(([path]) => path.startsWith(prefix)).map(([path, image]) => ({ path: path.slice(prefix.length), kind: "file", ...([".md", ".txt"].includes(extname(path).toLowerCase()) ? { text: image.text } : {}) }));
+    const all = parseSkills(entries, disabledFile ? json(snapshot, ".agents/disabled-skills.json") : [], { includeDisabled: true });
+    const off = disabled(snapshot); const provenance = object(json(snapshot, ".agents/provenance.json"));
+    const rows = all.map((skill) => {
+      const row: CapabilitySkill = { name: skill.name, description: skill.description, enabled: !off.includes(skill.name), files: [...skill.files].map(([path, text]) => ({ path, text })).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0) };
+      const source = Object.hasOwn(provenance, skill.name) ? provenance[skill.name] : undefined;
+      if (source !== undefined) {
+        const info = object(source); const hashes = object(info.files);
+        if (typeof info.source !== "string" || typeof info.version !== "string" || !Object.values(hashes).every((value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value))) fail("Invalid skill provenance");
+        row.provenance = { source: info.source, version: info.version, files: hashes as Record<string, string> };
+        row.modifiedFiles = [...new Set([...Object.keys(hashes), ...skill.files.keys()])].filter((path) => {
+          const content = skill.files.get(path);
+          return content === undefined || hashes[path] !== createHash("sha256").update(content).digest("hex");
+        }).sort();
+      }
+      return row;
+    });
+    if (cache) {
+      if (this.skillViews.size >= 8) this.skillViews.delete(this.skillViews.keys().next().value!);
+      this.skillViews.set(key, rows);
+    }
+    return rows;
   }
   private serverView(snapshot: Snapshot): CapabilityServer[] {
     const values = vault(snapshot);
@@ -539,13 +548,13 @@ export class CapabilityManager {
     const imported: Snapshot = {}; let name: string | undefined; const paths = new Set<string>();
     for (const item of input) {
       const file = object(item); fields(file, ["path", "text"]); const path = text(file.path, 512);
-      if (typeof file.text !== "string" || Buffer.byteLength(file.text) > MAX_FILE || path.includes("\\") || path.startsWith("/") || path.split("/").some((part) => !part || part.startsWith(".") || !/^[A-Za-z0-9_. -]+$/.test(part)) || ![".md", ".txt"].includes(extname(path).toLowerCase())) fail("Import only relative skill text files, not private files or scripts");
+      if (typeof file.text !== "string" || Buffer.byteLength(file.text) > MAX_FILE || path.includes("\\") || path.startsWith("/") || path.split("/").some((part) => !part || part.startsWith(".") || Buffer.byteLength(part) > 255 || !/^[A-Za-z0-9_. -]+$/.test(part)) || ![".md", ".txt"].includes(extname(path).toLowerCase())) fail("Import only relative skill text files, not private files or scripts");
       const [folder, ...parts] = path.split("/"); const candidate = skillName(folder);
       if (!parts.length || name && name !== candidate || paths.has(path)) fail("Import exactly one skill folder without duplicate files");
       name = candidate; paths.add(path); imported[`.agents/skills/${path}`] = { text: file.text, mode: 0o600 };
     }
     if (!name) return fail("No skill to import");
-    await this.skillView(imported);
+    await this.skillView(imported, false);
     const prefix = `.agents/skills/${name}/`;
     const existing = Object.keys(snapshot).some((path) => path.startsWith(prefix));
     if (existing && !replace) fail("Skill exists; explicit replace is required");
