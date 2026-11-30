@@ -1,13 +1,14 @@
 import { expect, it } from "vitest";
 import { capabilityRules } from "../src/console-capabilities-page.js";
 import { consoleProjection } from "../src/console-projection.js";
+import { consoleSession } from "../src/console-session.js";
 import { TOOLS } from "../src/core/tools.js";
 
 const rebuilt = <T>(factory: () => T): T => new Function(`return (${factory.toString()})()`)() as T;
-const SHARED = { consoleProjection, capabilityRules } as const;
+const SHARED = { consoleProjection, capabilityRules, consoleSession } as const;
 
 it.each(Object.entries(SHARED))("%s runs from its own source with no imports or script terminator", (_name, factory) => {
-  const source = factory.toString();
+  const source = (factory as () => unknown).toString();
   expect(source).not.toContain("</script");
   expect(source).not.toMatch(/\bimport\b/);
 });
@@ -28,4 +29,20 @@ it("builds the same capability rules from its source as from the import", () => 
   const body = { files: [{ path: "a/SKILL.md", text: "x".repeat(300_000) }] };
   expect(copy.importProblem(body)).toBe(original.importProblem(body));
   expect(copy.importProblem(body)).not.toBeNull();
+});
+
+it("builds a session from its source that keeps identity and tracks rows like the import", async () => {
+  const run = async (build: typeof consoleSession) => {
+    const calls: unknown[] = [];
+    let n = 0;
+    const session = build({ request: async (method, path, body) => { calls.push([method, path, body]); if (calls.length === 1) throw new Error("lost"); return null; }, id: () => `id-${++n}` });
+    await session.send("shop", "hello", "followUp");
+    await session.send("shop", " hello ", "steer");
+    await session.withdraw("shop", "a");
+    const gone = session.observe("shop", []);
+    return { calls, gone, state: session.state() };
+  };
+  const copy = await run(new Function("return " + consoleSession.toString())() as typeof consoleSession);
+  expect(copy).toEqual(await run(consoleSession));
+  expect(copy.gone).toEqual(["a"]);
 });

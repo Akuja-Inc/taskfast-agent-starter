@@ -794,7 +794,7 @@ it("serializes paused promotion and reports placement and stale-row races as not
     page.setView({ ...demoView(), queuedMessages: [{ requestId: 'stable/id', text: 'Visible', mode: 'followUp' }] }); page.render(); page.ui.draft = 'Unrelated draft';
     const first = page.promoteMessage('stable/id', 'shop'), second = page.promoteMessage('stable/id', 'shop');
     expect(requests).toEqual(['/api/agents/shop/steer/stable%2Fid']); expect(page.app.querySelector('.queue-promote')?.getAttribute('aria-disabled')).toBe('true');
-    resolve(new Response(JSON.stringify({ error: status === 409 ? 'The agent already has this message.' : 'Unknown message' }), { status })); await Promise.all([first, second]);
+    resolve(new Response(JSON.stringify({ error: status === 409 ? 'The agent already has this message.' : 'Queued message not found.' }), { status })); await Promise.all([first, second]);
     expect(page.app.querySelector('.queue-notice')?.textContent).toBe('The agent already has this message.');
     expect(page.app.querySelector('.message-status')?.textContent).toBe(''); expect(page.ui.draft).toBe('Unrelated draft');
   }
@@ -807,6 +807,55 @@ it("keeps failed promotions retryable without marking the draft send failed", as
   await page.promoteMessage('first', 'shop'); expect(page.app.querySelector('.queue-error')?.textContent).toContain('Could not steer this message. Try again.');
   expect(page.app.querySelector('.queue-promote')?.getAttribute('aria-disabled')).toBe('false'); expect(page.app.querySelector('.message-status')?.textContent).toBe('');
   await page.promoteMessage('first', 'shop'); expect(posts).toBe(2);
+});
+
+it("sends a steer from an edited draft while a follow-up is still sending", async () => {
+  const posts: { requestId: string; text: string; steer?: boolean }[] = [];
+  const page = bootPage((path, init) => {
+    const request = init as RequestInit;
+    if (request.method === 'POST' && String(path).endsWith('/messages')) { posts.push(JSON.parse(String(request.body))); return new Promise<Response>(() => {}); }
+    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+  });
+  page.setView(demoView()); page.render();
+  page.ui.draft = 'first follow-up'; void page.submitMessage('followUp');
+  page.ui.draft = 'urgent steer'; void page.submitMessage('steer');
+  void page.submitMessage('steer');
+  await Promise.resolve();
+  expect(posts.map((post) => [post.text, post.steer === true])).toEqual([['first follow-up', false], ['urgent steer', true]]);
+  expect(posts[0].requestId).not.toBe(posts[1].requestId);
+});
+
+it("keeps Send available for a new draft while an earlier one is still sending, and disables it for the same draft", async () => {
+  const page = bootPage((path, init) => {
+    const request = init as RequestInit;
+    if (request.method === 'POST' && String(path).endsWith('/messages')) return new Promise<Response>(() => {});
+    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+  });
+  page.setView(demoView()); page.render();
+  page.ui.draft = 'A'; void page.submitMessage('followUp');
+  page.render();
+  expect(page.app.querySelector('.send')?.getAttribute('aria-disabled')).toBe('true');
+  page.ui.draft = 'B'; page.render();
+  expect(page.app.querySelector('.send')?.getAttribute('aria-disabled')).toBe('false');
+  page.ui.draft = ' A '; page.render();
+  expect(page.app.querySelector('.send')?.getAttribute('aria-disabled')).toBe('true');
+});
+
+it("keeps the steer disabled and confirmed when a later withdrawal of the same row fails", async () => {
+  const page = bootPage((_path, init) => {
+    const request = init as RequestInit;
+    if (request.method === 'POST') return Promise.resolve(new Response(null, { status: 204 }));
+    if (request.method === 'DELETE') return Promise.resolve(new Response(JSON.stringify({ error: 'boom' }), { status: 500 }));
+    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+  });
+  page.setView({ ...demoView(), queuedMessages: [{ requestId: 'first', text: 'Visible', mode: 'followUp' }] }); page.render();
+  await page.promoteMessage('first', 'shop');
+  page.setView({ ...demoView(), queuedMessages: [{ requestId: 'first', text: 'Visible', mode: 'followUp' }] }); page.render();
+  await page.withdrawMessage('first', 'shop');
+  expect(page.app.querySelector('.queue-error')?.textContent).toContain('Could not withdraw this message.');
+  expect(page.app.querySelector('.queue-promote')?.getAttribute('aria-disabled')).toBe('true');
+  expect(page.app.querySelector('.queue-promote')?.textContent).toBe('Sent');
+  expect(page.app.querySelector('.queue-withdraw')?.getAttribute('aria-disabled')).toBe('false');
 });
 
 it("withdraws either queue mode with one body-free DELETE and preserves an edited composer", async () => {
@@ -898,7 +947,7 @@ it("reports withdrawal placement and stale-row races as the same notice as steer
   for (const status of [404, 409]) {
     let deletes = 0;
     const page = bootPage((_path, init) => {
-      if ((init as RequestInit).method === 'DELETE') { deletes++; return Promise.resolve(new Response(JSON.stringify({ error: 'Unknown or placed message' }), { status })); }
+      if ((init as RequestInit).method === 'DELETE') { deletes++; return Promise.resolve(new Response(JSON.stringify({ error: status === 404 ? 'Queued message not found.' : 'The agent already has this message.' }), { status })); }
       return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
     });
     page.setView({ ...demoView(), queuedMessages: [{ requestId: 'first', text: 'Visible', mode: 'steer' }] }); page.render();

@@ -45,31 +45,11 @@ export type Effect =
 export const initialUi = (agent = 0): Ui => ({ agent, tab: "timeline", panel: "timeline", reply: 0, alert: 0, open: [], raw: [], help: false, sidebar: false, alerts: false, order: 0, field: 0, messageText: "" });
 
 export type MessageMode = ConsoleView["queuedMessages"][number]["mode"];
-export type MessageAttempt = { requestId: string; text: string; mode: MessageMode };
-// A retry of the same text keeps both identity and mode, even if the other shortcut
-// was used. The server might have accepted the first attempt before the link failed.
-export function messageAttempt(previous: MessageAttempt | undefined, text: string, mode: MessageMode, requestId: string): MessageAttempt {
-  return previous?.text === text.trim() ? previous : { requestId, text: text.trim(), mode };
-}
-export function messageBody(attempt: MessageAttempt) {
-  return { requestId: attempt.requestId, text: attempt.text, ...(attempt.mode === "steer" ? { steer: true } : {}) };
-}
 const ALREADY_PLACED = "The agent already has this message.";
 const LIMITS_CHANGED = "Limits changed elsewhere. Esc drops this draft and shows the current limits.";
-export function actionError(action: string, status: number | undefined, reason: string): string {
-  if (action === "spec" && status === 409 && reason === "limits changed; refresh") return LIMITS_CHANGED;
-  return (action.startsWith("steer/") || action.startsWith("messages/")) && (status === 404 || status === 409) ? ALREADY_PLACED : reason;
-}
-
-// Only an acknowledged withdrawal deliberately picks a new row. An unexpected live
-// disappearance keeps the stale ID guard until the user navigates to another row.
-export function withdrawnSelection(ui: Ui, requestId: string, before: ConsoleView["queuedMessages"], after: ConsoleView["queuedMessages"]): Ui {
-  if (ui.panel !== "queue" || ui.queuedRequestId !== requestId) return ui;
-  const remaining = after.filter((row) => row.requestId !== requestId);
-  const at = before.findIndex((row) => row.requestId === requestId);
-  const neighbors = [...before.slice(at + 1), ...before.slice(0, Math.max(0, at)).reverse()];
-  const next = neighbors.find((row) => remaining.some((visible) => visible.requestId === row.requestId)) ?? remaining[0];
-  return { ...ui, panel: next ? "queue" : "timeline", queuedRequestId: next?.requestId };
+// The one refusal the TUI rewords: a save drafted against limits that changed elsewhere.
+export function specError(status: number | undefined, reason: string): string {
+  return status === 409 && reason === "limits changed; refresh" ? LIMITS_CHANGED : reason;
 }
 
 // The agent.json fields the settings page edits, in the order it lists them. INSTRUCTIONS.md is

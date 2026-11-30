@@ -3,6 +3,7 @@ import { follow } from "./console-live.js";
 import { consoleNavigation } from "./console-navigation.js";
 import { markdown } from "./console-markdown.js";
 import { consoleProjection } from "./console-projection.js";
+import { consoleSession } from "./console-session.js";
 import { foldPolls } from "./console-polling.js";
 import { MAX_INSTRUCTIONS, POLL_MINUTES } from "./core/spec.js";
 
@@ -10,6 +11,7 @@ import { MAX_INSTRUCTIONS, POLL_MINUTES } from "./core/spec.js";
 export const LIVE = follow.toString();
 const MARKDOWN = markdown.toString();
 const PROJECTION = consoleProjection.toString();
+const SESSION = consoleSession.toString();
 const FOLD_POLLS = foldPolls.toString();
 
 // The console's single page. Kept as a module because the TypeScript build copies no
@@ -268,7 +270,7 @@ const savedTabName = new URLSearchParams(location.search).get("tab");
 let navigationUrl = savedTabName && !initialDestination.invalid && savedTabName !== initialDestination.tab ? destinations.href(initialDestination) : location.pathname + location.search;
 history.replaceState({ consoleNavigation: navigationIndex }, "", navigationUrl);
 let token = store.get("token");
-const ui = { agent: initialDestination.agent || (initialDestination.invalid ? null : store.get("agent")), tab: initialDestination.tab, capability: initialDestination.capability, invalidDestination: initialDestination.invalid, open: new Set(initialDestination.open), raw: new Set(initialDestination.raw), folds: new Set(), checks: new Set(), draft: "", attempt: null, messageError: "", promotions: new Map(), withdrawals: new Map(), notices: new Map(), orderDraft: "", error: "", specDraft: null, reopening: false, focusComposer: true, scrollComposer: false, windowN: 12 };
+const ui = { agent: initialDestination.agent || (initialDestination.invalid ? null : store.get("agent")), tab: initialDestination.tab, capability: initialDestination.capability, invalidDestination: initialDestination.invalid, open: new Set(initialDestination.open), raw: new Set(initialDestination.raw), folds: new Set(), checks: new Set(), draft: "", messageError: "", notices: new Map(), orderDraft: "", error: "", specDraft: null, reopening: false, focusComposer: true, scrollComposer: false, windowN: 12 };
 let revealLinkedPanels = true;
 let list = null, view = null;
 const drafts = new Map(), startupRequests = new Map();
@@ -429,6 +431,7 @@ ${LIVE}
 ${MARKDOWN}
 ${FOLD_POLLS}
 const projection = (${PROJECTION})();
+const session = (${SESSION})({ request: (method, path, body) => api(method, path, body), id: () => crypto.randomUUID(), changed: (scope) => { if (scope === "queue") render(); else updateMessageStatus(); } });
 const { mentionsMoney, ORDER_SAMPLES, money, usdc, replyKey } = projection;
 const capabilities = (${capabilitiesPage.toString()})({ el, api, readFolder: ${readCapabilityFolder.toString()}, rules: (${capabilityRules.toString()})(), navigate: (route) => {
   ui.capability = route;
@@ -460,8 +463,8 @@ function navigate(next, traversed = false) {
   }
   if (next.agent !== ui.agent) {
     ui.listNotice = null;
-    drafts.set(ui.agent, { draft: ui.draft, attempt: ui.attempt, messageError: ui.messageError });
-    Object.assign(ui, drafts.get(next.agent) || { draft: "", attempt: null, messageError: "" });
+    drafts.set(ui.agent, { draft: ui.draft, messageError: ui.messageError });
+    Object.assign(ui, drafts.get(next.agent) || { draft: "", messageError: "" });
     ui.agent = next.agent;
     if (ui.agent) store.set("agent", ui.agent); else store.drop("agent");
     view = null;
@@ -609,7 +612,7 @@ function startupPanel() {
         state === "stopped" || state === "starting" ? el("button", { type: "button", class: "startup-action", "aria-disabled": "false", onclick: () => startupAction(state === "stopped" ? "retry" : "cancel"), text: state === "stopped" ? "Retry startup" : "Cancel startup" }) : null),
       el("div", { class: "small startup-feedback", role: "status", "aria-live": "polite" })),
     ui.tab === "timeline" && ui.agent ? el("form", { class: "card composer", onsubmit: (e) => { e.preventDefault(); } },
-      el("label", {}, "Draft for " + ui.agent, el("textarea", { rows: 3, "aria-label": "Message " + ui.agent, "aria-describedby": "startup-draft-note", text: ui.draft, oninput: (e) => { ui.draft = e.target.value; ui.attempt = null; }, onkeydown: (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" || e.key === "Enter" && !e.shiftKey && !e.isComposing) e.preventDefault(); } })),
+      el("label", {}, "Draft for " + ui.agent, el("textarea", { rows: 3, "aria-label": "Message " + ui.agent, "aria-describedby": "startup-draft-note", text: ui.draft, oninput: (e) => { ui.draft = e.target.value; }, onkeydown: (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" || e.key === "Enter" && !e.shiftKey && !e.isComposing) e.preventDefault(); } })),
       el("button", { type: "button", class: "primary send", "aria-disabled": "true", text: "Send" }),
       el("div", { class: "small", id: "startup-draft-note", style: "grid-column:1 / -1", text: "Not sent. Waiting for this agent to be ready." })) : null));
 }
@@ -681,7 +684,6 @@ function header() {
 // One ghost help + one ghost close per alert, at the tag row's right end. Help drafts
 // a fix-it message into the composer; close clears the alert only (never the ledger).
 function draftInto(text) {
-  if (ui.draft !== text) ui.attempt = null;
   ui.draft = text;
   ui.messageError = "";
   const textarea = document.querySelector("form.composer textarea");
@@ -1018,93 +1020,64 @@ function spendPanel() {
 
 async function submitMessage(mode) {
   if (!ready() || !view) { ui.messageError = "Not sent. Waiting for this agent to be ready."; updateMessageStatus(); return; }
-  const text = ui.draft.trim();
-  if (!text) return;
-  // Identity includes the first mode and the owning agent, not whichever key retries it.
-  const attempt = ui.attempt || (ui.attempt = { requestId: crypto.randomUUID(), agent: ui.agent, draft: ui.draft, text, mode, pending: false });
-  if (attempt.pending) return;
-  attempt.pending = true;
+  if (!ui.draft.trim()) return;
+  const agent = ui.agent, draft = ui.draft;
   ui.messageError = "";
-  updateMessageStatus();
-  try {
-    await api("POST", "/api/agents/" + encodeURIComponent(attempt.agent) + "/messages", { requestId: attempt.requestId, text: attempt.text, ...(attempt.mode === "steer" ? { steer: true } : {}) });
+  const sent = await session.send(agent, draft, mode);
+  if (sent.status === "skipped") return;
+  const saved = drafts.get(agent);
+  if (sent.status === "sent") {
     // An edited draft belongs to a new send. Never clear it on an older admission.
-    if (ui.attempt === attempt && ui.agent === attempt.agent && ui.draft === attempt.draft) {
-      ui.draft = ""; ui.attempt = null;
+    if (ui.agent === agent && ui.draft === draft) {
+      ui.draft = "";
       const textarea = document.querySelector("form.composer textarea");
       if (textarea) textarea.value = "";
     }
-    const saved = drafts.get(attempt.agent);
-    if (saved && saved.attempt === attempt && saved.draft === attempt.draft) drafts.set(attempt.agent, { draft: "", attempt: null, messageError: "" });
+    if (saved && saved.draft === draft) drafts.set(agent, { draft: "", messageError: "" });
     // The operator's own send scrolls into view once it renders, from any position. The
     // admission echo can render before or after this resolution, so the mark clears only
     // when a render sees the view move past it. A send admitted while another agent is
     // showing has nothing to follow.
-    if (view && ui.agent === attempt.agent) followSent = view.timeline.length + "/" + view.queuedMessages.length;
+    if (view && ui.agent === agent) followSent = view.timeline.length + "/" + view.queuedMessages.length;
     await refresh();
-  } catch (error) {
-    const failure = "Message not confirmed. Retry keeps its ID and " + modeLabel(attempt.mode) + " mode. " + error.message;
-    if (ui.attempt === attempt && ui.agent === attempt.agent) ui.messageError = failure;
-    const saved = drafts.get(attempt.agent);
-    if (saved && saved.attempt === attempt) saved.messageError = failure;
-  } finally { attempt.pending = false; render(); }
+  } else {
+    const failure = "Message not confirmed. Retry keeps its ID and " + modeLabel(sent.attempt.mode) + " mode. " + sent.reason;
+    if (ui.agent === agent && ui.draft === draft) ui.messageError = failure;
+    if (saved && saved.draft === draft) saved.messageError = failure;
+  }
+  render();
 }
 const modeLabel = (mode) => mode === "steer" ? "Steer" : "Follow-up";
 function updateMessageStatus() {
   const status = document.querySelector(".message-status");
-  if (status) { status.textContent = ui.messageError || (ui.attempt && ui.attempt.pending ? "Sending " + modeLabel(ui.attempt.mode) + "…" : ""); status.className = "message-status " + (ui.messageError ? "error" : "small"); }
+  const sending = session.state().composer[ui.agent];
+  if (status) { status.textContent = ui.messageError || (sending && sending.pending ? "Sending " + modeLabel(sending.attempt.mode) + "…" : ""); status.className = "message-status " + (ui.messageError ? "error" : "small"); }
   const send = document.querySelector("form.composer .send");
-  if (send) send.setAttribute("aria-disabled", String(!ready() || !view || !!(ui.attempt && ui.attempt.pending)));
+  if (send) send.setAttribute("aria-disabled", String(!ready() || !view || session.busy(ui.agent, ui.draft)));
 }
 
-const promotionKey = (agent, requestId) => agent + "/" + requestId;
-async function promoteMessage(requestId, agent) {
-  const key = promotionKey(agent, requestId);
-  const previous = ui.promotions.get(key);
-  const withdrawal = ui.withdrawals.get(key);
-  if ((previous && (previous.pending || previous.done)) || (withdrawal && (withdrawal.pending || withdrawal.done))) return;
-  if (withdrawal) withdrawal.error = "";
-  const state = { pending: true, done: false, error: "" };
-  ui.promotions.set(key, state);
+// A click the session ignores keeps the notice it would have replaced.
+async function queueAction(agent, run) {
+  const notice = ui.notices.get(agent);
   ui.notices.delete(agent);
+  const result = await run();
+  if (result.status === "skipped" && notice !== undefined) ui.notices.set(agent, notice);
+  return result;
+}
+async function promoteMessage(requestId, agent) {
+  const result = await queueAction(agent, () => session.steer(agent, requestId));
+  // A 404 means the visible row left the queue before the click arrived, just like the
+  // placement race reported with 409.
+  if (result.status === "done") { ui.notices.set(agent, "Changed to a steer."); await refresh(); }
+  else if (result.status === "late") { ui.notices.set(agent, "The agent already has this message."); await refresh(); }
   render();
-  try {
-    await api("POST", "/api/agents/" + encodeURIComponent(agent) + "/steer/" + encodeURIComponent(requestId));
-    state.done = true;
-    ui.notices.set(agent, "Changed to a steer.");
-    await refresh();
-  } catch (error) {
-    // This ID came from a visible follow-up. A 404 means it left the queue before
-    // the click arrived, just like the placement race reported with 409.
-    if (error.status === 409 || error.status === 404) {
-      state.done = true;
-      ui.notices.set(agent, "The agent already has this message.");
-      await refresh();
-    } else state.error = "Could not steer this message. Try again. " + error.message;
-  } finally { state.pending = false; render(); }
 }
 async function withdrawMessage(requestId, agent) {
-  const key = promotionKey(agent, requestId);
-  const previous = ui.withdrawals.get(key), promotion = ui.promotions.get(key);
-  if ((previous && (previous.pending || previous.done)) || (promotion && promotion.pending)) return;
-  if (promotion) promotion.error = "";
-  const state = { pending: true, done: false, error: "" };
-  ui.withdrawals.set(key, state);
-  ui.notices.delete(agent);
+  const result = await queueAction(agent, () => session.withdraw(agent, requestId));
+  // Placement may win before this visible row's withdrawal reaches the host.
+  if (result.status === "done") { ui.notices.set(agent, "Message withdrawn."); await refresh(); }
+  else if (result.status === "late") { ui.notices.set(agent, "The agent already has this message."); await refresh(); }
   render();
-  try {
-    await api("DELETE", "/api/agents/" + encodeURIComponent(agent) + "/messages/" + encodeURIComponent(requestId));
-    state.done = true;
-    ui.notices.set(agent, "Message withdrawn.");
-    await refresh();
-  } catch (error) {
-    // Placement may win before this visible row's withdrawal reaches the host.
-    if (error.status === 409 || error.status === 404) {
-      state.done = true;
-      ui.notices.set(agent, "The agent already has this message.");
-      await refresh();
-    } else state.error = "Could not withdraw this message. Try again. " + error.message;
-  } finally { state.pending = false; render(); }
 }
 let queueTextIds = 0;
 function queueRow(message) {
@@ -1121,8 +1094,8 @@ function updateQueueRow(row, message) {
   row.querySelector(".queue-mode").replaceChildren(el("span", { class: "sr-only", text: "Queued " }), modeLabel(message.mode), el("span", { class: "queue-when", text: " · " + when }));
   const text = row.querySelector(".queue-text");
   if (text.textContent !== message.text) text.textContent = message.text;
-  const key = promotionKey(ui.agent, message.requestId), agent = ui.agent;
-  const state = ui.promotions.get(key), withdrawal = ui.withdrawals.get(key);
+  const agent = ui.agent, tracked = (session.state().queue[agent] || {})[message.requestId];
+  const state = tracked && tracked.op === "steer" ? tracked : undefined, withdrawal = tracked && tracked.op === "withdraw" ? tracked : undefined, steered = !!(tracked && (tracked.steered || (state && state.done)));
   row.querySelector(".queue-error").textContent = (withdrawal && withdrawal.error) || (state && state.error) || "";
   const actions = row.querySelector(".queue-actions");
   let withdraw = row.querySelector(".queue-withdraw");
@@ -1135,10 +1108,10 @@ function updateQueueRow(row, message) {
   let button = row.querySelector(".queue-promote");
   if (message.mode === "followUp") {
     if (!button) { button = el("button", { type: "button", class: "queue-promote", "aria-describedby": text.getAttribute("id"), onclick: () => promoteMessage(message.requestId, agent) }); actions.insertBefore(button, withdraw); }
-    button.textContent = state && state.pending ? "Steering…" : state && state.done ? "Sent" : "Steer";
+    button.textContent = state && state.pending ? "Steering…" : steered ? "Sent" : "Steer";
     // aria-disabled keeps focused controls in the keyboard order. Both handlers
     // ignore duplicate clicks and serialize this row's two actions.
-    button.setAttribute("aria-disabled", String(!!((state && (state.pending || state.done)) || (withdrawal && (withdrawal.pending || withdrawal.done)))));
+    button.setAttribute("aria-disabled", String(!!((state && state.pending) || steered || (withdrawal && (withdrawal.pending || withdrawal.done)))));
   } else if (button) { if (document.activeElement === button) withdraw.focus({ preventScroll: true }); button.remove(); }
 }
 // No band: each waiting row is muted and marked "Queued" at its top right. The
@@ -1192,7 +1165,7 @@ function timelineTab() {
         submitMessage("followUp");
       } },
         el("label", {}, el("span", { class: "sr-only", text: "Message " + view.id }),
-          el("textarea", { rows: 2, "aria-label": "Message " + view.id, placeholder: 'e.g. "Post one copy-editing job under $15."', oninput: (e) => { if (ui.draft !== e.target.value) ui.attempt = null; ui.draft = e.target.value; ui.messageError = ""; updateMessageStatus(); }, onkeydown: (e) => {
+          el("textarea", { rows: 2, "aria-label": "Message " + view.id, placeholder: 'e.g. "Post one copy-editing job under $15."', oninput: (e) => { ui.draft = e.target.value; ui.messageError = ""; updateMessageStatus(); }, onkeydown: (e) => {
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); submitMessage("steer"); }
             else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.currentTarget.form.requestSubmit(); }
           }, text: ui.draft })),
@@ -1400,6 +1373,7 @@ function unlock() {
 
 let renderedSelection = null, timelineLength = 0;
 function render(force = false) {
+  if (view) session.observe(ui.agent, view.queuedMessages);
   const entry = selected();
   const current = [token, ui.agent, stateOf(entry), generationOf(entry), entry?.phase, entry?.reason, !!view].join("/");
   const changed = force || current !== renderedSelection;

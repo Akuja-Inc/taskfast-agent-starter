@@ -519,6 +519,137 @@ test("keeps narrow queue withdrawal ID-bound through row shifts, pending repeats
   } finally { release(); requests.mockRestore(); setup.renderer.destroy(); other.host.kill("SIGTERM"); }
 }, 60_000);
 
+test("a live update that removes the withdrawn row before the reply leaves the next row alone", async () => {
+  const other = await startHost();
+  const key = other.link.hash.slice("#token=".length);
+  const headers = { authorization: `Bearer ${key}`, "content-type": "application/json" };
+  const path = other.link.origin + "/api/agents/shop";
+  const fetchReal = globalThis.fetch;
+  const current = async () => await (await fetchReal(path, { headers })).json() as ConsoleView;
+  const post = async (action: string, body: unknown) => { expect((await fetchReal(path + action, { method: "POST", headers, body: JSON.stringify(body) })).status).toBe(204); };
+  const { setup, until, keys } = await draw(130, 48, other.link.origin, key);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const deletions: string[] = [];
+  const requests = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    if (String(input).startsWith(path + "/messages/") && init?.method === "DELETE") {
+      deletions.push(String(input));
+      // The host removes the row at once, so the stream shows it gone before this reply returns.
+      const response = await fetchReal(input, init);
+      await held;
+      return response;
+    }
+    return fetchReal(input, init);
+  }, { preconnect: fetchReal.preconnect }));
+  try {
+    await until((frame) => frame.includes("A new bid arrived"));
+    await post("/paused", { value: true });
+    await post("/messages", { requestId: "first-row", text: "First row to withdraw." });
+    await post("/messages", { requestId: "second-row", text: "Second row to keep." });
+    await until((frame) => frame.includes("● paused"));
+    keys.pressTab();
+    keys.pressTab();
+    await until((frame) => frame.includes("Queued messages · 2"));
+    keys.pressKey("w");
+    await until((frame) => frame.includes("Queued messages · 1"));
+    release();
+    await until((frame) => frame.includes("Message withdrawn."));
+    keys.pressKey("w");
+    await setup.renderOnce();
+    expect(deletions).toEqual([path + "/messages/first-row"]);
+    expect((await current()).queuedMessages.map((row) => row.requestId)).toEqual(["second-row"]);
+  } finally { release(); requests.mockRestore(); setup.renderer.destroy(); other.host.kill("SIGTERM"); }
+}, 60_000);
+test("the last queue notice clears when the next withdrawal starts", async () => {
+  const other = await startHost();
+  const key = other.link.hash.slice("#token=".length);
+  const headers = { authorization: `Bearer ${key}`, "content-type": "application/json" };
+  const path = other.link.origin + "/api/agents/shop";
+  const fetchReal = globalThis.fetch;
+  const current = async () => await (await fetchReal(path, { headers })).json() as ConsoleView;
+  const post = async (action: string, body: unknown) => { expect((await fetchReal(path + action, { method: "POST", headers, body: JSON.stringify(body) })).status).toBe(204); };
+  const { setup, until, keys } = await draw(130, 48, other.link.origin, key);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const deletions: string[] = [];
+  const requests = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    if (String(input).startsWith(path + "/messages/") && init?.method === "DELETE") {
+      deletions.push(String(input));
+      if (deletions.length > 1) await held;
+    }
+    return fetchReal(input, init);
+  }, { preconnect: fetchReal.preconnect }));
+  try {
+    await until((frame) => frame.includes("A new bid arrived"));
+    await post("/paused", { value: true });
+    await post("/messages", { requestId: "first-row", text: "First row to withdraw." });
+    await post("/messages", { requestId: "second-row", text: "Second row to keep." });
+    await until((frame) => frame.includes("● paused"));
+    keys.pressTab();
+    keys.pressTab();
+    await until((frame) => frame.includes("Queued messages · 2"));
+    keys.pressKey("w");
+    await until((frame) => frame.includes("Message withdrawn."));
+    await until((frame) => frame.includes("Queued messages \u00b7 1"));
+    if (!setup.captureCharFrame().includes("\u25b6 Follow-up")) {
+      keys.pressTab();
+      keys.pressTab();
+      await until((frame) => frame.includes("\u25b6 Follow-up"));
+    }
+    keys.pressKey("w");
+    await until(() => deletions.length === 2);
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).not.toContain("Message withdrawn.");
+    release();
+    await until((frame) => frame.includes("Message withdrawn."));
+  } finally { release(); requests.mockRestore(); setup.renderer.destroy(); other.host.kill("SIGTERM"); }
+}, 60_000);
+test("a late reply for one agent leaves the notice of the agent now selected", async () => {
+  const other = await startHost();
+  const key = other.link.hash.slice("#token=".length);
+  const headers = { authorization: `Bearer ${key}`, "content-type": "application/json" };
+  const base = other.link.origin + "/api/agents";
+  const fetchReal = globalThis.fetch;
+  const post = async (agent: string, action: string, body: unknown) => { expect((await fetchReal(`${base}/${agent}${action}`, { method: "POST", headers, body: JSON.stringify(body) })).status).toBe(204); };
+  const { setup, until, keys } = await draw(130, 48, other.link.origin, key);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let deletions = 0;
+  const requests = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    if (String(input).startsWith(base + "/shop/messages/") && init?.method === "DELETE") {
+      deletions++;
+      const response = await fetchReal(input, init);
+      await held;
+      return response;
+    }
+    return fetchReal(input, init);
+  }, { preconnect: fetchReal.preconnect }));
+  try {
+    await until((frame) => frame.includes("A new bid arrived"));
+    for (const agent of ["shop", "worker"]) {
+      await post(agent, "/paused", { value: true });
+      await post(agent, "/messages", { requestId: `${agent}-row`, text: `Row of ${agent}.` });
+    }
+    await until((frame) => frame.includes("\u25cf paused"));
+    keys.pressTab();
+    keys.pressTab();
+    await until((frame) => frame.includes("Queued messages \u00b7 1"));
+    keys.pressKey("w");
+    await until(() => deletions === 1);
+    keys.pressTab();
+    keys.pressKey(">");
+    await until((frame) => frame.includes("worker") && frame.includes("Timeline"));
+    await until((frame) => frame.includes("Queued messages \u00b7 1"));
+    keys.pressTab();
+    keys.pressTab();
+    keys.pressKey("w");
+    await until((frame) => frame.includes("Message withdrawn."));
+    release();
+    await Bun.sleep(400);
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("Message withdrawn.");
+  } finally { release(); requests.mockRestore(); setup.renderer.destroy(); other.host.kill("SIGTERM"); }
+}, 60_000);
 test("reports a real withdrawal placement race as a notice without touching another queued message", async () => {
   const other = await startHost();
   const key = other.link.hash.slice("#token=".length);
