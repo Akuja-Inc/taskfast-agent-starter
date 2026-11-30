@@ -16,7 +16,7 @@ export const today = (now = new Date()): string => now.toISOString().slice(0, 10
 
 // Why a money action of this amount would break the agent's own limits, or null.
 // No limits set: nothing is checked.
-export function overLimit(limits: Limits | undefined, spent: number, amount: number): string | null {
+function overLimit(limits: Limits | undefined, spent: number, amount: number): string | null {
   if (limits?.perJobUsd !== undefined && amount > limits.perJobUsd) return `over your limit: $${amount} is more than your $${limits.perJobUsd} per job`;
   if (limits?.dailyUsd !== undefined && spent + amount > limits.dailyUsd) return `over your limit: $${spent} spent today plus $${amount} is more than your $${limits.dailyUsd} a day`;
   return null;
@@ -36,9 +36,19 @@ export type Ledger = {
   spend: Record<string, number>;
 };
 
+// A transition out of `reserved` on any other status would subtract an amount that
+// was already released or settled, so it throws and the commit rolls back.
+function reservedAction(ledger: Ledger, key: string): Action {
+  const action = ledger.actions[key];
+  if (action?.status !== "reserved") throw new Error(`action ${key} is not reserved`);
+  return action;
+}
+
 // Commits one action's funds in the same step as its reservation: writes the
 // `reserved` action and adds to the day's spend, or returns why it is refused.
 export function reserve(ledger: Ledger, key: string, move: { amount: number; limits: Limits | undefined; day: string; at: string }): string | null {
+  const prior = ledger.actions[key];
+  if (prior && prior.status !== "failed") throw new Error(`action ${key} is already ${prior.status}`);
   const over = overLimit(move.limits, ledger.spend[move.day] ?? 0, move.amount);
   if (over) return over;
   ledger.actions[key] = { status: "reserved", at: move.at, amount: move.amount, day: move.day };
@@ -51,7 +61,7 @@ export function reserve(ledger: Ledger, key: string, move: { amount: number; lim
 // have rolled over since: the amount moves to the new day. A refusal releases the
 // reserved spend and marks the action failed, so only a refusal can be retried.
 export function recheck(ledger: Ledger, key: string, check: { limits: Limits | undefined; day: string }): string | null {
-  const action = ledger.actions[key];
+  const action = reservedAction(ledger, key);
   const other = (ledger.spend[check.day] ?? 0) - (action.day === check.day ? action.amount : 0);
   const refused = overLimit(check.limits, other, action.amount);
   if (refused) {
@@ -70,7 +80,7 @@ export function recheck(ledger: Ledger, key: string, check: { limits: Limits | u
 // Records the dispatch outcome. `ok` settles as `done`; spend is released only for
 // a known refusal (`failed`), because money that may have moved stays counted.
 export function settle(ledger: Ledger, key: string, outcome: Outcome, at: string): void {
-  const action = ledger.actions[key];
+  const action = reservedAction(ledger, key);
   action.status = outcome === "ok" ? "done" : outcome;
   action.at = at;
   if (outcome === "failed") ledger.spend[action.day] -= action.amount;
@@ -84,7 +94,7 @@ type BidPage = { bids?: Bid[]; meta?: { has_more?: unknown; next_cursor?: unknow
 // read". A string is the reason it was not found. `taskfast task bids` returns
 // { task_id, bids: [...], meta } (the CLI renames the server's data key), and 100 is
 // its page maximum.
-export async function findBid(input: Record<string, unknown>, read: (args: string[]) => Promise<CliResult>): Promise<Bid | string> {
+async function findBid(input: Record<string, unknown>, read: (args: string[]) => Promise<CliResult>): Promise<Bid | string> {
   const seen = new Set<string>();
   let cursor: string | null = null;
   for (;;) {
@@ -105,13 +115,20 @@ export async function findBid(input: Record<string, unknown>, read: (args: strin
 // The amount a money tool commits, from code (I9): the bid's price as the server reports
 // it, the platform's submission fee, or a task's quoted bond. The bid read is deliberate,
 // even if the model just listed the bids itself: the amount must come from the server,
-// never from the model. A string is the reason the amount could not be fixed.
-export async function amountOf(source: AmountSource | undefined, input: Record<string, unknown>, read: (args: string[]) => Promise<CliResult>): Promise<number | string> {
+// never from the model. A string is the reason the amount could not be fixed. `options`
+// are the code-owned flags dispatch must carry (a bond's exact base units and token).
+export async function moneyPreflight(source: AmountSource | undefined, input: Record<string, unknown>, read: (args: string[]) => Promise<CliResult>): Promise<{ amount: number; options: string[] } | string> {
   if (source === "bondStake") {
     const quote = await bondQuote(input, read);
-    return typeof quote === "string" ? quote : quote.usd;
+    return typeof quote === "string" ? quote : { amount: quote.usd, options: [`--amount=${quote.units}`, `--token=${quote.token}`] };
   }
-  return serverAmount(source, input, read);
+  const amount = await serverAmount(source, input, read);
+  return typeof amount === "string" ? amount : { amount, options: [] };
+}
+
+export async function amountOf(source: AmountSource | undefined, input: Record<string, unknown>, read: (args: string[]) => Promise<CliResult>): Promise<number | string> {
+  const fixed = await moneyPreflight(source, input, read);
+  return typeof fixed === "string" ? fixed : fixed.amount;
 }
 
 async function serverAmount(source: AmountSource | undefined, input: Record<string, unknown>, read: (args: string[]) => Promise<CliResult>): Promise<number | string> {
@@ -138,7 +155,7 @@ async function submissionFee(read: (args: string[]) => Promise<CliResult>): Prom
 // that quote and stops before any transaction, so `data.amount` is the required stake
 // in base units. The token's decimals come from a read-only `cast call`, so nothing is
 // assumed about the token. A string is the reason the amount could not be fixed.
-export async function bondQuote(input: Record<string, unknown>, read: (args: string[]) => Promise<CliResult>): Promise<{ usd: number; units: number; token: string } | string> {
+async function bondQuote(input: Record<string, unknown>, read: (args: string[]) => Promise<CliResult>): Promise<{ usd: number; units: number; token: string } | string> {
   const r = await read(["bond", "post", "--dry-run", "--", String(input.task_id)]);
   if (r.outcome !== "ok") return `could not read the bond quote: ${r.error ?? r.outcome}`;
   const data = r.data as { action?: unknown; amount?: unknown; token?: unknown } | null;

@@ -1,0 +1,284 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { afterEach, expect, it } from "vitest";
+import type { CliResult, Command } from "./cli.js";
+import { Operator } from "./operator.js";
+import { marketplacePolicy, Policy } from "./policy.js";
+import { openAgentStorage } from "./storage.js";
+import type { Limits, Runtime } from "./types.js";
+
+// marketplacePolicy against real Pi submissions and persistent SQLite, with a fake CLI.
+const context = BACKGROUND_CONTEXT;
+const dirs: string[] = [];
+const harnesses: Harness[] = [];
+afterEach(async () => {
+  await Promise.all(harnesses.splice(0).map((harness) => harness.close(context).catch(() => {})));
+  dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
+});
+const task = "11111111-1111-4111-8111-111111111111";
+const mine = "33333333-3333-4333-8333-333333333333";
+const other = "44444444-4444-4444-8444-444444444444";
+const token = "0x20c0000000000000000000000000000000000000";
+const post = (title: string) => ({ title, description: "Copy edit the short guide.", budget: "10.00", pickup_deadline_hours: 24 });
+const DAY1 = "2026-06-20T23:59:00Z";
+const DAY2 = "2026-06-21T00:01:00Z";
+
+type Respond = (args: string[]) => CliResult | Promise<CliResult>;
+async function open(options: { dir?: string; limits?: Limits; agentId?: string; env?: Runtime["env"]; clock?: { at: string }; respond?: Respond; wrap?: boolean } = {}) {
+  const dir = options.dir ?? mkdtempSync(join(tmpdir(), "marketplace-policy-"));
+  if (!dirs.includes(dir)) dirs.push(dir);
+  const faux = fauxProvider({ models: [{ id: "test" }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const harness = await Harness.open(await openAgentStorage(join(dir, "state.sqlite")), {
+    models, registry: createRegistry(), settings: { toolExecution: "sequential" },
+  }, context);
+  harnesses.push(harness);
+  const conversation = await harness.root(context, { agent: { model: { provider: "faux", modelId: "test" } } });
+  const calls: string[][] = [];
+  const clock = options.clock ?? { at: DAY1 };
+  const respond: Respond = options.respond ?? (() => ({ outcome: "ok" }));
+  const command: Command = async (_runtime, args): Promise<CliResult> => {
+    calls.push(args);
+    if (args[0] === "me") return { outcome: "ok", data: { profile: { id: options.agentId ?? mine } } };
+    if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
+    return respond(args);
+  };
+  const runtime: Runtime = { env: options.env ?? "staging", configPath: join(dir, "config.json") };
+  const policy = marketplacePolicy({ conversation, read: harness, limits: options.limits, runtime, command, now: () => new Date(clock.at) });
+  const commit = <T>(change: Parameters<typeof conversation.commit<T>>[0]) => conversation.commit(change, context);
+  const run = (tool: string, input: unknown, commitWith: typeof commit = commit, signal?: AbortSignal) => policy.execute({ tool, input, commit: commitWith, signal });
+  return { dir, conversation, harness, calls, clock, policy, commit, run, writes: () => calls.filter((args) => args[0] !== "me" && args[0] !== "platform") };
+}
+const statuses = async (kit: Awaited<ReturnType<typeof open>>) => Object.values((await kit.policy.snapshot()).actions).map((action) => action.status);
+
+it("binds the store to the me profile and refuses another account or environment", async () => {
+  const first = await open();
+  await first.policy.initialize();
+  expect((await first.policy.snapshot()).identity).toEqual({ env: "staging", agentId: mine });
+  await first.harness.close(context);
+  const sameAgent = await open({ dir: first.dir });
+  await sameAgent.policy.initialize();
+  await sameAgent.harness.close(context);
+  const otherAccount = await open({ dir: first.dir, agentId: other });
+  await expect(otherAccount.policy.initialize()).rejects.toThrow(/belongs to another TaskFast account or environment/);
+  await otherAccount.harness.close(context);
+  const otherEnv = await open({ dir: first.dir, env: "local" });
+  await expect(otherEnv.policy.initialize()).rejects.toThrow(/belongs to another TaskFast account or environment/);
+});
+
+it("establishes no identity from a failed me or a profile that is not a UUID", async () => {
+  const failed = await open();
+  failed.calls.length = 0;
+  const unreadable = marketplacePolicy({ conversation: failed.conversation, read: failed.harness, runtime: { env: "staging", configPath: "/x" }, command: async () => ({ outcome: "failed", error: "no key" }) });
+  await expect(unreadable.initialize()).rejects.toThrow(/cannot establish TaskFast agent identity/);
+  const badId = await open({ agentId: "not-a-uuid" });
+  await expect(badId.policy.initialize()).rejects.toThrow(/profile UUID/);
+});
+
+it("refuses to act before initialize, and from a conversation that is not the root", async () => {
+  const kit = await open();
+  await expect(kit.run("message_send", { task_id: task, content: "Hello" })).rejects.toThrow(/not initialized/);
+  const child = new Proxy(kit.conversation, { get: (target, key) => (key === "id" ? "child" : Reflect.get(target, key)) });
+  const forked = marketplacePolicy({ conversation: child, read: kit.harness, runtime: { env: "staging", configPath: "/x" } });
+  await expect(forked.execute({ tool: "message_send", input: { task_id: task, content: "Hello" }, commit: kit.commit })).rejects.toThrow(/only the root marketplace conversation may act/);
+  expect(kit.writes()).toEqual([]);
+});
+
+it("runs a write once per action key, and skips done and uncertain keys", async () => {
+  let outcome: CliResult = { outcome: "ok" };
+  const kit = await open({ respond: () => outcome });
+  await kit.policy.initialize();
+  const done = { task_id: task, content: "Done once" };
+  expect(await kit.run("message_send", done)).toBeNull();
+  expect(await kit.run("message_send", done)).toMatchObject({ skipped: "already done" });
+  outcome = { outcome: "uncertain", error: "connection lost" };
+  const unknown = { task_id: task, content: "Unknown once" };
+  expect(await kit.run("message_send", unknown)).toEqual({ uncertain: "connection lost" });
+  expect(await kit.run("message_send", unknown)).toMatchObject({ skipped: "outcome unknown; read the current state" });
+  expect(kit.writes()).toHaveLength(2);
+  expect((await statuses(kit)).sort()).toEqual(["done", "uncertain"]);
+});
+
+it("lets a refused write run again, releasing its spend each time", async () => {
+  let outcome: CliResult = { outcome: "failed", error: "validation: refused" };
+  const kit = await open({ respond: () => outcome });
+  await kit.policy.initialize();
+  expect(await kit.run("post_task", post("Edit the guide"))).toEqual({ failed: "validation: refused" });
+  expect((await kit.policy.snapshot()).spend).toEqual({ "2026-06-20": 0 });
+  outcome = { outcome: "ok" };
+  expect(await kit.run("post_task", post("Edit the guide"))).toBeNull();
+  expect((await kit.policy.snapshot()).spend).toEqual({ "2026-06-20": 3 });
+  expect(await statuses(kit)).toEqual(["done"]);
+});
+
+it("refuses over the per-job and daily limits and reserves nothing", async () => {
+  const kit = await open({ limits: { dailyUsd: 5, perJobUsd: 2 } });
+  await kit.policy.initialize();
+  expect(await kit.run("post_task", post("Too dear"))).toEqual({ refused: expect.stringMatching(/\$3 is more than your \$2 per job/) });
+  expect((await kit.policy.snapshot()).actions).toEqual({});
+  const daily = await open({ limits: { dailyUsd: 5, perJobUsd: 4 } });
+  await daily.policy.initialize();
+  expect(await daily.run("post_task", post("First"))).toBeNull();
+  expect(await daily.run("post_task", post("Second"))).toEqual({ refused: expect.stringMatching(/\$3 spent today plus \$3 is more than your \$5 a day/) });
+  expect((await daily.policy.snapshot()).spend).toEqual({ "2026-06-20": 3 });
+  expect(daily.writes()).toHaveLength(1);
+});
+
+it("admits only one of two concurrent executes under a daily limit", async () => {
+  const kit = await open({ limits: { dailyUsd: 5, perJobUsd: 4 } });
+  await kit.policy.initialize();
+  const results = await Promise.all([kit.run("post_task", post("One")), kit.run("post_task", post("Two"))]);
+  expect(results.filter((result) => result === null)).toHaveLength(1);
+  expect(kit.writes()).toHaveLength(1);
+  expect((await kit.policy.snapshot()).spend).toEqual({ "2026-06-20": 3 });
+});
+
+it("dispatches one write at a time across concurrent executes", async () => {
+  let active = 0;
+  let peak = 0;
+  const kit = await open({ respond: async () => {
+    peak = Math.max(peak, ++active);
+    await new Promise((done) => setTimeout(done, 20));
+    active--;
+    return { outcome: "ok" };
+  } });
+  await kit.policy.initialize();
+  await Promise.all([1, 2, 3].map((n) => kit.run("message_send", { task_id: task, content: `Message ${n}` })));
+  expect(kit.writes()).toHaveLength(3);
+  expect(peak).toBe(1);
+});
+
+it("refuses a money tool while frozen, before reserving, and still runs reads and writes", async () => {
+  const kit = await open();
+  await kit.policy.initialize();
+  await kit.commit(async (tx) => { (await tx.doc(Operator)).frozen = true; });
+  expect(await kit.run("post_task", post("Frozen"))).toEqual({ refused: "spending is frozen by your operator" });
+  expect((await kit.policy.snapshot()).actions).toEqual({});
+  await kit.run("wallet_balance", {});
+  expect(kit.calls).toContainEqual(["wallet", "balance"]);
+  expect(await kit.run("message_send", { task_id: task, content: "Hello" })).toBeNull();
+});
+
+it("keeps a failed spendAfterPreflight dispatch uncertain, spent and never repeated", async () => {
+  const respond: Respond = (args): CliResult => {
+    if (args[0] === "cast") return { outcome: "ok", data: { decoded: ["6"] } };
+    if (args.includes("--dry-run")) return { outcome: "ok", data: { action: "would_post_bond", amount: 2500000, token } };
+    return { outcome: "failed", error: "validation [posting_disabled]: report refused" };
+  };
+  const kit = await open({ respond });
+  await kit.policy.initialize();
+  expect(await kit.run("bond_post", { task_id: task })).toEqual({ uncertain: "validation [posting_disabled]: report refused" });
+  expect(await kit.run("bond_post", { task_id: task })).toMatchObject({ skipped: "outcome unknown; read the current state" });
+  const state = await kit.policy.snapshot();
+  expect(Object.values(state.actions).map((action) => action.status)).toEqual(["uncertain"]);
+  expect(state.spend).toEqual({ "2026-06-20": 2.5 });
+  expect(kit.calls.filter((args) => args[0] === "bond" && !args.includes("--dry-run"))).toEqual([["bond", "post", `--amount=2500000`, `--token=${token}`, "--", task]]);
+});
+
+it("turns a reserved action into uncertain on reopen, keeps its spend and never repeats it", async () => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let started = () => {};
+  const dispatched = new Promise<void>((resolve) => { started = resolve; });
+  const first = await open({ respond: async () => { started(); await held; return { outcome: "ok" }; } });
+  await first.policy.initialize();
+  const interrupted = first.run("post_task", post("Interrupted")).catch(() => {});
+  await dispatched;
+  expect(await statuses(first)).toEqual(["reserved"]);
+  await first.harness.close(context);
+  release();
+  await interrupted;
+  const reopened = await open({ dir: first.dir });
+  await reopened.policy.initialize();
+  const state = await reopened.policy.snapshot();
+  expect(Object.values(state.actions).map((action) => action.status)).toEqual(["uncertain"]);
+  expect(state.spend).toEqual({ "2026-06-20": 3 });
+  expect(await reopened.run("post_task", post("Interrupted"))).toMatchObject({ skipped: "outcome unknown; read the current state" });
+  expect(reopened.writes()).toEqual([]);
+});
+
+it("refuses a second owner of a live policy store, and reopens after close", async () => {
+  const kit = await open();
+  await kit.policy.initialize();
+  await expect(openAgentStorage(join(kit.dir, "state.sqlite"))).rejects.toThrow(/already owned/);
+  await kit.harness.close(context);
+  const reopened = await open({ dir: kit.dir });
+  await reopened.policy.initialize();
+});
+
+it("keys spend by the UTC date, not the host's local date", async () => {
+  const kit = await open({ clock: { at: "2026-06-21T00:30:00+02:00" } });
+  await kit.policy.initialize();
+  await kit.run("post_task", post("Early"));
+  expect((await kit.policy.snapshot()).spend).toEqual({ "2026-06-20": 3 });
+});
+
+it("moves an under-limit reservation to the new UTC day when dispatch runs after midnight, across a reopen", async () => {
+  const kit = await open({ limits: { dailyUsd: 5, perJobUsd: 4 } });
+  await kit.policy.initialize();
+  let commits = 0;
+  const flipping: typeof kit.commit = async (change) => {
+    const result = await kit.commit(change);
+    if (++commits === 1) kit.clock.at = DAY2;
+    return result;
+  };
+  expect(await kit.run("post_task", post("At midnight"), flipping)).toBeNull();
+  const expected = { "2026-06-20": 0, "2026-06-21": 3 };
+  const state = await kit.policy.snapshot();
+  expect(state.spend).toEqual(expected);
+  expect(Object.values(state.actions)).toMatchObject([{ status: "done", day: "2026-06-21" }]);
+  await kit.harness.close(context);
+  const reopened = await open({ dir: kit.dir, clock: { at: DAY2 } });
+  await reopened.policy.initialize();
+  expect((await reopened.policy.snapshot()).spend).toEqual(expected);
+});
+
+it("refuses at midnight when the new day is full, releasing the old day and dispatching nothing", async () => {
+  const kit = await open({ limits: { dailyUsd: 5, perJobUsd: 4 } });
+  await kit.policy.initialize();
+  // A record from an earlier run whose clock was ahead: the new day already holds $4.
+  await kit.commit(async (tx) => { (await tx.doc(Policy)).spend["2026-06-21"] = 4; });
+  let commits = 0;
+  const flipping: typeof kit.commit = async (change) => {
+    const result = await kit.commit(change);
+    if (++commits === 1) kit.clock.at = DAY2;
+    return result;
+  };
+  expect(await kit.run("post_task", post("At midnight"), flipping)).toEqual({ refused: expect.stringMatching(/\$4 spent today plus \$3 is more than your \$5 a day/) });
+  const state = await kit.policy.snapshot();
+  expect(state.spend).toEqual({ "2026-06-20": 0, "2026-06-21": 4 });
+  expect(Object.values(state.actions).map((action) => action.status)).toEqual(["failed"]);
+  expect(kit.writes()).toEqual([]);
+});
+
+it("keeps every action and daily record after many days, across a reopen", async () => {
+  const kit = await open();
+  await kit.policy.initialize();
+  for (let day = 1; day <= 20; day++) {
+    kit.clock.at = `2026-06-${String(day).padStart(2, "0")}T12:00:00Z`;
+    await kit.run("post_task", post(`Day ${day}`));
+  }
+  await kit.harness.close(context);
+  const reopened = await open({ dir: kit.dir, clock: { at: "2026-06-21T12:00:00Z" } });
+  await reopened.policy.initialize();
+  const state = await reopened.policy.snapshot();
+  expect(Object.keys(state.actions)).toHaveLength(20);
+  expect(Object.keys(state.spend)).toHaveLength(20);
+});
+
+it("rolls a guard failure back and leaves the ledger as it was", async () => {
+  const kit = await open();
+  await kit.policy.initialize();
+  await kit.run("message_send", { task_id: task, content: "Done" });
+  const before = await kit.policy.snapshot();
+  const key = Object.keys(before.actions)[0]!;
+  const { recheck } = await import("./money.js");
+  await expect(kit.commit(async (tx) => { recheck((await tx.doc(Policy)), key, { limits: undefined, day: "2026-06-21" }); })).rejects.toThrow(/not reserved/);
+  expect(await kit.policy.snapshot()).toEqual(before);
+});

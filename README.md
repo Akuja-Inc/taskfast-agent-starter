@@ -325,7 +325,7 @@ Core modules:
 - `events.ts`: `openEventWork`, the unchanged version 1 `taskfast.events` document, event-ID admission dedupe, submission settlement, persisted jittered retry delays and abandonment. Exports `EventWork` and `EVENT_RETRY`.
 - `gate.ts`: `openSchedulingGate`, the shared pause, hold and close check, single-flight recovery and fresh passes after owner changes. Event and gate contracts and transition tables: [docs/plans/gh160-event-work-gate.md](docs/plans/gh160-event-work-gate.md).
 - `timeline.ts`: `buildTimeline`, which groups a transcript into turns for the console.
-- `policy.ts`: session-scoped `Policy` and `marketplacePolicy`; owns permanent action reservations, spending by UTC day, notes and marketplace identity. Only the root conversation may act.
+- `policy.ts`: session-scoped `Policy` and `marketplacePolicy` (takes `limits`, not the agent spec; `policy.test.ts` drives it against real SQLite and Pi stores); owns permanent action reservations, spending by UTC day, notes and marketplace identity. Only the root conversation may act.
 - `storage.ts`: `openAgentStorage`; Node SQLite durability settings and the single-owner lock.
 - `types.ts`, `spec.ts`: agent-file types and `parseAgentSpec`.
 - `prompt.ts`: `buildSystemPrompt`, `marketplacePrompt` (instructions, notes, then standing orders) and temperament manner phrases.
@@ -338,7 +338,7 @@ Core modules:
 - `capability.ts`: the `Capability` shape (name, tools, prompt section, status, close) shared by the skills and MCP add-ons, and `installCapability`, which installs an add-on's extension only when it has tools.
 - `mcp-config.ts`: `loadMcpConfig`, which checks `mcp.json` and binds credentials from `.mcp.env`; `toolHash`, the fingerprint an owner approves; and `redact`.
 - `mcp.ts`: `connectMcp`, one pinned `@earendil-works/pi-mcp` client per server, checking approved tools at open and registering them as `mcp_<server>_<tool>`; returns the MCP `Capability`.
-- `money.ts`: server-derived amounts, UTC-day accounting helpers and limits.
+- `money.ts`: server-derived amounts (`moneyPreflight`), UTC-day accounting and the guarded ledger transitions `reserve`, `recheck` and `settle`, which throw on an action in the wrong status; limits stay inside the module.
 - `cli.ts`: one TaskFast child per command, agent config, `--env` first and only `PATH`, `HOME`, `TASKFAST_CONFIG` in its environment. Writes explicitly supplied artifact bytes through the shared safe writer before spawning. Classifies outcomes as `ok`, `failed` or `uncertain`.
 - `event.ts`, `pump.ts`, `listener.ts`: event validation, stream acknowledgement/restart and host-owned stream lifecycle. Repeatedly failing events are recorded in `.taskfast/dead-letter.jsonl` before acknowledgement; failed admission is not acknowledged.
 - `rng.ts`: seeded PRNG.

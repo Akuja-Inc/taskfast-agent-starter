@@ -35,3 +35,17 @@ it("rejects competing owners and releases ownership on close", async () => {
   const reopened = await openAgentStorage(join(dir, "state.sqlite"));
   await reopened.close(BACKGROUND_CONTEXT);
 });
+
+it("opens the owning connection with synchronous FULL", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-storage-sync-"));
+  dirs.push(dir);
+  const real = SqliteStorage.open.bind(SqliteStorage);
+  let seen: number | undefined;
+  // The pragma is per connection, so read it on the handle the storage itself receives.
+  const open = vi.spyOn(SqliteStorage, "open").mockImplementationOnce(async (database) => {
+    seen = (await database.get<{ synchronous: number }>("PRAGMA synchronous"))?.synchronous;
+    return real(database);
+  });
+  const storage = await openAgentStorage(join(dir, "state.sqlite"));
+  try { expect(seen).toBe(2); } finally { open.mockRestore(); await storage.close(BACKGROUND_CONTEXT); }
+});
