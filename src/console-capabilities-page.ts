@@ -129,10 +129,23 @@ export function capabilityRules() {
     if (new TextEncoder().encode(JSON.stringify(body)).length > MAX_BODY) return "The request for this folder exceeds the 4 MiB limit once it is encoded. Remove files or text from a copy of the folder.";
     return null;
   }
-  function folderProblem(upload: { name: string; files: { path: string; text: string }[] }, revision: string): string | null {
-    return importProblem({ files: upload.files.map((file) => ({ path: upload.name + "/" + file.path, text: file.text })), replace: true, enabled: true, revision });
+  type Upload = { name: string; files: { path: string; text: string }[] };
+  function skillBody(upload: Upload, replace: boolean, enabled: boolean) {
+    return { files: upload.files.map((file) => ({ path: upload.name + "/" + file.path, text: file.text })), replace, enabled };
   }
-  return { unavailable, bindingProblem, importProblem, folderProblem };
+  function folderProblem(upload: Upload, revision: string, replace: boolean): string | null {
+    return importProblem({ ...skillBody(upload, replace, true), revision });
+  }
+  type Row = { target: string; name: string; value: string; configured: boolean };
+  const sentValues = (bindings: Row[]) => new Set(bindings.filter((binding) => binding.value).map((binding) => binding.name));
+  function bindingLabels(bindings: Row[]): string[] {
+    const sent = sentValues(bindings);
+    return bindings.map((binding) => binding.target + " ← " + binding.name + (sent.has(binding.name) ? " (new value)" : " (Configured)"));
+  }
+  function credentialChanges(bindings: Row[]): string[] {
+    return [...sentValues(bindings)].map((name) => name + (bindings.some((binding) => binding.name === name && binding.configured) ? " · Replaced" : " · Added"));
+  }
+  return { unavailable, bindingProblem, importProblem, folderProblem, skillBody, bindingLabels, credentialChanges };
 }
 
 /** This function is serialized into the single console page. Keep its dependencies explicit. */
@@ -380,7 +393,7 @@ export function capabilitiesPage(deps: {
       try {
         const upload = await readFolder(files);
         if (current !== s || s.epoch !== epoch) return;
-        const tooBig = rules.folderProblem(upload, s.revision || s.data!.revision);
+        const tooBig = rules.folderProblem(upload, s.revision || s.data!.revision, s.data!.skills.some((item) => item.name === upload.name));
         if (tooBig) throw new Error(tooBig);
         if (s.item && upload.name !== s.item) throw new Error("SKILL.md: replacement name must be " + s.item + ".");
         s.upload = upload; s.dirty = true; s.notice = "Folder validated locally. Review each file before staging."; draw(s);
@@ -400,7 +413,7 @@ export function capabilitiesPage(deps: {
       existing ? el("div", { class: "cap-comparison" }, el("div", {}, el("h3", { text: "Installed files" }), filesPreview(existing.files, existing.provenance?.files)), el("div", {}, el("h3", { text: "Replacement files" }), filesPreview(upload.files))) : filesPreview(upload.files));
     if (existing) s.body.append(check("Explicitly replace this agent's existing bundle, including owner edits", false, (value) => { replace = value; disable(save, !value); }));
     s.body.append(check("Enable after apply", enabled, (value) => { enabled = value; }));
-    const save = button(existing ? "Stage explicit replacement" : "Stage imported skill", () => { if (!existing || replace) void command(s, "stage-skill", { files: upload.files.map((file) => ({ path: upload.name + "/" + file.path, text: file.text })), replace: !!proposed && replace, enabled }); }, { class: "primary", disabled: !!existing });
+    const save = button(existing ? "Stage explicit replacement" : "Stage imported skill", () => { if (!existing || replace) void command(s, "stage-skill", rules.skillBody(upload, !!proposed && replace, enabled)); }, { class: "primary", disabled: !!existing });
     s.body.append(save);
   }
   function makeEditor(s: State): Editor {
@@ -432,7 +445,7 @@ export function capabilitiesPage(deps: {
   function execution(s: State, editor: Editor) {
     return el("div", { class: "note" }, el("strong", { text: editor.transport === "remote" ? "Remote destination" : "Local execution, not a sandbox" }),
       el("pre", { text: editor.transport === "remote" ? "URL: " + editor.url : "Executable: " + editor.command + "\nArguments (one JSON string per row):\n" + editor.args.map((arg) => JSON.stringify(arg)).join("\n") + "\nWorking directory: " + s.data!.agentDir + (editor.cwd === "." ? "" : "/" + editor.cwd) }),
-      para("Credential bindings: " + (editor.bindings.map((binding) => binding.target + " ← " + binding.name + (binding.value ? " (new value)" : " (Configured)")).join(", ") || "none")),
+      para("Credential bindings: " + (rules.bindingLabels(editor.bindings).join(", ") || "none")),
       para(editor.transport === "local" ? "Testing starts real code with the host user's privileges. Only PATH, HOME and these bindings are inherited. Agent scope is not a sandbox." : "Testing contacts this destination and sends these credential bindings. No automatic OAuth or legacy SSE."),
       para("Discovery lists tools only. Cancel cannot undo process or network effects. Applying an enabled connection may start this program or contact this destination again."));
   }
@@ -506,7 +519,7 @@ export function capabilitiesPage(deps: {
     return el("div", { class: "cap-fields" }, execution(s, editor),
       para("Tool access after apply: " + (approved.map((tool) => tool.name).join(", ") || "none"), ""),
       para(tested ? "Only these reviewed fingerprints will be saved. Later new or changed tools require a new review." : "Not tested. Only Save disabled is available."),
-      para("Credential changes: " + (editor.bindings.filter((binding) => binding.value).map((binding) => binding.name + (binding.configured ? " · Replaced" : " · Added")).join(", ") || "none")),
+      para("Credential changes: " + (rules.credentialChanges(editor.bindings).join(", ") || "none")),
       group(button("Back to test and review tools", () => { serverStep(s, editor, 1); }), button("Save disabled", () => { void save(false); }, { disabled: s.busy }), button("Save and enable after apply", () => { void save(true); }, { class: "primary", disabled: s.busy || !tested || !approved.length })));
   }
   function server(s: State) {

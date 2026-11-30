@@ -1812,3 +1812,23 @@ it("draws the refused save's warning when the new agent view arrived before the 
   await settle();
   expect(page.app.textContent).toContain('Limits changed in another tab or the terminal UI');
 });
+
+it("draws the refused save's warning in place when the instructions field has focus, keeping focus and typed text", async () => {
+  let refuse = () => {};
+  const page = bootPage((_path, init) => (init as RequestInit).method === 'PUT'
+    ? new Promise<Response>((resolve) => { refuse = () => resolve(new Response(JSON.stringify({ error: 'limits changed; refresh' }), { status: 409, headers: { 'content-type': 'application/json' } })); })
+    : new Promise<never>(() => {}));
+  const stale = { ...demoView(), spec: { ...demoView().spec, limits: { perJobUsd: 20, dailyUsd: 50 } } };
+  page.setView(stale); page.ui.tab = 'settings'; page.render();
+  page.ui.specDraft = { ...stale.spec, instructions: 'New words' }; page.render();
+  nodes(page.app).find((node) => node.tagName === 'BUTTON' && node.textContent === 'Save & reopen')!.listeners.click[0]({});
+  page.acceptView({ ...stale, spec: { ...stale.spec, limits: { perJobUsd: 15, dailyUsd: 50 } } });
+  const field = nodes(page.app).find((node) => node.tagName === 'TEXTAREA')!;
+  field.focus();
+  refuse();
+  await settle();
+  expect(page.app.textContent).toContain('Limits changed in another tab or the terminal UI');
+  expect(page.document.activeElement).toBe(field);
+  expect(page.app.contains(field)).toBe(true);
+  expect(page.ui.specDraft).toMatchObject({ instructions: 'New words' });
+});

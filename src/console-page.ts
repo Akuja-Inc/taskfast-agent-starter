@@ -380,10 +380,17 @@ async function api(method, path, body, signal) {
   }
   return res.status === 204 ? null : res.json();
 }
+function showError() {
+  const box = document.querySelector('.error[role="alert"]');
+  if (box) { box.textContent = ui.error; return; }
+  const anchor = document.querySelector(".page");
+  if (!ui.error || !anchor || !anchor.parentElement || anchor.parentElement.querySelector('.error[role="alert"]')) return;
+  anchor.parentElement.insertBefore(el("div", { class: "page" }, el("div", { class: "error", role: "alert", text: ui.error })), anchor);
+}
 async function act(method, action, body) {
   try { ui.error = ""; await api(method, "/api/agents/" + encodeURIComponent(ui.agent) + "/" + action, body); await refresh(); }
   // A 409 says the operator acted on stale state (the orders changed): show the reason over fresh data.
-  catch (error) { ui.error = error.status === 409 && error.message === "limits changed; refresh" ? "Limits changed in another tab or the terminal UI. The form keeps your edits; review them and save again." : error.message; render(); if (error.status === 409) await refresh(); }
+  catch (error) { ui.error = error.status === 409 && error.message === "limits changed; refresh" ? "Limits changed in another tab or the terminal UI. The form keeps your edits; review them and save again." : error.message; render(); showError(); if (error.status === 409) await refresh(); }
 }
 // Orders and the owner's note writes apply from the agent's next turn, apart from Save &
 // reopen, so a change reports beside its list rather than in the page error. done()

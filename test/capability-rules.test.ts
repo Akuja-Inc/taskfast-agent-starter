@@ -133,9 +133,9 @@ it("treats remote header names as one destination whatever their case, and still
 
 it("refuses a folder that cannot fit the request cap before the preview calls it valid, and keeps the check on the submitted body", () => {
   const big = { name: "research", files: [{ path: "SKILL.md", text: SKILL }, ...Array.from({ length: 17 }, (_, n) => ({ path: `reference/part-${n}.md`, text: "a".repeat(250 * 1024) }))] };
-  expect(rules().folderProblem(big, "r".repeat(64))).toMatch(/4 MiB/);
+  expect(rules().folderProblem(big, "r".repeat(64), false)).toMatch(/4 MiB/);
   const small = { name: "research", files: [{ path: "SKILL.md", text: SKILL }] };
-  expect(rules().folderProblem(small, "r".repeat(64))).toBeNull();
+  expect(rules().folderProblem(small, "r".repeat(64), false)).toBeNull();
 });
 
 it("previews a folder whose request is exactly 4 MiB under the default options", () => {
@@ -146,7 +146,44 @@ it("previews a folder whose request is exactly 4 MiB under the default options",
   last.text = "a".repeat(4 * MIB - bytes(sent(upload)));
   expect(bytes(sent(upload))).toBe(4 * MIB);
   expect(rules().importProblem(sent(upload))).toBeNull();
-  expect(rules().folderProblem(upload, revision)).toBeNull();
+  expect(rules().folderProblem(upload, revision, false)).toBeNull();
   last.text += "aa";
-  expect(rules().folderProblem(upload, revision)).toMatch(/4 MiB/);
+  expect(rules().folderProblem(upload, revision, false)).toMatch(/4 MiB/);
+});
+
+it("labels each credential row from the value that will be sent for its name", () => {
+  const rows = [binding("Authorization", "DOCS_TOKEN", "", true), binding("X-Api-Key", "DOCS_TOKEN", secretA, true)];
+  expect(rules().bindingProblem(rows, "remote")).toBeNull();
+  expect(rules().bindingLabels(rows)).toEqual(["Authorization ← DOCS_TOKEN (new value)", "X-Api-Key ← DOCS_TOKEN (new value)"]);
+  expect(rules().credentialChanges(rows)).toEqual(["DOCS_TOKEN · Replaced"]);
+  const saved = [binding("Authorization", "DOCS_TOKEN", "", true), binding("X-Api-Key", "OTHER_TOKEN", "", true)];
+  expect(rules().bindingLabels(saved)).toEqual(["Authorization ← DOCS_TOKEN (Configured)", "X-Api-Key ← OTHER_TOKEN (Configured)"]);
+  expect(rules().credentialChanges(saved)).toEqual([]);
+});
+
+function exactFolder(replace: boolean, extra: number) {
+  const revision = "r".repeat(64);
+  const upload = { name: "research", files: [{ path: "SKILL.md", text: SKILL }, ...Array.from({ length: 16 }, (_, n) => ({ path: `reference/part-${String(n).padStart(2, "0")}.md`, text: "a".repeat(240 * 1024) })), { path: "reference/last.md", text: "" }] };
+  const body = () => rules().skillBody(upload, replace, true);
+  upload.files.at(-1)!.text = "a".repeat(4 * MIB - bytes({ ...body(), revision }));
+  upload.files.at(-1)!.text += "a".repeat(extra);
+  return { upload, revision, sent: () => ({ ...body(), revision }) };
+}
+
+it("previews a new skill whose request is exactly 4 MiB and refuses it one byte over, using the body staging sends", () => {
+  const exact = exactFolder(false, 0);
+  expect(exact.sent().replace).toBe(false);
+  expect(bytes(exact.sent())).toBe(4 * MIB);
+  expect(rules().importProblem(exact.sent())).toBeNull();
+  expect(rules().folderProblem(exact.upload, exact.revision, false)).toBeNull();
+  const over = exactFolder(false, 1);
+  expect(bytes(over.sent())).toBe(4 * MIB + 1);
+  expect(rules().importProblem(over.sent())).toMatch(/4 MiB/);
+  expect(rules().folderProblem(over.upload, over.revision, false)).toMatch(/4 MiB/);
+});
+
+it("previews a replacement whose request is exactly 4 MiB with the replace flag set", () => {
+  const exact = exactFolder(true, 0);
+  expect(exact.sent().replace).toBe(true);
+  expect(rules().folderProblem(exact.upload, exact.revision, true)).toBeNull();
 });

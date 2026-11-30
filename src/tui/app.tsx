@@ -205,6 +205,16 @@ export function App(p: AppProps) {
     try {
       setNotice("");
       await api(effect.method, `${agentPath(id)}/${effect.action}`, effect.body);
+      if (effect.action === "spec") {
+        const { expectLimits: _pinned, ...sent } = (effect.body ?? {}) as Record<string, unknown>;
+        const same = (draft: unknown) => JSON.stringify(draft) === JSON.stringify(sent);
+        const saved = drafts.get(id);
+        if (saved && same(saved.draft)) drafts.set(id, { ...saved, draft: undefined, draftLimits: undefined });
+        if (!closed && agentId() === id) {
+          if (same(ui().draft)) setUi({ ...ui(), draft: undefined, draftLimits: undefined });
+          setNotice("Saved. Only this agent reopened.");
+        }
+      }
       if (!current(entry, epoch)) return;
       if (withdrawal) {
         // The stream may remove the row before the response, or arrive just after it.
@@ -218,10 +228,6 @@ export function App(p: AppProps) {
       if (effect.action.startsWith("steer/")) setNotice("Message set to Steer.");
       if (effect.method === "DELETE" && effect.action.startsWith("orders/")) setNotice("Order removed.");
       if (effect.method === "PUT" && effect.action.startsWith("orders/")) setNotice("Order saved.");
-      if (effect.action === "spec") {
-        setUi({ ...ui(), draft: undefined, draftLimits: undefined });
-        setNotice("Saved. Only this agent reopened.");
-      }
     } catch (error) {
       if (current(entry, epoch)) setNotice(actionError(effect.action, error instanceof ApiError ? error.status : undefined, message(error)));
     } finally { pending.delete(actionKey); }
