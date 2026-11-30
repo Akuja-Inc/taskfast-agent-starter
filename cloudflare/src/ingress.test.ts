@@ -59,6 +59,15 @@ describe("workerIngress console route", () => {
     }
     expect(await check("/api/agents", api)).toBe("forward");
   });
+  it("lets only the exact webhook path skip Access, including paths that nest under it or fold into it", async () => {
+    let reached = 0;
+    const guarded = workerIngress({ access, token: TOKEN, webhookSecret: "s", deliver: async () => { reached++; return 200; }, forward: async () => { reached++; return new Response(null, { status: 299 }); }, now: () => NOW, fetchKeys: async () => keys });
+    for (const path of ["/webhooks/taskfast/", "/webhooks/taskfast/x", "/webhooks/taskfast/../api/agents", "/webhooks/taskfast%2f..%2fapi%2fagents", "/webhooks//taskfast"]) {
+      const response = await guarded(new Request(`https://agent.example${path}`, { headers: { authorization: `Bearer ${TOKEN}` } }));
+      expect(response.status, path).toBe(403);
+    }
+    expect(reached).toBe(0);
+  });
   it("rejects reads this console does not serve before forwarding", async () => {
     let forwarded = 0;
     const counting = workerIngress({ access, token: TOKEN, webhookSecret: "", deliver: async () => 200, forward: async () => { forwarded++; return new Response(null, { status: 299 }); }, now: () => NOW, fetchKeys: async () => keys });
