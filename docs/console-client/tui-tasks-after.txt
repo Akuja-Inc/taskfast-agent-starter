@@ -1,0 +1,48 @@
+ DEVELOPMENT · local TaskFast server · no real money
+ ‹ shop (poster) › [1 Timeline] 2 Settings    ● paused · 1 waiting   spend $0.00 of $50.00   ? help
+ Paused: events are still received and stored. 1 waiting; steers run before follow-ups on resume (p).
+┌─ Needs attention · 2 ────────────────────────────────────────────────────────────────┐┌─ Agent ────────────────────────────────┐
+│ › UNCERTAIN accept:44444444-4444-4444-8444-444444444444   c mark checked             ││ Queued messages · 1                    │
+│     $0.00 is counted as spent and will not be retried. Check the task on TaskFast,   ││ Tab focus · j/k select · w withdraw    │
+│ then mark it checked.                                                                ││   Follow-up · s steer · w withdraw     │
+│   DEAD-LETTERED event has no name   c mark checked                                   ││ Check the photo deadline before        │
+│     The stream gave up on this event at 2026-10-13T08:00:00Z and acknowledged it.    ││ bidding.                               │
+└──────────────────────────────────────────────────────────────────────────────────────┘│                                        │
+┌─ Timeline ───────────────────────────────────────────────────────────────────────────┐│ Ready to work? yes                     │
+│ POLL  16:16  Check your marketplace work in your poster role and pursue the goals in█││ ✓ Wallet balance: 50.00 USDC           │
+│ your instructions. Read current state before acting; do not repeat uncertain writes.█││ ✓ Wallet unlock file: present          │
+│                                                                                     █││ ✓ Event stream: connected              │
+│ ▶ shop — (tool calls only)                                                          █││ ✓ Model: anthropic:claude-haiku-5-5    │
+│     [▸ 6 tool calls · 1 failed · 1 uncertain]                                       █││ ✓ Spending limits: $20.00 per job ·    │
+│     TASK_CLAIM  Edit 12 product photos  in_progress · budget $18.00 · worker        █││ $50.00 per day                         │
+│ assigned  http://localhost:4000/tasks/11111111-1111-4111-8111-111111111111          █││                                        │
+│     MESSAGE_SEND  Write 5 product descriptions  open · budget $20.00  http://       █││ Tasks                                  │
+│ localhost:4000/tasks/22222222-2222-4222-8222-222222222222                           █││ POSTED · 1                             │
+│     TASK_OPEN  Translate a flyer  open · budget $20.00  http://localhost:4000/tasks/█││   Translate a flyer                    │
+│ 66666666-6666-4666-8666-666666666666                                                █││ BIDDING · 0                            │
+│     TASK_ABORT  Proofread a menu  open · budget $20.00  http://localhost:4000/tasks/█││ WORKING ON · 2                         │
+│ 55555555-5555-4555-8555-555555555555                                                █││   Edit 12 product photos               │
+│   shop — Claimed the photo edit. The message was refused and the bid acceptance     █││   Proofread a menu                     │
+│ timed out, so it is uncertain: please check it before I do anything else on that    █││                                        │
+│ task.                                                                               █││ Spend today (UTC) $0.00 of $50.00      │
+│                                                                                     ▀││                                        │
+│ EVENT  16:16  bid.created · task 22222222-2222-4222-8222-222222222222                ││ Standing orders · 0                    │
+│   shop — A new bid arrived on the copywriting job. I will wait for your check on the ││                                        │
+│ uncertain acceptance first.                                                          ││                                        │
+│     Before I act                                                                     ││                                        │
+│     • The acceptance of bid 44444444 is uncertain and counted as spent               ││                                        │
+│     • I will not retry it:                                                           ││                                        │
+│       • read the task on the task page (https://example.com/tasks/22222222)          ││                                        │
+│     1. Check the bid                                                                 ││                                        │
+│     2. Reply here                                                                    ││                                        │
+│     Field  Value                                                                     ││                                        │
+│     ────────────────                                                                 ││                                        │
+│     bid    44444444                                                                  ││                                        │
+│     fee    0.25 USDC                                                                 ││                                        │
+│      taskfast bid accept xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx  ││                                        │
+│      xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx  ││                                        │
+└──────────────────────────────────────────────────────────────────────────────────────┘│                                        │
+┌─ Message · Enter follow-up · Ctrl+S steer ───────────────────────────────────────────┐│                                        │
+│ m to write to shop; Enter next run / Ctrl+S after tool round                         ││                                        │
+└──────────────────────────────────────────────────────────────────────────────────────┘└────────────────────────────────────────┘
+ j/k move · enter calls · r raw · o open · m message · Tab queue · s steer · w withdraw · p pause · f freeze · ? help · q quit

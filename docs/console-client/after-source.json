@@ -1,0 +1,14 @@
+{
+  "commit": "9d30b533c883e09adc0e8009f557e3d9d95bbcf4",
+  "sha256": {
+    "src/console-page.ts": "4ed4ce070aa68a68b5ffd61153cdca256dfeccb334a93d9563bc3eaafbd96191",
+    "src/console-capabilities-page.ts": "6c457aa39985609c699ad990fa7a741cf0a5350d1f54926ce4eeeb794ec15ec2",
+    "src/console-live.ts": "760b024adcfcd28cf765bec6744c3f46dd7221948f61ebd8a0d2038cf3c0ee6d",
+    "src/tui/app.tsx": "e88a299b5324287a3b4b42e093855972eabbccd4530a4883a3f9b10bf8bbf8ee",
+    "src/tui/keys.ts": "62faa1ca88c0ccd47c9a9f39a2d36b9b652953c88526f175e750f8461331d32e",
+    "src/tui/screen.ts": "e4d884fc1dbfbc833245e5dd96c01dac56f08f95ac49bc373e28c04a2662e530"
+  },
+  "hostSha256": "7edc3f8833951d8a9926f5965d1aa7f710922a9a0aa60d2d974c769e9eaa01ce",
+  "captureScriptSha256": "7633bcf1ad069c821ebce8fa3fbd56987c5378a97a9debe5fdc2f4c054dfc821",
+  "capture": "Chromium browser screenshots and ImageMagick import of real Zutty/OpenTUI window pixels. Synthetic local host only."
+}

@@ -1,0 +1,14 @@
+{
+  "commit": "cb8be8069ca90164dc9348b5bf9cd2f26bbc0a18",
+  "sha256": {
+    "src/console-page.ts": "eb8b76a40db9edb2ef6f54f8d3e0f45e81df4d9b7ba9bb6edfdb435fc0b6028e",
+    "src/console-capabilities-page.ts": "df3db3ba8b1ac221dd8a31d5369cd1f6f6e5aa930de96b1581986d8a195cfd8f",
+    "src/console-live.ts": "941fe42e17fc2831c51befac9a2d6a03e64e686917ee3e22aa38a9899f7b108f",
+    "src/tui/app.tsx": "fd90d9396c77eb76545983ad487435fc1f64fa030e1ee7f8e7991562b77b553d",
+    "src/tui/keys.ts": "9aaf5c581d4e9eedfc1c8d527f350f5667c899bd3ad4f7857a1c9f8e346f32d3",
+    "src/tui/screen.ts": "5ba01e19587eee0c9be1c95636d3c644e1359e2575410a4be6550d449205768d"
+  },
+  "hostSha256": "7edc3f8833951d8a9926f5965d1aa7f710922a9a0aa60d2d974c769e9eaa01ce",
+  "captureScriptSha256": "7633bcf1ad069c821ebce8fa3fbd56987c5378a97a9debe5fdc2f4c054dfc821",
+  "capture": "Chromium browser screenshots and ImageMagick import of real Zutty/OpenTUI window pixels. Synthetic local host only."
+}

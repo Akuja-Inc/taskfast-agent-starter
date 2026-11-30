@@ -1,0 +1,48 @@
+ DEVELOPMENT · local TaskFast server · no real money
+
+ ┌─ Can't reach the console ────────────────────────────────────────────────────────────────────────────────────────────────────┐
+ │                                                                                                                              │
+ │ shop (poster)                                                                                                                │
+ │ Loading the durable agent view.                                                                                              │
+ │ agent is not ready                                                                                                           │
+ │                                                                                                                              │
+ │ Messages are not queued until this agent is ready.                                                                           │
+ │ < / > switch agent · ? help                                                                                                  │
+ │ r retry · q quit                                                                                                             │
+ │ Saved. Only this agent reopened.                                                                                             │
+ │                                                                                                                              │
+ └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

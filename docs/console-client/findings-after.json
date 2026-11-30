@@ -1,0 +1,18 @@
+{
+  "bufferedMessages": 0,
+  "queuedMessages": 1,
+  "webTimelineOverflowsPx-desktop": 0,
+  "webTimelineOverflowsPx-dark": 0,
+  "webTimelineOverflowsPx-phone": 14,
+  "webHeader": "paused · 1 waiting",
+  "webTimelineNote": "Paused. New events are still received and stored, so nothing is lost. 1 waiting; they run in order when you resume. Check-ins are skipped while paused.",
+  "webTasks": "Tasks\n3 in play\nPOSTED · 1\nTranslate a flyer\nopen · budget $20.00\nBIDDING · 0\nWORKING ON · 2\nEdit 12 product photos\nin_progress · budget $18.00 · worker assigned\nProofread a menu\nopen · budget $20.00",
+  "webCapabilitiesHeading": "Capabilities · shop",
+  "webCapabilitiesCopy": "Skills add guidance only. No shell, scripts, raw HTML or remote images execute. They never change tool permissions or marketplace policy.\n\nUse the agent's existing TaskFast tools. Not available to the agent: account setup, webhooks, on-chain dispute signing, signed fee recovery, delivery by a pinned CID, backer allowlists, profile limit changes. The agent must not claim work that needs an unavailable command.\n\nDisabling or removing a skill cannot erase instructions already loaded into conversation history.",
+  "tuiState": "paused · 1 waiting",
+  "tuiStaleSaveNotice": "Limits changed elsewhere. Esc drops this draft and shows the current limits.",
+  "limitsAfterTuiSave": {
+    "perJobUsd": 15,
+    "dailyUsd": 50
+  }
+}

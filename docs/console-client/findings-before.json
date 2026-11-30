@@ -1,0 +1,18 @@
+{
+  "bufferedMessages": 0,
+  "queuedMessages": 1,
+  "webTimelineOverflowsPx-desktop": 0,
+  "webTimelineOverflowsPx-dark": 0,
+  "webTimelineOverflowsPx-phone": 14,
+  "webHeader": "paused · 0 waiting",
+  "webTimelineNote": "Paused. New events are still received and stored, so nothing is lost. 1 waiting; they run in order when you resume. Check-ins are skipped while paused.",
+  "webTasks": "Tasks\n1 in play\nPOSTED · 0\nBIDDING · 0\nWORKING ON · 1\nEdit 12 product photos\nin_progress · budget $18.00 · worker assigned",
+  "webCapabilitiesHeading": "Capabilities · shop",
+  "webCapabilitiesCopy": "Skills add guidance only. No shell, scripts, raw HTML or remote images execute. They never change tool permissions or marketplace policy.\n\nUse the agent's existing TaskFast tools. File artifacts, payments, reviews, account setup, webhooks and CLI-only task changes remain unavailable. The agent must not claim work that needs an unavailable command.\n\nDisabling or removing a skill cannot erase instructions already loaded into conversation history.",
+  "tuiState": "paused · 1 waiting",
+  "tuiStaleSaveNotice": "│ Saved. Only this agent reopened.                                                                                             │",
+  "limitsAfterTuiSave": {
+    "perJobUsd": 25,
+    "dailyUsd": 50
+  }
+}
