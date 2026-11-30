@@ -90,7 +90,7 @@ it("AgentSlot retry waits for prior cleanup", async () => {
   expect(slot.startup(slot.entry.generation, "retry")).toBe(true);
   expect(slot.entry).toMatchObject({ state: "starting", phase: "waiting-for-close" });
   await settle();
-  expect(log).toEqual(["open 1"]);
+  expect(log).toEqual(["open 1", "console streams close", "listener close"]);
   closing.release();
   await slot.pending;
   expect(log).toEqual(["open 1", "console streams close", "listener close", "close 1", "open 2"]);
@@ -135,8 +135,8 @@ it("a ready slot is in both roster and readyAgent, and a stopped one is in neith
   await slot.pending;
   expect(slot.rosterEntry()).toMatchObject({ id: "me", state: "ready" });
   expect(slot.readyAgent()).toMatchObject({ id: "me" });
-  await slot.close();
   slot.stopped(new Error("down"));
   expect(slot.rosterEntry().state).toBe("stopped");
   expect(slot.readyAgent()).toBeUndefined();
+  await slot.close();
 });

@@ -1,3 +1,4 @@
+import { stubAgent } from "./agent-stub.js";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,7 +38,7 @@ function folders(...ids: string[]): string {
 // A handle with the console's controls; records lifecycle calls by agent id.
 function handle(id: string, calls: string[]): AgentHandle {
   return {
-    closed: Promise.resolve({ reason: "closed" }),
+    ...stubAgent(), closed: Promise.resolve({ reason: "closed" }),
     deliver: async () => {},
     ping: async () => {},
     close: async () => void calls.push(`close ${id}`),
