@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -174,4 +174,45 @@ it("restores the saved interval after a failed reopen without leaving the old lo
   try {
     expect(await restored.view("me")).toMatchObject({ spec: { pollIntervalMinutes: 4 }, host: { pollIntervalMs: 240_000 } });
   } finally { await restored.close(); }
+});
+
+const mode = (path: string) => statSync(path).mode & 0o777;
+const strays = (dir: string) => readdirSync(join(dir, "me")).filter((name) => name.includes(".saving") || name.startsWith(".tmp-"));
+
+it("saves both agent files in place, keeping each file's mode and leaving no temporary file", async () => {
+  const dir = folders({ me: 1 });
+  const file = join(dir, "me", "agent.json");
+  const instructions = join(dir, "me", "INSTRUCTIONS.md");
+  chmodSync(file, 0o640);
+  chmodSync(instructions, 0o600);
+  const host = await launch(dir);
+  try {
+    await expect.poll(() => waits.length).toBe(1);
+    expect((await host.save("me", { ...example("careful-worker"), instructions: "New instructions.", pollIntervalMinutes: 5 })).status).toBe(204);
+    expect(readFileSync(instructions, "utf8")).toBe("New instructions.");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toHaveProperty("pollIntervalMinutes", 5);
+    expect([mode(file), mode(instructions)]).toEqual([0o640, 0o600]);
+    expect(strays(dir)).toEqual([]);
+  } finally { await host.close(); }
+});
+
+it("restores both agent files with their modes and leaves no temporary file after a failed reopen", async () => {
+  const dir = folders({ me: 1 });
+  const file = join(dir, "me", "agent.json");
+  const instructions = join(dir, "me", "INSTRUCTIONS.md");
+  chmodSync(file, 0o640);
+  chmodSync(instructions, 0o600);
+  const before = [readFileSync(file, "utf8"), readFileSync(instructions, "utf8")];
+  let opens = 0;
+  const host = await launch(dir, { listen: () => {
+    if (++opens > 1) throw new Error("fixture listener refused");
+    return { close: async () => {} };
+  } });
+  try {
+    await expect.poll(() => waits.length).toBe(1);
+    expect((await host.save("me", { ...example("careful-worker"), instructions: "New instructions.", pollIntervalMinutes: 8 })).status).toBe(500);
+    expect([readFileSync(file, "utf8"), readFileSync(instructions, "utf8")]).toEqual(before);
+    expect([mode(file), mode(instructions)]).toEqual([0o640, 0o600]);
+    expect(strays(dir)).toEqual([]);
+  } finally { await host.close(); }
 });

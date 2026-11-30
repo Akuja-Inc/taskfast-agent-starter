@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -42,7 +42,7 @@ function kit(answers: string[], opts: { env?: NodeJS.ProcessEnv; envFile?: strin
   const asked: { question: string; hidden: boolean }[] = [];
   const ran: { cmd: string; args: string[]; cwd: string }[] = [];
   const envs: NodeJS.ProcessEnv[] = [];
-  const captured: { cmd: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv }[] = [];
+  const captured: { cmd: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv; limits?: unknown }[] = [];
   const logs: string[] = [];
   const io: SetupIO = {
     root, env: opts.keyless ? (opts.env ?? {}) : { TASKFAST_API_KEY: "agent-key", ...opts.env },
@@ -55,7 +55,7 @@ function kit(answers: string[], opts: { env?: NodeJS.ProcessEnv; envFile?: strin
       return answer;
     },
     run: (cmd, args, cwd, env) => (ran.push({ cmd, args, cwd }), envs.push(env), opts.runStatus ?? 0),
-    capture: (cmd, args, cwd, env) => (captured.push({ cmd, args, cwd, env }), (opts.capture ?? fakeCli)(cmd, args, cwd, env)),
+    capture: (cmd, args, cwd, env, limits) => (captured.push({ cmd, args, cwd, env, limits }), (opts.capture ?? fakeCli)(cmd, args, cwd, env)),
     log: (line) => void logs.push(line),
   };
   const agent = (id: string) => JSON.parse(readFileSync(join(root, "agents", id, "agent.json"), "utf8"));
@@ -446,6 +446,90 @@ describe("--taskfast-skill", () => {
     await expect(k.run({ ...ALL, env: "staging", taskfastSkill: true })).rejects.toThrow(error);
     expect(existsSync(join(k.root, "agents", "flagged"))).toBe(false);
     expect(k.ran).toEqual([]);
+  });
+  const agentFolder = (root: string) => join(root, "agents", "flagged");
+  it("always names the environment, production included, and bounds both child commands", async () => {
+    const k = kit([]);
+    await k.run({ ...ALL, env: "production", init: false, taskfastSkill: true });
+    const [version, exported] = k.captured;
+    expect(exported!.args).toEqual(["--env", "prod", `--config=${version!.cwd}/absent.json`, "--no-trace", "skills", "--yes"]);
+    expect(k.captured.map(({ limits }) => limits)).toEqual([{ timeoutMs: 10_000, maxBytes: 64 * 1024 }, { timeoutMs: 10_000, maxBytes: 64 * 1024 }]);
+  });
+  it("writes the skill files and provenance at mode 0600 and leaves no staging folder", async () => {
+    const k = kit([]);
+    await k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true });
+    const mode = (path: string) => statSync(path).mode & 0o777;
+    expect(mode(join(skillDir(k.root), "SKILL.md"))).toBe(0o600);
+    expect(mode(join(skillDir(k.root), "reference/WORKER.md"))).toBe(0o600);
+    expect(mode(join(agentFolder(k.root), ".agents/provenance.json"))).toBe(0o600);
+    expect(readdirSync(join(agentFolder(k.root), ".agents")).sort()).toEqual(["provenance.json", "skills"]);
+    expect(readdirSync(join(agentFolder(k.root), ".agents/skills"))).toEqual(["taskfast-agent"]);
+  });
+  it("merges its provenance entry into an existing file without dropping another skill", async () => {
+    const k = kit([]);
+    const other = { source: "owner", version: "1", files: { "SKILL.md": "c".repeat(64) } };
+    mkdirSync(join(agentFolder(k.root), ".agents"), { recursive: true });
+    writeFileSync(join(agentFolder(k.root), ".agents/provenance.json"), JSON.stringify({ notes: other }));
+    await k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true });
+    const provenance = JSON.parse(readFileSync(join(agentFolder(k.root), ".agents/provenance.json"), "utf8"));
+    expect(provenance.notes).toEqual(other);
+    expect(provenance["taskfast-agent"]).toMatchObject({ source: "taskfast-cli", version: "0.21.0" });
+  });
+  it.each([["a directory", (path: string) => mkdirSync(path)], ["a file over 256 KiB", (path: string) => writeFileSync(path, "x".repeat(262_145))]])("stops before writing any agent file when .agents/provenance.json is %s", async (_name, make) => {
+    const k = kit([]);
+    const file = join(agentFolder(k.root), ".agents/provenance.json");
+    mkdirSync(join(agentFolder(k.root), ".agents"), { recursive: true });
+    make(file);
+    await expect(k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true })).rejects.toThrow(/\.agents\/provenance\.json (must be a regular file|is larger than 262144 bytes)/);
+    expect(existsSync(join(agentFolder(k.root), "agent.json"))).toBe(false);
+    expect(readdirSync(join(agentFolder(k.root), ".agents"))).toEqual(["provenance.json"]);
+  });
+  it.skipIf(process.getuid?.() === 0)("fails early, naming the folder, when .agents cannot be opened to flush, and succeeds once it can", async () => {
+    const k = kit([]);
+    const agents = join(agentFolder(k.root), ".agents");
+    mkdirSync(agents, { recursive: true });
+    chmodSync(agents, 0o300);
+    try {
+      await expect(k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true })).rejects.toThrow(/agents\/flagged\/\.agents cannot be opened to flush its changes/);
+      expect(existsSync(join(agentFolder(k.root), "agent.json"))).toBe(false);
+      expect(existsSync(join(agentFolder(k.root), "INSTRUCTIONS.md"))).toBe(false);
+      chmodSync(agents, 0o700);
+      await k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true });
+      expect(existsSync(join(agentFolder(k.root), "agent.json"))).toBe(true);
+      expect(loadSkills(agentFolder(k.root)).map((skill) => skill.name)).toEqual(["taskfast-agent"]);
+    } finally { chmodSync(agents, 0o700); }
+  });
+  it("stops before writing any agent file when the merged provenance would be larger than the console loads", async () => {
+    const k = kit([]);
+    const file = join(agentFolder(k.root), ".agents/provenance.json");
+    mkdirSync(join(agentFolder(k.root), ".agents"), { recursive: true });
+    const original = JSON.stringify({ pad: "x".repeat(262_000) });
+    writeFileSync(file, original);
+    expect(Buffer.byteLength(original)).toBeLessThan(262_144);
+    await expect(k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true })).rejects.toThrow(/provenance\.json would be larger than 262144 bytes/);
+    expect(readFileSync(file, "utf8")).toBe(original);
+    expect(existsSync(join(agentFolder(k.root), "agent.json"))).toBe(false);
+    expect(readdirSync(join(agentFolder(k.root), ".agents"))).toEqual(["provenance.json"]);
+  });
+  it.each(["not json", "[]"])("stops before writing any agent file when the existing provenance is %s", async (text) => {
+    const k = kit([]);
+    mkdirSync(join(agentFolder(k.root), ".agents"), { recursive: true });
+    writeFileSync(join(agentFolder(k.root), ".agents/provenance.json"), text);
+    await expect(k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true })).rejects.toThrow(/provenance\.json/);
+    expect(readFileSync(join(agentFolder(k.root), ".agents/provenance.json"), "utf8")).toBe(text);
+    expect(existsSync(join(agentFolder(k.root), "agent.json"))).toBe(false);
+    expect(readdirSync(join(agentFolder(k.root), ".agents"))).toEqual(["provenance.json"]);
+  });
+  it.skipIf(process.getuid?.() === 0)("removes its staging folder when it cannot move the skill into place", async () => {
+    const k = kit([]);
+    const skills = join(agentFolder(k.root), ".agents/skills");
+    mkdirSync(skills, { recursive: true });
+    chmodSync(skills, 0o500);
+    try {
+      await expect(k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true })).rejects.toThrow();
+      expect(readdirSync(join(agentFolder(k.root), ".agents")).filter((name) => name.startsWith(".taskfast-agent-"))).toEqual([]);
+      expect(readdirSync(skills)).toEqual([]);
+    } finally { chmodSync(skills, 0o700); }
   });
   it("never replaces a skill already in the agent folder", async () => {
     const k = kit([]);

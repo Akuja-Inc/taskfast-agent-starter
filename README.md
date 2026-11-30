@@ -314,6 +314,7 @@ Compaction summarizes older model context; it does not erase stored history or t
 - `src/capabilities.ts`, `src/capability-types.ts`: one agent folder's private staged batch, redacted management views, connection review and recoverable publication contract.
 - `src/console-capabilities-page.ts`: the Capabilities tab, folder import, server setup and shared review. It uses the existing console API protections and host lifecycle, not a second runtime.
 - `src/setup.ts`: fresh agent setup.
+- `src/skill-export.ts`: the one export of the installed CLI's TaskFast skill, with bounded child commands and a provenance merge that keeps other skills. Setup and the Capabilities manager both call it.
 - `examples/`: agent folders (`agent.json` and `INSTRUCTIONS.md`) to copy.
 
 Core modules:
@@ -328,7 +329,7 @@ Core modules:
 - `types.ts`, `spec.ts`: agent-file types and `parseAgentSpec`.
 - `prompt.ts`: `buildSystemPrompt`, `marketplacePrompt` (instructions, notes, then standing orders) and temperament manner phrases.
 - `notes.ts`: the agent's notes in one module: one-line storage, 1-based add, replace and remove, and prompt rendering.
-- `folder.ts`: folder-local resource paths and private provider settings.
+- `folder.ts`: folder-local resource paths and private provider settings, and `writeFileAtomic`, the one durable replace-by-rename writer (exclusive temp file, exact mode, file and directory fsync) that spec saves and capability publication share.
 - `model.ts`: model lookup, isolated per-agent settings and the Pi-ai model registry. Provider support is bounded by the exact pin, not arbitrary provider modules.
 - `artifacts.ts`: media capture and handles, shared artifact limits and extensions, validation, content-addressed file planning, in-memory resolution, private file writes and upload cleanup. Policy keeps cleanup and reservation sequencing; command adapters receive resolved bytes.
 - `tools.ts`: tool table and `prepare`, which validates a call and builds its command and action key.

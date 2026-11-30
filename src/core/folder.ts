@@ -1,5 +1,6 @@
-import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { closeSync, constants, existsSync, fchmodSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseEnv } from "node:util";
 import type { Runtime } from "./types.js";
 
@@ -60,4 +61,29 @@ export function providerSettings(agentDir: string): Record<string, string> {
     }
   }
   return settings;
+}
+
+export function syncDirectory(path: string): void {
+  const fd = openSync(path, constants.O_RDONLY);
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
+export function assertFlushable(path: string, label: string): void {
+  if (!lstatSync(path, { throwIfNoEntry: false })) return;
+  try { syncDirectory(path); }
+  catch { throw new Error(`${label} cannot be opened to flush its changes; give its owner read permission, or run setup without --taskfast-skill`); }
+}
+
+export function writeFileAtomic(path: string, text: string, mode?: number): void {
+  const found = lstatSync(path, { throwIfNoEntry: false });
+  const final = mode ?? (found?.isFile() ? found.mode & 0o777 : 0o644);
+  const directory = dirname(path);
+  const temporary = join(directory, `.tmp-${randomUUID()}`);
+  const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try {
+    try { writeFileSync(fd, text, "utf8"); fchmodSync(fd, final); fsyncSync(fd); }
+    finally { closeSync(fd); }
+    renameSync(temporary, path);
+    syncDirectory(directory);
+  } finally { rmSync(temporary, { force: true }); }
 }

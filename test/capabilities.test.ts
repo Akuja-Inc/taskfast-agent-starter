@@ -228,6 +228,7 @@ it("stages the captured CLI bundle through an isolated real export subprocess wi
     expect(staged.skills[0]!.modifiedFiles).toEqual([]);
     const invocation = JSON.parse(readFileSync(log, "utf8"));
     expect(invocation.args).toContain("staging"); expect(invocation.args).toContain("--no-trace");
+    expect(invocation.args).toEqual(["--env", "staging", expect.stringMatching(/^--config=.*\/absent\.json$/), "--no-trace", "skills", "--yes"]);
     expect(invocation.env.CAPABILITY_TEST_HOST_SECRET).toBeUndefined(); expect(invocation.env.TASKFAST_CONFIG).toBeUndefined();
     expect(existsSync(join(dir, ".taskfast"))).toBe(false); expect(loadSkills(dir)).toEqual([]);
     await cmd(m, "apply", { requestId: "cli" });
