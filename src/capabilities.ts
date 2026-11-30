@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fsyncSync, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, extname, join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
+import { dirname, extname, resolve } from "node:path";
 import { parseEnv } from "node:util";
-import { parseTaskfastVersion, taskfastBin } from "./core/cli.js";
-import { folderFile } from "./core/folder.js";
+import { taskfastBin } from "./core/cli.js";
+import { folderFile, syncDirectory, writeFileAtomic } from "./core/folder.js";
+import { exportTaskfastSkill, mergeProvenance, SkillExportError, TASKFAST_SKILL, type ExportedSkill } from "./skill-export.js";
 import { loadSkills, parseSkills, SKILLS_PATH, type SkillEntry } from "./core/skills.js";
 import { loadMcpConfig, parseMcpConfig, redact } from "./core/mcp-config.js";
 import { discoverMcp } from "./core/mcp.js";
@@ -66,17 +66,10 @@ function safeDirectory(agentDir: string, path: string): string {
   if (!lstatSync(dir).isDirectory()) fail("Capability directory is not a directory");
   return dir;
 }
-function syncDirectory(path: string): void { const fd = openSync(path, constants.O_RDONLY); try { fsyncSync(fd); } finally { closeSync(fd); } }
-// The renamed file and its directory entry are both durable before publication advances.
 function atomic(agentDir: string, path: string, file: FileImage): void {
   const destination = pathIn(agentDir, path);
   safeDirectory(agentDir, dirname(path));
-  const temporary = pathIn(agentDir, `${dirname(path)}/.cap-${randomUUID()}`);
-  const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, file.mode);
-  try { writeFileSync(fd, file.text, "utf8"); fchmodSync(fd, file.mode); fsyncSync(fd); }
-  finally { closeSync(fd); }
-  try { renameSync(temporary, destination); syncDirectory(dirname(destination)); }
-  finally { rmSync(temporary, { force: true }); }
+  writeFileAtomic(destination, file.text, file.mode);
 }
 function privateJson(agentDir: string, path: string, value: unknown): void { atomic(agentDir, path, { text: JSON.stringify(value), mode: 0o600 }); }
 function readImage(agentDir: string, path: string, privateFile = false): FileImage | undefined {
@@ -566,24 +559,11 @@ export class CapabilityManager {
     return name;
   }
   private async taskfastSkill(snapshot: Snapshot, replace: boolean, enabled: boolean): Promise<void> {
-    const tmp = mkdtempSync(join(safeDirectory(this.dir, PRIVATE), "export-"));
-    try {
-      const home = join(tmp, "home"); mkdirSync(home, { mode: 0o700 });
-      const options = { cwd: tmp, env: { PATH: process.env.PATH ?? "", HOME: home }, encoding: "utf8" as const, timeout: 10_000, maxBuffer: 64 * 1024 };
-      const version = spawnSync(taskfastBin(), ["--version"], options);
-      if (version.error || version.status !== 0) fail("TaskFast CLI version check failed");
-      const parsedVersion = parseTaskfastVersion(version.stdout, { strict: true });
-      if (!parsedVersion) fail("TaskFast CLI returned an invalid version");
-      const exported = spawnSync(taskfastBin(), ["--env", this.options.env, `--config=${join(tmp, "absent.json")}`, "--no-trace", "skills", "--yes"], options);
-      if (exported.error || exported.status !== 0) fail("TaskFast skill export failed");
-      const skills = loadSkills(tmp);
-      if (skills.length !== 1 || skills[0]!.name !== "taskfast-agent") fail("CLI did not export exactly the TaskFast skill");
-      const skill = skills[0]!; const files = [...skill.files].map(([path, text]) => ({ path: `${skill.name}/${path}`, text }));
-      await this.stageSkill(snapshot, files, replace, enabled);
-      const provenance = object(json(snapshot, ".agents/provenance.json"));
-      provenance[skill.name] = { source: "taskfast-cli", version: parsedVersion.text, files: Object.fromEntries([...skill.files].map(([path, text]) => [path, createHash("sha256").update(text).digest("hex")])) };
-      snapshot[".agents/provenance.json"] = { text: JSON.stringify(provenance, null, 2) + "\n", mode: snapshot[".agents/provenance.json"]?.mode ?? 0o600 };
-    } finally { rmSync(tmp, { recursive: true, force: true }); }
+    let exported: ExportedSkill;
+    try { exported = exportTaskfastSkill({ bin: taskfastBin(), cliEnv: this.options.env, path: process.env.PATH ?? "", parent: safeDirectory(this.dir, PRIVATE) }); }
+    catch (error) { if (error instanceof SkillExportError) return fail(error.message); throw error; }
+    await this.stageSkill(snapshot, [...exported.files].map(([path, text]) => ({ path: `${TASKFAST_SKILL}/${path}`, text })), replace, enabled);
+    snapshot[".agents/provenance.json"] = { text: mergeProvenance(snapshot[".agents/provenance.json"]?.text, exported), mode: snapshot[".agents/provenance.json"]?.mode ?? 0o600 };
   }
   private async activate(requestId: string, before: Snapshot, after: Snapshot, signal: AbortSignal): Promise<void> {
     let published = false;

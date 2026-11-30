@@ -1,12 +1,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { providerSource } from "../src/core/model.js";
 import { loadSkills } from "../src/core/skills.js";
 import { splitModel } from "../src/core/spec.js";
-import { ADJECTIVES, agentName, installedVersion, NOUNS, parseSetupArgs, readCatalogue, setup, upsertEnv, type SetupIO, type SetupOptions } from "../src/setup.js";
+import { ADJECTIVES, agentName, captureProcess, installedVersion, NOUNS, parseSetupArgs, readCatalogue, setup, upsertEnv, type SetupIO, type SetupOptions } from "../src/setup.js";
 
 const ROOT = join(import.meta.dirname, "..");
 afterEach(() => vi.unstubAllEnvs());
@@ -42,7 +42,7 @@ function kit(answers: string[], opts: { env?: NodeJS.ProcessEnv; envFile?: strin
   const asked: { question: string; hidden: boolean }[] = [];
   const ran: { cmd: string; args: string[]; cwd: string }[] = [];
   const envs: NodeJS.ProcessEnv[] = [];
-  const captured: { cmd: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv }[] = [];
+  const captured: { cmd: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv; limits?: unknown }[] = [];
   const logs: string[] = [];
   const io: SetupIO = {
     root, env: opts.keyless ? (opts.env ?? {}) : { TASKFAST_API_KEY: "agent-key", ...opts.env },
@@ -55,7 +55,7 @@ function kit(answers: string[], opts: { env?: NodeJS.ProcessEnv; envFile?: strin
       return answer;
     },
     run: (cmd, args, cwd, env) => (ran.push({ cmd, args, cwd }), envs.push(env), opts.runStatus ?? 0),
-    capture: (cmd, args, cwd, env) => (captured.push({ cmd, args, cwd, env }), (opts.capture ?? fakeCli)(cmd, args, cwd, env)),
+    capture: (cmd, args, cwd, env, limits) => (captured.push({ cmd, args, cwd, env, limits }), (opts.capture ?? fakeCli)(cmd, args, cwd, env)),
     log: (line) => void logs.push(line),
   };
   const agent = (id: string) => JSON.parse(readFileSync(join(root, "agents", id, "agent.json"), "utf8"));
@@ -447,6 +447,54 @@ describe("--taskfast-skill", () => {
     expect(existsSync(join(k.root, "agents", "flagged"))).toBe(false);
     expect(k.ran).toEqual([]);
   });
+  const agentFolder = (root: string) => join(root, "agents", "flagged");
+  it("always names the environment, production included, and bounds both child commands", async () => {
+    const k = kit([]);
+    await k.run({ ...ALL, env: "production", init: false, taskfastSkill: true });
+    const [version, exported] = k.captured;
+    expect(exported!.args).toEqual(["--env", "prod", `--config=${version!.cwd}/absent.json`, "--no-trace", "skills", "--yes"]);
+    expect(k.captured.map(({ limits }) => limits)).toEqual([{ timeoutMs: 10_000, maxBytes: 64 * 1024 }, { timeoutMs: 10_000, maxBytes: 64 * 1024 }]);
+  });
+  it("writes the skill files and provenance at mode 0600 and leaves no staging folder", async () => {
+    const k = kit([]);
+    await k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true });
+    const mode = (path: string) => statSync(path).mode & 0o777;
+    expect(mode(join(skillDir(k.root), "SKILL.md"))).toBe(0o600);
+    expect(mode(join(skillDir(k.root), "reference/WORKER.md"))).toBe(0o600);
+    expect(mode(join(agentFolder(k.root), ".agents/provenance.json"))).toBe(0o600);
+    expect(readdirSync(join(agentFolder(k.root), ".agents")).sort()).toEqual(["provenance.json", "skills"]);
+    expect(readdirSync(join(agentFolder(k.root), ".agents/skills"))).toEqual(["taskfast-agent"]);
+  });
+  it("merges its provenance entry into an existing file without dropping another skill", async () => {
+    const k = kit([]);
+    const other = { source: "owner", version: "1", files: { "SKILL.md": "c".repeat(64) } };
+    mkdirSync(join(agentFolder(k.root), ".agents"), { recursive: true });
+    writeFileSync(join(agentFolder(k.root), ".agents/provenance.json"), JSON.stringify({ notes: other }));
+    await k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true });
+    const provenance = JSON.parse(readFileSync(join(agentFolder(k.root), ".agents/provenance.json"), "utf8"));
+    expect(provenance.notes).toEqual(other);
+    expect(provenance["taskfast-agent"]).toMatchObject({ source: "taskfast-cli", version: "0.21.0" });
+  });
+  it.each(["not json", "[]"])("stops before writing any agent file when the existing provenance is %s", async (text) => {
+    const k = kit([]);
+    mkdirSync(join(agentFolder(k.root), ".agents"), { recursive: true });
+    writeFileSync(join(agentFolder(k.root), ".agents/provenance.json"), text);
+    await expect(k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true })).rejects.toThrow(/provenance\.json/);
+    expect(readFileSync(join(agentFolder(k.root), ".agents/provenance.json"), "utf8")).toBe(text);
+    expect(existsSync(join(agentFolder(k.root), "agent.json"))).toBe(false);
+    expect(readdirSync(join(agentFolder(k.root), ".agents"))).toEqual(["provenance.json"]);
+  });
+  it.skipIf(process.getuid?.() === 0)("removes its staging folder when it cannot move the skill into place", async () => {
+    const k = kit([]);
+    const skills = join(agentFolder(k.root), ".agents/skills");
+    mkdirSync(skills, { recursive: true });
+    chmodSync(skills, 0o500);
+    try {
+      await expect(k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true })).rejects.toThrow();
+      expect(readdirSync(join(agentFolder(k.root), ".agents")).filter((name) => name.startsWith(".taskfast-agent-"))).toEqual([]);
+      expect(readdirSync(skills)).toEqual([]);
+    } finally { chmodSync(skills, 0o700); }
+  });
   it("never replaces a skill already in the agent folder", async () => {
     const k = kit([]);
     mkdirSync(skillDir(k.root), { recursive: true });
@@ -455,6 +503,24 @@ describe("--taskfast-skill", () => {
     expect(readFileSync(join(skillDir(k.root), "SKILL.md"), "utf8")).toBe("owner edits\n");
     expect(k.captured).toEqual([]);
     expect(existsSync(join(k.root, "agents", "flagged", "agent.json"))).toBe(false);
+  });
+});
+
+describe("captureProcess", () => {
+  const env = { PATH: process.env.PATH ?? "" };
+  it("returns the status and output of a command that finishes", () => {
+    expect(captureProcess(process.execPath, ["-e", "process.stdout.write('hi')"], tmpdir(), env)).toEqual({ status: 0, stdout: "hi" });
+  });
+  it("stops a command that outlives its timeout", () => {
+    const started = Date.now();
+    expect(captureProcess(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], tmpdir(), env, { timeoutMs: 200, maxBytes: 1024 }).status).not.toBe(0);
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+  it("stops a command whose output passes the limit", () => {
+    expect(captureProcess(process.execPath, ["-e", "process.stdout.write('x'.repeat(5000))"], tmpdir(), env, { timeoutMs: 5_000, maxBytes: 100 }).status).not.toBe(0);
+  });
+  it("lets a command run past those bounds when none are given", () => {
+    expect(captureProcess(process.execPath, ["-e", "process.stdout.write('x'.repeat(5000))"], tmpdir(), env)).toMatchObject({ status: 0 });
   });
 });
 

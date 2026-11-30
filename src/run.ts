@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, openSync, readdirSync, readFileSync, renameSync, statSync, writeSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -19,7 +19,7 @@ import { createAgentModels } from "./core/model.js";
 import { agentFile, hasStaleCharacter, INSTRUCTIONS_PATH, parseAgentFile, parseAgentSpec, POLL_MINUTES, STALE_CHARACTER } from "./core/spec.js";
 import { parseWalletPasswordFile } from "./core/cli.js";
 import { parseTaskfastConfig, taskfastEnv } from "./core/environment.js";
-import { PASSWORD_PATH, folderFile, portableFile, providerSettings } from "./core/folder.js";
+import { PASSWORD_PATH, folderFile, portableFile, providerSettings, writeFileAtomic } from "./core/folder.js";
 import type { AgentSpec, Env, Runtime } from "./core/types.js";
 
 export type AgentHandle = Pick<MarketplaceAgent, "closed" | "deliver" | "ping" | "close"> & Partial<ConsoleAgent["agent"]> & Partial<Pick<MarketplaceAgent, "quiesce" | "releaseInitialHold" | "capabilityConnections">>;
@@ -55,16 +55,6 @@ function streamStatus(line: string): HostFacts["stream"] | undefined {
 }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-function writeFileDurable(path: string, text: string): void {
-  const temporary = `${path}.saving`;
-  const file = openSync(temporary, "w");
-  try { writeSync(file, text); fsyncSync(file); }
-  finally { closeSync(file); }
-  renameSync(temporary, path);
-  const directory = openSync(dirname(path), "r");
-  try { fsyncSync(directory); }
-  finally { closeSync(directory); }
-}
 function deadLetter(line: string): HostFacts["deadLetters"][number] | undefined {
   let value: unknown;
   try { value = JSON.parse(line); } catch { return undefined; }
@@ -300,9 +290,9 @@ export async function runAgents(o: RunOptions): Promise<void> {
       } catch (error) { throw new Error(`agent file rejected, nothing was saved: ${message(error)}`); }
       if (ended() || slot.owned !== owned || slot.entry.state !== "ready") throw new Error("agent lifecycle changed; agent file not saved");
       const previous = { text: readFileSync(item.specPath, "utf8"), instructions: readFileSync(item.instructionsPath, "utf8") };
-      writeFileDurable(item.specPath, `${JSON.stringify(agentFile(spec), null, 2)}\n`);
-      try { writeFileDurable(item.instructionsPath, spec.instructions); }
-      catch (error) { writeFileDurable(item.specPath, previous.text); throw error; }
+      writeFileAtomic(item.specPath, `${JSON.stringify(agentFile(spec), null, 2)}\n`);
+      try { writeFileAtomic(item.instructionsPath, spec.instructions); }
+      catch (error) { writeFileAtomic(item.specPath, previous.text); throw error; }
       const generation = slot.entry.generation + 1;
       const controller = new AbortController();
       slot.controller = controller;
@@ -314,8 +304,8 @@ export async function runAgents(o: RunOptions): Promise<void> {
       } catch (error) {
         stopped(slot, error);
         // A failed reopen leaves the slot visible and restores both files.
-        writeFileDurable(item.specPath, previous.text);
-        writeFileDurable(item.instructionsPath, previous.instructions);
+        writeFileAtomic(item.specPath, previous.text);
+        writeFileAtomic(item.instructionsPath, previous.instructions);
         throw error;
       }
     };

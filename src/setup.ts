@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -10,9 +10,10 @@ import { parseArgs } from "node:util";
 import input from "@inquirer/input";
 import password from "@inquirer/password";
 import { createAgentModels, providerSource } from "./core/model.js";
-import { credentialSetting, folderFile, PASSWORD_PATH, WALLET_PATH } from "./core/folder.js";
+import { credentialSetting, folderFile, PASSWORD_PATH, syncDirectory, WALLET_PATH, writeFileAtomic } from "./core/folder.js";
+import { exportTaskfastSkill, mergeProvenance, SkillExportError, TASKFAST_SKILL, type CaptureLimits, type ExportedSkill } from "./skill-export.js";
 import { atLeast, parseTaskfastVersion, resolveTaskfastBin } from "./core/cli.js";
-import { loadSkills, SKILLS_PATH } from "./core/skills.js";
+import { SKILLS_PATH } from "./core/skills.js";
 import { agentFile, INSTRUCTIONS_PATH, parseAgentFile, parseAgentSpec } from "./core/spec.js";
 import type { Role } from "./core/types.js";
 import { ENVIRONMENTS, taskfastEnv, type Environment } from "./core/environment.js";
@@ -144,7 +145,7 @@ export interface SetupIO {
   // Runs a command with the terminal attached and the given environment; returns its exit status.
   run(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): number;
   // Runs a command without the terminal; returns its exit status and stdout.
-  capture(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): { status: number; stdout: string };
+  capture(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, limits?: CaptureLimits): { status: number; stdout: string };
   log(line: string): void;
   terminal: boolean;
   random?: () => number;
@@ -165,6 +166,12 @@ export function agentName(random: () => number = Math.random): string {
 
 const KEYLESS_CLI = [0, 26, 0] as const;
 const KEYLESS_ARGS = "--no-interactive";
+
+export const captureProcess: SetupIO["capture"] = (cmd, args, cwd, env, limits) => {
+  const r = spawnSync(cmd, args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], ...(limits ? { timeout: limits.timeoutMs, maxBuffer: limits.maxBytes } : {}) });
+  if (r.error) console.error(`${cmd}: ${r.error.message}`);
+  return { status: r.status ?? 1, stdout: r.stdout ?? "" };
+};
 
 const quoted = (word: string): string => /^[A-Za-z0-9_@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`;
 const cliBin = (io: SetupIO): string => resolveTaskfastBin(io.env.TASKFAST_BIN, io.root);
@@ -271,40 +278,37 @@ const agentProblem = (root: string, v: string) => {
   return taken ? `agents/${v} already has an ${taken}; pick another name` : null;
 };
 
-const SKILL = "taskfast-agent";
-type Bundle = { version: string; files: Map<string, string> };
-// The CLI's embedded skill, exported into a throwaway folder that is also its home, with
-// no config or key, so it reads no account; then checked as the agent will load it.
-function exportTaskfastSkill(io: SetupIO, cliEnv: string): Bundle {
-  const tmp = mkdtempSync(join(tmpdir(), "taskfast-skill-"));
-  try {
-    const env = { PATH: io.env.PATH ?? "", HOME: tmp };
-    const probe = io.capture(cliBin(io), ["--version"], tmp, env);
-    const version = probe.status === 0 ? parseTaskfastVersion(probe.stdout, { strict: true })?.text : undefined;
-    const args = [...(cliEnv === "prod" ? [] : ["--env", cliEnv]), `--config=${join(tmp, "absent.json")}`, "--no-trace", "skills", "--yes"];
-    if (!version || io.capture(cliBin(io), args, tmp, env).status !== 0) {
-      throw new Error("taskfast skills did not finish; install the taskfast CLI, or run setup without --taskfast-skill");
-    }
-    const skills = loadSkills(tmp);
-    if (skills.length !== 1 || skills[0]!.name !== SKILL) throw new Error(`taskfast skills exported ${skills.map((skill) => skill.name).join(", ") || "no skill"}, not ${SKILL}`);
-    return { version, files: skills[0]!.files };
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
+const SKILL = TASKFAST_SKILL;
+type Bundle = { version: string; files: Map<string, string>; provenance: string };
+function exportBundle(io: SetupIO, cliEnv: string, dir: string): Bundle {
+  let exported: ExportedSkill;
+  try { exported = exportTaskfastSkill({ bin: cliBin(io), cliEnv, path: io.env.PATH ?? "", parent: tmpdir(), capture: io.capture }); }
+  catch (error) {
+    if (error instanceof SkillExportError && error.step !== "skill") throw new Error("taskfast skills did not finish; install the taskfast CLI, or run setup without --taskfast-skill");
+    throw error;
   }
+  const provenancePath = folderFile({ agentDir: dir, path: ".agents/provenance.json", resource: "agent resource" });
+  return { version: exported.version, files: exported.files, provenance: mergeProvenance(existsSync(provenancePath) ? readFileSync(provenancePath, "utf8") : undefined, exported) };
 }
 // Writes the checked files beside the skills folder, records where they came from, then
 // renames them into place, so a skill folder is never half written.
 function publishSkill(dir: string, bundle: Bundle): void {
-  mkdirSync(join(dir, SKILLS_PATH), { recursive: true, mode: 0o700 });
+  const skills = join(dir, SKILLS_PATH);
+  mkdirSync(skills, { recursive: true, mode: 0o700 });
   const staging = mkdtempSync(join(dir, ".agents", `.${SKILL}-`));
-  const files: Record<string, string> = {};
-  for (const [path, text] of [...bundle.files].sort(([a], [b]) => a.localeCompare(b))) {
-    mkdirSync(dirname(join(staging, path)), { recursive: true });
-    writeFileSync(join(staging, path), text);
-    files[path] = createHash("sha256").update(text).digest("hex");
+  try {
+    for (const [path, text] of [...bundle.files].sort(([a], [b]) => a.localeCompare(b))) {
+      mkdirSync(dirname(join(staging, path)), { recursive: true, mode: 0o700 });
+      writeFileAtomic(join(staging, path), text, 0o600);
+    }
+    writeFileAtomic(join(dir, ".agents", "provenance.json"), bundle.provenance, 0o600);
+    renameSync(staging, join(skills, SKILL));
+    syncDirectory(skills);
+    syncDirectory(join(dir, ".agents"));
+  } catch (error) {
+    rmSync(staging, { recursive: true, force: true });
+    throw error;
   }
-  writeFileSync(join(dir, ".agents", "provenance.json"), `${JSON.stringify({ [SKILL]: { source: "taskfast-cli", version: bundle.version, files } }, null, 2)}\n`);
-  renameSync(staging, join(dir, SKILLS_PATH, SKILL));
 }
 
 // Checks every flag before setup changes anything, so a typo cannot leave a half-done
@@ -420,7 +424,7 @@ export async function setup(io: SetupIO, o: SetupOptions = {}): Promise<void> {
   if (o.taskfastSkill && existsSync(folderFile({ agentDir: dir, path: `${SKILLS_PATH}/${SKILL}`, resource: "agent resource" }))) {
     throw new Error(`agents/${id}/${SKILLS_PATH}/${SKILL} already exists; setup never replaces a skill`);
   }
-  const bundle = o.taskfastSkill ? exportTaskfastSkill(io, taskfastEnv(environment)) : undefined;
+  const bundle = o.taskfastSkill ? exportBundle(io, taskfastEnv(environment), dir) : undefined;
   let envText = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
   const save = (name: string, value: string) => {
     envText = upsertEnv(envText, name, credentialSetting({ agentDir: dir, name, value }));
@@ -612,11 +616,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         rl?.resume();
       }
     },
-    capture: (cmd, args, cwd, env) => {
-      const r = spawnSync(cmd, args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
-      if (r.error) console.error(`${cmd}: ${r.error.message}`);
-      return { status: r.status ?? 1, stdout: r.stdout ?? "" };
-    },
+    capture: captureProcess,
   };
   try {
     await setup(io, opts);
