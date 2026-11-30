@@ -588,8 +588,8 @@ export class CapabilityManager {
     let rolledBack: boolean | undefined;
     let ownershipUnsafe = false;
     const rollback = async (cleanupFailed = false) => {
-      if (step === "committed") refuse("Configuration is committed and cannot be rolled back");
       if (cleanupFailed) ownershipUnsafe = true;
+      if (step === "committed") refuse("Configuration is committed and cannot be rolled back");
       // Recovery verifies every current file against the write-ahead images.
       if (step !== "new") { recoverCapabilities(this.dir); step = "new"; }
       return rolledBack = revision(actual(this.dir)) === revision(before);
@@ -633,7 +633,8 @@ export class CapabilityManager {
         // The new registry might already have dispatched a write. Never restore old
         // configuration or claim rollback after scheduling has been released.
         this.markStopped();
-        this.state = { state: "failed", requestId, error: "Configuration committed, but activation failed; agent is stopped. Retry startup without applying again" };
+        if (ownershipUnsafe) this.recoveryBlocked = true;
+        this.state = { state: "failed", requestId, error: ownershipUnsafe ? "Configuration committed, but activation cleanup failed; agent is stopped. Review folder ownership before restarting the host" : "Configuration committed, but activation failed; agent is stopped. Retry startup without applying again" };
       } else {
         let restored = false;
         try { restored = rolledBack ?? await rollback(); }

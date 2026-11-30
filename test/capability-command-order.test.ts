@@ -45,7 +45,22 @@ it("parses a request body before any gate, so a malformed one is a 400 even when
   expect(await status(m.command("stage-skill", { revision: now, files, replace: false, enabled: true }))).toBe(409);
 });
 
-it.each(["apply", "cancel", "discard", "preview-taskfast", "discard-item", "stage-skill", "taskfast-skill", "skill", "remove-server", "remove-credential", "test", "server", "invented"])("refuses %s with an extra field, and an unknown action, as a 400", async (action) => {
+const validBody: Record<string, Record<string, unknown>> = {
+  apply: { requestId: "extra-field-apply" }, cancel: { requestId: "extra-field-cancel" }, discard: {}, "preview-taskfast": {},
+  "discard-item": { kind: "skill", name: "sample" },
+  "stage-skill": { files, replace: false, enabled: true }, "taskfast-skill": { replace: false, enabled: true },
+  skill: { name: "sample", operation: "enable" }, "remove-server": { name: "docs" }, "remove-credential": { name: "DOCS_TOKEN" },
+  test: { name: "docs", config: { command: "node", args: [] }, secrets: {}, consent: true },
+  server: { name: "docs", config: { command: "node", args: [] }, secrets: {}, enabled: false, approved: [] },
+};
+it.each(Object.keys(validBody))("refuses %s only because of one extra field", async (action) => {
   const { m, revision } = setup();
-  expect(await status(m.command(action, { revision: await revision(), requestId: "x", bogus: 1 }))).toBe(400);
+  const body = { revision: await revision(), ...validBody[action] };
+  const message = (work: Promise<unknown>) => work.then(() => "accepted", (error: Error) => error.message);
+  expect(await message(m.command(action, { ...body, unexpected: 1 }))).toBe("Unexpected request field");
+  expect(await message(m.command(action, body))).not.toBe("Unexpected request field");
+});
+it("refuses an unknown action as a 400", async () => {
+  const { m, revision } = setup();
+  expect(await status(m.command("invented", { revision: await revision() }))).toBe(400);
 });

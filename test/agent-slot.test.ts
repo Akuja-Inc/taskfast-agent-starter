@@ -2,6 +2,15 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
+
+const faults = vi.hoisted(() => ({ journalRemoval: false }));
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, rmSync: (path: Parameters<typeof fs.rmSync>[0], options?: Parameters<typeof fs.rmSync>[1]) => {
+    if (faults.journalRemoval && String(path).endsWith("journal.json")) throw new Error("journal removal failed");
+    return fs.rmSync(path, options);
+  } };
+});
 import { CapabilityManager } from "../src/capabilities.js";
 import { AgentSlot, type AgentItem, type SlotHost } from "../src/agent-slot.js";
 import type { CapabilityApplyHandle } from "../src/capability-types.js";
@@ -371,4 +380,30 @@ it("a failed replacement close after a failed commit keeps capability commands b
     await expect(made.manager.command("discard", { revision: (await made.manager.view()).revision })).rejects.toMatchObject({ status: 409 });
     expect((await made.manager.view()).apply).toMatchObject({ state: "failed", error: expect.stringMatching(/ownership/) });
   } finally { await made.done(); }
+});
+
+it("a failed journal removal and a failed replacement close keep capability commands blocked, keep the committed files and never offer a retry", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-slot-committed-close-"));
+  try {
+    const { slot } = await readySlot({
+      open: async (_item, _signal, held) => stubAgent({ close: async () => { if (held) throw new Error("close failed"); } }),
+    });
+    const manager = new CapabilityManager({ agentDir: dir, env: "staging", active: false, activate: (apply) => slot.activateCapabilities(apply) });
+    slot.capabilities = manager;
+    try {
+      const file = [{ path: "sample/SKILL.md", text: "---\nname: sample\ndescription: A sample skill\n---\nGuidance only." }];
+      const staged = await manager.command("stage-skill", { revision: (await manager.view()).revision, files: file, replace: false, enabled: true });
+      faults.journalRemoval = true;
+      await manager.command("apply", { revision: staged.revision, requestId: "both-fail" });
+      await vi.waitFor(async () => expect((await manager.view()).apply.state).toBe("failed"));
+      faults.journalRemoval = false;
+      await slot.pending;
+      const { apply, revision } = await manager.view();
+      expect(apply).toMatchObject({ error: expect.stringMatching(/ownership/) });
+      expect(JSON.stringify(apply)).not.toMatch(/retry startup/i);
+      expect(loadSkills(dir)[0]?.name).toBe("sample");
+      expect(slot.entry.state).toBe("stopped");
+      await expect(manager.command("discard", { revision })).rejects.toMatchObject({ status: 409 });
+    } finally { faults.journalRemoval = false; await manager.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
