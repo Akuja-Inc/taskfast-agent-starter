@@ -112,7 +112,9 @@ it("accepts one secret name bound to two targets, as the server's config parser 
   const bindings = [binding("DOCS_API", "DOCS_TOKEN", secretA), binding("DOCS_ALT", "DOCS_TOKEN", secretA)];
   expect(rules().bindingProblem(bindings, "local")).toBeNull();
   const config = { servers: { docs: { command: "/usr/bin/true", args: [], cwd: ".", env: { DOCS_API: "DOCS_TOKEN", DOCS_ALT: "DOCS_TOKEN" }, tools: {}, enabled: true } } };
-  expect(() => parseMcpConfig("/tmp/agent", config, new Map([["DOCS_TOKEN", secretA]]))).not.toThrow();
+  const agentDir = mkdtempSync(join(tmpdir(), "capability-rules-agent-"));
+  try { expect(() => parseMcpConfig(agentDir, config, new Map([["DOCS_TOKEN", secretA]]))).not.toThrow(); }
+  finally { rmSync(agentDir, { recursive: true, force: true }); }
 });
 
 it("refuses one secret name given two different new values, and still refuses a reused destination", () => {
