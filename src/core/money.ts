@@ -60,10 +60,10 @@ export function reserve(ledger: Ledger, key: string, move: { amount: number; lim
 // spend of the day now, excluding this action's own reservation. The UTC day may
 // have rolled over since: the amount moves to the new day. A refusal releases the
 // reserved spend and marks the action failed, so only a refusal can be retried.
-export function recheck(ledger: Ledger, key: string, check: { limits: Limits | undefined; day: string }): string | null {
+export function recheck(ledger: Ledger, key: string, check: { limits: Limits | undefined; day: string; forbidden?: string }): string | null {
   const action = reservedAction(ledger, key);
   const other = (ledger.spend[check.day] ?? 0) - (action.day === check.day ? action.amount : 0);
-  const refused = overLimit(check.limits, other, action.amount);
+  const refused = check.forbidden ?? overLimit(check.limits, other, action.amount);
   if (refused) {
     ledger.spend[action.day] -= action.amount;
     action.status = "failed";

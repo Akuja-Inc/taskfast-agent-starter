@@ -5,9 +5,12 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { CliResult, Command } from "./cli.js";
-import { Operator } from "./operator.js";
+import { view } from "../console.js";
+import { example } from "../../test/example.js";
+import { parseAgentSpec } from "./spec.js";
+import { FROZEN, Operator } from "./operator.js";
 import { marketplacePolicy, Policy } from "./policy.js";
 import { openAgentStorage } from "./storage.js";
 import type { Limits, Runtime } from "./types.js";
@@ -29,7 +32,7 @@ const DAY1 = "2026-06-20T23:59:00Z";
 const DAY2 = "2026-06-21T00:01:00Z";
 
 type Respond = (args: string[]) => CliResult | Promise<CliResult>;
-async function open(options: { dir?: string; limits?: Limits; agentId?: string; env?: Runtime["env"]; clock?: { at: string }; respond?: Respond; wrap?: boolean } = {}) {
+async function open(options: { dir?: string; limits?: Limits; agentId?: string; env?: Runtime["env"]; clock?: { at: string }; now?: () => Date; respond?: Respond } = {}) {
   const dir = options.dir ?? mkdtempSync(join(tmpdir(), "marketplace-policy-"));
   if (!dirs.includes(dir)) dirs.push(dir);
   const faux = fauxProvider({ models: [{ id: "test" }] });
@@ -50,7 +53,7 @@ async function open(options: { dir?: string; limits?: Limits; agentId?: string; 
     return respond(args);
   };
   const runtime: Runtime = { env: options.env ?? "staging", configPath: join(dir, "config.json") };
-  const policy = marketplacePolicy({ conversation, read: harness, limits: options.limits, runtime, command, now: () => new Date(clock.at) });
+  const policy = marketplacePolicy({ conversation, read: harness, limits: options.limits, runtime, command, now: options.now ?? (() => new Date(clock.at)) });
   const commit = <T>(change: Parameters<typeof conversation.commit<T>>[0]) => conversation.commit(change, context);
   const run = (tool: string, input: unknown, commitWith: typeof commit = commit, signal?: AbortSignal) => policy.execute({ tool, input, commit: commitWith, signal });
   return { dir, conversation, harness, calls, clock, policy, commit, run, writes: () => calls.filter((args) => args[0] !== "me" && args[0] !== "platform") };
@@ -212,11 +215,19 @@ it("refuses a second owner of a live policy store, and reopens after close", asy
   await reopened.policy.initialize();
 });
 
-it("keys spend by the UTC date, not the host's local date", async () => {
-  const kit = await open({ clock: { at: "2026-06-21T00:30:00+02:00" } });
-  await kit.policy.initialize();
-  await kit.run("post_task", post("Early"));
-  expect((await kit.policy.snapshot()).spend).toEqual({ "2026-06-20": 3 });
+it("keys spend by the UTC date on a host whose local date is already the next day", async () => {
+  const zone = process.env.TZ;
+  process.env.TZ = "Europe/Paris";
+  try {
+    // 00:30 in Paris on June 21, 22:30 UTC on June 20.
+    const kit = await open({ clock: { at: "2026-06-20T22:30:00Z" } });
+    expect(new Date(kit.clock.at).getDate()).toBe(21);
+    await kit.policy.initialize();
+    await kit.run("post_task", post("Early"));
+    expect((await kit.policy.snapshot()).spend).toEqual({ "2026-06-20": 3 });
+  } finally {
+    if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
+  }
 });
 
 it("moves an under-limit reservation to the new UTC day when dispatch runs after midnight, across a reopen", async () => {
@@ -279,6 +290,99 @@ it("rolls a guard failure back and leaves the ledger as it was", async () => {
   const before = await kit.policy.snapshot();
   const key = Object.keys(before.actions)[0]!;
   const { recheck } = await import("./money.js");
-  await expect(kit.commit(async (tx) => { recheck((await tx.doc(Policy)), key, { limits: undefined, day: "2026-06-21" }); })).rejects.toThrow(/not reserved/);
+  await expect(kit.commit(async (tx) => {
+    const state = await tx.doc(Policy);
+    state.spend["2026-06-21"] = 99;
+    recheck(state, key, { limits: undefined, day: "2026-06-21" });
+  })).rejects.toThrow(/not reserved/);
   expect(await kit.policy.snapshot()).toEqual(before);
+});
+
+// A clock that moves 1 ms on each read, from just before UTC midnight.
+const ticking = () => { let at = Date.parse("2026-06-20T23:59:59.999Z"); return () => new Date(at++); };
+// Runs `after` once the nth bound commit has finished, like Pi does between steps.
+const after = (kit: Awaited<ReturnType<typeof open>>, nth: number, step: () => Promise<void> | void): typeof kit.commit => {
+  let commits = 0;
+  return async (change) => {
+    const result = await kit.commit(change);
+    if (++commits === nth) await step();
+    return result;
+  };
+};
+const attention = async (kit: Awaited<ReturnType<typeof open>>) => {
+  const agent = { operator: { state: async () => kit.commit(async (tx) => JSON.parse(JSON.stringify(await tx.doc(Operator)))), events: async () => ({}), queued: async () => [] }, status: kit.policy.snapshot, transcript: async () => [] };
+  return (await view("staging", { id: "a", spec: parseAgentSpec(example("brisk-poster")), agent: agent as never })).attention;
+};
+
+it("reserves with one clock read, so day and at agree across midnight", async () => {
+  const kit = await open({ now: ticking() });
+  await kit.policy.initialize();
+  let reserved: { day: string; at: string } | undefined;
+  await kit.run("post_task", post("Skewed"), after(kit, 1, async () => { reserved = Object.values((await kit.policy.snapshot()).actions)[0]; }));
+  expect(reserved!.at.slice(0, 10)).toBe(reserved!.day);
+});
+
+it("refuses at dispatch a money tool the operator froze after its reservation, releasing the spend", async () => {
+  const kit = await open();
+  await kit.policy.initialize();
+  const result = await kit.run("post_task", post("Frozen late"), after(kit, 1, () => kit.commit(async (tx) => { (await tx.doc(Operator)).frozen = true; })));
+  expect(result).toEqual({ refused: FROZEN });
+  expect(kit.writes()).toEqual([]);
+  const state = await kit.policy.snapshot();
+  expect(Object.values(state.actions).map((action) => action.status)).toEqual(["failed"]);
+  expect(state.spend).toEqual({ "2026-06-20": 0 });
+});
+
+it("settles an abort between reservation and dispatch as uncertain, spent and in console attention", async () => {
+  const kit = await open();
+  await kit.policy.initialize();
+  const controller = new AbortController();
+  await expect(kit.run("post_task", post("Aborted"), after(kit, 2, () => controller.abort()), controller.signal)).rejects.toThrow();
+  expect(kit.writes()).toEqual([]);
+  const state = await kit.policy.snapshot();
+  expect(Object.values(state.actions).map((action) => action.status)).toEqual(["uncertain"]);
+  expect(state.spend).toEqual({ "2026-06-20": 3 });
+  expect(await attention(kit)).toMatchObject([{ kind: "uncertain", amount: 3 }]);
+});
+
+it("settles a recheck commit Pi rejected for an abort mark as uncertain, and never dispatches", async () => {
+  const kit = await open();
+  await kit.policy.initialize();
+  let commits = 0;
+  const revoked: typeof kit.commit = async (change) => {
+    if (++commits === 2) throw new Error("Task has a durable abort mark");
+    return kit.commit(change);
+  };
+  await expect(kit.run("post_task", post("Revoked"), revoked)).rejects.toThrow(/durable abort mark/);
+  expect(kit.writes()).toEqual([]);
+  const state = await kit.policy.snapshot();
+  expect(Object.values(state.actions).map((action) => action.status)).toEqual(["uncertain"]);
+  expect(state.spend).toEqual({ "2026-06-20": 3 });
+});
+
+it("records the outcome of a dispatched write when Pi revoked its commit handle before the settle", async () => {
+  const kit = await open();
+  await kit.policy.initialize();
+  let commits = 0;
+  const revoked: typeof kit.commit = async (change) => {
+    if (++commits === 3) throw new Error("Task has a durable abort mark");
+    return kit.commit(change);
+  };
+  expect(await kit.run("post_task", post("Dispatched"), revoked)).toBeNull();
+  expect(kit.writes()).toHaveLength(1);
+  const state = await kit.policy.snapshot();
+  expect(Object.values(state.actions).map((action) => action.status)).toEqual(["done"]);
+  expect(state.spend).toEqual({ "2026-06-20": 3 });
+  expect(await kit.run("post_task", post("Dispatched"))).toMatchObject({ skipped: "already done" });
+});
+
+it("reports both failures when an interrupted reservation cannot be settled", async () => {
+  const kit = await open();
+  await kit.policy.initialize();
+  const controller = new AbortController();
+  const closed = vi.spyOn(kit.conversation, "commit");
+  const stuck = after(kit, 2, () => { controller.abort(); closed.mockRejectedValueOnce(new Error("store closed")); });
+  try { await expect(kit.run("post_task", post("Stuck"), stuck, controller.signal)).rejects.toBeInstanceOf(AggregateError); }
+  finally { closed.mockRestore(); }
+  expect(kit.writes()).toEqual([]);
 });
