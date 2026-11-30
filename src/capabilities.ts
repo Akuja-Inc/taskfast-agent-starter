@@ -613,6 +613,7 @@ export class CapabilityManager {
         },
         commit: async () => {
           if (step !== "verified") refuse("Verify the configuration before committing it");
+          if (revision(actual(this.dir)) !== revision(after)) refuse("Configuration changed during activation");
           const success: CapabilityApply = { state: "succeeded", requestId };
           this.pending!.baseRevision = revision(after); this.pending!.snapshot = clone(after);
           this.pending!.requests[requestId]!.result = success; this.persist();

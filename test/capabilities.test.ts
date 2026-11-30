@@ -187,6 +187,21 @@ it("refuses verify before stage, and a second stage", async () => {
   await vi.waitFor(async () => expect((await m.view()).apply.state).toBe("succeeded"));
   expect(seen).toHaveLength(3); for (const error of seen) expect(error).toMatchObject({ status: 409 });
 });
+it("refuses to commit files that changed after verify, restores the old ones and keeps the draft", async () => {
+  const dir = folder(); let refused: unknown;
+  const m = manager(dir, async (apply) => {
+    await apply.stage(); apply.verify();
+    writeFileSync(join(dir, "mcp.json"), '{"servers":{}}');
+    refused = await apply.commit().catch((error: unknown) => error);
+    throw refused;
+  });
+  await cmd(m, "stage-skill", { files, replace: false, enabled: true }); await cmd(m, "apply", { requestId: "late-edit" });
+  await vi.waitFor(async () => expect((await m.view()).apply.state).toBe("failed"));
+  expect(refused).toMatchObject({ status: 409 });
+  expect(existsSync(join(dir, ".capabilities/journal.json"))).toBe(true);
+  expect((await m.view()).activeRevision).toBeNull();
+  expect(JSON.parse(readFileSync(join(dir, ".capabilities/pending.json"), "utf8")).requests["late-edit"].result.state).not.toBe("succeeded");
+});
 it("cleans up on private commit persistence failure without reporting success", async () => {
   const dir = folder(); const results: boolean[] = [];
   const m = manager(dir, async (apply) => {

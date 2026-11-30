@@ -1,7 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { CapabilityManager } from "../src/capabilities.js";
 import { AgentSlot, type AgentItem, type SlotHost } from "../src/agent-slot.js";
 import type { CapabilityApplyHandle } from "../src/capability-types.js";
 import { CleanupError } from "../src/core/cleanup-error.js";
@@ -277,4 +278,47 @@ it("activation stops the slot and starts no polling when the host ends while it 
   expect(log).not.toContain("rollback");
   expect(log).not.toContain("replacement ping");
   expect(slot.entry.state).toBe("stopped");
+});
+
+it("a rejecting release from the old agent fails the apply before commit and leaves no running replacement", async () => {
+  const log: string[] = [];
+  const { slot } = await readySlot({ open: async (_item, _signal, held) => stubAgent({
+    quiesce: async () => async () => { throw new Error("release failed"); },
+    close: async () => { log.push(held ? "close replacement" : "close old"); },
+    ping: async () => { if (held) log.push("replacement ping"); },
+  }) });
+  await expect(slot.activateCapabilities(applying(log))).rejects.toThrow("release failed");
+  expect(log).not.toContain("commit");
+  expect(log).not.toContain("replacement ping");
+  expect(log.indexOf("rollback")).toBeGreaterThan(-1);
+  expect(slot.editing).toBe(false);
+});
+
+it("a persistent private storage failure at commit closes the held replacement, never polls and keeps the journal", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-slot-commit-"));
+  try {
+    const log: string[] = [];
+    const hooks = { onHeld: () => {} };
+    const { slot } = await readySlot({
+      open: async (_item, _signal, held) => { if (held) hooks.onHeld(); return stubAgent({
+        close: async () => { log.push(held ? "close replacement" : "close old"); },
+        ping: async () => { if (held) log.push("replacement ping"); },
+        releaseInitialHold: async () => { log.push("release hold"); },
+      }); },
+    });
+    const manager = new CapabilityManager({ agentDir: dir, env: "staging", active: false, activate: (apply) => slot.activateCapabilities(apply) });
+    slot.capabilities = manager;
+    try {
+      const file = [{ path: "sample/SKILL.md", text: "---\nname: sample\ndescription: A sample skill\n---\nGuidance only." }];
+      const staged = await manager.command("stage-skill", { revision: (await manager.view()).revision, files: file, replace: false, enabled: true });
+      hooks.onHeld = () => { rmSync(join(dir, ".capabilities/pending.json")); mkdirSync(join(dir, ".capabilities/pending.json")); };
+      await manager.command("apply", { revision: staged.revision, requestId: "disk" });
+      await vi.waitFor(() => expect(log).toContain("close replacement"));
+      await slot.pending;
+      expect(log).not.toContain("release hold");
+      expect(log).not.toContain("replacement ping");
+      expect(existsSync(join(dir, ".capabilities/journal.json"))).toBe(true);
+      expect(slot.entry.state).toBe("stopped");
+    } finally { await manager.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

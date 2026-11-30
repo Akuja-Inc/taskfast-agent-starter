@@ -267,6 +267,9 @@ export class AgentSlot {
         this.controller = controller;
         this.entry = { id: this.entry.id, generation, role: this.entry.role, state: "starting", phase: "waiting-for-close" };
         if (owned) await this.closeOwned(owned);
+        const idle = release;
+        release = undefined;
+        await idle?.();
         await this.start(generation, controller, true);
         const replacement = this.owned;
         if (!replacement || replacement === owned || !this.current(generation)) throw new Error("agent could not reopen after applying capabilities");
