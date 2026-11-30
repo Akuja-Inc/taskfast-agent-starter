@@ -12,6 +12,7 @@ export type StreamStatus = "connected" | "reconnecting" | "restarting" | "auth f
 export interface DeadLetter { id: string; at: string; reason: string; line: string }
 
 interface PumpOptions {
+  bin: string;
   runtime: Runtime;
   deliver(event: MarketEvent): Promise<void>;
   deadLetter(line: string, reason: string): void;
@@ -49,7 +50,7 @@ export function assertPumpCli(bin: string, runtime: Runtime): string {
 function runEventPump(opts: PumpOptions): Promise<number | null> {
   const o = guarded(opts);
   const args = ["events", "stream", "--ack-stdin", "--env", o.runtime.env];
-  const child = spawn(taskfastBin(), args, {
+  const child = spawn(o.bin, args, {
     env: cliEnv(o.runtime),
     cwd: agentDirectory(o.runtime),
     stdio: ["pipe", "pipe", "pipe"],
@@ -143,7 +144,7 @@ async function runEventPumpForever(opts: PumpOptions & { signal: AbortSignal; mi
   }
 }
 
-const SENTINEL_STATUS: Record<string, StreamStatus | undefined> = { connected: "connected", resumed: "connected", reconnecting: "reconnecting", auth_failed: "auth failed" };
+const SENTINEL_STATUS: Record<string, StreamStatus> = { connected: "connected", resumed: "connected", reconnecting: "reconnecting", auth_failed: "auth failed" };
 
 async function handle(line: string, o: Guarded, stdin: NodeJS.WritableStream, failures: Map<string, number>, stop: () => void): Promise<void> {
   const log = o.log;
@@ -156,8 +157,7 @@ async function handle(line: string, o: Guarded, stdin: NodeJS.WritableStream, fa
   if (msg === null || typeof msg !== "object" || Array.isArray(msg)) return log(`not a JSON object, skipped: ${line.slice(0, 200)}`);
   const m = msg as Record<string, unknown>;
   if (typeof m.sentinel === "string") {
-    const status = SENTINEL_STATUS[m.sentinel];
-    if (status) o.onStatus(status);
+    if (Object.hasOwn(SENTINEL_STATUS, m.sentinel)) o.onStatus(SENTINEL_STATUS[m.sentinel]!);
     return log(`sentinel ${m.sentinel}`);
   }
   const id = eventIdProblem(m) ? null : (m.event_id as string);
@@ -247,10 +247,11 @@ export function startListener(o: {
   log?(line: string): void;
   tuning?: { maxAttempts?: number; deliverTimeoutMs?: number; idleRestartMs?: number; minDelayMs?: number; maxDelayMs?: number };
 }): { close(): Promise<void> } {
-  assertPumpCli(taskfastBin(), o.runtime);
+  const bin = taskfastBin();
+  assertPumpCli(bin, o.runtime);
   const stop = new AbortController();
   const running = runEventPumpForever({
-    ...o.tuning, runtime: o.runtime, signal: stop.signal, deliver: o.deliver, onStatus: o.onStatus, log: o.log,
+    ...o.tuning, bin, runtime: o.runtime, signal: stop.signal, deliver: o.deliver, onStatus: o.onStatus, log: o.log,
     deadLetter: (line, reason) => appendDeadLetter(o.runtime, line, reason),
   });
   return { close: async () => { stop.abort(); await running; } };

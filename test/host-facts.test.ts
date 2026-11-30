@@ -1,7 +1,4 @@
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import type { Ledger } from "../src/console.js";
 import type { CliResult } from "../src/core/cli.js";
 import type { Json } from "../src/core/types.js";
@@ -10,15 +7,13 @@ import { HostFactCache, WALLET_TTL_MS, READ_TTL_MS } from "../src/host-facts.js"
 const TASK = "11111111-1111-4111-8111-111111111111";
 const empty: Ledger = { actions: {}, events: {} };
 const paid = (n: number): Ledger => ({ actions: Object.fromEntries(Array.from({ length: n }, (_, i) => [`a${i}`, { amount: 5, status: "done" }])), events: {} }) as unknown as Ledger;
-const dirs: string[] = [];
-afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 const gate = () => { let release = () => {}; const promise = new Promise<void>((resolve) => { release = resolve; }); return { promise, release }; };
 
-function cache(run: (args: string[]) => Promise<CliResult>, extra: { deadLetters?: () => { id: string; at: string; reason: string; line: string }[] } = {}) {
+function cache(run: (args: string[]) => Promise<CliResult>) {
   const state = { now: 1_000, live: true };
   const subject = new HostFactCache({
     run, live: () => state.live, now: () => state.now, unlockFile: () => undefined, pollIntervalMs: 60_000,
-    deadLetters: extra.deadLetters ?? (() => []),
+    deadLetters: () => [],
   });
   return { subject, state };
 }

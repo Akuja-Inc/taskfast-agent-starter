@@ -21,10 +21,12 @@ const context = BACKGROUND_CONTEXT;
 const dirs: string[] = [];
 const agents: MarketplaceAgent[] = [];
 const stops: AbortController[] = [];
+const listeners: { close(): Promise<void> }[] = [];
 const runs: Promise<unknown>[] = [];
 const gates: { resolve(): void }[] = [];
 const originalBin = process.env.TASKFAST_BIN;
 afterEach(async () => {
+  await Promise.allSettled(listeners.splice(0).map((listener) => listener.close()));
   stops.splice(0).forEach((stop) => stop.abort());
   gates.splice(0).forEach((gate) => gate.resolve());
   await Promise.allSettled(runs.splice(0));
@@ -33,6 +35,11 @@ afterEach(async () => {
   else process.env.TASKFAST_BIN = originalBin;
   dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
 });
+function listen(options: Parameters<typeof startListener>[0]) {
+  const listener = startListener(options);
+  listeners.push(listener);
+  return listener;
+}
 function marker() {
   let resolve = () => {};
   const promise = new Promise<void>((done) => { resolve = done; });
@@ -121,7 +128,7 @@ it("the real pump ACKs durable admission, not a blocked model, and the admitted 
   const deliveryStarted = marker();
   const admissionRelease = marker();
   process.env.TASKFAST_BIN = fixture.bin;
-  const listener = startListener({
+  const listener = listen({
     runtime: fixture.runtime,
     deliver: async (incoming) => { deliveryStarted.resolve(); await admissionRelease.promise; await agent.deliver(incoming); },
     tuning: { deliverTimeoutMs: 4000 },
@@ -153,7 +160,7 @@ it("does not ACK when durable admission fails because the agent's store is close
   const fixture = streamFixture({ dir, incoming: event("not-admitted") });
   const logs: string[] = [];
   process.env.TASKFAST_BIN = fixture.bin;
-  const listener = startListener({
+  const listener = listen({
     runtime: fixture.runtime,
     deliver: (incoming) => agent.deliver(incoming), log: (line) => logs.push(line), tuning: { deliverTimeoutMs: 1000 },
   });
@@ -170,7 +177,7 @@ it("restarts exited stream children and ACKs a replay without duplicating model 
   const fixture = streamFixture({ dir, incoming: event("replayed-event"), exitAfterAck: true });
   const logs: string[] = [];
   process.env.TASKFAST_BIN = fixture.bin;
-  const listener = startListener({
+  const listener = listen({
     runtime: fixture.runtime,
     deliver: (incoming) => agent.deliver(incoming), log: (line) => logs.push(line), tuning: { minDelayMs: 10, maxDelayMs: 20 },
   });

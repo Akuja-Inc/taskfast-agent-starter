@@ -178,10 +178,24 @@ it("close resolves with the stream stopped, so a late admission cannot ACK", asy
 });
 
 it("reports typed stream status and ignores sentinels that are not a status", async () => {
-  const { runtime } = folder({ sentinels: ["connected", "closing", "reconnecting", "resumed", "acked", "auth_failed"], exitAfterSentinels: true });
+  const { runtime } = folder({ sentinels: ["connected", "constructor", "__proto__", "closing", "toString", "reconnecting", "resumed", "acked", "auth_failed"], exitAfterSentinels: true });
   const { statuses } = listen(runtime);
   await expect.poll(() => statuses.length, { timeout: 4000 }).toBeGreaterThanOrEqual(6);
   expect(statuses.slice(0, 6)).toEqual(["connected", "reconnecting", "connected", "auth failed", "restarting", "connected"]);
+});
+
+it("keeps launching the CLI that passed the version check, even after TASKFAST_BIN changes", async () => {
+  const { runtime, journal, dir } = folder({ sentinels: ["connected"], exitAfterSentinels: true });
+  const old = join(dir, "old-taskfast");
+  const launched = join(dir, "old-launched");
+  writeFileSync(old, `#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(launched)}, "launched");\nif (process.argv[2] === "--version") process.stdout.write("taskfast 0.18.0\\n");\n`);
+  chmodSync(old, 0o700);
+  listen(runtime);
+  await expect.poll(() => records(journal).filter((item) => item.kind === "start").length, { timeout: 4000 }).toBeGreaterThanOrEqual(1);
+  process.env.TASKFAST_BIN = old;
+  const before = records(journal).filter((item) => item.kind === "start").length;
+  await expect.poll(() => records(journal).filter((item) => item.kind === "start").length, { timeout: 4000 }).toBeGreaterThanOrEqual(before + 2);
+  expect(existsSync(launched)).toBe(false);
 });
 
 it("a throwing onStatus does not stop ACKs", async () => {
