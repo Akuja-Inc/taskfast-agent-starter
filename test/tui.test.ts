@@ -216,13 +216,76 @@ it("turns only promotion and withdrawal 404 and 409 races into the exact late-me
   expect(actionError("messages/selected-id", undefined, "Connection lost")).toBe("Connection lost");
   expect(actionError("messages/selected-id", 500, "Try again")).toBe("Try again");
   expect(actionError("orders/1", 404, "Order missing")).toBe("Order missing");
+  expect(actionError("spec", 409, "limits changed; refresh")).toBe("Limits changed elsewhere. Esc drops this draft and shows the current limits.");
+  expect(actionError("spec", 409, "agent lifecycle changed; refresh before trying again")).toBe("agent lifecycle changed; refresh before trying again");
+  expect(actionError("spec", 400, "limits changed; refresh")).toBe("limits changed; refresh");
   expect(actionError("steer/selected-id", 500, "Try again")).toBe("Try again");
 });
 
-it("keys replies by turn time and place, so they hold when the transcript window slides", () => {
+it("keys replies by the input's id and the reply's place in it, so they hold when the transcript window slides", () => {
   const view = fixtureView();
+  const whole = screen(view, 120, NOW);
   const slid = screen({ ...view, timeline: view.timeline.slice(1) }, 120, NOW);
-  expect(slid.turns[0].replies[0].key).toBe(screen(view, 120, NOW).turns[1].replies[0].key);
+  expect(slid.turns[0].replies[0].key).toBe(whole.turns[1].replies[0].key);
+  expect(whole.turns[1].replies[0].key).toBe(`${view.timeline[1].id}r0`);
+  expect(whole.turns[0].replies[1].key).toBe(`${view.timeline[0].id}r1`);
+});
+
+it("opens each reply's tool calls alone when two replies in a turn reuse the same first call id", () => {
+  const view = fixtureView();
+  const reply = () => ({ text: "Done", calls: [{ id: "shared", name: "task_get", arguments: {}, outcome: "ok" as const }], tasks: [] });
+  const twins = { ...view, timeline: [{ id: "one-input", kind: "poll" as const, at: 3, text: "Check", replies: [reply(), reply()] }] };
+  const [first, second] = screen(twins, 120, NOW).turns[0].replies.map((drawn) => drawn.key);
+  expect(first).not.toBe(second);
+  const k = keys(twins);
+  k.run("enter");
+  expect(k.ui.open).toEqual([first]);
+  k.run("j", "enter");
+  expect(k.ui.open).toEqual([first, second]);
+  k.run("enter");
+  expect(k.ui.open).toEqual([first]);
+});
+
+it("keeps two turns that share a timestamp apart", () => {
+  const view = fixtureView();
+  const turn = (id: string, text: string) => ({ id, kind: "event" as const, at: 7, text: "", event: { event: "task.updated" }, replies: [{ text, calls: [], tasks: [] }] });
+  const twins = { ...view, timeline: [turn("first-input", "Once"), turn("twin-input", "Again")] };
+  const replyKeys = screen(twins, 120, NOW).turns.flatMap((drawn) => drawn.replies.map((reply) => reply.key));
+  expect(new Set(replyKeys).size).toBe(2);
+  const k = keys(twins);
+  k.run("j", "r");
+  expect(k.ui.raw).toEqual(["turn:twin-input"]);
+});
+
+it("shows the paused waiting count from queued messages and admitted events alone", () => {
+  const view = { ...fixtureView(), queuedMessages: [{ requestId: "placed", text: "In the Pi inbox", mode: "followUp" as const }] };
+  expect(view.operator.messages).toEqual([]);
+  expect(screen(view, 120, NOW).state).toBe("paused · 2 waiting");
+});
+
+it("names every money tool when spending is frozen", () => {
+  const drawn = screen({ ...fixtureView(), operator: { ...fixtureView().operator, frozen: true } }, 120, NOW);
+  expect(drawn.frozen).toBe(true);
+  expect(drawn.freeze?.bar).toContain("bond posting");
+  expect(drawn.freeze?.confirm).toContain("bond posting");
+  expect(drawn.freeze?.bar).toContain("submission-fee retries");
+});
+
+it("lists tasks the newer tools touched under the group the shared table gives them", () => {
+  const view = fixtureView();
+  view.timeline[0].replies[0].tasks.push({ id: "33333333-3333-4333-8333-333333333333", via: "bond_post" });
+  const tasks = screen(view, 120, NOW).sidebar.tasks;
+  expect(tasks["WORKING ON"].map((ref) => ref.id)).toEqual(["33333333-3333-4333-8333-333333333333"]);
+});
+
+it("strips escapes from the wallet error, task titles and task summaries after the projection builds them", () => {
+  const view = fixtureView();
+  view.host = { ...view.host!, wallet: { error: "no route\x1b]0;x\x07\x9b2J" }, tasks: { [TASK]: { task: { id: TASK, title: "Edit\x1b]0;x\x07 a page", status: "open\x9b31m", budget_max: "15.00" } } } };
+  const drawn = screen(view, 120, NOW);
+  expect(drawn.sidebar.readiness[0].detail).toBe("unavailable: no route");
+  const task = drawn.turns[0].replies[0].tasks[0];
+  expect(task.title).toBe("Edit a page");
+  expect(task.summary).toBe("open · budget $15.00");
 });
 
 // Presses keys in order against one view; returns every effect they asked for.
@@ -264,14 +327,14 @@ it("turns timeline keys into console actions, and asks y/n before freezing", () 
   k.run("tab", "tab");
   expect(k.ui.panel).toBe("timeline");
   k.run("enter");
-  expect(k.ui.open).toEqual([`${Date.parse("2026-10-13T09:00:00Z")}r0`]);
+  expect(k.ui.open).toEqual([screen(view, 0, NOW).turns[0].replies[0].key]);
   expect(k.run("o")).toEqual([{ kind: "open", url: `http://localhost:4000/tasks/${TASK}` }]);
   // An event the agent has not answered yet still opens its task.
   const unanswered = { ...view, env: "staging" as const, timeline: [{ id: "x", kind: "event" as const, at: 1, text: "", event: { event: "task.assigned", task_id: TASK }, replies: [] }] };
   expect(keys(unanswered).run("o")).toEqual([{ kind: "open", url: `https://staging.taskfast.app/tasks/${TASK}` }]);
   k.run("j", "j", "r");
   expect(k.ui.reply).toBe(2);
-  expect(k.ui.raw).toContain(`turn:${Date.parse("2026-10-13T10:00:00Z")}`);
+  expect(k.ui.raw).toContain(`turn:${view.timeline[1].id}`);
   k.run("G");
   expect(k.ui.reply).toBe(3);
   k.run("g");
@@ -308,7 +371,7 @@ it("edits the settings: orders, fields, and save only after y/n, with spending c
   const saving = keys(view, ui);
   expect(saving.run("ctrl+s")).toEqual([]);
   expect(saving.ui.confirm).toEqual({ kind: "save", lines: ["Per job limit $20.00 → $30.00"] });
-  expect(saving.run("y")).toEqual([{ kind: "call", method: "PUT", action: "spec", body: ui.draft }]);
+  expect(saving.run("y")).toEqual([{ kind: "call", method: "PUT", action: "spec", body: { ...ui.draft, expectLimits: { perJobUsd: 20, dailyUsd: 50 } } }]);
   // The draft stays until the server accepts it, so a refused save loses nothing.
   expect(saving.ui.draft).toEqual(ui.draft);
 
@@ -328,13 +391,27 @@ it("edits the settings: orders, fields, and save only after y/n, with spending c
   expect(discarding.run("1", "q")).toEqual([{ kind: "quit" }]);
 });
 
+it("sends an empty expectLimits when the agent had no limits, and the limits the draft was opened against otherwise", () => {
+  const view = fixtureView();
+  delete view.spec.limits;
+  const saving = keys(view, setField({ ...initialUi(), tab: "settings" }, view, "temperament", "curt"));
+  saving.run("ctrl+s");
+  expect(saving.run("y")).toEqual([{ kind: "call", method: "PUT", action: "spec", body: expect.objectContaining({ expectLimits: {} }) }]);
+  const stale = fixtureView();
+  const drafting = setField({ ...initialUi(), tab: "settings" }, stale, "temperament", "curt");
+  stale.spec = { ...stale.spec, limits: { perJobUsd: 99 } };
+  const confirming = keys(stale, drafting);
+  confirming.run("ctrl+s");
+  expect(confirming.run("y")).toEqual([{ kind: "call", method: "PUT", action: "spec", body: expect.objectContaining({ expectLimits: { perJobUsd: 20, dailyUsd: 50 } }) }]);
+});
+
 it("preserves a saved polling interval when the TUI edits and saves another field", () => {
   const view = fixtureView();
   view.spec.pollIntervalMinutes = 42;
   const ui = setField({ ...initialUi(), tab: "settings" }, view, "temperament", "curt");
   const saving = keys(view, ui);
   saving.run("ctrl+s");
-  expect(saving.run("y")).toEqual([{ kind: "call", method: "PUT", action: "spec", body: { ...view.spec, dials: { ...view.spec.dials, temperament: "curt" } } }]);
+  expect(saving.run("y")).toEqual([{ kind: "call", method: "PUT", action: "spec", body: { ...view.spec, dials: { ...view.spec.dials, temperament: "curt" }, expectLimits: view.spec.limits } }]);
   expect(ui.draft?.pollIntervalMinutes).toBe(42);
 });
 

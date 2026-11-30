@@ -100,12 +100,12 @@ describe.skipIf(!browserPath)("console URL navigation in Chromium", () => {
     await page.push("navTest.click('Capabilities')", cap());
     await page.until("document.querySelector('[data-cap-name=catalog]') !== null");
     await page.push("navTest.agent('beta')", "/agents/beta?tab=capabilities");
-    await page.until("document.body.innerText.includes('Capabilities · Beta')");
+    await page.until("document.body.innerText.includes('Capabilities · beta')");
     await page.evaluate("history.back()");
-    await page.until("document.body.innerText.includes('Capabilities · Alpha')");
+    await page.until("document.body.innerText.includes('Capabilities · alpha')");
     expect(await page.path()).toBe(cap());
     await page.evaluate("history.forward()");
-    await page.until("document.body.innerText.includes('Capabilities · Beta')");
+    await page.until("document.body.innerText.includes('Capabilities · beta')");
 
     const query = new URLSearchParams();
     for (const index of [0, 3, 9, 27]) query.append("open", f.timeline[index].id + ":call-" + index);

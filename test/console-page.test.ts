@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { LIVE, PAGE } from "../src/console-page.js";
+import { roster as rosterOf } from "./roster.js";
 
 // The page script expects a browser. A tiny fake DOM is enough to boot it and inspect
 // the timeline it renders; every node implements only what el() and icon() call.
@@ -106,7 +107,7 @@ const bootPage = (fetch: (path?: unknown, init?: unknown) => Promise<unknown> = 
   const boot = new Function(
     "document", "Node", "sessionStorage", "localStorage", "location", "history",
     "addEventListener", "ResizeObserver", "fetch", "matchMedia", "setInterval", "confirm", "innerHeight", "scrollY", "scrollBy",
-    `${script}\nreturn { header, turnCard, replyBlock, lastSaid, timelineTab, showFrom, jumpTo, onScroll, render, refresh, selectAgent, selectTab, destination, navigate, capabilities, location, history, setDiscard(value) { confirm = () => value; }, acceptView(next) { view = next; render(); }, startupAction, ui, document, app, unlock, submitMessage, promoteMessage, withdrawMessage, viaLabel, setRoster(entries) { token = 'test'; list = { env: 'local', agents: entries }; if (!ui.agent) ui.agent = entries[0]?.id; syncSelection(); render(); }, setView(next) { token = 'test'; ui.agent = 'shop'; list = { env: 'local', agents: [{ id: 'shop', name: 'Demo', role: 'poster' }] }; view = next; following.key = 'test shop 0'; following.up = true; }, setEnv(env) { list = { ...list, env }; } };`,
+    `${script}\nreturn { header, turnCard, replyBlock, lastSaid, timelineTab, showFrom, jumpTo, onScroll, render, refresh, selectAgent, selectTab, destination, navigate, capabilities, location, history, setDiscard(value) { confirm = () => value; }, acceptView(next) { view = next; render(); }, startupAction, ui, document, app, unlock, submitMessage, promoteMessage, withdrawMessage, viaLabel, setRoster(entries) { token = 'test'; list = { env: 'local', agents: entries }; if (!ui.agent) ui.agent = entries[0]?.id; syncSelection(); render(); }, setView(next) { token = 'test'; ui.agent = 'shop'; list = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] }; view = next; following.key = 'test shop 0'; following.up = true; }, setEnv(env) { list = { ...list, env }; } };`,
   );
   return Object.assign(boot(
     fakeDocument, FakeNode, storage, storage,
@@ -413,7 +414,7 @@ it("holds the reading anchor when a turn arrives while the reader is scrolled up
 });
 
 it("scrolls an admitted send into view from any position while focus restores without scrolling", async () => {
-  const roster = { env: 'local', agents: [{ id: 'shop', name: 'Demo', role: 'poster' }] };
+  const roster = rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 });
   const page = bootPage((path, init) => {
     if ((init as RequestInit | undefined)?.method === 'POST') return Promise.resolve(new Response(null, { status: 204 }));
     if (path === '/api/agents') return Promise.resolve(new Response(JSON.stringify(roster)));
@@ -715,6 +716,22 @@ it("counts operator messages already in Pi's inbox in the paused waiting summary
     { requestId: 'second', text: 'Queued steer', mode: 'steer' },
   ] });
   expect(nodes(page.timelineTab()).find((node) => node.getAttribute('class') === 'note')?.textContent).toContain('3 waiting');
+});
+
+it("shows the paused waiting count the timeline shows, from queued messages and admitted events", () => {
+  const page = bootPage();
+  page.setView({ ...demoView(), events: { event: { kind: 'admitted' } }, queuedMessages: [{ requestId: 'placed', text: 'Placed in the Pi inbox', mode: 'followUp' }] });
+  const header = page.header().flatMap((node) => node ? nodes(node) : []).map((node) => node.textContent);
+  expect(header).toContain('paused · 2 waiting');
+  expect(nodes(page.timelineTab()).find((node) => node.getAttribute('class') === 'note')?.textContent).toContain('2 waiting');
+});
+
+it("groups a bond posting under the tasks the agent is working on", () => {
+  const page = bootPage();
+  const id = '33333333-3333-4333-8333-333333333333';
+  page.setView({ ...demoView(), timeline: [{ id: 'turn-1', kind: 'poll', at: 1, text: 'Check', replies: [{ text: '', calls: [], tasks: [{ id, via: 'bond_post' }] }] }] });
+  const panel = nodes(page.timelineTab()).filter((node) => node.textContent.startsWith('WORKING ON'));
+  expect(panel.map((node) => node.textContent)).toContain('WORKING ON · 1');
 });
 
 it("retains a failed send's ID and mode across retry keys, but edits create a new identity", async () => {
@@ -1460,7 +1477,7 @@ const ordersPage = (orders: string[], answer: (method: string, path: string, bod
   const calls: [string, string, unknown][] = [];
   const page = bootPage(async (path: unknown, init?: unknown) => {
     const { method = 'GET', body } = (init ?? {}) as RequestInit;
-    if (path === '/api/agents') return new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', name: 'Demo', role: 'poster' }] }));
+    if (path === '/api/agents') return new Response(JSON.stringify(rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 })));
     const parsed = body ? JSON.parse(String(body)) : undefined;
     calls.push([method, String(path), parsed]);
     return answer(method, String(path), parsed);
@@ -1566,7 +1583,7 @@ it("sends the list revision it rendered with an order edit and delete, and one m
   const calls: [string, unknown][] = [];
   const page = bootPage(async (path: unknown, init?: unknown) => {
     const { method = 'GET', body } = (init ?? {}) as RequestInit;
-    if (path === '/api/agents') return new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', name: 'Demo', role: 'poster' }] }));
+    if (path === '/api/agents') return new Response(JSON.stringify(rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 })));
     calls.push([method, body ? JSON.parse(String(body)) : undefined]);
     return new Response(null, { status: 204 });
   });
@@ -1642,7 +1659,7 @@ const notesPage = (notes: string[], answer: () => Promise<Response>) => {
   const calls: [string, string, unknown][] = [];
   const page = bootPage(async (path: unknown, init?: unknown) => {
     const { method = 'GET', body } = (init ?? {}) as RequestInit;
-    if (path === '/api/agents') return new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', name: 'Demo', role: 'poster' }] }));
+    if (path === '/api/agents') return new Response(JSON.stringify(rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 })));
     calls.push([method, String(path), body ? JSON.parse(String(body)) : undefined]);
     return answer();
   });
@@ -1696,7 +1713,7 @@ const limitsPage = (answer: () => Response) => {
   const calls: [string, string, unknown][] = [];
   const page = bootPage(async (path: unknown, init?: unknown) => {
     const { method = 'GET', body } = (init ?? {}) as RequestInit;
-    if (path === '/api/agents') return new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', name: 'Demo', role: 'poster' }] }));
+    if (path === '/api/agents') return new Response(JSON.stringify(rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 })));
     calls.push([method, String(path), body ? JSON.parse(String(body)) : undefined]);
     return answer();
   });
@@ -1760,4 +1777,58 @@ it("never sends a stale limit from the agent.json form's draft", () => {
   page.ui.specDraft = { ...demoView().spec, instructions: 'New words', limits: { perJobUsd: 99 } }; page.render();
   nodes(page.app).find((node) => node.tagName === 'BUTTON' && node.textContent === 'Save & reopen')!.listeners.click[0]({});
   expect(requests).toEqual([expect.objectContaining({ instructions: 'New words', limits: { perJobUsd: 20, dailyUsd: 50 } })]);
+});
+
+it("pins the limits the agent.json form was drafted against when it saves", () => {
+  const requests: unknown[] = [];
+  const page = bootPage((_path, init) => { requests.push(JSON.parse(String((init as RequestInit).body))); return new Promise<never>(() => {}); });
+  page.setView({ ...demoView(), spec: { ...demoView().spec, limits: { perJobUsd: 20, dailyUsd: 50 } } }); page.ui.tab = 'settings'; page.render();
+  page.ui.specDraft = { ...demoView().spec, instructions: 'New words', limits: { perJobUsd: 99 } }; page.render();
+  nodes(page.app).find((node) => node.tagName === 'BUTTON' && node.textContent === 'Save & reopen')!.listeners.click[0]({});
+  expect(requests).toEqual([expect.objectContaining({ limits: { perJobUsd: 20, dailyUsd: 50 }, expectLimits: { perJobUsd: 20, dailyUsd: 50 } })]);
+});
+
+it("keeps the agent.json draft and says why when its save is refused because the limits changed elsewhere", async () => {
+  const page = bootPage((_path, init) => (init as RequestInit).method === 'PUT' ? Promise.resolve(new Response(JSON.stringify({ error: 'limits changed; refresh' }), { status: 409, headers: { 'content-type': 'application/json' } })) : new Promise<never>(() => {}));
+  page.setView({ ...demoView(), spec: { ...demoView().spec, limits: { perJobUsd: 20, dailyUsd: 50 } } }); page.ui.tab = 'settings'; page.render();
+  page.ui.specDraft = { ...demoView().spec, instructions: 'New words' }; page.render();
+  nodes(page.app).find((node) => node.tagName === 'BUTTON' && node.textContent === 'Save & reopen')!.listeners.click[0]({});
+  await settle();
+  expect((page.ui as unknown as { error: string }).error).toContain('Limits changed in another tab or the terminal UI');
+  expect(page.ui.specDraft).toMatchObject({ instructions: 'New words' });
+});
+
+it("draws the refused save's warning when the new agent view arrived before the refusal", async () => {
+  let refuse = () => {};
+  const page = bootPage((_path, init) => (init as RequestInit).method === 'PUT'
+    ? new Promise<Response>((resolve) => { refuse = () => resolve(new Response(JSON.stringify({ error: 'limits changed; refresh' }), { status: 409, headers: { 'content-type': 'application/json' } })); })
+    : new Promise<never>(() => {}));
+  const stale = { ...demoView(), spec: { ...demoView().spec, limits: { perJobUsd: 20, dailyUsd: 50 } } };
+  page.setView(stale); page.ui.tab = 'settings'; page.render();
+  page.ui.specDraft = { ...stale.spec, instructions: 'New words' }; page.render();
+  nodes(page.app).find((node) => node.tagName === 'BUTTON' && node.textContent === 'Save & reopen')!.listeners.click[0]({});
+  page.acceptView({ ...stale, spec: { ...stale.spec, limits: { perJobUsd: 15, dailyUsd: 50 } } });
+  refuse();
+  await settle();
+  expect(page.app.textContent).toContain('Limits changed in another tab or the terminal UI');
+});
+
+it("draws the refused save's warning in place when the instructions field has focus, keeping focus and typed text", async () => {
+  let refuse = () => {};
+  const page = bootPage((_path, init) => (init as RequestInit).method === 'PUT'
+    ? new Promise<Response>((resolve) => { refuse = () => resolve(new Response(JSON.stringify({ error: 'limits changed; refresh' }), { status: 409, headers: { 'content-type': 'application/json' } })); })
+    : new Promise<never>(() => {}));
+  const stale = { ...demoView(), spec: { ...demoView().spec, limits: { perJobUsd: 20, dailyUsd: 50 } } };
+  page.setView(stale); page.ui.tab = 'settings'; page.render();
+  page.ui.specDraft = { ...stale.spec, instructions: 'New words' }; page.render();
+  nodes(page.app).find((node) => node.tagName === 'BUTTON' && node.textContent === 'Save & reopen')!.listeners.click[0]({});
+  page.acceptView({ ...stale, spec: { ...stale.spec, limits: { perJobUsd: 15, dailyUsd: 50 } } });
+  const field = nodes(page.app).find((node) => node.tagName === 'TEXTAREA')!;
+  field.focus();
+  refuse();
+  await settle();
+  expect(page.app.textContent).toContain('Limits changed in another tab or the terminal UI');
+  expect(page.document.activeElement).toBe(field);
+  expect(page.app.contains(field)).toBe(true);
+  expect(page.ui.specDraft).toMatchObject({ instructions: 'New words' });
 });

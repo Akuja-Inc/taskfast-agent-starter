@@ -1,0 +1,111 @@
+import { expect, it } from "vitest";
+import { consoleProjection } from "../src/console-projection.js";
+import type { ConsoleView } from "../src/console.js";
+import { TOOLS } from "../src/core/tools.js";
+
+const projection = consoleProjection();
+const { mentionsMoney, ORDER_SAMPLES } = projection;
+const TASK = "11111111-1111-4111-8111-111111111111";
+const properties = (name: string) => (TOOLS[name as keyof typeof TOOLS].schema as { properties: Record<string, unknown> }).properties;
+
+const pausedView = () => ({
+  operator: { paused: true, frozen: false, messages: [], orders: [] },
+  queuedMessages: [{ requestId: "placed", text: "Placed in the Pi inbox", mode: "followUp" }],
+  events: { "event:e2": { kind: "admitted", event: { event_id: "e2" }, attempt: 0 }, "event:e3": { kind: "done" } },
+  timeline: [], actions: {}, spend: {}, attention: [], notes: [],
+  spec: { model: "faux:test", limits: { dailyUsd: 50 } },
+}) as unknown as ConsoleView;
+
+it("waiting counts placed, buffered and steer-intent messages plus admitted events", () => {
+  expect(projection.waiting(pausedView())).toBe(2);
+});
+
+it("derives the money tools from the TOOLS kinds and names each in every frozen text", () => {
+  const money = Object.entries(TOOLS).filter(([, spec]) => spec.kind === "money").map(([name]) => name).sort();
+  expect([...projection.MONEY_TOOLS].sort()).toEqual(money);
+  expect(Object.keys(projection.MONEY_LABELS).sort()).toEqual(money);
+  for (const label of Object.values(projection.MONEY_LABELS)) {
+    for (const text of Object.values(projection.frozen)) expect(text.toLowerCase()).toContain(label);
+  }
+});
+
+it("keeps the frozen banner wording the page already shows", () => {
+  expect(projection.frozen.banner).toBe("Posting, escrow funding, bond posting and submission-fee retries are refused before their final check. Reads, messages and other actions, such as task approval, can still run. A command already sent is not cancelled.");
+  expect(projection.frozen.bar).toContain("bond posting");
+  expect(projection.frozen.confirm).toContain("bond posting");
+});
+
+it("groups or deliberately ungroups every task-touching tool, and names only real tools", () => {
+  const touching = [...Object.keys(TOOLS).filter((name) => "task_id" in properties(name)), "post_task"];
+  const grouped = Object.keys(projection.TASK_GROUPS), ungrouped = [...projection.UNGROUPED];
+  expect(grouped.filter((name) => ungrouped.includes(name))).toEqual([]);
+  expect(new Set([...grouped, ...ungrouped]).size).toBe(grouped.length + ungrouped.length);
+  for (const name of touching) expect([...grouped, ...ungrouped], name).toContain(name);
+  for (const name of [...grouped, ...ungrouped]) expect(Object.keys(TOOLS), name).toContain(name);
+  expect(projection.TASK_GROUPS).toMatchObject({ bond_post: "WORKING ON", task_abort: "WORKING ON", task_open: "POSTED", bid_cancel: "BIDDING", post_task: "POSTED", task_claim: "WORKING ON" });
+});
+
+it("lists each task once per group, in first-seen order, by the tool that touched it", () => {
+  const other = "22222222-2222-4222-8222-222222222222";
+  const view = { ...pausedView(), timeline: [{ id: "t", kind: "poll", at: 1, text: "", replies: [
+    { text: "", calls: [], tasks: [{ id: TASK, via: "bond_post" }, { id: other, via: "task_get" }, { id: TASK, via: "task_abort" }, { id: other, via: "bid_create" }] },
+  ] }] } as unknown as ConsoleView;
+  expect(projection.taskGroups(view)).toEqual({ POSTED: [], BIDDING: [{ id: other, via: "bid_create" }], "WORKING ON": [{ id: TASK, via: "bond_post" }] });
+});
+
+it("keys turns by their input id and replies by id plus first call, or by place", () => {
+  const turn = { id: "abc", at: 5, replies: [{ calls: [{ id: "call-1" }] }, { calls: [] }] };
+  expect(projection.turnKey(turn)).toBe("abc");
+  expect(projection.replyKey(turn, turn.replies[0], 0)).toBe("abc:call-1");
+  expect(projection.replyKey(turn, turn.replies[1], 1)).toBe("abcr1");
+});
+
+it("keys terminal rows by turn id and place, apart from the browser's call-based link key", () => {
+  expect(projection.rowKey({ id: "abc" }, 2)).toBe("abcr2");
+});
+
+it("pins the limits a spec save was drafted against, and an absent limit becomes an empty object", () => {
+  const spec = pausedView().spec;
+  expect(projection.specBody(spec, spec.limits)).toEqual({ ...spec, expectLimits: { dailyUsd: 50 } });
+  const bare = { ...spec, limits: undefined };
+  expect(projection.specBody(bare, undefined)).toMatchObject({ expectLimits: {} });
+});
+
+it("formats money, USDC, links and the environment banner", () => {
+  expect(projection.money(15)).toBe("$15.00");
+  expect(projection.money(undefined)).toBe("$0.00");
+  expect(projection.usdc({ balance: { available_balance: "20000000" } })).toBe("20.00 USDC");
+  expect(projection.usdc({ error: "no route" })).toBe("unavailable: no route");
+  expect(projection.usdc(undefined)).toBe("unknown");
+  expect(projection.taskLink("staging", TASK)).toBe(`https://staging.taskfast.app/tasks/${TASK}`);
+  expect(projection.banner("prod")).toEqual({ tone: "production", text: "PRODUCTION · real money · every post and escrow spends USDC" });
+});
+
+it("reports spend, uncertain spend and readiness from one view", () => {
+  const view = { ...pausedView(), spend: { "2026-10-13": 15 }, actions: { a: { status: "uncertain", day: "2026-10-13", amount: 15 }, b: { status: "ok", day: "2026-10-13", amount: 9 } } } as unknown as ConsoleView;
+  expect(projection.spend(view, "2026-10-13")).toEqual({ spent: 15, limit: 50, uncertain: 15 });
+  expect(projection.readiness(view).map(({ label, ok }) => [label, ok])).toEqual([["Wallet balance", false], ["Wallet unlock file", false], ["Event stream", false], ["Model", true], ["Spending limits", true]]);
+});
+
+it("splits a task read into its parts", () => {
+  const view = { ...pausedView(), host: { tasks: { [TASK]: { task: { title: "Edit", status: "open", budget_max: "15.00", execution_deadline: "2026-10-14T00:00:00Z", pickup_deadline: "2026-10-13T00:00:00Z" } }, bad: { error: "gone" } } } } as unknown as ConsoleView;
+  expect(projection.taskParts(view, TASK)).toEqual({ title: "Edit", status: "open", budget: "$15.00", worker: false, due: Date.parse("2026-10-14T00:00:00Z"), pickup: Date.parse("2026-10-13T00:00:00Z") });
+  expect(projection.taskParts(view, "bad")).toMatchObject({ title: "bad", error: "gone" });
+});
+
+// gh#120: a dollar amount in an order earns the "nothing enforces it" hint.
+it.each([["Never spend more than $5", true], ["Cap bids at $20.50", true], ["Skip phone jobs", false], ["Bid in $ only", false], ["Spend 5 dollars", false]])("mentionsMoney(%j) is %s", (text, expected) => {
+  expect(mentionsMoney(text)).toBe(expected);
+});
+
+it("offers two or three self-running samples per role, none that wait on the owner or name money", () => {
+  expect(Object.keys(ORDER_SAMPLES).sort()).toEqual(["both", "poster", "worker"]);
+  for (const samples of Object.values(ORDER_SAMPLES)) {
+    expect(samples.length).toBeGreaterThanOrEqual(2);
+    expect(samples.length).toBeLessThanOrEqual(3);
+    for (const sample of samples) {
+      expect(sample).not.toMatch(/\bask\b|\bme\b|\bwait\b/i);
+      expect(mentionsMoney(sample)).toBe(false);
+    }
+  }
+});

@@ -634,3 +634,96 @@ test("says it can't reach the console, and retries", async () => {
   await until((frame) => frame.includes("Can't reach the console"));
   setup.renderer.destroy();
 }, 30_000);
+
+test("names every money tool in the freeze confirm and the frozen bar", async () => {
+  const other = await startHost();
+  const key = other.link.hash.slice("#token=".length);
+  const { setup, until, keys } = await draw(130, 40, other.link.origin, key);
+  try {
+    await until((frame) => frame.includes("A new bid arrived"));
+    keys.pressKey("f");
+    await until((frame) => frame.includes("Confirm") && frame.includes("bond posting"));
+    keys.pressKey("y");
+    const frozen = await until((frame) => frame.includes("SPENDING FROZEN") && frame.includes("bond posting"));
+    expect(frozen).toContain("submission-fee retries");
+  } finally { setup.renderer.destroy(); other.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("keeps a settings draft and says so when its save is refused because the limits changed", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const puts: { limits: unknown; expectLimits: unknown }[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", generation: 1, state: "ready" }] });
+    if (path === "/api/agents/shop/spec" && req.method === "PUT") {
+      const body = await req.json() as { limits: unknown; expectLimits: unknown };
+      puts.push({ limits: body.limits, expectLimits: body.expectLimits });
+      return Response.json({ error: "limits changed; refresh" }, { status: 409 });
+    }
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    if (path === "/api/agents/shop") return Response.json(base);
+    return Response.json({ error: "not found" }, { status: 404 });
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline"));
+    keys.pressKey("2");
+    keys.pressTab();
+    await until((frame) => frame.includes("agent.json"));
+    keys.pressEnter();
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    await keys.typeText("x");
+    keys.pressEnter();
+    await until((frame) => frame.includes("Unsaved changes") && setup.renderer.currentFocusedEditor === null);
+    keys.pressKey("s", { ctrl: true });
+    await until((frame) => frame.includes("Save agent.json and reopen only this agent?"));
+    keys.pressKey("y");
+    await until((frame) => frame.includes("Limits changed elsewhere"));
+    await Bun.sleep(300);
+    expect(puts).toEqual([{ limits: base.spec.limits, expectLimits: base.spec.limits ?? {} }]);
+    expect(setup.captureCharFrame()).toContain("Unsaved changes");
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+
+test("clears the sent settings draft when the reopen arrives before the save is acknowledged", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  let generation = 1, limits = base.spec.limits, sawReopen = false;
+  const puts: { limits: unknown; expectLimits: unknown }[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (path === "/api/agents") { if (generation === 2) sawReopen = true; return Response.json({ env: "local", agents: [{ id: "shop", generation, state: "ready" }] }); }
+    if (path === "/api/agents/shop/spec" && req.method === "PUT") {
+      const body = await req.json() as { limits: typeof limits; expectLimits: unknown };
+      puts.push({ limits: body.limits, expectLimits: body.expectLimits });
+      limits = body.limits;
+      generation = 2;
+      for (let tries = 0; tries < 100 && !sawReopen; tries++) await Bun.sleep(50);
+      await Bun.sleep(2000);
+      return new Response(null, { status: 204 });
+    }
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    if (path === "/api/agents/shop") return Response.json({ ...base, spec: { ...base.spec, limits } });
+    return Response.json({ error: "not found" }, { status: 404 });
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline"));
+    keys.pressKey("2");
+    keys.pressTab();
+    keys.pressKey("j");
+    keys.pressEnter();
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    keys.pressKey("a", { ctrl: true });
+    keys.pressKey("k", { ctrl: true });
+    await keys.typeText("25");
+    keys.pressEnter();
+    await until((frame) => frame.includes("Unsaved changes") && setup.renderer.currentFocusedEditor === null);
+    keys.pressKey("s", { ctrl: true });
+    await until((frame) => frame.includes("Confirm spending change: Per job limit $20.00 → $25.00"));
+    keys.pressKey("y");
+    await until(() => generation === 2);
+    await until((frame) => frame.includes("Saved. Only this agent reopened."));
+    expect(setup.captureCharFrame()).not.toContain("Unsaved changes");
+    expect(puts).toEqual([{ limits: { ...base.spec.limits, perJobUsd: 25 }, expectLimits: base.spec.limits ?? {} }]);
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 60_000);

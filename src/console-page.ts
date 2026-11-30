@@ -1,15 +1,15 @@
-import { capabilitiesPage, CAPABILITIES_CSS, readCapabilityFolder } from "./console-capabilities-page.js";
+import { capabilitiesPage, CAPABILITIES_CSS, capabilityRules, readCapabilityFolder } from "./console-capabilities-page.js";
 import { follow } from "./console-live.js";
 import { consoleNavigation } from "./console-navigation.js";
 import { markdown } from "./console-markdown.js";
-import { mentionsMoney, ORDER_SAMPLES } from "./console-orders.js";
+import { consoleProjection } from "./console-projection.js";
 import { foldPolls } from "./console-polling.js";
 import { MAX_INSTRUCTIONS, POLL_MINUTES } from "./core/spec.js";
 
 // The page runs the same stream follower and markdown subset as the terminal UI.
 export const LIVE = follow.toString();
 const MARKDOWN = markdown.toString();
-const MENTIONS_MONEY = mentionsMoney.toString();
+const PROJECTION = consoleProjection.toString();
 const FOLD_POLLS = foldPolls.toString();
 
 // The console's single page. Kept as a module because the TypeScript build copies no
@@ -380,10 +380,17 @@ async function api(method, path, body, signal) {
   }
   return res.status === 204 ? null : res.json();
 }
+function showError() {
+  const box = document.querySelector('.error[role="alert"]');
+  if (box) { box.textContent = ui.error; return; }
+  const anchor = document.querySelector(".page");
+  if (!ui.error || !anchor || !anchor.parentElement || anchor.parentElement.querySelector('.error[role="alert"]')) return;
+  anchor.parentElement.insertBefore(el("div", { class: "page" }, el("div", { class: "error", role: "alert", text: ui.error })), anchor);
+}
 async function act(method, action, body) {
   try { ui.error = ""; await api(method, "/api/agents/" + encodeURIComponent(ui.agent) + "/" + action, body); await refresh(); }
   // A 409 says the operator acted on stale state (the orders changed): show the reason over fresh data.
-  catch (error) { ui.error = error.message; if (error.status === 409) await refresh(); else render(); }
+  catch (error) { ui.error = error.status === 409 && error.message === "limits changed; refresh" ? "Limits changed in another tab or the terminal UI. The form keeps your edits; review them and save again." : error.message; render(); showError(); if (error.status === 409) await refresh(); }
 }
 // Orders and the owner's note writes apply from the agent's next turn, apart from Save &
 // reopen, so a change reports beside its list rather than in the page error. done()
@@ -421,9 +428,9 @@ async function changeList(kind, method, action, body, done) {
 ${LIVE}
 ${MARKDOWN}
 ${FOLD_POLLS}
-${MENTIONS_MONEY}
-const ORDER_SAMPLES = ${JSON.stringify(ORDER_SAMPLES)};
-const capabilities = (${capabilitiesPage.toString()})({ el, api, readFolder: ${readCapabilityFolder.toString()}, navigate: (route) => {
+const projection = (${PROJECTION})();
+const { mentionsMoney, ORDER_SAMPLES, money, usdc, replyKey } = projection;
+const capabilities = (${capabilitiesPage.toString()})({ el, api, readFolder: ${readCapabilityFolder.toString()}, rules: (${capabilityRules.toString()})(), navigate: (route) => {
   ui.capability = route;
   writeDestination();
 } });
@@ -607,7 +614,6 @@ function startupPanel() {
       el("div", { class: "small", id: "startup-draft-note", style: "grid-column:1 / -1", text: "Not sent. Waiting for this agent to be ready." })) : null));
 }
 
-const ENV = { local: ["local", "DEVELOPMENT · local TaskFast server · no real money"], staging: ["staging", "STAGING · testnet funds"], prod: ["prod", "PRODUCTION · real money · every post and escrow spends USDC"] };
 // Times in the console are relative; absolute values ride on title attributes.
 const rel = (ms) => {
   const diff = ms - Date.now(), abs = Math.abs(diff);
@@ -617,22 +623,13 @@ const rel = (ms) => {
   return diff >= 0 ? "in " + unit[0] + unit[1] : unit[0] + unit[1] + " ago";
 };
 const today = () => new Date().toISOString().slice(0, 10);
-const money = (n) => "$" + Number(n || 0).toFixed(2);
-const WEB = { local: "http://localhost:4000", staging: "https://staging.taskfast.app", prod: "https://taskfast.app" };
-function taskLink(id) { return list ? WEB[list.env] + "/tasks/" + encodeURIComponent(id) : null; }
-function usdc(wallet) {
-  const raw = wallet && wallet.balance && wallet.balance.available_balance;
-  if (typeof raw !== "string") return wallet && wallet.error ? "unavailable: " + wallet.error : "unknown";
-  try { return (Number(BigInt(raw)) / 1e6).toFixed(2) + " USDC"; } catch { return raw; }
-}
+function taskLink(id) { return list ? projection.taskLink(list.env, id) : null; }
 function taskSummary(id) {
-  const read = view.host && view.host.tasks[id];
-  const task = read && (read.task || read);
-  if (!task || read.error) return { title: id, summary: read && read.error ? "Could not read: " + read.error : "" };
-  // TaskDetail fields in the CLI's vendored OpenAPI spec.
-  const parts = [task.status, task.budget_max ? "budget " + money(task.budget_max) : null, task.worker_agent_id ? "worker assigned" : null,
-    task.execution_deadline ? "due " + rel(Date.parse(task.execution_deadline)) : null, !task.worker_agent_id && task.pickup_deadline ? "pickup by " + rel(Date.parse(task.pickup_deadline)) : null];
-  return { title: task.title || id, summary: parts.filter(Boolean).join(" · ") };
+  const parts = projection.taskParts(view, id);
+  if (parts.error !== undefined) return { title: parts.title, summary: "Could not read: " + parts.error };
+  const summary = [parts.status, parts.budget && "budget " + parts.budget, parts.worker ? "worker assigned" : null,
+    parts.due ? "due " + rel(parts.due) : null, parts.pickup ? "pickup by " + rel(parts.pickup) : null];
+  return { title: parts.title, summary: summary.filter(Boolean).join(" · ") };
 }
 // Action names read as words, not enum codes. VIA holds only the labels the fallback
 // cannot reach; the escape is doubled so the browser receives \w, not a plain w.
@@ -647,8 +644,8 @@ function taskCard(ref) {
 
 function header() {
   const op = ready() && view ? view.operator : null;
-  const waiting = op ? Object.values(view.events).filter((w) => w.kind === "admitted").length + op.messages.length : 0;
-  const [envClass, envText] = list ? ENV[list.env] : ["", "Environment pending · waiting for host"];
+  const waiting = op ? projection.waiting(view) : 0;
+  const [envClass, envText] = list ? [list.env, projection.banner(list.env).text] : ["", "Environment pending · waiting for host"];
   const dark = document.documentElement.dataset.theme === "dark";
   // The brand robot carries the run state; the role square carries what the agent does.
   const ROLE = { poster: "flag", worker: "wrench", both: "both" };
@@ -677,7 +674,7 @@ function header() {
           render();
         } }, icon(dark ? GLYPH.sun : GLYPH.moon, 18)),
         op ? el("button", { "aria-pressed": String(op.paused), onclick: () => act("POST", "paused", { value: !op.paused }), text: op.paused ? "Resume" : "Pause" }) : null))),
-    op && op.frozen ? el("div", { class: "frozen", role: "alert" }, el("strong", { text: "Spending is frozen. " }), "Posting, escrow funding, bond posting and submission-fee retries are refused before their final check. Reads, messages and other actions, such as task approval, can still run. A command already sent is not cancelled.") : null,
+    op && op.frozen ? el("div", { class: "frozen", role: "alert" }, el("strong", { text: "Spending is frozen. " }), projection.frozen.banner) : null,
   ];
 }
 
@@ -728,7 +725,6 @@ function attention() {
 }
 
 function toggle(set, key) { if (set.has(key)) set.delete(key); else set.add(key); writeDestination(); render(); }
-const replyKey = (turn, reply, r) => turn.id + (reply.calls.length ? ":" + reply.calls[0].id : "r" + r);
 // References use immutable input and call identities, never their current row number.
 function resolvePanels() {
   const reveal = revealLinkedPanels;
@@ -975,15 +971,7 @@ function revealFocusedControl(node) {
 }
 
 function readiness() {
-  const host = view.host || {};
-  const limits = view.spec.limits || {};
-  const checks = [
-    ["Wallet balance", usdc(host.wallet), /^0\\.00 |unavailable|unknown/.test(usdc(host.wallet)) ? false : true],
-    ["Wallet unlock file", host.unlockFile ? "present" : "missing · create .taskfast/wallet-password (mode 0400) in the agent folder", !!host.unlockFile],
-    ["Event stream", host.stream || "unknown", host.stream === "connected"],
-    ["Model", view.spec.model + (view.timeline.length ? " · last turn " + rel(view.timeline[view.timeline.length - 1].at) : " · no turns yet"), true],
-    ["Spending limits", limits.perJobUsd !== undefined || limits.dailyUsd !== undefined ? [limits.perJobUsd !== undefined ? money(limits.perJobUsd) + " per job" : null, limits.dailyUsd !== undefined ? money(limits.dailyUsd) + " per day" : null].filter(Boolean).join(" · ") : "none: nothing caps commitments", limits.perJobUsd !== undefined || limits.dailyUsd !== undefined],
-  ];
+  const checks = projection.readiness(view).map((check) => [check.label, check.label === "Model" ? check.detail + (view.timeline.length ? " · last turn " + rel(view.timeline[view.timeline.length - 1].at) : " · no turns yet") : check.detail, check.ok]);
   const problems = checks.filter((c) => !c[2]).length;
   return el("section", { class: "section" },
     band("Ready to work?", problems ? problems + (problems === 1 ? " problem" : " problems") : "yes"),
@@ -992,20 +980,16 @@ function readiness() {
       el("div", {}, el("div", { style: "font-weight:500" }, el("span", { class: "word " + (ok ? "ok" : "warn"), text: ok ? "OK" : "Problem" }), " · " + label), el("div", { class: "small", text: detail }))))));
 }
 function tasksPanel() {
-  const groups = { POSTED: new Map(), BIDDING: new Map(), "WORKING ON": new Map() };
-  const via = { post_task: "POSTED", bid_accept: "POSTED", bid_reject: "POSTED", escrow_sign: "POSTED", bid_create: "BIDDING", task_claim: "WORKING ON", task_submit: "WORKING ON" };
-  for (const turn of view.timeline) for (const reply of turn.replies) for (const ref of reply.tasks) if (via[ref.via]) groups[via[ref.via]].set(ref.id, { ...ref, via: via[ref.via] });
-  const total = Object.values(groups).reduce((n, g) => n + g.size, 0);
+  const groups = projection.taskGroups(view);
+  const total = Object.values(groups).reduce((n, g) => n + g.length, 0);
   return el("section", { class: "section" },
     band("Tasks", total + " in play"),
     el("div", { class: "card" }, Object.entries(groups).map(([name, refs]) => el("div", { style: "display:flex;flex-direction:column;gap:6px" },
-      el("div", { class: "small", style: "font-weight:600", text: name + " · " + refs.size }),
-      [...refs.values()].map((ref) => taskCard({ id: ref.id, via: "" }))))));
+      el("div", { class: "small", style: "font-weight:600", text: name + " · " + refs.length }),
+      refs.map((ref) => taskCard({ id: ref.id, via: "" }))))));
 }
 function spendPanel() {
-  const spent = view.spend[today()] || 0;
-  const limit = view.spec.limits && view.spec.limits.dailyUsd;
-  const uncertain = Object.values(view.actions).filter((a) => a.status === "uncertain" && a.day === today()).reduce((sum, a) => sum + a.amount, 0);
+  const { spent, limit, uncertain } = projection.spend(view, today());
   const op = view.operator;
   const safe = limit > 0 ? limit : Math.max(spent, 0.01);
   const bar = (w, cls) => el("span", { class: cls, style: "width:" + Math.min(100, (w / safe) * 100) + "%" });
@@ -1193,7 +1177,7 @@ function updateQueuedMessages() {
 
 function timelineTab() {
   const op = view.operator;
-  const waiting = Object.values(view.events).filter((w) => w.kind === "admitted").length + view.queuedMessages.length;
+  const waiting = projection.waiting(view);
   const n = view.timeline.length, rows = timelineRows(), groups = rows.filter((row) => row.kind === "unchanged").length;
   const edit = el("a", { href: destinations.href(destinationAt({ tab: "settings" })), style: "display:inline-flex;gap:6px;align-items:center", onclick: (e) => followTab(e, "settings") }, "Edit in Settings", pict("arrow", 14));
   return el("div", { class: "page" },
@@ -1244,7 +1228,7 @@ function settingsTab() {
       return;
     }
     // The saved limits, never the draft's copy: the Limits card may have changed them since.
-    const body = { ...draft, limits: view.spec.limits };
+    const body = projection.specBody({ ...draft, limits: view.spec.limits }, view.spec.limits);
     if (!body.limits) delete body.limits;
     act("PUT", "spec", body).then(() => { if (!ui.error) ui.specDraft = null; });
   }
@@ -1478,7 +1462,7 @@ function render(force = false) {
   const missingPanels = ready() && view && ui.tab === "timeline" ? resolvePanels() : false;
   app.replaceChildren(...(!token ? [unlock()] :
     [...header(), ui.error ? el("div", { class: "page" }, el("div", { class: "error", role: "alert", text: ui.error })) : null,
-      ui.invalidDestination || missingPanels ? el("div", { class: "page" }, unavailableDestination()) : ui.tab === "capabilities" && ui.agent && selected() ? capabilities.mount(ui.agent, selected().name || ui.agent, ui.capability) : !ready() || !view ? startupPanel() : ui.tab === "timeline" ? timelineTab() : settingsTab()].filter(Boolean)));
+      ui.invalidDestination || missingPanels ? el("div", { class: "page" }, unavailableDestination()) : ui.tab === "capabilities" && ui.agent && selected() ? capabilities.mount(ui.agent, ui.capability) : !ready() || !view ? startupPanel() : ui.tab === "timeline" ? timelineTab() : settingsTab()].filter(Boolean)));
   updateStartupStatus();
   if (activeTag === "SELECT" && changed) document.querySelector('select[aria-label="Agent"]')?.focus({ preventScroll: true });
   // The timeline opens at its newest turn, as a chat does.
