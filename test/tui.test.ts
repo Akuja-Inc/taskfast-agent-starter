@@ -7,7 +7,7 @@ import { eventProblem } from "../src/core/event.js";
 import { initialOperator, MESSAGE_PREFIX } from "../src/core/operator.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import { buildTimeline } from "../src/core/timeline.js";
-import { actionError, initialUi, messageAttempt, messageBody, press, setField, withdrawnSelection, type Effect, type Ui } from "../src/tui/keys.js";
+import { initialUi, press, setField, specError, type Effect, type Ui } from "../src/tui/keys.js";
 import { roster, sameAgent, startupAllowed, parseLink } from "../src/tui/link.js";
 import { clean, screen, startupScreen } from "../src/tui/screen.js";
 import { example } from "./example.js";
@@ -158,16 +158,6 @@ it("sends follow-ups with Enter and steers with Ctrl+S only in the Timeline comp
   expect(press(settings, "ctrl+s", view, 1).ui.confirm).toEqual({ kind: "save", lines: ["Daily limit $50.00 → $25.00"] });
 });
 
-it("keeps the attempted message ID and mode on retry, never sends steer:false", () => {
-  const first = messageAttempt(undefined, "  Same message ", "steer", "original");
-  const retry = messageAttempt(first, "Same message", "followUp", "unused");
-  expect(retry).toEqual({ requestId: "original", text: "Same message", mode: "steer" });
-  expect(messageBody(retry)).toEqual({ requestId: "original", text: "Same message", steer: true });
-  const followUp = messageAttempt(undefined, "Next run", "followUp", "next");
-  expect(messageBody(messageAttempt(followUp, "Next run", "steer", "unused"))).toEqual({ requestId: "next", text: "Next run" });
-  expect(messageAttempt(first, "Changed text", "followUp", "new")).toEqual({ requestId: "new", text: "Changed text", mode: "followUp" });
-});
-
 it("withdraws either queued mode by selected ID, never a replacement row", () => {
   const view = fixtureView();
   view.queuedMessages = [
@@ -189,37 +179,11 @@ it("withdraws either queued mode by selected ID, never a replacement row", () =>
   expect(press({ ...k.ui, editing: "message", messageText: "draft" }, "w", view, 1).effect).toBeUndefined();
 });
 
-it("moves successful withdrawal focus to a visible neighbor or the timeline, without overriding navigation", () => {
-  const before: ConsoleView["queuedMessages"] = [
-    { requestId: "first", text: "First", mode: "followUp" },
-    { requestId: "middle", text: "Middle", mode: "steer" },
-    { requestId: "last", text: "Last", mode: "followUp" },
-  ];
-  const ui: Ui = { ...initialUi(), panel: "queue", sidebar: true, queuedRequestId: "middle" };
-  const after = before.filter((row) => row.requestId !== "middle");
-  expect(withdrawnSelection(ui, "middle", before, after)).toMatchObject({ panel: "queue", queuedRequestId: "last" });
-  // Live updates may have removed both the selected row and its next neighbor before the ACK.
-  expect(withdrawnSelection(ui, "middle", before, after.slice(0, 1))).toMatchObject({ panel: "queue", queuedRequestId: "first" });
-  expect(withdrawnSelection({ ...ui, queuedRequestId: "last" }, "last", before, after.slice(0, 1))).toMatchObject({ queuedRequestId: "first" });
-  expect(withdrawnSelection(ui, "middle", before, [])).toMatchObject({ panel: "timeline", queuedRequestId: undefined });
-  const moved = { ...ui, queuedRequestId: "first" };
-  expect(withdrawnSelection(moved, "middle", before, after)).toEqual(moved);
-  const timeline: Ui = { ...ui, panel: "timeline" };
-  expect(withdrawnSelection(timeline, "middle", before, after)).toEqual(timeline);
-});
-
-it("turns only promotion and withdrawal 404 and 409 races into the exact late-message notice", () => {
-  for (const status of [404, 409]) {
-    expect(actionError("steer/selected-id", status, "Queued message not found.")).toBe("The agent already has this message.");
-    expect(actionError("messages/selected-id", status, "Cannot withdraw.")).toBe("The agent already has this message.");
-  }
-  expect(actionError("messages/selected-id", undefined, "Connection lost")).toBe("Connection lost");
-  expect(actionError("messages/selected-id", 500, "Try again")).toBe("Try again");
-  expect(actionError("orders/1", 404, "Order missing")).toBe("Order missing");
-  expect(actionError("spec", 409, "limits changed; refresh")).toBe("Limits changed elsewhere. Esc drops this draft and shows the current limits.");
-  expect(actionError("spec", 409, "agent lifecycle changed; refresh before trying again")).toBe("agent lifecycle changed; refresh before trying again");
-  expect(actionError("spec", 400, "limits changed; refresh")).toBe("limits changed; refresh");
-  expect(actionError("steer/selected-id", 500, "Try again")).toBe("Try again");
+it("rewords only a spec save refused because the limits changed elsewhere", () => {
+  expect(specError(409, "limits changed; refresh")).toBe("Limits changed elsewhere. Esc drops this draft and shows the current limits.");
+  expect(specError(409, "agent lifecycle changed; refresh before trying again")).toBe("agent lifecycle changed; refresh before trying again");
+  expect(specError(400, "limits changed; refresh")).toBe("limits changed; refresh");
+  expect(specError(undefined, "Connection lost")).toBe("Connection lost");
 });
 
 it("keys replies by the input's id and the reply's place in it, so they hold when the transcript window slides", () => {

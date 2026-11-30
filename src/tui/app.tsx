@@ -7,7 +7,8 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "so
 import type { ConsoleView } from "../console.js";
 import { follow } from "../console-live.js";
 import { markdown, type Block, type List, type Run } from "../console-markdown.js";
-import { actionError, FIELDS, fieldValue, initialUi, messageAttempt, messageBody, press, setField, withdrawnSelection, type Effect, type Field, type MessageAttempt, type MessageMode, type Ui } from "./keys.js";
+import { consoleSession } from "../console-session.js";
+import { FIELDS, fieldValue, initialUi, press, setField, specError, type Effect, type Field, type MessageMode, type Ui } from "./keys.js";
 import { clean, environmentBanner, projection, screen, startupScreen, type Screen } from "./screen.js";
 import { roster, sameAgent, startupAllowed, type Listing } from "./link.js";
 
@@ -97,10 +98,10 @@ export function App(p: AppProps) {
   const [notice, showNotice] = createSignal("");
   const setNotice = (text: string) => showNotice(clean(text));
   const [ui, setUi] = createSignal<Ui>(initialUi());
-  // Retries keep identity AND mode. Scope attempts and in-flight guards to the agent.
-  const attempts = new Map<string, MessageAttempt>();
+  // The session keeps each agent's message attempt (retries keep identity and mode) and
+  // its steer and withdrawal tracking. The in-flight guard for other actions stays here.
   const pending = new Set<string>();
-  const withdrawalAttempts = new Set<string>();
+  const session = consoleSession({ request: (method, path, body) => api(method, path, body), id: () => crypto.randomUUID() });
   let stop = () => {};
   // Retry and agent switches fire unawaited connects; each is numbered so a stale one
   // can't assign its follow later or overwrite the newer agent's view.
@@ -195,13 +196,30 @@ export function App(p: AppProps) {
     const entry = agent(), epoch = gen;
     const id = entry?.id;
     if (!id || entry?.state !== "ready" || !view()) return setNotice("Not sent: the agent is not ready.");
+    const requestId = (prefix: string) => effect.action.startsWith(prefix) ? decodeURIComponent(effect.action.slice(prefix.length)) : undefined;
+    const steerId = effect.method === "POST" ? requestId("steer/") : undefined;
+    const withdrawId = effect.method === "DELETE" ? requestId("messages/") : undefined;
+    if (steerId !== undefined || withdrawId !== undefined) {
+      const before = view()?.queuedMessages ?? [];
+      const result = steerId !== undefined ? await session.steer(id, steerId) : await session.withdraw(id, withdrawId!);
+      if (result.status === "skipped" || !current(entry, epoch)) return;
+      if (result.status === "failed") return setNotice(result.reason);
+      if (result.status === "late") return setNotice("The agent already has this message.");
+      if (steerId !== undefined) return setNotice("Message set to Steer.");
+      // The stream may remove the row before the response, or arrive just after it.
+      // Remove it locally on ACK too, so the next selected ID is already visible.
+      const shown = view();
+      const after = (shown?.queuedMessages ?? []).filter((row) => row.requestId !== withdrawId);
+      if (ui().panel === "queue" && ui().queuedRequestId === withdrawId) {
+        const next = session.neighbour(before, after, withdrawId!);
+        setUi({ ...ui(), panel: next ? "queue" : "timeline", queuedRequestId: next });
+      }
+      if (shown) setView({ ...shown, queuedMessages: after });
+      return setNotice("Message withdrawn.");
+    }
     const actionKey = `${id}/${effect.method}/${effect.action}`;
     if (pending.has(actionKey)) return;
     pending.add(actionKey);
-    const withdrawal = effect.method === "DELETE" && effect.action.startsWith("messages/")
-      ? { requestId: decodeURIComponent(effect.action.slice("messages/".length)), before: view()?.queuedMessages ?? [] }
-      : undefined;
-    if (withdrawal) withdrawalAttempts.add(`${id}/${withdrawal.requestId}`);
     try {
       setNotice("");
       await api(effect.method, `${agentPath(id)}/${effect.action}`, effect.body);
@@ -216,42 +234,27 @@ export function App(p: AppProps) {
         }
       }
       if (!current(entry, epoch)) return;
-      if (withdrawal) {
-        // The stream may remove the row before the response, or arrive just after it.
-        // Remove it locally on ACK too, so the next selected ID is already visible.
-        const current = view();
-        const after = (current?.queuedMessages ?? []).filter((row) => row.requestId !== withdrawal.requestId);
-        setUi(withdrawnSelection(ui(), withdrawal.requestId, withdrawal.before, after));
-        if (current) setView({ ...current, queuedMessages: after });
-        setNotice("Message withdrawn.");
-      }
-      if (effect.action.startsWith("steer/")) setNotice("Message set to Steer.");
       if (effect.method === "DELETE" && effect.action.startsWith("orders/")) setNotice("Order removed.");
       if (effect.method === "PUT" && effect.action.startsWith("orders/")) setNotice("Order saved.");
     } catch (error) {
-      if (current(entry, epoch)) setNotice(actionError(effect.action, error instanceof ApiError ? error.status : undefined, message(error)));
+      if (current(entry, epoch)) setNotice(effect.action === "spec" ? specError(error instanceof ApiError ? error.status : undefined, message(error)) : message(error));
     } finally { pending.delete(actionKey); }
   }
   async function sendMessage(text: string, mode: MessageMode) {
     const entry = agent(), epoch = gen;
     const id = entry?.id;
     if (!id || entry?.state !== "ready" || !view()) return setNotice("Not queued: the agent is not ready. Your draft is kept.");
-    if (!text.trim() || pending.has(`${id}/message`)) return;
-    const attempt = messageAttempt(attempts.get(id), text, mode, crypto.randomUUID());
-    attempts.set(id, attempt);
-    pending.add(`${id}/message`);
-    try {
-      await api("POST", `${agentPath(id)}/messages`, messageBody(attempt));
-      attempts.delete(id);
-      // Admission belongs to this agent even if selection changed while awaiting ACK.
-      // Keep the Settings draft, other agents' drafts and any newer message text.
-      const saved = drafts.get(id);
-      if (saved?.messageText.trim() === attempt.text) drafts.set(id, { ...saved, messageText: "" });
-      if (!closed && agentId() === id && ui().messageText.trim() === attempt.text) setUi({ ...ui(), editing: undefined, messageText: "" });
-      if (!current(entry, epoch)) return;
-      setNotice(attempt.mode === "steer" ? "Steer queued; read after the current tool round, or on resume." : "Follow-up queued; read on the next run, or on resume.");
-    } catch (error) { if (current(entry, epoch)) setNotice(message(error)); }
-    finally { pending.delete(`${id}/message`); }
+    const sent = await session.send(id, text, mode);
+    if (sent.status === "skipped") return;
+    if (sent.status === "failed") { if (current(entry, epoch)) setNotice(sent.reason); return; }
+    const { attempt } = sent;
+    // Admission belongs to this agent even if selection changed while awaiting ACK.
+    // Keep the Settings draft, other agents' drafts and any newer message text.
+    const saved = drafts.get(id);
+    if (saved?.messageText.trim() === attempt.text) drafts.set(id, { ...saved, messageText: "" });
+    if (!closed && agentId() === id && ui().messageText.trim() === attempt.text) setUi({ ...ui(), editing: undefined, messageText: "" });
+    if (!current(entry, epoch)) return;
+    setNotice(attempt.mode === "steer" ? "Steer queued; read after the current tool round, or on resume." : "Follow-up queued; read on the next run, or on resume.");
   }
   async function sendOrder(text: string) {
     const entry = agent(), epoch = gen;
@@ -307,11 +310,12 @@ export function App(p: AppProps) {
   // A stream can confirm removal before DELETE replies, or after its reply is
   // lost. Leave a vanished withdrawal target on a visible, non-destructive panel.
   createEffect(() => {
-    const selected = ui().queuedRequestId, current = view();
-    if (ui().panel === "queue" && selected && withdrawalAttempts.has(`${agentId()}/${selected}`)
-      && current && !current.queuedMessages.some((row) => row.requestId === selected)) {
-      setUi({ ...ui(), panel: "timeline", queuedRequestId: undefined });
-    }
+    const current = view(), id = agentId();
+    if (!current || !id) return;
+    // The session forgets rows the stream removed. A withdrawal it names leaves the selection.
+    const gone = session.observe(id, current.queuedMessages);
+    const selected = ui().queuedRequestId;
+    if (ui().panel === "queue" && selected && gone.includes(selected)) setUi({ ...ui(), panel: "timeline", queuedRequestId: undefined });
   });
   const queueSelected = (requestId: string) => ui().panel === "queue" && ui().queuedRequestId === requestId;
 

@@ -1,0 +1,120 @@
+import { expect, it } from "vitest";
+import { consoleSession } from "../src/console-session.js";
+
+class Refused extends Error { constructor(readonly status: number, message = "refused") { super(message); } }
+const make = (request: (method: string, path: string, body?: unknown) => Promise<unknown> = async () => null) => {
+  let n = 0;
+  const calls: { method: string; path: string; body?: unknown }[] = [];
+  const session = consoleSession({ request: async (method, path, body) => { calls.push({ method, path, body }); return request(method, path, body); }, id: () => `id-${++n}` });
+  return { session, calls };
+};
+const rows = (...ids: string[]) => ids.map((requestId) => ({ requestId }));
+const deferred = () => { let resolve!: () => void, reject!: (error: unknown) => void; const promise = new Promise<unknown>((a, b) => { resolve = () => a(null); reject = b; }); return { promise, resolve, reject }; };
+
+it("keeps a message's ID and mode on retry while the trimmed text is unchanged, even after typing and undoing", async () => {
+  let fail = true;
+  const { session, calls } = make(async () => { if (fail) throw new Error("link lost"); return null; });
+  expect(await session.send("shop", " Same message ", "steer")).toMatchObject({ status: "failed", reason: "link lost", attempt: { requestId: "id-1", mode: "steer" } });
+  fail = false;
+  expect((await session.send("shop", "Same message", "followUp")).attempt).toEqual({ requestId: "id-1", text: "Same message", mode: "steer" });
+  expect(calls.map((call) => call.body)).toEqual([{ requestId: "id-1", text: "Same message", steer: true }, { requestId: "id-1", text: "Same message", steer: true }]);
+  expect(calls[0].path).toBe("/api/agents/shop/messages");
+});
+
+it("mints a new ID for changed text, never sends steer:false, and forgets a message once the host admits it", async () => {
+  const { session, calls } = make();
+  await session.send("shop", "Next run", "followUp");
+  await session.send("shop", "Next run", "followUp");
+  expect(calls.map((call) => call.body)).toEqual([{ requestId: "id-1", text: "Next run" }, { requestId: "id-2", text: "Next run" }]);
+  expect(session.state().composer).toEqual({});
+});
+
+it("sends nothing for empty text and ignores a send while one is in flight, for that agent only", async () => {
+  const gate = deferred();
+  const { session, calls } = make(() => gate.promise);
+  expect(await session.send("shop", "  ", "followUp")).toEqual({ status: "skipped" });
+  const first = session.send("shop", "hello", "followUp");
+  expect(await session.send("shop", "hello", "steer")).toEqual({ status: "skipped" });
+  expect(session.state().composer.shop.pending).toBe(true);
+  const other = session.send("bakery", "hello", "followUp");
+  gate.resolve();
+  expect((await first).status).toBe("sent");
+  expect((await other).status).toBe("sent");
+  expect(calls).toHaveLength(2);
+});
+
+it("blocks a steer while a steer or withdrawal runs or has finished, and a withdrawal while its own or a steer runs", async () => {
+  const gate = deferred();
+  const { session, calls } = make(() => gate.promise);
+  const steering = session.steer("shop", "a");
+  expect(await session.withdraw("shop", "a")).toEqual({ status: "skipped" });
+  expect(await session.steer("shop", "a")).toEqual({ status: "skipped" });
+  gate.resolve();
+  expect((await steering).status).toBe("done");
+  expect(await session.steer("shop", "a")).toEqual({ status: "skipped" });
+  expect((await session.withdraw("shop", "a")).status).toBe("done");
+  expect(await session.withdraw("shop", "a")).toEqual({ status: "skipped" });
+  expect(await session.steer("shop", "a")).toEqual({ status: "skipped" });
+  expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual(["POST /api/agents/shop/steer/a", "DELETE /api/agents/shop/messages/a"]);
+});
+
+it("treats a 404 or 409 as the agent already having the message, and any other failure as retryable", async () => {
+  for (const status of [404, 409]) {
+    const { session } = make(async () => { throw new Refused(status); });
+    expect((await session.steer("shop", "a")).status).toBe("late");
+    expect((await session.withdraw("shop", "b")).status).toBe("late");
+    expect(session.state().queue.shop).toMatchObject({ a: { done: true, error: "" }, b: { done: true, error: "" } });
+  }
+  let fail = true;
+  const { session } = make(async () => { if (fail) throw new Refused(500, "boom"); return null; });
+  expect(await session.withdraw("shop", "a")).toEqual({ status: "failed", reason: "boom" });
+  expect(session.state().queue.shop.a).toMatchObject({ pending: false, done: false, error: "Could not withdraw this message. Try again. boom" });
+  fail = false;
+  expect((await session.withdraw("shop", "a")).status).toBe("done");
+});
+
+it("encodes ids into the path", async () => {
+  const { session, calls } = make();
+  await session.withdraw("a b", "chosen / id");
+  expect(calls[0].path).toBe("/api/agents/a%20b/messages/chosen%20%2F%20id");
+});
+
+it("tracks no more rows than the queue shows plus requests in flight, however many it withdraws", async () => {
+  const { session } = make();
+  for (let round = 0; round < 500; round++) {
+    const id = `m${round}`;
+    await session.withdraw("shop", id);
+    expect(session.observe("shop", rows(id, "other"))).toEqual([]);
+    expect(Object.keys(session.state().queue.shop ?? {}).length).toBeLessThanOrEqual(1);
+    expect(session.observe("shop", rows("other"))).toEqual([id]);
+  }
+  expect(session.state().queue).toEqual({});
+  const gate = deferred();
+  const slow = make(() => gate.promise);
+  const running = slow.session.steer("shop", "x");
+  slow.session.observe("shop", rows());
+  expect(Object.keys(slow.session.state().queue.shop)).toEqual(["x"]);
+  gate.resolve();
+  await running;
+  slow.session.observe("shop", rows());
+  expect(slow.session.state().queue).toEqual({});
+});
+
+it("names a withdrawn row that left the view, and says nothing for a steer or a row still shown", async () => {
+  const { session } = make();
+  await session.withdraw("shop", "w");
+  await session.steer("shop", "s");
+  expect(session.observe("shop", rows("w", "s"))).toEqual([]);
+  expect(session.observe("shop", rows("w"))).toEqual([]);
+  expect(session.observe("shop", rows())).toEqual(["w"]);
+  expect(session.observe("elsewhere", rows())).toEqual([]);
+});
+
+it("picks the nearest visible neighbour after a withdrawal, then the ones before it, then nothing", () => {
+  const { session } = make();
+  const before = rows("first", "middle", "last");
+  expect(session.neighbour(before, rows("first", "last"), "middle")).toBe("last");
+  expect(session.neighbour(before, rows("first"), "middle")).toBe("first");
+  expect(session.neighbour(before, rows("first"), "last")).toBe("first");
+  expect(session.neighbour(before, [], "middle")).toBeUndefined();
+});
