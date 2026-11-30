@@ -1,11 +1,10 @@
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 
 const ROOT = join(import.meta.dirname, "..");
 
 it("the environment demo host answers its Capabilities request with 200", async () => {
-  execFileSync(join(ROOT, "node_modules", ".bin", "tsc"), ["-p", "tsconfig.build.json"], { cwd: ROOT });
   const child = spawn(process.execPath, [join(ROOT, "test", "fixtures", "environment-host.mjs")], { cwd: ROOT, stdio: ["ignore", "pipe", "ignore"] });
   try {
     const link = await new Promise<URL>((resolve, reject) => {
@@ -21,4 +20,4 @@ it("the environment demo host answers its Capabilities request with 200", async 
     await expect.poll(async () => (await fetch(new URL("/api/agents", link), { headers }).then((r) => r.json()) as { agents: { id: string; state: string }[] }).agents.find((agent) => agent.id === "local-editor")?.state).toBe("ready");
     expect((await fetch(new URL("/api/agents/local-editor/capabilities", link), { headers })).status).toBe(200);
   } finally { child.kill(); }
-}, 90_000);
+}, 30_000);
