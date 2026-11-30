@@ -24,11 +24,13 @@ const FIXTURE = new URL("../../test/fixtures/event-stream.mjs", import.meta.url)
 const dirs: string[] = [];
 const closers: (() => Promise<void>)[] = [];
 const originalBin = process.env.TASKFAST_BIN;
+const originalPath = process.env.PATH;
 beforeEach(() => { sync.calls = []; sync.failing = false; });
 afterEach(async () => {
   await Promise.allSettled(closers.splice(0).map((close) => close()));
   if (originalBin === undefined) delete process.env.TASKFAST_BIN;
   else process.env.TASKFAST_BIN = originalBin;
+  process.env.PATH = originalPath;
   delete process.env.TASKFAST_API_KEY;
   delete process.env.TASKFAST_HUMAN_API_KEY;
   dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
@@ -193,6 +195,23 @@ it("keeps launching the CLI that passed the version check, even after TASKFAST_B
   listen(runtime);
   await expect.poll(() => records(journal).filter((item) => item.kind === "start").length, { timeout: 4000 }).toBeGreaterThanOrEqual(1);
   process.env.TASKFAST_BIN = old;
+  const before = records(journal).filter((item) => item.kind === "start").length;
+  await expect.poll(() => records(journal).filter((item) => item.kind === "start").length, { timeout: 4000 }).toBeGreaterThanOrEqual(before + 2);
+  expect(existsSync(launched)).toBe(false);
+});
+
+it("keeps launching the CLI that passed the version check, even after PATH changes", async () => {
+  const { runtime, journal, dir } = folder({ sentinels: ["connected"], exitAfterSentinels: true });
+  delete process.env.TASKFAST_BIN;
+  process.env.PATH = `${dir}:${originalPath}`;
+  const older = join(dir, "older");
+  const launched = join(dir, "older-launched");
+  mkdirSync(older);
+  writeFileSync(join(older, "taskfast"), `#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(launched)}, "launched");\nif (process.argv[2] === "--version") process.stdout.write("taskfast 0.18.0\\n");\n`);
+  chmodSync(join(older, "taskfast"), 0o700);
+  listen(runtime);
+  await expect.poll(() => records(journal).filter((item) => item.kind === "start").length, { timeout: 4000 }).toBeGreaterThanOrEqual(1);
+  process.env.PATH = `${older}:${originalPath}`;
   const before = records(journal).filter((item) => item.kind === "start").length;
   await expect.poll(() => records(journal).filter((item) => item.kind === "start").length, { timeout: 4000 }).toBeGreaterThanOrEqual(before + 2);
   expect(existsSync(launched)).toBe(false);

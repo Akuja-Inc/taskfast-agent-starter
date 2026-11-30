@@ -13,6 +13,7 @@ export interface DeadLetter { id: string; at: string; reason: string; line: stri
 
 interface PumpOptions {
   bin: string;
+  env: NodeJS.ProcessEnv;
   runtime: Runtime;
   deliver(event: MarketEvent): Promise<void>;
   deadLetter(line: string, reason: string): void;
@@ -27,10 +28,10 @@ interface PumpOptions {
 
 // `events stream --ack-stdin` arrived in taskfast-cli 0.19.0 (taskfast-cli#169). An
 // older CLI rejects the flag and every stream exits at once, so check before pumping.
-export function assertPumpCli(bin: string, runtime: Runtime): string {
+export function assertPumpCli(bin: string, runtime: Runtime, env: NodeJS.ProcessEnv = cliEnv(runtime)): string {
   let out = "";
   try {
-    out = execFileSync(bin, ["--version"], { encoding: "utf8", env: cliEnv(runtime), cwd: agentDirectory(runtime), stdio: ["ignore", "pipe", "ignore"] }).trim();
+    out = execFileSync(bin, ["--version"], { encoding: "utf8", env, cwd: agentDirectory(runtime), stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
     throw new Error("cannot run `taskfast --version`");
   }
@@ -51,7 +52,7 @@ function runEventPump(opts: PumpOptions): Promise<number | null> {
   const o = guarded(opts);
   const args = ["events", "stream", "--ack-stdin", "--env", o.runtime.env];
   const child = spawn(o.bin, args, {
-    env: cliEnv(o.runtime),
+    env: o.env,
     cwd: agentDirectory(o.runtime),
     stdio: ["pipe", "pipe", "pipe"],
     signal: o.signal,
@@ -248,10 +249,11 @@ export function startListener(o: {
   tuning?: { maxAttempts?: number; deliverTimeoutMs?: number; idleRestartMs?: number; minDelayMs?: number; maxDelayMs?: number };
 }): { close(): Promise<void> } {
   const bin = taskfastBin();
-  assertPumpCli(bin, o.runtime);
+  const env = cliEnv(o.runtime);
+  assertPumpCli(bin, o.runtime, env);
   const stop = new AbortController();
   const running = runEventPumpForever({
-    ...o.tuning, bin, runtime: o.runtime, signal: stop.signal, deliver: o.deliver, onStatus: o.onStatus, log: o.log,
+    ...o.tuning, bin, env, runtime: o.runtime, signal: stop.signal, deliver: o.deliver, onStatus: o.onStatus, log: o.log,
     deadLetter: (line, reason) => appendDeadLetter(o.runtime, line, reason),
   });
   return { close: async () => { stop.abort(); await running; } };
