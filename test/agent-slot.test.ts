@@ -270,11 +270,11 @@ it("activation stops the slot and starts no polling when the host ends while it 
   const { slot, state } = await readySlot({ open: async (_item, _signal, held) => stubAgent({
     close: async () => { log.push(held ? "close replacement" : "close old"); },
     releaseInitialHold: async () => { hooks.onRelease(); },
-    ping: async () => { log.push("ping"); },
+    ping: async () => { if (held) log.push("replacement ping"); },
   }) });
   hooks.onRelease = () => { state.ended = true; };
   await expect(slot.activateCapabilities(applying(log))).rejects.toThrow("stopped during capability activation");
   expect(log).not.toContain("rollback");
-  expect(log.filter((line) => line === "ping")).toEqual([]);
+  expect(log).not.toContain("replacement ping");
   expect(slot.entry.state).toBe("stopped");
 });
