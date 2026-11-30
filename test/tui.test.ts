@@ -222,13 +222,28 @@ it("turns only promotion and withdrawal 404 and 409 races into the exact late-me
   expect(actionError("steer/selected-id", 500, "Try again")).toBe("Try again");
 });
 
-it("keys replies by the input's id and the reply's first call, so they hold when the transcript window slides", () => {
+it("keys replies by the input's id and the reply's place in it, so they hold when the transcript window slides", () => {
   const view = fixtureView();
   const whole = screen(view, 120, NOW);
   const slid = screen({ ...view, timeline: view.timeline.slice(1) }, 120, NOW);
   expect(slid.turns[0].replies[0].key).toBe(whole.turns[1].replies[0].key);
-  expect(whole.turns[1].replies[0].key).toBe(`${view.timeline[1].id}:e`);
+  expect(whole.turns[1].replies[0].key).toBe(`${view.timeline[1].id}r0`);
   expect(whole.turns[0].replies[1].key).toBe(`${view.timeline[0].id}r1`);
+});
+
+it("opens each reply's tool calls alone when two replies in a turn reuse the same first call id", () => {
+  const view = fixtureView();
+  const reply = () => ({ text: "Done", calls: [{ id: "shared", name: "task_get", arguments: {}, outcome: "ok" as const }], tasks: [] });
+  const twins = { ...view, timeline: [{ id: "one-input", kind: "poll" as const, at: 3, text: "Check", replies: [reply(), reply()] }] };
+  const [first, second] = screen(twins, 120, NOW).turns[0].replies.map((drawn) => drawn.key);
+  expect(first).not.toBe(second);
+  const k = keys(twins);
+  k.run("enter");
+  expect(k.ui.open).toEqual([first]);
+  k.run("j", "enter");
+  expect(k.ui.open).toEqual([first, second]);
+  k.run("enter");
+  expect(k.ui.open).toEqual([first]);
 });
 
 it("keeps two turns that share a timestamp apart", () => {

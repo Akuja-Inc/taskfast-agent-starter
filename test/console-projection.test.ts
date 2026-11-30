@@ -60,6 +60,10 @@ it("keys turns by their input id and replies by id plus first call, or by place"
   expect(projection.replyKey(turn, turn.replies[1], 1)).toBe("abcr1");
 });
 
+it("keys terminal rows by turn id and place, apart from the browser's call-based link key", () => {
+  expect(projection.rowKey({ id: "abc" }, 2)).toBe("abcr2");
+});
+
 it("pins the limits a spec save was drafted against, and an absent limit becomes an empty object", () => {
   const spec = pausedView().spec;
   expect(projection.specBody(spec, spec.limits)).toEqual({ ...spec, expectLimits: { dailyUsd: 50 } });

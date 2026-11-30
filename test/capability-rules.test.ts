@@ -137,3 +137,16 @@ it("refuses a folder that cannot fit the request cap before the preview calls it
   const small = { name: "research", files: [{ path: "SKILL.md", text: SKILL }] };
   expect(rules().folderProblem(small, "r".repeat(64))).toBeNull();
 });
+
+it("previews a folder whose request is exactly 4 MiB under the default options", () => {
+  const revision = "r".repeat(64);
+  const upload = { name: "research", files: [{ path: "SKILL.md", text: SKILL }, ...Array.from({ length: 16 }, (_, n) => ({ path: `reference/part-${String(n).padStart(2, "0")}.md`, text: "a".repeat(240 * 1024) })), { path: "reference/last.md", text: "" }] };
+  const sent = (u: typeof upload) => ({ files: u.files.map((file) => ({ path: `${u.name}/${file.path}`, text: file.text })), replace: false, enabled: true, revision });
+  const last = upload.files.at(-1)!;
+  last.text = "a".repeat(4 * MIB - bytes(sent(upload)));
+  expect(bytes(sent(upload))).toBe(4 * MIB);
+  expect(rules().importProblem(sent(upload))).toBeNull();
+  expect(rules().folderProblem(upload, revision)).toBeNull();
+  last.text += "aa";
+  expect(rules().folderProblem(upload, revision)).toMatch(/4 MiB/);
+});

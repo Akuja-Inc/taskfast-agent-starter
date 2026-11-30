@@ -130,7 +130,7 @@ export function capabilityRules() {
     return null;
   }
   function folderProblem(upload: { name: string; files: { path: string; text: string }[] }, revision: string): string | null {
-    return importProblem({ files: upload.files.map((file) => ({ path: upload.name + "/" + file.path, text: file.text })), replace: false, enabled: false, revision });
+    return importProblem({ files: upload.files.map((file) => ({ path: upload.name + "/" + file.path, text: file.text })), replace: true, enabled: true, revision });
   }
   return { unavailable, bindingProblem, importProblem, folderProblem };
 }

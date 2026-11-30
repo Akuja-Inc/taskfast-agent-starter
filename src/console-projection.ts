@@ -90,6 +90,7 @@ export function consoleProjection() {
   }
   const turnKey = (turn: { id: string }) => turn.id;
   const replyKey = (turn: { id: string }, reply: { calls: { id: string }[] }, index: number) => turn.id + (reply.calls.length ? ":" + reply.calls[0].id : "r" + index);
+  const rowKey = (turn: { id: string }, index: number) => turn.id + "r" + index;
   const specBody = (draft: AgentSpec, expectLimits: AgentSpec["limits"]) => ({ ...draft, expectLimits: expectLimits ?? {} });
   const mentionsMoney = (text: string) => /\$\d/.test(text);
   const ORDER_SAMPLES: Record<Role, string[]> = {
@@ -102,6 +103,6 @@ export function consoleProjection() {
     MONEY_TOOLS, MONEY_LABELS, frozen, TASK_GROUPS, UNGROUPED, ORDER_SAMPLES,
     banner: (env: Env) => BANNER[env],
     taskLink: (env: Env, id: string) => `${WEB[env]}/tasks/${encodeURIComponent(id)}`,
-    money, usdc, waiting, spend, readiness, taskGroups, taskParts, turnKey, replyKey, specBody, mentionsMoney,
+    money, usdc, waiting, spend, readiness, taskGroups, taskParts, turnKey, replyKey, rowKey, specBody, mentionsMoney,
   };
 }

@@ -74,7 +74,7 @@ export function screen(view: ConsoleView, width: number, now = new Date()) {
     link: eventLink(view.env, turn),
     raw: turn.kind === "event" ? json(turn.event ?? turn.text) : undefined,
     replies: turn.replies.map((reply, r) => ({
-      key: projection.replyKey(turn, reply, r),
+      key: projection.rowKey(turn, r),
       text: clean(reply.text),
       badge: badge(reply.calls),
       calls: reply.calls.map((call) => ({ name: clean(call.name), outcome: call.outcome, arguments: clean(JSON.stringify(call.arguments)), error: call.error === undefined ? undefined : clean(call.error) })),
