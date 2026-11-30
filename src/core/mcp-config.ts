@@ -9,10 +9,12 @@ import { folderFile } from "./folder.js";
 // live in the private `.mcp.env` and are referenced by name, apart from the model's `.env`.
 export const MCP_CONFIG = "mcp.json";
 export const MCP_SECRETS = ".mcp.env";
+export const MAX_CONFIG_BYTES = 128 * 1024;
+export const MAX_SECRETS_BYTES = 64 * 1024;
 const MAX_SERVERS = 8;
-const SERVER = /^[a-z0-9][a-z0-9-]{0,31}$/;
+export const SERVER_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const SETTING = /^[A-Z][A-Z0-9_]*$/;
-const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,127}$/;
+export const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,127}$/;
 const HEADER = /^[A-Za-z0-9-]{1,64}$/;
 const HASH = /^[0-9a-f]{64}$/;
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
@@ -46,7 +48,7 @@ function strings(value: unknown, where: string, key: RegExp, what: string): Reco
 function secrets(agentDir: string): Map<string, string> {
   const path = folderFile({ agentDir, path: MCP_SECRETS, resource: MCP_SECRETS });
   if (!existsSync(path)) return new Map();
-  if (!lstatSync(path).isFile() || lstatSync(path).size > 64 * 1024) bad(`${MCP_SECRETS} must be a small regular file`);
+  if (!lstatSync(path).isFile() || lstatSync(path).size > MAX_SECRETS_BYTES) bad(`${MCP_SECRETS} must be a small regular file`);
   if ((lstatSync(path).mode & 0o077) !== 0) bad(`${MCP_SECRETS} must be readable by you only; run chmod 600 on it`);
   return new Map(Object.entries(parseEnv(readFileSync(path, "utf8"))).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== ""));
 }
@@ -56,7 +58,7 @@ function secrets(agentDir: string): Map<string, string> {
 export function loadMcpConfig(agentDir: string): McpServer[] {
   const path = folderFile({ agentDir, path: MCP_CONFIG, resource: MCP_CONFIG });
   if (!existsSync(path)) return [];
-  if (!lstatSync(path).isFile() || lstatSync(path).size > 128 * 1024) bad(`${MCP_CONFIG} must be a small regular file`);
+  if (!lstatSync(path).isFile() || lstatSync(path).size > MAX_CONFIG_BYTES) bad(`${MCP_CONFIG} must be a small regular file`);
   let raw: unknown;
   try { raw = JSON.parse(readFileSync(path, "utf8")); }
   catch { bad(`${MCP_CONFIG} is not valid JSON`); }
@@ -71,7 +73,7 @@ export function parseMcpConfig(agentDir: string, raw: unknown, vault: ReadonlyMa
   if (entries.length > MAX_SERVERS) bad(`${MCP_CONFIG} has more than ${MAX_SERVERS} servers`);
   return entries.flatMap(([name, value]): McpServer[] => {
     const where = `servers.${name}`;
-    if (!SERVER.test(name)) bad(`${where}: a server name is 1-32 lowercase letters, digits and dashes`);
+    if (!SERVER_NAME.test(name)) bad(`${where}: a server name is 1-32 lowercase letters, digits and dashes`);
     const local = isRecord(value) && "command" in value;
     if (local === (isRecord(value) && "url" in value)) bad(`${where} needs exactly one of command or url`);
     const server = fields(value, where, local ? ["command", "args", "cwd", "env", "tools", "enabled"] : ["url", "headers", "tools", "enabled"]);

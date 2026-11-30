@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import ts from "typescript";
 import { expect, it } from "vitest";
@@ -34,4 +34,20 @@ it("has no import cycle among host modules", () => {
 
 it("keeps setup and capability management off the local host", () => {
   for (const name of ["setup", "capabilities"]) expect(edges(join(ROOT, "src", `${name}.ts`))).not.toContain(join(ROOT, "src", "run.ts"));
+});
+
+it("keeps MCP transport and output inside mcp.ts, and media classification inside artifacts.ts", async () => {
+  for (const name of ["mcp-transport", "mcp-output"]) expect(existsSync(join(ROOT, "src/core", `${name}.ts`))).toBe(false);
+  const artifacts = await import("../src/core/artifacts.js");
+  expect(Object.keys(artifacts)).not.toEqual(expect.arrayContaining(["isMediaType"]));
+  expect(Object.keys(artifacts)).not.toEqual(expect.arrayContaining(["omittedLine"]));
+  expect(Object.keys(artifacts)).toContain("mediaLine");
+});
+
+it("names MCP files, caps and naming rules in capability management only through mcp-config", () => {
+  const text = readFileSync(join(ROOT, "src/capabilities.ts"), "utf8");
+  expect(text).not.toMatch(/["'`](?:mcp\.json|\.mcp\.env)["'`]/);
+  expect(text).not.toContain("[a-z0-9][a-z0-9-]{0,31}");
+  expect(text).not.toContain("[A-Z][A-Z0-9_]{0,127}");
+  expect(text).not.toMatch(/(?:64|128) \* 1024(?! \*)/);
 });

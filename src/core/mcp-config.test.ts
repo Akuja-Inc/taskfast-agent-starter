@@ -71,6 +71,12 @@ const malformed: { name: string; config: unknown; secrets?: string; mode?: numbe
   { name: "a credentials file others can read", config: { servers: {} }, secrets: "A=b\n", mode: 0o644, error: /\.mcp\.env must be readable by you only; run chmod 600/ },
   { name: "a variable the host owns", config: { servers: { docs: { ...local, env: { PATH: "DOCS_SECRET" } } } }, secrets: "DOCS_SECRET=x\n", error: /servers\.docs\.env\.PATH: PATH and HOME are set by the host/ },
 ];
+it("limits only a credential reference to 128 characters, not the environment variable a server reads", () => {
+  const target = "T".repeat(200);
+  const dir = folder({ servers: { docs: { ...local, env: { [target]: "DOCS_SECRET" } } } }, "DOCS_SECRET=x\n");
+  expect(loadMcpConfig(dir)[0]).toMatchObject({ credentials: { [target]: "x" } });
+});
+
 it.each(malformed)("refuses $name, failing the agent closed", ({ config, secrets, mode, error }) => {
   expect(() => loadMcpConfig(folder(config, secrets, mode))).toThrow(error);
 });

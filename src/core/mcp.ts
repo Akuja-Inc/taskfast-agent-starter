@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { McpAbortError, McpClient, McpTimeoutError, StdioTransport, StreamableHttpTransport, toLlmContent, type CallToolResult, type McpTransport, type Tool } from "@earendil-works/pi-mcp";
-import { saveMedia, isMediaType, omittedLine, AV_LIMIT } from "./artifacts.js";
+import { mediaLine, AV_LIMIT } from "./artifacts.js";
 import { CleanupError } from "./cleanup-error.js";
 import type { TSchema } from "@earendil-works/pi-ai";
 import { defineTool, ROOT_CONVERSATION_ID, type ToolRegistration } from "@earendil-works/pi-durable";
@@ -26,17 +26,20 @@ const MAX_BYTES = 32 * 1024;
 const TRUNCATED = "\n[truncated]";
 
 // media turns a direct image or audio block, or an embedded media blob, into the line the model reads.
-export function mcpOutput(result: CallToolResult, secrets: readonly string[], media = (mimeType: string, _data: string) => omittedLine(mimeType)): string {
+export function mcpOutput(result: CallToolResult, secrets: readonly string[], media: (mimeType: string, data: string) => string | undefined = (mimeType, data) => mediaLine(undefined, mimeType, data)): string {
   // Pi replaces non-image blobs with placeholders. Capture every media blob from the
   // original blocks first; resource links remain text and are never fetched.
   const parts = (result.content ?? []).flatMap((block) => {
     if (block.type === "resource" && "blob" in block.resource) {
-      const { mimeType, blob } = block.resource;
-      if (isMediaType(mimeType)) return [media(mimeType, blob)];
+      const line = block.resource.mimeType === undefined ? undefined : media(block.resource.mimeType, block.resource.blob);
+      if (line !== undefined) return [line];
     }
     // Pi turns an audio block into a text placeholder, so capture it from the original.
-    if (block.type === "audio" && isMediaType(block.mimeType)) return [media(block.mimeType, block.data)];
-    return toLlmContent({ content: [block] }).map((part) => part.type === "text" ? part.text : media(part.mimeType, part.data));
+    if (block.type === "audio") {
+      const line = media(block.mimeType, block.data);
+      if (line !== undefined) return [line];
+    }
+    return toLlmContent({ content: [block] }).map((part) => part.type === "text" ? part.text : media(part.mimeType, part.data) ?? `[${part.mimeType} image omitted]`);
   });
   if (result.structuredContent !== undefined) parts.push(JSON.stringify(result.structuredContent, null, 2));
   // Redact before cutting so even a credential that crosses the boundary is removed.
@@ -266,7 +269,7 @@ function approvedTools(server: McpServer, client: McpClient, listed: Tool[], o: 
           throw new Error(redact(`${where}: ${remote} failed: ${message(reason)}`, secrets));
         }
         // Media is saved before the result returns, so every handle the model reads names a file.
-        const media = o.agentDir === undefined ? undefined : (mimeType: string, data: string) => saveMedia(o.agentDir!, mimeType, data);
+        const media = (mimeType: string, data: string) => mediaLine(o.agentDir, mimeType, data);
         return { output: [{ type: "text", text: mcpOutput(result, secrets, media) }], isError: result.isError === true };
       },
     }));
