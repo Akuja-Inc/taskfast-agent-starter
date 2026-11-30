@@ -1,10 +1,17 @@
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MAX_FILE_BYTES } from "./core/skills.js";
-import { captureCli, EXPORT_LIMITS, exportTaskfastSkill, mergeProvenance, SkillExportError, type Capture } from "./skill-export.js";
+import { captureCli, EXPORT_LIMITS, exportTaskfastSkill, mergeProvenance, readProvenance, SkillExportError, type Capture } from "./skill-export.js";
+
+vi.mock("node:fs", async (original) => {
+  const real = await original<typeof import("node:fs")>();
+  return { ...real, readSync: vi.fn(real.readSync), readFileSync: vi.fn(real.readFileSync) };
+});
 
 const BUNDLE = join(import.meta.dirname, "../test/fixtures/cli/skills/taskfast-agent");
 const roots: string[] = [];
@@ -147,4 +154,38 @@ it("captureCli reports a failure for a command whose output passes the limit", (
 
 it("captureCli reports a failure for a command that does not exist", () => {
   expect(captureCli(join(parent, "missing"), [], parent, {}, { timeoutMs: 1000, maxBytes: 100 }).status).toBe(-1);
+});
+
+it("reads no provenance file when none exists", () => {
+  expect(readProvenance(join(parent, "provenance.json"))).toBeUndefined();
+});
+
+it("reads a normal provenance file whole, up to the limit", () => {
+  writeFileSync(join(parent, "small.json"), '{"a":1}');
+  expect(readProvenance(join(parent, "small.json"))).toBe('{"a":1}');
+  writeFileSync(join(parent, "exact.json"), "x".repeat(MAX_FILE_BYTES));
+  expect(readProvenance(join(parent, "exact.json"))).toHaveLength(MAX_FILE_BYTES);
+});
+
+it.each([
+  ["a directory", (path: string) => mkdirSync(path)],
+  ["a pipe", (path: string) => execFileSync("mkfifo", [path])],
+  ["a link to a normal file", (path: string) => { writeFileSync(`${path}.real`, "{}"); symlinkSync(`${path}.real`, path); }],
+])("refuses %s at the provenance path, naming the file, without blocking", (_name, make) => {
+  const path = join(parent, "provenance.json");
+  make(path);
+  expect(() => readProvenance(path, ".agents/provenance.json")).toThrow(/\.agents\/provenance\.json must be a regular file/);
+});
+
+it("refuses a file over the limit after reading at most one byte past it, never the whole file", () => {
+  const path = join(parent, "huge.json");
+  const fd = fs.openSync(path, "w");
+  fs.ftruncateSync(fd, 64 * 1024 * 1024);
+  fs.closeSync(fd);
+  vi.mocked(fs.readSync).mockClear();
+  vi.mocked(fs.readFileSync).mockClear();
+  expect(() => readProvenance(path, ".agents/provenance.json")).toThrow(/\.agents\/provenance\.json is larger than 262144 bytes/);
+  const bytes = vi.mocked(fs.readSync).mock.results.reduce((total, result) => total + (result.value as number), 0);
+  expect(bytes).toBeLessThanOrEqual(MAX_FILE_BYTES + 1);
+  expect(fs.readFileSync).not.toHaveBeenCalled();
 });

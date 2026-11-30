@@ -475,6 +475,15 @@ describe("--taskfast-skill", () => {
     expect(provenance.notes).toEqual(other);
     expect(provenance["taskfast-agent"]).toMatchObject({ source: "taskfast-cli", version: "0.21.0" });
   });
+  it.each([["a directory", (path: string) => mkdirSync(path)], ["a file over 256 KiB", (path: string) => writeFileSync(path, "x".repeat(262_145))]])("stops before writing any agent file when .agents/provenance.json is %s", async (_name, make) => {
+    const k = kit([]);
+    const file = join(agentFolder(k.root), ".agents/provenance.json");
+    mkdirSync(join(agentFolder(k.root), ".agents"), { recursive: true });
+    make(file);
+    await expect(k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true })).rejects.toThrow(/\.agents\/provenance\.json (must be a regular file|is larger than 262144 bytes)/);
+    expect(existsSync(join(agentFolder(k.root), "agent.json"))).toBe(false);
+    expect(readdirSync(join(agentFolder(k.root), ".agents"))).toEqual(["provenance.json"]);
+  });
   it("stops before writing any agent file when the merged provenance would be larger than the console loads", async () => {
     const k = kit([]);
     const file = join(agentFolder(k.root), ".agents/provenance.json");

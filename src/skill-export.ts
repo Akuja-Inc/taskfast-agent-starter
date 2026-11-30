@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { closeSync, constants, lstatSync, mkdtempSync, openSync, readSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { parseTaskfastVersion } from "./core/cli.js";
 import { loadSkills, MAX_FILE_BYTES } from "./core/skills.js";
@@ -37,6 +37,24 @@ export function exportTaskfastSkill(o: { bin: string; cliEnv: string; path: stri
     const files = skills[0]!.files;
     return { version, files, hashes: Object.fromEntries([...files].map(([path, text]) => [path, createHash("sha256").update(text).digest("hex")])) };
   } finally { rmSync(tmp, { recursive: true, force: true }); }
+}
+
+export function readProvenance(path: string, label = ".agents/provenance.json"): string | undefined {
+  const found = lstatSync(path, { throwIfNoEntry: false });
+  if (!found) return undefined;
+  if (!found.isFile()) throw new Error(`${label} must be a regular file`);
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const bytes = Buffer.alloc(MAX_FILE_BYTES + 1);
+    let done = 0;
+    while (done < bytes.length) {
+      const read = readSync(fd, bytes, done, bytes.length - done, null);
+      if (read === 0) break;
+      done += read;
+    }
+    if (done > MAX_FILE_BYTES) throw new Error(`${label} is larger than ${MAX_FILE_BYTES} bytes; remove entries for skills you no longer use`);
+    return bytes.toString("utf8", 0, done);
+  } finally { closeSync(fd); }
 }
 
 export function mergeProvenance(existing: string | undefined, exported: ExportedSkill): string {

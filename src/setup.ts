@@ -11,7 +11,7 @@ import input from "@inquirer/input";
 import password from "@inquirer/password";
 import { createAgentModels, providerSource } from "./core/model.js";
 import { credentialSetting, folderFile, PASSWORD_PATH, syncDirectory, WALLET_PATH, writeFileAtomic } from "./core/folder.js";
-import { captureCli, exportTaskfastSkill, mergeProvenance, SkillExportError, TASKFAST_SKILL, type CaptureLimits, type ExportedSkill } from "./skill-export.js";
+import { captureCli, exportTaskfastSkill, mergeProvenance, readProvenance, SkillExportError, TASKFAST_SKILL, type CaptureLimits, type ExportedSkill } from "./skill-export.js";
 import { atLeast, parseTaskfastVersion, resolveTaskfastBin } from "./core/cli.js";
 import { SKILLS_PATH } from "./core/skills.js";
 import { agentFile, INSTRUCTIONS_PATH, parseAgentFile, parseAgentSpec } from "./core/spec.js";
@@ -288,7 +288,7 @@ function exportBundle(io: SetupIO, cliEnv: string, dir: string): Bundle {
     throw error;
   }
   const provenancePath = folderFile({ agentDir: dir, path: ".agents/provenance.json", resource: "agent resource" });
-  return { version: exported.version, files: exported.files, provenance: mergeProvenance(existsSync(provenancePath) ? readFileSync(provenancePath, "utf8") : undefined, exported) };
+  return { version: exported.version, files: exported.files, provenance: mergeProvenance(readProvenance(provenancePath), exported) };
 }
 // Writes the checked files beside the skills folder, records where they came from, then
 // renames them into place, so a skill folder is never half written.
