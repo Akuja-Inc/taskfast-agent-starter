@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CliResult, Outcome } from "./cli.js";
-import { amountOf, overLimit, recheck, reserve, settle, today, type Ledger } from "./money.js";
+import * as money from "./money.js";
+import { amountOf, moneyPreflight, recheck, reserve, settle, today, type Ledger } from "./money.js";
 import type { Limits } from "./types.js";
 
 const T = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
@@ -10,17 +11,58 @@ const NOON = new Date("2026-10-10T12:00:00Z");
 const EVE = new Date("2026-10-10T23:59:59Z");
 const NEXT = new Date("2026-10-11T00:00:00Z");
 
-describe("overLimit", () => {
-  it("checks nothing without limits", () => {
-    expect(overLimit(undefined, 1e6, 1e6)).toBeNull();
-    expect(overLimit({}, 1e6, 1e6)).toBeNull();
-  });
+it("exports only the ledger, amount and day helpers", () => {
+  expect(Object.keys(money).sort()).toEqual(["amountOf", "moneyPreflight", "recheck", "reserve", "settle", "today", "withOptions"]);
+});
 
+describe("limits", () => {
+  const AT = "2026-10-10T12:00:00.000Z";
+  const reserveBid = (limits: Limits | undefined, spent: number, amount: number) => {
+    const l: Ledger = { actions: {}, spend: spent ? { "2026-10-10": spent } : {} };
+    return reserve(l, "bid:b1", { amount, limits, day: "2026-10-10", at: AT });
+  };
+  it("checks nothing without limits", () => {
+    expect(reserveBid(undefined, 1e6, 1e6)).toBeNull();
+    expect(reserveBid({}, 1e6, 1e6)).toBeNull();
+  });
   it("refuses over the per-job limit, and over the day once today's spend is counted", () => {
-    expect(overLimit({ perJobUsd: 30 }, 0, 30)).toBeNull();
-    expect(overLimit({ perJobUsd: 30 }, 0, 30.01)).toMatch(/\$30.01 is more than your \$30 per job/);
-    expect(overLimit({ dailyUsd: 50 }, 30, 20)).toBeNull();
-    expect(overLimit({ dailyUsd: 50 }, 30, 25)).toMatch(/\$30 spent today plus \$25 is more than your \$50 a day/);
+    expect(reserveBid({ perJobUsd: 30 }, 0, 30)).toBeNull();
+    expect(reserveBid({ perJobUsd: 30 }, 0, 30.01)).toMatch(/\$30.01 is more than your \$30 per job/);
+    expect(reserveBid({ dailyUsd: 50 }, 30, 20)).toBeNull();
+    expect(reserveBid({ dailyUsd: 50 }, 30, 25)).toMatch(/\$30 spent today plus \$25 is more than your \$50 a day/);
+  });
+});
+
+describe("ledger guards", () => {
+  const AT = "2026-10-10T12:00:00.000Z";
+  const with_ = (status: "reserved" | "done" | "failed" | "uncertain"): Ledger => ({
+    actions: { "bid:b1": { status, at: AT, amount: 5, day: "2026-10-10" } },
+    spend: { "2026-10-10": status === "failed" ? 0 : 5 },
+  });
+  it.each(["reserved", "done", "uncertain"] as const)("reserve refuses a %s key and leaves the ledger as it was", (status) => {
+    const l = with_(status);
+    const before = structuredClone(l);
+    expect(() => reserve(l, "bid:b1", { amount: 5, limits: undefined, day: "2026-10-10", at: AT })).toThrow(/already/);
+    expect(l).toEqual(before);
+  });
+  it("reserve allows a failed key again", () => {
+    const l = with_("failed");
+    expect(reserve(l, "bid:b1", { amount: 5, limits: undefined, day: "2026-10-10", at: AT })).toBeNull();
+    expect(l.actions["bid:b1"]!.status).toBe("reserved");
+    expect(l.spend["2026-10-10"]).toBe(5);
+  });
+  it.each(["done", "failed", "uncertain"] as const)("recheck and settle refuse a %s action and leave spend unchanged", (status) => {
+    const l = with_(status);
+    const before = structuredClone(l);
+    expect(() => recheck(l, "bid:b1", { limits: undefined, day: "2026-10-11" })).toThrow(/not reserved/);
+    expect(() => settle(l, "bid:b1", "failed", AT)).toThrow(/not reserved/);
+    expect(l).toEqual(before);
+  });
+  it("recheck and settle refuse a key that was never reserved", () => {
+    const l: Ledger = { actions: {}, spend: {} };
+    expect(() => recheck(l, "bid:b1", { limits: undefined, day: "2026-10-10" })).toThrow(/not reserved/);
+    expect(() => settle(l, "bid:b1", "ok", AT)).toThrow(/not reserved/);
+    expect(l).toEqual({ actions: {}, spend: {} });
   });
 });
 
@@ -181,6 +223,13 @@ describe("amountOf", () => {
       ["bond", "post", "--dry-run", "--", T],
       ["cast", "call", "--", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"],
     ]);
+  });
+
+  it("preflights a bond with the exact base-unit amount and token to dispatch, and other tools with no options", async () => {
+    expect(await moneyPreflight("bondStake", { task_id: T }, bondRead().read)).toEqual({ amount: 2.5, options: ["--amount=2500000", "--token=0x20c0000000000000000000000000000000000000"] });
+    const bids = async () => ({ outcome: "ok", data: { bids: [{ id: B, price: "7.5" }], meta: {} } }) as CliResult;
+    expect(await moneyPreflight("bidPrice", { task_id: T, bid_id: B }, bids)).toEqual({ amount: 7.5, options: [] });
+    expect(await moneyPreflight(undefined, {}, bids)).toMatch(/no amount source/);
   });
 
   it.each([

@@ -3,11 +3,11 @@ import { defineDoc, ROOT_CONVERSATION_ID, type Conversation, type DocumentReader
 import { runCli, stageArtifacts, type CliResult, type Command, type Outcome } from "./cli.js";
 import { agentDirectory } from "./folder.js";
 import { clearOwnUploads, resolveArtifacts, type ResolvedFile } from "./artifacts.js";
-import { amountOf, bondQuote, withOptions, reserve, recheck, settle, today, type Action, type Ledger } from "./money.js";
+import { moneyPreflight, withOptions, reserve, recheck, settle, today, type Action, type Ledger } from "./money.js";
 import { addNote, removeNote } from "./notes.js";
 import { FROZEN, Operator } from "./operator.js";
 import { prepare, UUID } from "./tools.js";
-import type { AgentSpec, Json, Runtime } from "./types.js";
+import type { Json, Limits, Runtime } from "./types.js";
 
 type PolicyState = Ledger & {
   identity: { env: Runtime["env"]; agentId: string } | null;
@@ -27,7 +27,7 @@ const context = BACKGROUND_CONTEXT;
 export interface PolicyOptions {
   conversation: Conversation;
   read: DocumentReader;
-  spec: AgentSpec;
+  limits?: Limits;
   runtime: Runtime;
   command?: Command;
   now?: () => Date;
@@ -137,18 +137,15 @@ export function marketplacePolicy(o: PolicyOptions) {
       }
       const read = (args: string[]) => command(o.runtime, args);
       let dispatchArgs = args;
-      let amount: number | string = 0;
-      if (spec.kind === "money" && spec.amount === "bondStake") {
-        const quote = await bondQuote(input, read);
-        if (typeof quote === "string") amount = quote;
-        else {
-          amount = quote.usd;
-          dispatchArgs = withOptions(args, [`--amount=${quote.units}`, `--token=${quote.token}`]);
-        }
-      } else if (spec.kind === "money") amount = await amountOf(spec.amount, input, read);
-      if (typeof amount === "string") return { refused: amount };
+      let amount = 0;
+      if (spec.kind === "money") {
+        const fixed = await moneyPreflight(spec.amount, input, read);
+        if (typeof fixed === "string") return { refused: fixed };
+        amount = fixed.amount;
+        if (fixed.options.length) dispatchArgs = withOptions(args, fixed.options);
+      }
       // Only money tools carry the owner's limits into the ledger transitions.
-      const limits = spec.kind === "money" ? o.spec.limits : undefined;
+      const limits = spec.kind === "money" ? o.limits : undefined;
       // reserve: reservation and funds are atomic and durably committed BEFORE dispatch.
       const refusal = await commit(async (tx): Promise<Json> => {
         const state = await tx.doc(Policy);

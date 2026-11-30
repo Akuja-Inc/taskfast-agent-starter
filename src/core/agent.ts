@@ -175,7 +175,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
     const owner = pi;
     const conversation = await owner.root(context, { agent: { model: splitModel(spec.model) } });
     await conversation.configure({ model: splitModel(spec.model) }, context);
-    policy = marketplacePolicy({ conversation, read: owner, spec, runtime, command: o.command, now: o.now });
+    policy = marketplacePolicy({ conversation, read: owner, limits: spec.limits, runtime, command: o.command, now: o.now });
     const activePolicy = policy;
     await activePolicy.initialize();
     const gate = openSchedulingGate({
