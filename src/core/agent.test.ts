@@ -274,6 +274,7 @@ it("keeps a dispatched write committed when its Pi tool is aborted", async () =>
   } finally { release(); }
   await aborting;
   expect(Object.values((await kit.agent.status()).spend)).toEqual([3]);
+  expect(Object.values((await kit.agent.status()).actions).map((action) => action.status)).toEqual(["done"]);
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("post_task", post)], { stopReason: "toolUse" }), fauxAssistantMessage("Skipped")]);
   await run(kit.agent);
   expect(writes).toBe(1);

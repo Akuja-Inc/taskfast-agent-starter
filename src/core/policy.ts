@@ -152,20 +152,34 @@ export function marketplacePolicy(o: PolicyOptions) {
         const prior = state.actions[key];
         if (prior && prior.status !== "failed") return skipped(prior);
         if (spec.kind === "money" && (await tx.doc(Operator)).frozen) return { refused: FROZEN };
-        const over = reserve(state, key, { amount, limits, day: today(now()), at: now().toISOString() });
+        const at = now();
+        const over = reserve(state, key, { amount, limits, day: today(at), at: at.toISOString() });
         return over ? { refused: over } : null;
       });
       if (refusal !== null) return refusal;
-      // recheck: check again at dispatch, including midnight rollover. The reservation
-      // is already counted, so recheck excludes this action while testing its own limit.
-      const over = await commit(async (tx) => {
-        const state = await tx.doc(Policy);
-        return recheck(state, key, { limits, day: today(now()) });
-      });
-      if (over) return { refused: over };
-      // Pi owns this invocation. An abort/close after the server reads may revoke
-      // it before dispatch; bound commits also reject durable abort marks.
-      signal?.throwIfAborted();
+      // From here the amount is counted. Any exit before dispatch, such as an abort or a
+      // commit Pi revoked, leaves the action uncertain and spent, never `reserved`.
+      const settleWith = (outcome: Outcome) => o.conversation.commit(async (tx) => {
+        settle(await tx.doc(Policy), key, outcome, now().toISOString());
+      }, context);
+      try {
+        // recheck: check again at dispatch, including midnight rollover and a freeze since
+        // the reservation. The reservation is already counted, so recheck excludes this
+        // action while testing its own limit.
+        const over = await commit(async (tx) => {
+          const state = await tx.doc(Policy);
+          const frozen = spec.kind === "money" && (await tx.doc(Operator)).frozen;
+          return recheck(state, key, { limits, day: today(now()), forbidden: frozen ? FROZEN : undefined });
+        });
+        if (over) return { refused: over };
+        // Pi owns this invocation. An abort/close after the server reads may revoke
+        // it before dispatch; bound commits also reject durable abort marks.
+        signal?.throwIfAborted();
+      } catch (error) {
+        try { await settleWith("uncertain"); }
+        catch (settling) { throw new AggregateError([error, settling], `could not settle ${key} after it was interrupted`); }
+        throw error;
+      }
       let result: CliResult;
       try { result = await command(o.runtime, dispatchArgs, resolved.length ? resolved : undefined); }
       catch (error) { result = { outcome: "uncertain", error: error instanceof Error ? error.message : String(error) }; }
@@ -173,11 +187,9 @@ export function marketplacePolicy(o: PolicyOptions) {
       // call known: the CLI may have signed before it refused, so a failure that would
       // otherwise release the money stays uncertain and never repeats.
       const outcome: Outcome = result.outcome === "failed" && spec.kind === "money" && spec.spendAfterPreflight === true ? "uncertain" : result.outcome;
-      // settle: the ledger records the outcome; only a refusal releases the money.
-      await commit(async (tx) => {
-        const state = await tx.doc(Policy);
-        settle(state, key, outcome, now().toISOString());
-      });
+      // settle: the ledger records the outcome even when Pi has since revoked this
+      // invocation; only a refusal releases the money.
+      await settleWith(outcome);
       return outcome === "ok" ? result.data ?? null : { [outcome]: result.error ?? "" };
     });
   }
