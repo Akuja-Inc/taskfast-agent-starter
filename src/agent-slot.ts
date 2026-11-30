@@ -232,8 +232,8 @@ export class AgentSlot {
   private async restoreAndReopen(apply: CapabilityApplyHandle, owned: Owned | undefined, error: unknown): Promise<void> {
     this.stopped(error);
     const replacement = this.owned;
-    if (replacement && replacement !== owned) await this.closeOwned(replacement);
-    const restored = await apply.rollback();
+    if (replacement && replacement !== owned) await this.closeOwned(replacement).catch(() => {});
+    const restored = await apply.rollback(this.cleanupFailed);
     if (!restored || this.owned || this.cleanupFailed || this.host.ended()) return;
     const generation = this.entry.generation + 1;
     const controller = new AbortController();

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -8,6 +8,7 @@ import type { CapabilityApplyHandle } from "../src/capability-types.js";
 import { CleanupError } from "../src/core/cleanup-error.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import { copyExample, example } from "./example.js";
+import { loadSkills } from "../src/core/skills.js";
 import { stubAgent } from "./agent-stub.js";
 
 const spec = parseAgentSpec(example("careful-worker"));
@@ -321,4 +322,53 @@ it("a persistent private storage failure at commit closes the held replacement, 
       expect(slot.entry.state).toBe("stopped");
     } finally { await manager.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// A real slot and manager over one folder. The held replacement breaks pending.json so commit fails once;
+// its close puts the file back. `onClose` and `onReopen` let a test add what happens next.
+async function failedCommit(opts: { closeFails?: boolean; onReopen?: (dir: string) => void } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "agent-slot-failed-commit-"));
+  const pendingPath = join(dir, ".capabilities/pending.json");
+  const log: string[] = [];
+  let saved = "";
+  const { slot } = await readySlot({
+    open: async (_item, _signal, held) => {
+      if (held) { saved = readFileSync(pendingPath, "utf8"); rmSync(pendingPath); mkdirSync(pendingPath); }
+      else if (log.includes("close replacement")) opts.onReopen?.(dir);
+      return stubAgent({
+        close: async () => {
+          if (!held) return;
+          log.push("close replacement");
+          rmSync(pendingPath, { recursive: true }); writeFileSync(pendingPath, saved, { mode: 0o600 });
+          if (opts.closeFails) throw new Error("close failed");
+        },
+      });
+    },
+  });
+  const manager = new CapabilityManager({ agentDir: dir, env: "staging", active: false, activate: (apply) => slot.activateCapabilities(apply) });
+  slot.capabilities = manager;
+  const file = [{ path: "sample/SKILL.md", text: "---\nname: sample\ndescription: A sample skill\n---\nGuidance only." }];
+  const staged = await manager.command("stage-skill", { revision: (await manager.view()).revision, files: file, replace: false, enabled: true });
+  await manager.command("apply", { revision: staged.revision, requestId: "failed-commit" });
+  await vi.waitFor(async () => expect((await manager.view()).apply.state).toBe("failed"));
+  await slot.pending;
+  return { dir, slot, manager, log, done: async () => { await manager.close(); rmSync(dir, { recursive: true, force: true }); } };
+}
+
+it("an owner edit while the old agent reconnects after a failed commit does not make the manager report a running agent as stopped", async () => {
+  const made = await failedCommit({ onReopen: (dir) => writeFileSync(join(dir, "mcp.json"), '{"servers":{}}') });
+  try {
+    expect(made.slot.entry.state).toBe("ready");
+    expect((await made.manager.view()).activeRevision).not.toBeNull();
+  } finally { await made.done(); }
+});
+
+it("a failed replacement close after a failed commit keeps capability commands blocked even though the files were restored", async () => {
+  const made = await failedCommit({ closeFails: true });
+  try {
+    expect(made.slot.entry.state).toBe("stopped");
+    expect(loadSkills(made.dir)).toEqual([]);
+    await expect(made.manager.command("discard", { revision: (await made.manager.view()).revision })).rejects.toMatchObject({ status: 409 });
+    expect((await made.manager.view()).apply).toMatchObject({ state: "failed", error: expect.stringMatching(/ownership/) });
+  } finally { await made.done(); }
 });

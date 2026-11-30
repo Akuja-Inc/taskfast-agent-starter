@@ -41,7 +41,7 @@ export interface CapabilityApplyHandle {
   stage(): Promise<void>;
   verify(): void;
   commit(): Promise<void>;
-  rollback(): Promise<boolean>;
+  rollback(cleanupFailed?: boolean): Promise<boolean>;
 }
 // A request body after parsing. `revision` is checked against the current one by the manager.
 export type CapabilityCommand = { revision: unknown } & (

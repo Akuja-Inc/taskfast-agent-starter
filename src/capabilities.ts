@@ -585,11 +585,14 @@ export class CapabilityManager {
   private async activate(requestId: string, before: Snapshot, after: Snapshot, signal: AbortSignal): Promise<void> {
     let step = "new" as "new" | "staged" | "verified" | "committed";
     const refuse = (message: string): never => { throw new CapabilityError(message, 409); };
-    const rollback = async () => {
+    let rolledBack: boolean | undefined;
+    let ownershipUnsafe = false;
+    const rollback = async (cleanupFailed = false) => {
       if (step === "committed") refuse("Configuration is committed and cannot be rolled back");
+      if (cleanupFailed) ownershipUnsafe = true;
       // Recovery verifies every current file against the write-ahead images.
       if (step !== "new") { recoverCapabilities(this.dir); step = "new"; }
-      return revision(actual(this.dir)) === revision(before);
+      return rolledBack = revision(actual(this.dir)) === revision(before);
     };
     try {
       signal.throwIfAborted();
@@ -633,11 +636,12 @@ export class CapabilityManager {
         this.state = { state: "failed", requestId, error: "Configuration committed, but activation failed; agent is stopped. Retry startup without applying again" };
       } else {
         let restored = false;
-        try { restored = await rollback(); }
+        try { restored = rolledBack ?? await rollback(); }
         catch { this.recoveryBlocked = true; this.markStopped(); }
+        if (ownershipUnsafe) { this.recoveryBlocked = true; this.markStopped(); }
         if (!restored) this.markStopped();
         if (this.pending) { this.pending.baseRevision = revision(before); this.pending.snapshot = clone(after); }
-        if (this.state.state !== "cancelled") this.state = { state: "failed", requestId, error: this.recoveryBlocked ? "Apply and rollback failed; agent is stopped. Preserve the recovery journal for owner review" : restored ? "Apply failed; previous configuration was restored and changes remain pending" : "Apply failed; configuration changed and agent is stopped. Review the folder configuration" };
+        if (this.state.state !== "cancelled") this.state = { state: "failed", requestId, error: ownershipUnsafe ? "Apply failed and activation cleanup failed; agent is stopped. Review folder ownership before retrying" : this.recoveryBlocked ? "Apply and rollback failed; agent is stopped. Preserve the recovery journal for owner review" : restored ? "Apply failed; previous configuration was restored and changes remain pending" : "Apply failed; configuration changed and agent is stopped. Review the folder configuration" };
       }
       if (this.pending) {
         this.pending.requests[requestId]!.result = this.state;
