@@ -115,7 +115,7 @@ return { header, turnCard, replyBlock, lastSaid, timelineTab, showFrom, jumpTo, 
     location, history,
     (name: string, listener: (event: unknown) => void) => { events.set(name, listener); }, class { observe() {} disconnect() {} },
     fetch, () => ({ matches: false }), () => 0, () => discard, 800, 0, (_x: number, y: number) => { fakeDocument.scrollMoves.push(y); },
-  ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; refresh: () => Promise<void>; selectAgent: (id: string) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean }; viaLabel: (via: string | undefined) => string }, { events, values });
+  ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; refresh: () => Promise<void>; selectAgent: (id: string) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean; error: string }; viaLabel: (via: string | undefined) => string }, { events, values });
 };
 
 it("reloads automatically on a valid token hashchange without installing it in the old document", () => {
@@ -312,6 +312,48 @@ it("keeps a linked tool call revealed when the agent reopens with the same call"
   expect(turn.closest('.poll-run')!.open).toBe(true);
   expect(turn.closest('.poll-check')!.open).toBe(true);
 });
+it("clears the view refresh warning when a current view arrives by a read or by the stream, and keeps other errors", async () => {
+  for (const source of ['read', 'stream'] as const) {
+    vi.useFakeTimers();
+    try {
+      let push!: (chunk: string) => void, reads = 0;
+      const page = bootPage((path, init) => {
+        const signal = (init as RequestInit | undefined)?.signal;
+        if (String(path).endsWith('/stream')) return Promise.resolve(new Response(new ReadableStream<Uint8Array>({ start(controller) { push = (chunk) => controller.enqueue(new TextEncoder().encode(chunk)); } })));
+        if (path === '/api/agents') return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
+        if (++reads === 1) return new Promise<never>((_, reject) => { signal?.addEventListener('abort', () => reject(new Error('aborted'))); });
+        return Promise.resolve(new Response(JSON.stringify(demoView())));
+      });
+      page.setRoster([{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }]);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(page.ui.error).toBe('Cannot refresh agent status. Retrying…');
+      if (source === 'read') await page.refresh(); else { push('event: view\ndata: ' + JSON.stringify(demoView()) + '\n\n'); await vi.advanceTimersByTimeAsync(0); }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(page.ui.error).toBe('');
+    } finally { vi.useRealTimers(); }
+  }
+});
+
+it("keeps an action error that replaced the view refresh warning when the view arrives", async () => {
+  vi.useFakeTimers();
+  try {
+    let reads = 0;
+    const page = bootPage((path, init) => {
+      const signal = (init as RequestInit | undefined)?.signal;
+      if (String(path).endsWith('/stream')) return new Promise<never>(() => {});
+      if (path === '/api/agents') return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
+      if (++reads === 1) return new Promise<never>((_, reject) => { signal?.addEventListener('abort', () => reject(new Error('aborted'))); });
+      return Promise.resolve(new Response(JSON.stringify(demoView())));
+    });
+    page.setRoster([{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }]);
+    await vi.advanceTimersByTimeAsync(5000);
+    page.ui.error = 'Limits changed in another tab or terminal UI.';
+    await page.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(page.ui.error).toBe('Limits changed in another tab or terminal UI.');
+  } finally { vi.useRealTimers(); }
+});
+
 it("reveals a linked tool panel inside a folded check without forcing a user-closed group open on live refresh", () => {
   const page = bootPage(undefined, '/agents/shop?open=folded-2%3Aread-2', { token: 'test' });
   const timeline = pollingHistory(4).map((turn, i) => ({ ...turn, id: 'folded-' + i }));

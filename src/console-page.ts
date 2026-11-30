@@ -444,9 +444,10 @@ const session = (${SESSION})({
   settled: (differs) => { if (differs) render(); },
   view: (next) => {
     view = next;
+    if (next !== null && ui.viewWarning) { if (ui.error === ui.viewWarning) ui.error = ""; ui.viewWarning = ""; }
     if (next === null) { ui.folds.clear(); ui.checks.clear(); ui.windowN = 12; timelineLength = 0; toEnd = !ui.open.size && !ui.raw.size; revealLinkedPanels = true; } else render();
   },
-  fail: (text) => { ui.error = text; render(); },
+  fail: (text, scope) => { ui.error = text; ui.viewWarning = scope === "view" ? text : ""; render(); },
   unauthorized: (text) => { ui.error = text; render(); },
 });
 const { mentionsMoney, ORDER_SAMPLES, money, usdc, replyKey } = projection;

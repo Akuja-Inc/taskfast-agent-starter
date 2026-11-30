@@ -205,7 +205,7 @@ export function consoleSession(deps: SessionDeps) {
     rosterTimer = timers.setTimeout(() => run.abort(), 5000);
     try {
       const next = parseRoster(await call("GET", "/api/agents", undefined, run.signal));
-      if (who() !== credential) return;
+      if (who() !== credential || run.signal.aborted || revoked) return;
       const differs = JSON.stringify(shown()) !== JSON.stringify(next);
       list = next;
       deps.roster?.(next);

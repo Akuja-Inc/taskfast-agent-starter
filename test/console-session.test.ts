@@ -517,3 +517,28 @@ it("reports no roster error once a view read has revoked the token, even for the
   expect(log.unauthorized).toEqual(["The console token was refused."]);
   expect(log.fails).toEqual([]);
 });
+
+it("drops a roster read that was aborted by a token refusal, even though it resolves afterwards", async () => {
+  const viewGate = deferred(), rosterGate = deferred();
+  let rosterReads = 0;
+  const { session, log } = live(async (_m, path) => {
+    if (path === "/api/agents") {
+      if (++rosterReads === 1) return listing({ id: "shop", generation: 1, state: "ready" });
+      await rosterGate.promise;
+      return listing({ id: "shop", generation: 2, state: "stopped", reason: "held" });
+    }
+    await viewGate.promise;
+    throw Object.assign(new Error("The console token was refused."), { status: 401 });
+  });
+  await session.poll();
+  await flush();
+  const second = session.poll();
+  viewGate.resolve();
+  await flush();
+  rosterGate.resolve();
+  await second;
+  await flush();
+  expect(log.unauthorized).toEqual(["The console token was refused."]);
+  expect(log.rosters).toHaveLength(1);
+  expect(log.fails).toEqual([]);
+});
