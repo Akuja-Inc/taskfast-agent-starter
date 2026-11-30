@@ -73,8 +73,8 @@ const malformed: { name: string; config: unknown; secrets?: string; mode?: numbe
 ];
 it("limits only a credential reference to 128 characters, not the environment variable a server reads", () => {
   const target = "T".repeat(200);
-  const dir = folder({ servers: { docs: { ...local, env: { [target]: "DOCS_SECRET" } } } }, "DOCS_SECRET=x\n");
-  expect(loadMcpConfig(dir)[0]).toMatchObject({ credentials: { [target]: "x" } });
+  const dir = folder({ servers: { docs: { ...local, env: { [target]: "DOCS_SECRET" } } } }, "DOCS_SECRET=unlikely-credential-value\n");
+  expect(loadMcpConfig(dir)[0]).toMatchObject({ credentials: { [target]: "unlikely-credential-value" } });
 });
 
 it.each(malformed)("refuses $name, failing the agent closed", ({ config, secrets, mode, error }) => {
