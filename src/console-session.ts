@@ -20,8 +20,10 @@ export function consoleSession(deps: SessionDeps) {
   const base = (agent: string) => "/api/agents/" + encodeURIComponent(agent);
   const reason = (error: unknown) => error instanceof Error ? error.message : String(error);
   const statusOf = (error: unknown) => (error as { status?: number } | null)?.status;
-  // A visible row that the host no longer has was placed or withdrawn first.
-  const late = (error: unknown) => statusOf(error) === 404 || statusOf(error) === 409;
+  // Only the host's queue answers mean the agent already has the message or no longer
+  // queues it. A 409 for a lifecycle change or "agent is not ready" says nothing about the row.
+  const late = (error: unknown) => (statusOf(error) === 404 && reason(error) === "Queued message not found.")
+    || (statusOf(error) === 409 && reason(error) === "The agent already has this message.");
 
   // A retry of the same trimmed text keeps its request ID and mode, whichever shortcut
   // sends it, because the host may have admitted the first attempt before the link failed.
@@ -62,17 +64,19 @@ export function consoleSession(deps: SessionDeps) {
     } finally { row.pending = false; changed("queue"); }
   }
 
-  // Forgets rows the view no longer lists, so tracking never outgrows the queue. Returns
-  // the IDs of withdrawals whose row has now left, so an adapter can leave a stale selection.
+  // Forgets finished rows the view no longer lists, so tracking never outgrows the queue.
+  // Returns the IDs of withdrawals whose row has left, even while the request still runs,
+  // so an adapter can leave a stale selection at once.
   function observe(agent: string, rows: { requestId: string }[]): string[] {
     const tracked = queue[agent];
     if (!tracked) return [];
     const visible = new Set(rows.map((row) => row.requestId));
     const gone: string[] = [];
     for (const [requestId, row] of Object.entries(tracked)) {
-      if (visible.has(requestId) || row.pending) continue;
+      if (visible.has(requestId)) continue;
       if (row.op === "withdraw") gone.push(requestId);
-      delete tracked[requestId];
+      // A request in flight stays tracked, so a repeated press cannot send it again.
+      if (!row.pending) delete tracked[requestId];
     }
     if (!Object.keys(tracked).length) delete queue[agent];
     return gone;

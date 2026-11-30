@@ -59,8 +59,8 @@ it("blocks a steer while a steer or withdrawal runs or has finished, and a withd
 });
 
 it("treats a 404 or 409 as the agent already having the message, and any other failure as retryable", async () => {
-  for (const status of [404, 409]) {
-    const { session } = make(async () => { throw new Refused(status); });
+  for (const [status, said] of [[404, "Queued message not found."], [409, "The agent already has this message."]] as const) {
+    const { session } = make(async () => { throw new Refused(status, said); });
     expect((await session.steer("shop", "a")).status).toBe("late");
     expect((await session.withdraw("shop", "b")).status).toBe("late");
     expect(session.state().queue.shop).toMatchObject({ a: { done: true, error: "" }, b: { done: true, error: "" } });
@@ -117,4 +117,43 @@ it("picks the nearest visible neighbour after a withdrawal, then the ones before
   expect(session.neighbour(before, rows("first"), "middle")).toBe("first");
   expect(session.neighbour(before, rows("first"), "last")).toBe("first");
   expect(session.neighbour(before, [], "middle")).toBeUndefined();
+});
+
+it("keeps a row retryable when the host refuses because the agent is not ready, or the route is unknown", async () => {
+  for (const [status, said] of [[409, "agent is not ready"], [409, "agent lifecycle changed; refresh before trying again"], [404, "not found"]] as const) {
+    let refuse = true;
+    const { session, calls } = make(async () => { if (refuse) throw new Refused(status, said); return null; });
+    expect(await session.withdraw("shop", "a")).toEqual({ status: "failed", reason: said });
+    expect(session.state().queue.shop.a).toMatchObject({ pending: false, done: false });
+    refuse = false;
+    expect((await session.withdraw("shop", "a")).status).toBe("done");
+    expect(calls).toHaveLength(2);
+  }
+});
+
+it("reports a withdrawal whose row left the view while the request is still running, and keeps blocking repeats", async () => {
+  const gate = deferred();
+  const { session, calls } = make(() => gate.promise);
+  const running = session.withdraw("shop", "a");
+  expect(session.observe("shop", rows("b"))).toEqual(["a"]);
+  expect(await session.withdraw("shop", "a")).toEqual({ status: "skipped" });
+  expect(session.state().queue.shop.a.pending).toBe(true);
+  gate.resolve();
+  expect((await running).status).toBe("done");
+  expect(calls).toHaveLength(1);
+  expect(session.observe("shop", rows("b"))).toEqual(["a"]);
+  expect(session.state().queue).toEqual({});
+});
+
+it("announces a started queue request, and nothing for a request it ignores", async () => {
+  const scopes: string[] = [];
+  const gate = deferred();
+  const session = consoleSession({ request: () => gate.promise, id: () => "x", changed: (scope) => scopes.push(scope) });
+  const first = session.withdraw("shop", "a");
+  expect(scopes).toEqual(["queue"]);
+  await session.withdraw("shop", "a");
+  expect(scopes).toEqual(["queue"]);
+  gate.resolve();
+  await first;
+  expect(scopes).toEqual(["queue", "queue"]);
 });

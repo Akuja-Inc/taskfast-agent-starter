@@ -794,7 +794,7 @@ it("serializes paused promotion and reports placement and stale-row races as not
     page.setView({ ...demoView(), queuedMessages: [{ requestId: 'stable/id', text: 'Visible', mode: 'followUp' }] }); page.render(); page.ui.draft = 'Unrelated draft';
     const first = page.promoteMessage('stable/id', 'shop'), second = page.promoteMessage('stable/id', 'shop');
     expect(requests).toEqual(['/api/agents/shop/steer/stable%2Fid']); expect(page.app.querySelector('.queue-promote')?.getAttribute('aria-disabled')).toBe('true');
-    resolve(new Response(JSON.stringify({ error: status === 409 ? 'The agent already has this message.' : 'Unknown message' }), { status })); await Promise.all([first, second]);
+    resolve(new Response(JSON.stringify({ error: status === 409 ? 'The agent already has this message.' : 'Queued message not found.' }), { status })); await Promise.all([first, second]);
     expect(page.app.querySelector('.queue-notice')?.textContent).toBe('The agent already has this message.');
     expect(page.app.querySelector('.message-status')?.textContent).toBe(''); expect(page.ui.draft).toBe('Unrelated draft');
   }
@@ -898,7 +898,7 @@ it("reports withdrawal placement and stale-row races as the same notice as steer
   for (const status of [404, 409]) {
     let deletes = 0;
     const page = bootPage((_path, init) => {
-      if ((init as RequestInit).method === 'DELETE') { deletes++; return Promise.resolve(new Response(JSON.stringify({ error: 'Unknown or placed message' }), { status })); }
+      if ((init as RequestInit).method === 'DELETE') { deletes++; return Promise.resolve(new Response(JSON.stringify({ error: status === 404 ? 'Queued message not found.' : 'The agent already has this message.' }), { status })); }
       return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
     });
     page.setView({ ...demoView(), queuedMessages: [{ requestId: 'first', text: 'Visible', mode: 'steer' }] }); page.render();
