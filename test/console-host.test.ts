@@ -1,3 +1,4 @@
+import { stubAgent } from "./agent-stub.js";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,7 +38,7 @@ function folders(...ids: string[]): string {
 // A handle with the console's controls; records lifecycle calls by agent id.
 function handle(id: string, calls: string[]): AgentHandle {
   return {
-    closed: Promise.resolve({ reason: "closed" }),
+    ...stubAgent(), closed: Promise.resolve({ reason: "closed" }),
     deliver: async () => {},
     ping: async () => {},
     close: async () => void calls.push(`close ${id}`),
@@ -851,36 +852,6 @@ it("reads the wallet once more after an in-flight read when money moves during i
     await expect.poll(() => balance(link!)).toBe("2");
     expect(wallet.counts).toMatchObject({ reads: 2, most: 1 });
   });
-});
-
-it("keeps the wallet for just under one ping interval and task reads for a minute", async () => {
-  const task = "11111111-1111-4111-8111-111111111111";
-  const reads: string[] = [];
-  vi.useFakeTimers({ toFake: ["Date"] });
-  try {
-    await host({
-      agentsDir: folders("me"), console: { port: 0 },
-      command: async (_runtime, args): Promise<CliResult> => (reads.push(args[0]), { outcome: "ok", data: null }),
-      openAgent: async ({ id }) => ({ ...handle(id, []), transcript: async () => [
-        { role: "user", content: "Message from your operator:\nPost a job.", timestamp: 1 },
-        fauxAssistantMessage([fauxToolCall("message_send", { task_id: task, content: "Hi" }, { id: "c1" })], { stopReason: "toolUse" }),
-        { role: "toolResult", toolCallId: "c1", toolName: "message_send", content: [{ type: "text", text: "{}" }], isError: false, timestamp: 3 },
-      ] }),
-    }, async (link) => {
-      const start = Date.now();
-      await get(link!, "/api/agents/me");
-      expect(reads).toEqual(["wallet", "task"]);
-      vi.setSystemTime(start + PING_MS - 1_001);
-      await get(link!, "/api/agents/me");
-      expect(reads).toEqual(["wallet", "task"]);
-      vi.setSystemTime(start + PING_MS - 1_000);
-      await get(link!, "/api/agents/me");
-      expect(reads).toEqual(["wallet", "task", "wallet"]);
-      vi.setSystemTime(start + 60_000);
-      await get(link!, "/api/agents/me");
-      expect(reads).toEqual(["wallet", "task", "wallet", "wallet", "task"]);
-    });
-  } finally { vi.useRealTimers(); }
 });
 
 it("does not keep a wallet read that threw", async () => {

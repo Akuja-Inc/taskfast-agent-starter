@@ -1,3 +1,4 @@
+import { stubAgent } from "./agent-stub.js";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,7 +51,7 @@ async function launch(dir: string, options: Partial<RunOptions> = {}) {
       const key = `${id}:${generation}`;
       calls.push(`open ${key}`);
       return {
-        closed: Promise.resolve({ reason: "closed" }), deliver: async () => {},
+        ...stubAgent(), closed: Promise.resolve({ reason: "closed" }), deliver: async () => {},
         ping: async () => { calls.push(`ping ${key}`); }, close: async () => { calls.push(`close ${key}`); },
         status: async () => ({ identity: { env: "local", agentId: "33333333-3333-4333-8333-333333333333" }, actions: {}, spend: {}, memory: [], memoryRevision: 0 }), transcript: async () => [], changes: () => () => {},
         operator: {
@@ -95,7 +96,7 @@ it("waits for each ping to finish before starting its delay without blocking a s
   const pending = new Promise<void>((resolve) => { release = resolve; });
   const pings: string[] = [];
   const host = await launch(folders({ fast: 2, slow: 1 }), { openAgent: async ({ id }) => ({
-    closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, close: async () => {},
+    ...stubAgent(), closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, close: async () => {},
     ping: async () => { pings.push(id); if (id === "slow") await pending; },
   }) });
   try {

@@ -62,6 +62,21 @@ it("HostFactCache keeps the wallet just under one ping interval and a task for a
   expect(calls).toEqual(["wallet", "task", "wallet", "wallet", "task"]);
 });
 
+it("task reads refresh at exactly one minute, not one millisecond before", async () => {
+  const calls: string[] = [];
+  const { subject, state } = cache(async (args) => { calls.push(args[0]); return ok(null); });
+  await subject.facts([TASK], empty);
+  await settle();
+  state.now += READ_TTL_MS - 1;
+  await subject.facts([TASK], empty);
+  await settle();
+  expect(calls.filter((call) => call === "task")).toHaveLength(1);
+  state.now += 1;
+  await subject.facts([TASK], empty);
+  await settle();
+  expect(calls.filter((call) => call === "task")).toHaveLength(2);
+});
+
 it("HostFactCache singleflights concurrent reads of one command", async () => {
   const hold = gate();
   let running = 0, peak = 0, calls = 0;

@@ -24,12 +24,13 @@ try {
     listen: () => ({ close: async () => {} }),
     openAgent: async () => ({
       closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, ping: async () => {}, close: async () => {},
+      quiesce: async () => async () => {}, releaseInitialHold: async () => {}, capabilityConnections: () => [],
       status: async () => ({ identity: { env: "local", agentId: "33333333-3333-4333-8333-333333333333" }, actions: {}, spend: {}, memory: [], memoryRevision: 0 }),
       transcript: async () => [], changes: () => () => {},
       operator: {
         state: async () => initialOperator(), events: async () => ({}), queued: async () => [],
         steer: async () => "not_found", withdraw: async () => "not_found", setFrozen: async () => {}, setPaused: async () => {},
-        message: async () => {}, addOrder: async () => {}, removeOrder: async () => "done", markChecked: async () => {}, retryEvent: async () => {},
+        message: async () => {}, addOrder: async () => {}, removeOrder: async () => "done", replaceOrder: async () => "done", changeNote: async () => "done", markChecked: async () => {}, retryEvent: async () => {},
       },
     }),
   });

@@ -1,3 +1,4 @@
+import { stubAgent } from "./agent-stub.js";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,7 +51,7 @@ describe("runAgents", () => {
     const calls: unknown[] = [];
     const stop = new AbortController();
     const agent: AgentHandle = {
-      closed: Promise.resolve({ reason: "closed" }),
+      ...stubAgent(), closed: Promise.resolve({ reason: "closed" }),
       deliver: async () => {},
       ping: async () => (calls.push(["ping"]), stop.abort()),
       close: async () => void calls.push(["close"]),
@@ -67,7 +68,7 @@ describe("runAgents", () => {
     const calls: string[] = [];
     await runAgents({ agentsDir: dir, env: "staging", signal: stop.signal, log: () => {}, listen: () => ({ close: async () => {} }), openAgent: async ({ id }) => {
       calls.push(`open ${id}`);
-      return { closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, ping: async () => { calls.push(`ping ${id}`); stop.abort(); }, close: async () => { calls.push(`close ${id}`); } };
+      return { ...stubAgent(), closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, ping: async () => { calls.push(`ping ${id}`); stop.abort(); }, close: async () => { calls.push(`close ${id}`); } };
     } });
     expect(calls).toEqual(["open me", "ping me", "close me"]);
   });
@@ -93,7 +94,7 @@ describe("runAgents", () => {
       openingSignal = signal;
       calls.push("opening");
       await opening;
-      return { closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, ping: async () => { calls.push("ping"); }, close: async () => { calls.push("closing"); await closing; calls.push("closed"); } };
+      return { ...stubAgent(), closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, ping: async () => { calls.push("ping"); }, close: async () => { calls.push("closing"); await closing; calls.push("closed"); } };
     } }).then(() => { returned = true; });
     try {
       await expect.poll(() => calls).toEqual(["opening"]);
@@ -122,7 +123,7 @@ describe("runAgents", () => {
       listen: () => { calls.push("listen two"); return { close: async () => { calls.push("stop stream two"); } }; },
       openAgent: async ({ id }) => {
         if (id === "me") await opening;
-        return { closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, ping: async () => {}, close: async () => { calls.push(`close ${id}`); } };
+        return { ...stubAgent(), closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, ping: async () => {}, close: async () => { calls.push(`close ${id}`); } };
       },
     });
     try {
@@ -145,7 +146,7 @@ describe("runAgents", () => {
     const held = new Promise<void>((resolve) => { release = resolve; });
     const counts = { me: 0, two: 0 };
     const run = runAgents({ agentsDir: dir, env: "staging", signal: stop.signal, pingEveryMs: 5, log: () => {}, listen: () => ({ close: async () => {} }), openAgent: async ({ id }) => ({
-      closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, close: async () => { release(); },
+      ...stubAgent(), closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, close: async () => { release(); },
       ping: async () => {
         if (id === "me") { counts.me++; await held; }
         else { counts.two++; await sleep(2); }
@@ -167,7 +168,7 @@ describe("runAgents", () => {
     const stop = new AbortController();
     await runAgents({ agentsDir: dir, env: "staging", signal: stop.signal, log: () => {}, listen: () => ({ close: async () => {} }), openAgent: async ({ id, storePath, runtime }) => {
       opened.push({ id, storePath, file: runtime.walletPasswordFile });
-      return { closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, ping: async () => { stop.abort(); }, close: async () => {} };
+      return { ...stubAgent(), closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, ping: async () => { stop.abort(); }, close: async () => {} };
     } });
     expect(opened).toEqual(["me", "two"].map((id) => ({ id, storePath: join(dir, id, ".pi-state", "staging", "state.sqlite"), file: join(dir, id, ".taskfast", "wallet-password") })));
   });
@@ -184,7 +185,7 @@ describe("runAgents", () => {
     let opens = 0;
     await expect(runAgents({ agentsDir: dir, env: "staging", signal: AbortSignal.abort(), log: () => {}, openAgent: async () => {
       opens++;
-      return { closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, ping: async () => {}, close: async () => {} };
+      return { ...stubAgent(), closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, ping: async () => {}, close: async () => {} };
     } })).rejects.toThrow(/symlink/);
     expect(opens).toBe(0);
   });
@@ -201,7 +202,7 @@ describe("runAgents", () => {
     let opens = 0;
     await expect(runAgents({ agentsDir: dir, env: "staging", signal: AbortSignal.abort(), log: () => {}, openAgent: async () => {
       opens++;
-      return { closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, ping: async () => {}, close: async () => {} };
+      return { ...stubAgent(), closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, ping: async () => {}, close: async () => {} };
     } })).rejects.toThrow(/prior.*store|previous.*store/);
     expect(opens).toBe(0);
     expect(readFileSync(prior, "utf8")).toBe("simulated permanent history");
@@ -223,7 +224,7 @@ describe("runAgents", () => {
     let opens = 0;
     await expect(runAgents({ agentsDir: dir, env: "staging", signal: AbortSignal.abort(), log: () => {}, listen: () => ({ close: async () => {} }), openAgent: async () => {
       opens++;
-      return { closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, ping: async () => {}, close: async () => {} };
+      return { ...stubAgent(), closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, ping: async () => {}, close: async () => {} };
     } })).rejects.toThrow(/relative|inside the agent folder|symlink/);
     expect(opens).toBe(0);
     expect(readFileSync(outside, "utf8")).toBe("synthetic wallet outside");
@@ -262,7 +263,7 @@ describe("runAgents", () => {
     let spec: unknown;
     const stop = new AbortController();
     await runAgents({ agentsDir: stale, env: "staging", signal: stop.signal, log: (line) => void logs.push(line), listen: () => ({ close: async () => {} }),
-      openAgent: async (agent) => { spec = agent.spec; stop.abort(); return { closed: new Promise(() => {}), deliver: async () => {}, ping: async () => {}, close: async () => {} }; } });
+      openAgent: async (agent) => { spec = agent.spec; stop.abort(); return { ...stubAgent(), closed: new Promise(() => {}), deliver: async () => {}, ping: async () => {}, close: async () => {} }; } });
     expect(logs).toContain("me: agent.json still has character, which is ignored now; write the agent's name, business, goals and budget in INSTRUCTIONS.md in your own words, then remove character");
     expect(spec).toEqual({ ...file, instructions: example("careful-worker").instructions });
   });
