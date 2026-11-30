@@ -566,78 +566,60 @@ export class CapabilityManager {
     snapshot[".agents/provenance.json"] = { text: mergeProvenance(snapshot[".agents/provenance.json"]?.text, exported), mode: snapshot[".agents/provenance.json"]?.mode ?? 0o600 };
   }
   private async activate(requestId: string, before: Snapshot, after: Snapshot, signal: AbortSignal): Promise<void> {
-    let published = false;
-    let committed = false;
-    let registering = true;
-    let onCommit: (() => Promise<void>) | undefined;
-    let onFailure: ((restored: boolean) => Promise<void>) | undefined;
-    let callbackStarted = false;
+    let step = "new" as "new" | "staged" | "verified" | "committed";
+    const refuse = (message: string): never => { throw new CapabilityError(message, 409); };
     const rollback = async () => {
-      if (committed) throw new CapabilityError("Configuration is committed and cannot be rolled back", 409);
-      if (!published) return;
+      if (step === "committed") refuse("Configuration is committed and cannot be rolled back");
       // Recovery verifies every current file against the write-ahead images.
-      recoverCapabilities(this.dir); published = false;
+      if (step !== "new") { recoverCapabilities(this.dir); step = "new"; }
+      return revision(actual(this.dir)) === revision(before);
     };
     try {
       signal.throwIfAborted();
       await this.options.activate({
-        signal,
-        afterCommit: (action, failure) => {
-          if (!registering || onCommit) throw new CapabilityError("Register afterCommit once, during activation", 409);
-          if (typeof action !== "function" || failure !== undefined && typeof failure !== "function") throw new CapabilityError("afterCommit requires callbacks");
-          onCommit = action; onFailure = failure;
-        },
-        publish: async () => {
-          if (committed) throw new CapabilityError("Configuration is already committed", 409);
+        signal, rollback,
+        stage: async () => {
+          if (step !== "new") refuse("Configuration is already staged");
           signal.throwIfAborted();
-          if (published) {
-            if (revision(actual(this.dir)) !== revision(after)) throw new CapabilityError("Configuration changed during activation", 409);
-            return;
-          }
-          if (this.state.state !== "waiting") throw new CapabilityError("Apply is no longer waiting", 409);
-          if (revision(actual(this.dir)) !== revision(before)) throw new CapabilityError("Configuration changed while waiting", 409);
+          if (this.state.state !== "waiting") refuse("Apply is no longer waiting");
+          if (revision(actual(this.dir)) !== revision(before)) refuse("Configuration changed while waiting");
           this.state = { state: "applying", requestId }; this.pending!.requests[requestId]!.result = this.state; this.persist();
-          const journal: Journal = { version: 1, before, after, requestId, phase: "publishing" }; privateJson(this.dir, JOURNAL, journal); published = true;
+          const journal: Journal = { version: 1, before, after, requestId, phase: "publishing" }; privateJson(this.dir, JOURNAL, journal); step = "staged";
           publishSnapshot(this.dir, after);
-        }, rollback,
+        },
+        verify: () => {
+          if (step !== "staged") refuse("Stage the configuration before verifying it");
+          if (revision(actual(this.dir)) !== revision(after)) refuse("Configuration changed during activation");
+          step = "verified";
+        },
+        commit: async () => {
+          if (step !== "verified") refuse("Verify the configuration before committing it");
+          const success: CapabilityApply = { state: "succeeded", requestId };
+          this.pending!.baseRevision = revision(after); this.pending!.snapshot = clone(after);
+          this.pending!.requests[requestId]!.result = success; this.persist();
+          privateJson(this.dir, JOURNAL, { version: 1, before, after, requestId, phase: "committed" } satisfies Journal);
+          step = "committed";
+          removePrivate(this.dir, JOURNAL);
+          this.tests.clear(); this.latestTest = undefined;
+          this.activeSnapshot = clone(after);
+        },
       });
-      registering = false;
-      if (signal.aborted && !published) return;
-      if (!published) throw new Error("Activation did not publish configuration");
-      if (revision(actual(this.dir)) !== revision(after)) throw new CapabilityError("Configuration changed during activation", 409);
-      const success: CapabilityApply = { state: "succeeded", requestId };
-      this.pending!.baseRevision = revision(after); this.pending!.snapshot = clone(after);
-      this.pending!.requests[requestId]!.result = success; this.persist();
-      privateJson(this.dir, JOURNAL, { version: 1, before, after, requestId, phase: "committed" } satisfies Journal);
-      committed = true;
-      removePrivate(this.dir, JOURNAL);
-      this.tests.clear(); this.latestTest = undefined;
-      // A held replacement may schedule work only after every durable commit step.
-      // Keep the view applying until its release completes, blocking another mutation.
-      if (onCommit) { callbackStarted = true; await onCommit(); }
-      this.activeSnapshot = clone(after); this.state = success;
+      if (signal.aborted && step === "new") return;
+      if (step !== "committed") throw new Error("Activation did not commit configuration");
+      this.state = { state: "succeeded", requestId };
     } catch {
-      registering = false;
-      if (committed) {
+      if (step === "committed") {
         // The new registry might already have dispatched a write. Never restore old
         // configuration or claim rollback after scheduling has been released.
         this.markStopped();
         this.state = { state: "failed", requestId, error: "Configuration committed, but activation failed; agent is stopped. Retry startup without applying again" };
-      }
-      let restored = false;
-      if (!committed) {
-        try { await rollback(); restored = revision(actual(this.dir)) === revision(before); }
+      } else {
+        let restored = false;
+        try { restored = await rollback(); }
         catch { this.recoveryBlocked = true; this.markStopped(); }
         if (!restored) this.markStopped();
         if (this.pending) { this.pending.baseRevision = revision(before); this.pending.snapshot = clone(after); }
         if (this.state.state !== "cancelled") this.state = { state: "failed", requestId, error: this.recoveryBlocked ? "Apply and rollback failed; agent is stopped. Preserve the recovery journal for owner review" : restored ? "Apply failed; previous configuration was restored and changes remain pending" : "Apply failed; configuration changed and agent is stopped. Review the folder configuration" };
-      }
-      if (onFailure && !callbackStarted) {
-        try { await onFailure(restored); }
-        catch {
-          this.recoveryBlocked = true; this.markStopped();
-          this.state = { state: "failed", requestId, error: "Apply failed and activation cleanup failed; agent is stopped. Review folder ownership before retrying" };
-        }
       }
       if (this.pending) {
         this.pending.requests[requestId]!.result = this.state;
