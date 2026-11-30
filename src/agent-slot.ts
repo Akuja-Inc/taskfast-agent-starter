@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import type { ConsoleAgent, Ledger } from "./console.js";
 import type { AgentRosterEntry } from "./console-lifecycle.js";
 import type { CapabilityManager } from "./capabilities.js";
-import type { CapabilityActivation } from "./capability-types.js";
+import type { CapabilityApplyHandle } from "./capability-types.js";
 import { HostFactCache, streamStatus, type HostFactSource } from "./host-facts.js";
 import type { MarketplaceAgent } from "./core/agent.js";
 import { CleanupError } from "./core/cleanup-error.js";
@@ -227,91 +227,77 @@ export class AgentSlot {
     try { await result; }
     finally { this.editing = false; }
   }
+  // One pre-commit exit: stop the slot, close any replacement, restore the previous
+  // files and, only when they were restored and nothing else owns the store, reopen.
+  private async restoreAndReopen(apply: CapabilityApplyHandle, owned: Owned | undefined, error: unknown): Promise<void> {
+    this.stopped(error);
+    const replacement = this.owned;
+    if (replacement && replacement !== owned) await this.closeOwned(replacement).catch(() => {});
+    const restored = await apply.rollback(this.cleanupFailed);
+    if (!restored || this.owned || this.cleanupFailed || this.host.ended()) return;
+    const generation = this.entry.generation + 1;
+    const controller = new AbortController();
+    this.controller = controller;
+    this.entry = { id: this.entry.id, generation, role: this.entry.role, state: "starting", phase: "waiting-for-close" };
+    try { await this.start(generation, controller); }
+    catch (recovery) { this.stopped(recovery); }
+  }
+
   // A capability apply holds only new scheduling, not durable event admission or
-  // the owner's Pause choice. Publication starts only after the held run finishes.
-  async activateCapabilities(change: CapabilityActivation): Promise<void> {
+  // the owner's Pause choice. Publication starts only after the held run finishes,
+  // and the editing lock is owned here from the first check to the last exit.
+  async activateCapabilities(apply: CapabilityApplyHandle): Promise<void> {
     if (this.host.ended() || this.editing || this.cleanupFailed || this.entry.state === "starting") throw new Error("agent lifecycle changed; refresh before applying");
     this.editing = true;
-    let commitRegistered = false;
     const work = async () => {
       const owned = this.owned;
       let release: (() => Promise<void>) | undefined;
-      let published = false;
+      let staged = false;
+      let committed = false;
       try {
-        if (owned) {
-          if (!owned.agent.quiesce) throw new Error("this host cannot safely wait for idle capability activation");
-          release = await owned.agent.quiesce(change.signal);
-        }
-        change.signal.throwIfAborted();
+        if (owned) release = await owned.agent.quiesce(apply.signal);
+        apply.signal.throwIfAborted();
         if (this.host.ended() || this.owned !== owned) throw new Error("agent lifecycle changed; nothing was applied");
-        // The old registry is an immutable lifetime snapshot. Publishing while it
-        // is held lets the manager forbid Cancel before ownership starts closing.
-        await change.publish();
-        published = true;
+        // The old registry is an immutable lifetime snapshot. Staging while it is
+        // held lets the manager forbid Cancel before ownership starts closing.
+        await apply.stage();
+        staged = true;
         const generation = this.entry.generation + 1;
         const controller = new AbortController();
         this.controller = controller;
         this.entry = { id: this.entry.id, generation, role: this.entry.role, state: "starting", phase: "waiting-for-close" };
         if (owned) await this.closeOwned(owned);
+        const idle = release;
+        release = undefined;
+        await idle?.();
         await this.start(generation, controller, true);
         const replacement = this.owned;
         if (!replacement || replacement === owned || !this.current(generation)) throw new Error("agent could not reopen after applying capabilities");
-        if (!replacement.agent.releaseInitialHold) throw new Error("this host cannot activate a dormant capability registry");
         // Verify after asynchronous connection work, while recovery, model runs and
         // polling remain held. Only a durable commit may release this new registry.
-        await change.publish();
-        change.afterCommit(async () => {
-          try {
-            if (this.host.ended() || this.owned !== replacement || !this.current(generation)) throw new Error("host stopped before capability activation");
-            this.entry = { id: replacement.item.id, generation, role: replacement.item.spec.role, state: "ready" };
-            await this.capabilities?.markActive();
-            await replacement.agent.releaseInitialHold?.();
-            if (!this.ready(generation)) throw new Error("agent stopped during capability activation");
-            this.host.opened();
-            replacement.polling = this.poll(replacement);
-          } catch (error) {
-            this.stopped(error);
-            if (this.owned === replacement) await this.closeOwned(replacement);
-            throw error;
-          } finally { this.editing = false; }
-        }, async (restored) => {
-          try {
-            this.stopped(new Error(restored ? "capability publication failed; previous configuration restored" : "capability publication failed; check the private recovery journal"));
-            if (this.owned === replacement) await this.closeOwned(replacement);
-            if (restored && !this.cleanupFailed && !this.host.ended()) {
-              const retryGeneration = this.entry.generation + 1;
-              const retryController = new AbortController();
-              this.controller = retryController;
-              this.entry = { id: this.entry.id, generation: retryGeneration, role: this.entry.role, state: "starting", phase: "waiting-for-close" };
-              try { await this.start(retryGeneration, retryController); }
-              catch (error) { this.stopped(error); }
-            }
-          } finally { this.editing = false; }
-        });
-        commitRegistered = true;
-      } catch (error) {
-        if (published) {
+        apply.verify();
+        await apply.commit();
+        committed = true;
+        try {
+          if (this.host.ended() || this.owned !== replacement || !this.current(generation)) throw new Error("host stopped before capability activation");
+          this.entry = { id: replacement.item.id, generation, role: replacement.item.spec.role, state: "ready" };
+          await replacement.agent.releaseInitialHold();
+          if (!this.ready(generation)) throw new Error("agent stopped during capability activation");
+          this.host.opened();
+          replacement.polling = this.poll(replacement);
+        } catch (error) {
           this.stopped(error);
-          const replacement = this.owned;
-          if (replacement && replacement !== owned) await this.closeOwned(replacement);
-          await change.rollback();
-          // A failed close is an ownership barrier, never permission to open again.
-          // Otherwise restore the previous configuration in the same durable store.
-          if (!this.cleanupFailed && !this.host.ended()) {
-            const generation = this.entry.generation + 1;
-            const controller = new AbortController();
-            this.controller = controller;
-            this.entry = { id: this.entry.id, generation, role: this.entry.role, state: "starting", phase: "waiting-for-close" };
-            try { await this.start(generation, controller); }
-            catch (recovery) { this.stopped(recovery); }
-          }
+          if (this.owned === replacement) await this.closeOwned(replacement);
+          throw error;
         }
+      } catch (error) {
+        if (staged && !committed) await this.restoreAndReopen(apply, owned, error);
         throw error;
       } finally { await release?.(); }
     };
     const result = this.pending.then(work);
     this.pending = result.then(() => {}, () => {});
     try { await result; }
-    finally { if (!commitRegistered) this.editing = false; }
+    finally { this.editing = false; }
   }
 }

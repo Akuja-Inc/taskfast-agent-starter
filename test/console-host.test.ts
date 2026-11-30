@@ -37,19 +37,7 @@ function folders(...ids: string[]): string {
 }
 // A handle with the console's controls; records lifecycle calls by agent id.
 function handle(id: string, calls: string[]): AgentHandle {
-  return {
-    ...stubAgent(), closed: Promise.resolve({ reason: "closed" }),
-    deliver: async () => {},
-    ping: async () => {},
-    close: async () => void calls.push(`close ${id}`),
-    status: async () => ({ identity: { env: "local", agentId: "33333333-3333-4333-8333-333333333333" }, actions: {}, spend: {}, memory: [], memoryRevision: 0 }),
-    transcript: async () => [],
-    changes: () => () => {},
-    operator: {
-      state: async () => initialOperator(), events: async () => ({}), queued: async () => [], steer: async () => "not_found", withdraw: async () => "not_found",
-      setFrozen: async () => {}, setPaused: async () => {}, message: async () => {}, addOrder: async () => {}, removeOrder: async () => "done" as const, replaceOrder: async () => "done" as const, changeNote: async () => "done" as const, markChecked: async () => {}, retryEvent: async () => {},
-    },
-  };
+  return stubAgent({ closed: Promise.resolve({ reason: "closed" }), close: async () => void calls.push(`close ${id}`) });
 }
 // A handle whose policy actions and admitted events the test sets, announcing each change as a commit.
 function moving(id: string) {

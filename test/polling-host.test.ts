@@ -50,17 +50,10 @@ async function launch(dir: string, options: Partial<RunOptions> = {}) {
       generations.set(id, generation);
       const key = `${id}:${generation}`;
       calls.push(`open ${key}`);
-      return {
-        ...stubAgent(), closed: Promise.resolve({ reason: "closed" }), deliver: async () => {},
+      return stubAgent({
+        closed: Promise.resolve({ reason: "closed" }),
         ping: async () => { calls.push(`ping ${key}`); }, close: async () => { calls.push(`close ${key}`); },
-        status: async () => ({ identity: { env: "local", agentId: "33333333-3333-4333-8333-333333333333" }, actions: {}, spend: {}, memory: [], memoryRevision: 0 }), transcript: async () => [], changes: () => () => {},
-        operator: {
-          state: async () => initialOperator(), events: async () => ({}), queued: async () => [],
-          steer: async () => "not_found", withdraw: async () => "not_found",
-          setFrozen: async () => {}, setPaused: async () => {}, message: async () => {}, addOrder: async () => {},
-          removeOrder: async () => "done" as const, replaceOrder: async () => "done" as const, changeNote: async () => "done" as const, markChecked: async () => {}, retryEvent: async () => {},
-        },
-      };
+      });
     },
     log: (line) => { if (line.startsWith("console: ")) printed = line.slice(9); if (line.startsWith("running ")) ready(); },
     ...options,

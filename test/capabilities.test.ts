@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { CapabilityManager, recoverCapabilities } from "../src/capabilities.js";
-import type { CapabilityActivation } from "../src/capability-types.js";
+import type { CapabilityApplyHandle } from "../src/capability-types.js";
 import { loadSkills } from "../src/core/skills.js";
 import { loadMcpConfig } from "../src/core/mcp-config.js";
 import { FIXTURE, approve, expectGone } from "./mcp-fixture.js";
@@ -16,7 +16,8 @@ afterEach(async () => {
   dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
 });
 function folder() { const dir = mkdtempSync(join(tmpdir(), "capabilities-")); dirs.push(dir); return dir; }
-function manager(dir = folder(), activate: (options: CapabilityActivation) => Promise<void> = async ({ publish }) => { await publish(); }) {
+const applyAll = async (apply: CapabilityApplyHandle) => { await apply.stage(); apply.verify(); await apply.commit(); };
+function manager(dir = folder(), activate: (apply: CapabilityApplyHandle) => Promise<void> = applyAll) {
   const m = new CapabilityManager({ agentDir: dir, env: "staging", activate }); managers.push(m); return m;
 }
 const files = [{ path: "sample/SKILL.md", text: "---\nname: sample\ndescription: A sample skill\n---\nGuidance only." }];
@@ -105,7 +106,7 @@ it.each([
 });
 it("returns waiting promptly, retries request IDs once and only cancels waiting", async () => {
   let release: () => void = () => {}; let calls = 0;
-  const m = manager(folder(), async ({ publish }) => { calls++; await new Promise<void>((resolve) => { release = resolve; }); await publish(); });
+  const m = manager(folder(), async (apply) => { calls++; await new Promise<void>((resolve) => { release = resolve; }); await applyAll(apply); });
   await cmd(m, "stage-skill", { files, replace: false, enabled: true });
   const body = { revision: (await m.view()).revision, requestId: "waiting" };
   expect((await m.command("apply", body)).apply.state).toBe("waiting");
@@ -117,7 +118,7 @@ it("returns waiting promptly, retries request IDs once and only cancels waiting"
 });
 it("persists successful request receipts and never repeats activation after restart", async () => {
   const dir = folder(); let calls = 0;
-  const activate = async ({ publish }: { publish: () => Promise<void> }) => { calls++; await publish(); };
+  const activate = async (apply: CapabilityApplyHandle) => { calls++; await applyAll(apply); };
   const m = manager(dir, activate); await cmd(m, "stage-skill", { files, replace: false, enabled: true });
   const body = { revision: (await m.view()).revision, requestId: "durable-retry" };
   await m.command("apply", body); await vi.waitFor(async () => expect((await m.view()).apply.state).toBe("succeeded"));
@@ -127,8 +128,9 @@ it("persists successful request receipts and never repeats activation after rest
 });
 it("cannot cancel publication and close waits for activation to finish without aborting it", async () => {
   const dir = folder(); let finish: () => void = () => {}; let aborted = false;
-  const m = manager(dir, async ({ publish, signal }: { publish: () => Promise<void>; signal?: AbortSignal }) => {
-    await publish(); await new Promise<void>((resolve) => { finish = resolve; }); aborted = signal?.aborted ?? false;
+  const m = manager(dir, async (apply) => {
+    await apply.stage(); await new Promise<void>((resolve) => { finish = resolve; }); aborted = apply.signal.aborted;
+    apply.verify(); await apply.commit();
   });
   await cmd(m, "stage-skill", { files, replace: false, enabled: true }); await cmd(m, "apply", { requestId: "publishing" });
   await vi.waitFor(async () => expect((await m.view()).apply.state).toBe("applying"));
@@ -136,69 +138,103 @@ it("cannot cancel publication and close waits for activation to finish without a
   let closed = false; const closing = m.close().then(() => { closed = true; }); await Promise.resolve(); expect(closed).toBe(false);
   finish(); await closing; expect(aborted).toBe(false); expect(loadSkills(dir)[0]?.name).toBe("sample");
 });
-it("runs afterCommit only after the reviewed configuration and successful receipt are durable and the journal is removed", async () => {
-  const dir = folder(); let callbackRan = false;
-  const m = manager(dir, async ({ publish, afterCommit }) => {
-    await publish();
+it("makes the reviewed configuration and a successful receipt durable, and removes the journal, before commit returns", async () => {
+  const dir = folder(); let checked = false;
+  const m = manager(dir, async (apply) => {
+    await apply.stage();
     expect(JSON.parse(readFileSync(join(dir, ".capabilities/journal.json"), "utf8")).phase).toBe("publishing");
-    afterCommit(async () => {
-      expect(loadSkills(dir)[0]?.files.get("SKILL.md")).toBe(files[0]!.text);
-      const receipt = JSON.parse(readFileSync(join(dir, ".capabilities/pending.json"), "utf8"));
-      expect(receipt.requests.handshake.result).toEqual({ state: "succeeded", requestId: "handshake" });
-      expect(existsSync(join(dir, ".capabilities/journal.json"))).toBe(false);
-      callbackRan = true;
-    });
-    expect(callbackRan).toBe(false);
+    apply.verify();
+    await apply.commit();
+    expect(loadSkills(dir)[0]?.files.get("SKILL.md")).toBe(files[0]!.text);
+    const receipt = JSON.parse(readFileSync(join(dir, ".capabilities/pending.json"), "utf8"));
+    expect(receipt.requests.handshake.result).toEqual({ state: "succeeded", requestId: "handshake" });
+    expect(existsSync(join(dir, ".capabilities/journal.json"))).toBe(false);
+    checked = true;
   });
   await cmd(m, "stage-skill", { files, replace: false, enabled: true }); await cmd(m, "apply", { requestId: "handshake" });
-  await vi.waitFor(async () => expect((await m.view()).apply.state).toBe("succeeded")); expect(callbackRan).toBe(true);
+  await vi.waitFor(async () => expect((await m.view()).apply.state).toBe("succeeded")); expect(checked).toBe(true);
+  expect((await m.view()).activeRevision).not.toBeNull();
 });
-it.each(["failed-open", "duplicate-registration", "publication-conflict"])("does not run afterCommit before commit on %s", async (failure) => {
-  const dir = folder(); let callbacks = 0; const failures: boolean[] = [];
-  const m = manager(dir, async ({ publish, afterCommit }) => {
-    afterCommit(async () => { callbacks++; }, async (restored) => {
-      failures.push(restored); expect(loadSkills(dir)).toEqual([]);
-    });
-    if (failure === "duplicate-registration") afterCommit(async () => { callbacks++; });
-    if (failure === "publication-conflict") writeFileSync(join(dir, "mcp.json"), '{"servers":{}}');
-    await publish(); throw new Error("open failed");
+it.each(["failed-open", "stage-twice", "commit-before-verify", "no-commit"])("restores the previous files and keeps the draft when activation fails before commit: %s", async (failure) => {
+  const dir = folder(); const refused: unknown[] = [];
+  const m = manager(dir, async (apply) => {
+    await apply.stage();
+    if (failure === "stage-twice") refused.push(await apply.stage().catch((error: unknown) => error));
+    if (failure === "commit-before-verify") refused.push(await apply.commit().catch((error: unknown) => error));
+    expect(existsSync(join(dir, ".capabilities/journal.json"))).toBe(true);
+    if (failure === "no-commit") return;
+    throw new Error("open failed");
   });
-  await cmd(m, "stage-skill", { files, replace: false, enabled: true }); await cmd(m, "apply", { requestId: failure });
+  await cmd(m, "stage-skill", { files, replace: false, enabled: true });
+  const active = (await m.view()).activeRevision;
+  await cmd(m, "apply", { requestId: failure });
   await vi.waitFor(async () => expect((await m.view()).apply.state).toBe("failed"));
-  expect(callbacks).toBe(0); expect(failures).toEqual([failure !== "publication-conflict"]);
-  expect(loadSkills(dir)).toEqual([]); expect((await m.view()).pending).toBe(true);
+  expect(refused).toHaveLength(failure === "stage-twice" || failure === "commit-before-verify" ? 1 : 0);
+  for (const error of refused) expect(error).toMatchObject({ status: 409 });
+  expect(loadSkills(dir)).toEqual([]); expect((await m.view()).pending).toBe(true); expect((await m.view()).activeRevision).toBe(active);
+  expect(existsSync(join(dir, ".capabilities/journal.json"))).toBe(false);
 });
-it("cleans a dormant replacement on private commit persistence failure without releasing scheduling", async () => {
-  const dir = folder(); let callbacks = 0; const failures: boolean[] = [];
-  const m = manager(dir, async ({ publish, afterCommit }) => {
-    await publish();
+it("refuses verify before stage, and a second stage", async () => {
+  const dir = folder(); const seen: unknown[] = [];
+  const m = manager(dir, async (apply) => {
+    seen.push(await Promise.resolve().then(() => apply.verify()).catch((error: unknown) => error));
+    await apply.stage();
+    seen.push(await apply.stage().catch((error: unknown) => error));
+    seen.push(await apply.commit().catch((error: unknown) => error));
+    apply.verify(); await apply.commit();
+  });
+  await cmd(m, "stage-skill", { files, replace: false, enabled: true }); await cmd(m, "apply", { requestId: "order" });
+  await vi.waitFor(async () => expect((await m.view()).apply.state).toBe("succeeded"));
+  expect(seen).toHaveLength(3); for (const error of seen) expect(error).toMatchObject({ status: 409 });
+});
+it("refuses to commit files that changed after verify, restores the old ones and keeps the draft", async () => {
+  const dir = folder(); let refused: unknown;
+  const m = manager(dir, async (apply) => {
+    await apply.stage(); apply.verify();
+    writeFileSync(join(dir, "mcp.json"), '{"servers":{}}');
+    refused = await apply.commit().catch((error: unknown) => error);
+    throw refused;
+  });
+  await cmd(m, "stage-skill", { files, replace: false, enabled: true }); await cmd(m, "apply", { requestId: "late-edit" });
+  await vi.waitFor(async () => expect((await m.view()).apply.state).toBe("failed"));
+  expect(refused).toMatchObject({ status: 409 });
+  expect(existsSync(join(dir, ".capabilities/journal.json"))).toBe(true);
+  expect((await m.view()).activeRevision).toBeNull();
+  expect(JSON.parse(readFileSync(join(dir, ".capabilities/pending.json"), "utf8")).requests["late-edit"].result.state).not.toBe("succeeded");
+});
+it("cleans up on private commit persistence failure without reporting success", async () => {
+  const dir = folder(); const results: boolean[] = [];
+  const m = manager(dir, async (apply) => {
+    await apply.stage(); apply.verify();
     const path = join(dir, ".capabilities/pending.json"); const previous = readFileSync(path, "utf8");
-    afterCommit(async () => { callbacks++; }, async (restored) => {
-      failures.push(restored); rmSync(path, { recursive: true }); writeFileSync(path, previous, { mode: 0o600 });
-    });
-    // Fail the receipt's atomic rename after the dormant opener returned.
+    // Fail the receipt's atomic rename.
     rmSync(path); mkdirSync(path);
+    await apply.commit().catch(() => {});
+    rmSync(path, { recursive: true }); writeFileSync(path, previous, { mode: 0o600 });
+    results.push(await apply.rollback());
+    throw new Error("commit failed");
   });
   await cmd(m, "stage-skill", { files, replace: false, enabled: true }); await cmd(m, "apply", { requestId: "receipt-failure" });
   await vi.waitFor(async () => expect((await m.view()).apply.state).toBe("failed"));
-  expect(callbacks).toBe(0); expect(failures).toEqual([false]); expect((await m.view()).activeRevision).toBeNull();
-  expect(loadSkills(dir)).toEqual([]); expect(existsSync(join(dir, ".capabilities/journal.json"))).toBe(true);
+  expect(results).toEqual([true]);
+  expect(loadSkills(dir)).toEqual([]); expect(existsSync(join(dir, ".capabilities/journal.json"))).toBe(false);
 });
-it("never rolls back committed configuration if afterCommit fails, and preserves a truthful stopped receipt across restart", async () => {
-  const dir = folder(); let failures = 0;
-  const m = manager(dir, async ({ publish, rollback, afterCommit }) => {
-    await publish(); afterCommit(async () => { await rollback(); throw new Error("private scheduler failure"); }, async () => { failures++; });
+it("never rolls back committed configuration if scheduling fails afterwards, and preserves a truthful stopped receipt across restart", async () => {
+  const dir = folder(); let refused: unknown;
+  const m = manager(dir, async (apply) => {
+    await applyAll(apply); refused = await apply.rollback().catch((error: unknown) => error); throw new Error("private scheduler failure");
   });
   await cmd(m, "stage-skill", { files, replace: false, enabled: true }); const body = { revision: (await m.view()).revision, requestId: "committed-stop" };
   await m.command("apply", body);
   await vi.waitFor(async () => expect((await m.view()).apply).toMatchObject({ state: "failed", error: expect.stringMatching(/committed.*stopped/i) }));
-  expect(loadSkills(dir)[0]?.name).toBe("sample"); expect((await m.view()).activeRevision).toBeNull(); expect((await m.view()).pending).toBe(false); expect(failures).toBe(0);
+  expect(refused).toMatchObject({ status: 409 });
+  expect(loadSkills(dir)[0]?.name).toBe("sample"); expect((await m.view()).activeRevision).toBeNull(); expect((await m.view()).pending).toBe(false);
   expect(existsSync(join(dir, ".capabilities/journal.json"))).toBe(false); await m.close();
   const reopened = manager(dir); expect((await reopened.command("apply", body)).apply).toMatchObject({ state: "failed", requestId: "committed-stop" });
 });
 it("rolls back failed activation, preserves modes and keeps pending changes", async () => {
   const dir = folder(); writeFileSync(join(dir, "mcp.json"), '{"servers":{}}'); chmodSync(join(dir, "mcp.json"), 0o640);
-  const m = manager(dir, async ({ publish }) => { await publish(); throw new Error("private failure"); });
+  const m = manager(dir, async (apply) => { await apply.stage(); throw new Error("private failure"); });
   await cmd(m, "stage-skill", { files, replace: false, enabled: true });
   await cmd(m, "apply", { requestId: "fail" });
   await vi.waitFor(async () => expect((await m.view()).apply.state).toBe("failed"));
@@ -339,8 +375,8 @@ it("does not roll back a committed publication after a crash before journal remo
   recoverCapabilities(dir); expect(loadSkills(dir)[0]?.name).toBe("sample");
 });
 it("leaves a truthful stopped state when rollback conflicts with a manual edit", async () => {
-  const dir = folder(); const m = manager(dir, async ({ publish }) => {
-    await publish(); writeFileSync(join(dir, "mcp.json"), '{"servers":{}}');
+  const dir = folder(); const m = manager(dir, async (apply) => {
+    await apply.stage(); writeFileSync(join(dir, "mcp.json"), '{"servers":{}}'); throw new Error("open failed");
   });
   await cmd(m, "stage-skill", { files, replace: false, enabled: true }); await cmd(m, "apply", { requestId: "broken" });
   await vi.waitFor(async () => expect((await m.view()).apply).toMatchObject({ state: "failed", error: expect.stringMatching(/rollback failed/) }));

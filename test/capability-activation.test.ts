@@ -25,15 +25,16 @@ it("publishes a staged skill through a real idle store reopen without losing a c
   let agent: MarketplaceAgent | undefined;
   const manager = new CapabilityManager({
     agentDir: dir, env: "staging", active: false,
-    activate: async ({ publish, signal, afterCommit }) => {
+    activate: async (apply) => {
       if (!agent) throw new Error("No active agent");
-      const release = await agent.quiesce(signal);
+      const release = await agent.quiesce(apply.signal);
       try {
-        await publish();
+        await apply.stage();
         await agent.close();
         agent = await openMarketplaceAgent({ ...options, startHeld: true });
-        const replacement = agent;
-        afterCommit(async () => { await manager.markActive(); await replacement.releaseInitialHold(); }, async () => { await replacement.close(); manager.markStopped(); });
+        apply.verify();
+        await apply.commit();
+        await agent.releaseInitialHold();
       } finally { await release(); }
     },
   });

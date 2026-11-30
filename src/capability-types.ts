@@ -34,14 +34,30 @@ export interface CapabilityView {
   skillPreview?: { previewId: string; skill: CapabilitySkill };
   pending: boolean; apply: CapabilityApply; test?: CapabilityTest;
 }
-export interface CapabilityActivation {
-  publish: () => Promise<void>; rollback: () => Promise<void>; signal: AbortSignal;
-  // Register once while activate runs. Scheduling starts only after the journal commits.
-  afterCommit(action: () => Promise<void>, onFailure?: (restored: boolean) => Promise<void>): void;
+// One apply, in order: stage, verify, commit. Each step refuses to run out of order.
+// rollback() restores the previous files and says whether it did; it is refused after commit.
+export interface CapabilityApplyHandle {
+  signal: AbortSignal;
+  stage(): Promise<void>;
+  verify(): void;
+  commit(): Promise<void>;
+  rollback(cleanupFailed?: boolean): Promise<boolean>;
 }
+// A request body after parsing. `revision` is checked against the current one by the manager.
+export type CapabilityCommand = { revision: unknown } & (
+  | { action: "apply" | "cancel"; requestId: string }
+  | { action: "discard" | "preview-taskfast" }
+  | { action: "discard-item"; kind: unknown; name: unknown }
+  | { action: "stage-skill"; files: unknown; replace: boolean; enabled: boolean }
+  | { action: "taskfast-skill"; replace: boolean; enabled: boolean; previewId: string | undefined }
+  | { action: "skill"; name: string; operation: unknown }
+  | { action: "remove-server" | "remove-credential"; name: string }
+  | { action: "test"; name: string; config: CapabilityServerConfig; secrets: unknown; consent: unknown }
+  | { action: "server"; name: string; config: CapabilityServerConfig; secrets: unknown; enabled: boolean; testId: string | undefined; approved: unknown }
+);
 export interface CapabilityManagerOptions {
   agentDir: string; env: Env;
-  activate: (options: CapabilityActivation) => Promise<void>;
+  activate: (apply: CapabilityApplyHandle) => Promise<void>;
   // Set false for stopped agents; otherwise the initial actual configuration is active.
   active?: boolean;
   connections?: () => { name: string; state: "connected" | "disconnected" }[];
