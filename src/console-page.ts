@@ -383,7 +383,7 @@ async function api(method, path, body, signal) {
 async function act(method, action, body) {
   try { ui.error = ""; await api(method, "/api/agents/" + encodeURIComponent(ui.agent) + "/" + action, body); await refresh(); }
   // A 409 says the operator acted on stale state (the orders changed): show the reason over fresh data.
-  catch (error) { ui.error = error.status === 409 && error.message === "limits changed; refresh" ? "Limits changed in another tab or the terminal UI. The form keeps your edits; review them and save again." : error.message; if (error.status === 409) await refresh(); else render(); }
+  catch (error) { ui.error = error.status === 409 && error.message === "limits changed; refresh" ? "Limits changed in another tab or the terminal UI. The form keeps your edits; review them and save again." : error.message; render(); if (error.status === 409) await refresh(); }
 }
 // Orders and the owner's note writes apply from the agent's next turn, apart from Save &
 // reopen, so a change reports beside its list rather than in the page error. done()

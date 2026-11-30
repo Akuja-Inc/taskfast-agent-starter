@@ -1797,3 +1797,18 @@ it("keeps the agent.json draft and says why when its save is refused because the
   expect((page.ui as unknown as { error: string }).error).toContain('Limits changed in another tab or the terminal UI');
   expect(page.ui.specDraft).toMatchObject({ instructions: 'New words' });
 });
+
+it("draws the refused save's warning when the new agent view arrived before the refusal", async () => {
+  let refuse = () => {};
+  const page = bootPage((_path, init) => (init as RequestInit).method === 'PUT'
+    ? new Promise<Response>((resolve) => { refuse = () => resolve(new Response(JSON.stringify({ error: 'limits changed; refresh' }), { status: 409, headers: { 'content-type': 'application/json' } })); })
+    : new Promise<never>(() => {}));
+  const stale = { ...demoView(), spec: { ...demoView().spec, limits: { perJobUsd: 20, dailyUsd: 50 } } };
+  page.setView(stale); page.ui.tab = 'settings'; page.render();
+  page.ui.specDraft = { ...stale.spec, instructions: 'New words' }; page.render();
+  nodes(page.app).find((node) => node.tagName === 'BUTTON' && node.textContent === 'Save & reopen')!.listeners.click[0]({});
+  page.acceptView({ ...stale, spec: { ...stale.spec, limits: { perJobUsd: 15, dailyUsd: 50 } } });
+  refuse();
+  await settle();
+  expect(page.app.textContent).toContain('Limits changed in another tab or the terminal UI');
+});

@@ -123,3 +123,17 @@ it("refuses one secret name given two different new values, and still refuses a 
   expect(rules().bindingProblem([binding("DOCS_API", "DOCS_TOKEN")], "local")).toMatch(/DOCS_TOKEN/);
   expect(rules().bindingProblem([binding("DOCS_API", "DOCS_TOKEN", "", true)], "local")).toBeNull();
 });
+
+it("treats remote header names as one destination whatever their case, and still shares a credential between different headers", () => {
+  const same = [binding("Authorization", "DOCS_TOKEN", secretA), binding("authorization", "DOCS_TOKEN", secretA)];
+  expect(rules().bindingProblem(same, "remote")).toMatch(/destination/i);
+  const different = [binding("Authorization", "DOCS_TOKEN", secretA), binding("X-Api-Key", "DOCS_TOKEN", secretA)];
+  expect(rules().bindingProblem(different, "remote")).toBeNull();
+});
+
+it("refuses a folder that cannot fit the request cap before the preview calls it valid, and keeps the check on the submitted body", () => {
+  const big = { name: "research", files: [{ path: "SKILL.md", text: SKILL }, ...Array.from({ length: 17 }, (_, n) => ({ path: `reference/part-${n}.md`, text: "a".repeat(250 * 1024) }))] };
+  expect(rules().folderProblem(big, "r".repeat(64))).toMatch(/4 MiB/);
+  const small = { name: "research", files: [{ path: "SKILL.md", text: SKILL }] };
+  expect(rules().folderProblem(small, "r".repeat(64))).toBeNull();
+});

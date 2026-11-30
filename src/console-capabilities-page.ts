@@ -111,8 +111,9 @@ export function capabilityRules() {
     for (const binding of bindings) {
       if (!/^[A-Z][A-Z0-9_]*$/.test(binding.name)) return "Credential binding: use an uppercase environment-style name.";
       if (transport === "local" ? !/^[A-Z][A-Z0-9_]*$/.test(binding.target) || ["PATH", "HOME"].includes(binding.target) : !/^[A-Za-z0-9-]{1,64}$/.test(binding.target)) return "Credential destination: use a valid header name or uppercase environment variable. PATH and HOME belong to the host.";
-      if (targets.has(binding.target)) return "Credential bindings: each destination must be unique.";
-      targets.add(binding.target);
+      const destination = transport === "remote" ? binding.target.toLowerCase() : binding.target;
+      if (targets.has(destination)) return "Credential bindings: each destination must be unique.";
+      targets.add(destination);
       if (!binding.value) continue;
       if (values.has(binding.name) && values.get(binding.name) !== binding.value) return "Credential binding " + binding.name + ": one name cannot carry two different new values.";
       values.set(binding.name, binding.value);
@@ -128,7 +129,10 @@ export function capabilityRules() {
     if (new TextEncoder().encode(JSON.stringify(body)).length > MAX_BODY) return "The request for this folder exceeds the 4 MiB limit once it is encoded. Remove files or text from a copy of the folder.";
     return null;
   }
-  return { unavailable, bindingProblem, importProblem };
+  function folderProblem(upload: { name: string; files: { path: string; text: string }[] }, revision: string): string | null {
+    return importProblem({ files: upload.files.map((file) => ({ path: upload.name + "/" + file.path, text: file.text })), replace: false, enabled: false, revision });
+  }
+  return { unavailable, bindingProblem, importProblem, folderProblem };
 }
 
 /** This function is serialized into the single console page. Keep its dependencies explicit. */
@@ -376,6 +380,8 @@ export function capabilitiesPage(deps: {
       try {
         const upload = await readFolder(files);
         if (current !== s || s.epoch !== epoch) return;
+        const tooBig = rules.folderProblem(upload, s.revision || s.data!.revision);
+        if (tooBig) throw new Error(tooBig);
         if (s.item && upload.name !== s.item) throw new Error("SKILL.md: replacement name must be " + s.item + ".");
         s.upload = upload; s.dirty = true; s.notice = "Folder validated locally. Review each file before staging."; draw(s);
       } catch (error) { if (current === s && s.epoch === epoch) {
