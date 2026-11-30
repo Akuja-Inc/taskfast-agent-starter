@@ -368,3 +368,14 @@ it("escapes a C1 control and U+2028 in a tool name in the log line that offers i
   expect(line).toContain('tool sea\\u0085rch\\u2028x is not approved; to approve it, add "sea\\u0085rch\\u2028x":');
   expect(line).not.toMatch(/[\u0085\u2028]/);
 });
+
+it.each(["limit-leak", "limit-leaklong"])("never prints another server's credential holding U+2028, raw or escaped, from a tool name (%s)", async (mode) => {
+  const dir = agentDir();
+  const credential = "tok\u2028en-secret";
+  writeMcp(dir, { first: local({}, { env: { KEEP: "HELD" } }), docs: local({}, { env: { FIXTURE_MODE: "MODE" } }) }, { HELD: `'${credential}'`, MODE: mode });
+  const logs: string[] = [];
+  const outcome = await connectMcp(loadMcpConfig(dir), { log: (line) => logs.push(line), reserved: [] }).then((mcp) => (open.push(mcp), ""), (error: Error) => error.message);
+  const forms = [credential, JSON.stringify(credential).slice(1, -1), "tok\\u2028en-secret", JSON.stringify("tok\\u2028en-secret").slice(1, -1)];
+  for (const form of forms) { expect(outcome).not.toContain(form); expect(logs.join("\n")).not.toContain(form); }
+  expect(mode === "limit-leak" ? logs.join("\n") : outcome).toContain("[redacted]");
+});

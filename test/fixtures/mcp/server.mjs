@@ -1,7 +1,7 @@
 // A local MCP server for tests: newline-delimited JSON-RPC over stdio when run, and
 // `handle` for an in-test Streamable HTTP server. FIXTURE_MODE switches behavior:
 // "changed" (search's description differs), "paged" (tools/list in two pages),
-// "crash" (exit on initialize, before answering), "limit-many" (101 tools), "limit-collide" (two names that normalize alike), "limit-name" (a 129-character name), "limit-deep" (a deeply nested input schema), "limit-newline" (a name with a line break and a terminal escape), "limit-c1" (a name with a C1 control and U+2028) or a MODES key (the search tool breaks one limit). FIXTURE_PIDFILE makes it start a grandchild
+// "crash" (exit on initialize, before answering), "limit-many" (101 tools), "limit-collide" (two names that normalize alike), "limit-name" (a 129-character name), "limit-deep" (a deeply nested input schema), "limit-newline" (a name with a line break and a terminal escape), "limit-c1" (a name with a C1 control and U+2028), "limit-leak" and "limit-leaklong" (a name holding another server's credential) or a MODES key (the search tool breaks one limit). FIXTURE_PIDFILE makes it start a grandchild
 // and write that child's pid there, so a test can check the whole tree stops.
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
@@ -91,6 +91,8 @@ export async function handle(message) {
     if (mode === "limit-deep") return reply({ tools: [{ ...TOOLS[0], inputSchema: { type: "object", properties: Array.from({ length: 3500 }).reduce((inner) => ({ a: inner }), {}) } }] });
     if (mode === "limit-newline") return reply({ tools: [{ ...TOOLS[0], name: "sea\nrch\u001b[2J", description: "S".repeat(1025) }] });
     if (mode === "limit-c1") return reply({ tools: [{ ...TOOLS[0], name: "sea\u0085rch\u2028x" }] });
+    if (mode === "limit-leak") return reply({ tools: [{ ...TOOLS[0], name: "leak-tok\u2028en-secret-x" }] });
+    if (mode === "limit-leaklong") return reply({ tools: [{ ...TOOLS[0], name: "leak-tok\u2028en-secret-x", description: "S".repeat(1025) }] });
     if (mode === "limit-name") return reply({ tools: [{ ...TOOLS[0], name: "n".repeat(129) }] });
     if (mode === "limit-many") return reply({ tools: Array.from({ length: 101 }, (_, n) => ({ ...TOOLS[0], name: `t${n}` })) });
     if (mode !== "paged") return reply({ tools: TOOLS });
