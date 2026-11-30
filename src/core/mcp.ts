@@ -54,7 +54,7 @@ export function mcpOutput(result: CallToolResult, secrets: readonly string[], me
 
 // Pi-mcp 1.2.0 forgets the process group when the direct child exits. Retain our
 // ownership until cleanup completes, including a crash before client.close().
-export class OwnedStdioTransport extends StdioTransport {
+class OwnedStdioTransport extends StdioTransport {
   private group: number | undefined;
   private closing: Promise<void> | undefined;
   private watching: ReturnType<typeof setInterval> | undefined;
