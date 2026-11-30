@@ -148,7 +148,7 @@ function approvedTools(server: McpServer, client: McpClient, listed: Tool[], o: 
   for (const { tool, name, hash, blocked, parameters: schema, shown } of checked) {
     const approved = server.tools[tool.name];
     if (approved === undefined) {
-      o.log(`${where}: tool ${label(tool.name)} is not approved; to approve it, add ${JSON.stringify(tool.name)}: "${hash}" to servers.${server.name}.tools in mcp.json`);
+      o.log(`${where}: tool ${label(tool.name)} is not approved; to approve it, add ${label(JSON.stringify(tool.name))}: "${hash}" to servers.${server.name}.tools in mcp.json`);
       continue;
     }
     if (approved !== hash) throw new Error(`${where}: tool ${label(tool.name)} changed since you approved it; review it, then approve its new fingerprint ${hash}`);

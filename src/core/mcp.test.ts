@@ -358,3 +358,13 @@ it("shows a tool name's line breaks and terminal controls escaped, on one line, 
   const found = await Promise.all([discoverMcp(loadMcpConfig(dir)[0]!), connectMcp(loadMcpConfig(dir), { log: () => {}, reserved: [] })].map((run) => run.then(() => "", (error: Error) => error.message)));
   for (const message of found) { expect(message).toMatch(escaped); expect(message).not.toMatch(/[\u0000-\u001f]/); }
 });
+
+it("escapes a C1 control and U+2028 in a tool name in the log line that offers its fingerprint", async () => {
+  const dir = agentDir();
+  writeMcp(dir, { docs: local({}, { env: { FIXTURE_MODE: "MODE" } }) }, { MODE: "limit-c1" });
+  const logs: string[] = [];
+  open.push(await connectMcp(loadMcpConfig(dir), { log: (line) => logs.push(line), reserved: [] }));
+  const line = logs.find((entry) => entry.includes("is not approved"))!;
+  expect(line).toContain('tool sea\\u0085rch\\u2028x is not approved; to approve it, add "sea\\u0085rch\\u2028x":');
+  expect(line).not.toMatch(/[\u0085\u2028]/);
+});
