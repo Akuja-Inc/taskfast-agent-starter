@@ -330,7 +330,7 @@ export class CapabilityManager {
     const all = parseSkills(entries, disabledFile ? json(snapshot, ".agents/disabled-skills.json") : [], { includeDisabled: true });
     const off = disabled(snapshot); const provenance = object(json(snapshot, ".agents/provenance.json"));
     const rows = all.map((skill) => {
-      const row: CapabilitySkill = { name: skill.name, description: skill.description, enabled: !off.includes(skill.name), files: [...skill.files].map(([path, text]) => ({ path, text })) };
+      const row: CapabilitySkill = { name: skill.name, description: skill.description, enabled: !off.includes(skill.name), files: [...skill.files].map(([path, text]) => ({ path, text })).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0) };
       const source = Object.hasOwn(provenance, skill.name) ? provenance[skill.name] : undefined;
       if (source !== undefined) {
         const info = object(source); const hashes = object(info.files);
@@ -546,7 +546,7 @@ export class CapabilityManager {
     const imported: Snapshot = {}; let name: string | undefined; const paths = new Set<string>();
     for (const item of input) {
       const file = object(item); fields(file, ["path", "text"]); const path = text(file.path, 512);
-      if (typeof file.text !== "string" || Buffer.byteLength(file.text) > MAX_FILE || path.includes("\\") || path.startsWith("/") || path.split("/").some((part) => !part || part.startsWith(".") || !/^[A-Za-z0-9_. -]+$/.test(part)) || ![".md", ".txt"].includes(extname(path).toLowerCase())) fail("Import only relative skill text files, not private files or scripts");
+      if (typeof file.text !== "string" || Buffer.byteLength(file.text) > MAX_FILE || path.includes("\\") || path.startsWith("/") || path.split("/").some((part) => !part || part.startsWith(".") || Buffer.byteLength(part) > 255 || !/^[A-Za-z0-9_. -]+$/.test(part)) || ![".md", ".txt"].includes(extname(path).toLowerCase())) fail("Import only relative skill text files, not private files or scripts");
       const [folder, ...parts] = path.split("/"); const candidate = skillName(folder);
       if (!parts.length || name && name !== candidate || paths.has(path)) fail("Import exactly one skill folder without duplicate files");
       name = candidate; paths.add(path); imported[`.agents/skills/${path}`] = { text: file.text, mode: 0o600 };

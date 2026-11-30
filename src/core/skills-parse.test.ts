@@ -50,6 +50,9 @@ const fixtures: Record<string, Fixture> = {
   "empty nested folder counted": { files: { "a/SKILL.md": doc("a") }, dirs: ["a/empty"] },
   "folder nested too deep": { files: { "a/SKILL.md": doc("a") }, dirs: ["a/one/two/three"] },
   "file too deep through implied folders": { files: { "a/SKILL.md": doc("a"), "a/one/two/three/B.md": "b" } },
+  "hidden file in a too deep folder": { files: { "a/SKILL.md": doc("a"), "a/one/two/three/.keep": "k" } },
+  "hidden folder in a too deep folder": { files: { "a/SKILL.md": doc("a"), "a/one/two/three/.git/c.md": "c" } },
+  "hidden file at the deepest allowed folder": { files: { "a/SKILL.md": doc("a"), "a/one/two/.keep": "k" } },
   "folder at the deepest level": { files: { "a/SKILL.md": doc("a"), "a/one/two/B.md": "b" } },
   "empty folder nested too deep": { files: { "a/SKILL.md": doc("a") }, dirs: ["a/x/y/z"] },
   "non text file counted": { files: { "a/SKILL.md": doc("a"), "a/run.sh": "#!/bin/sh" } },
@@ -97,6 +100,9 @@ const expected: Record<string, RegExp | string[]> = {
   "empty nested folder counted": ["a"],
   "folder nested too deep": /nested deeper than 3 folders/,
   "file too deep through implied folders": /nested deeper than 3 folders/,
+  "hidden file in a too deep folder": /nested deeper than 3 folders/,
+  "hidden folder in a too deep folder": /nested deeper than 3 folders/,
+  "hidden file at the deepest allowed folder": ["a"],
   "folder at the deepest level": ["a"],
   "empty folder nested too deep": /nested deeper than 3 folders/,
   "non text file counted": ["a"],
@@ -152,4 +158,12 @@ it("loadSkills opens no skill folder past the skill limit", () => {
   vi.mocked(fs.readFileSync).mockClear();
   expect(() => loadSkills(root)).toThrow(/more than 20 skills/);
   expect(skillReads()).toBeLessThanOrEqual(20);
+});
+
+it("loadSkills stops at the first broken skill before reading later bundles", () => {
+  const later = Object.fromEntries(Array.from({ length: 19 }, (_, at) => [`s${String(at).padStart(2, "0")}`, at]).flatMap(([name]) => [[`${name}/SKILL.md`, doc(String(name))], ...Array.from({ length: 63 }, (_, file) => [`${name}/r${file}.md`, "x"])]));
+  const root = onDisk({ files: { "a-broken/SKILL.md": "no frontmatter", ...later } });
+  vi.mocked(fs.readFileSync).mockClear();
+  expect(() => loadSkills(root)).toThrow(/frontmatter/);
+  expect(skillReads()).toBeLessThanOrEqual(1);
 });

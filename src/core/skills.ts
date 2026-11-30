@@ -54,7 +54,7 @@ function frontmatter(text: string, where: string): { name?: string; description?
 
 export type SkillEntry = { path: string; kind: "dir" } | { path: string; kind: "file"; text?: string };
 
-function walk(o: { root: string; dir: string; depth: number; entries: SkillEntry[]; where: string; prefix: string; count: { n: number } }): void {
+function walk(o: { root: string; dir: string; depth: number; inside: Map<string, SkillEntry>; where: string; count: { n: number } }): void {
   for (const entry of readdirSync(join(o.root, o.dir), { withFileTypes: true })) {
     const path = o.dir ? `${o.dir}/${entry.name}` : entry.name;
     const where = `${o.where}/${path}`;
@@ -63,36 +63,66 @@ function walk(o: { root: string; dir: string; depth: number; entries: SkillEntry
     if (++o.count.n > MAX_FILES) bad(`${o.where} has more than ${MAX_FILES} files`);
     if (entry.isDirectory()) {
       if (o.depth >= MAX_DEPTH) bad(`${where} is nested deeper than ${MAX_DEPTH} folders`);
-      o.entries.push({ path: `${o.prefix}/${path}`, kind: "dir" });
+      o.inside.set(path, { path, kind: "dir" });
       walk({ ...o, dir: path, depth: o.depth + 1 });
     } else if (!entry.isFile()) bad(`${where} is not a regular file`);
     else if (TEXT.has(extname(entry.name).toLowerCase())) {
       const file = join(o.root, path);
       if (lstatSync(file).size > MAX_FILE_BYTES) bad(`${where} is larger than ${MAX_FILE_BYTES} bytes`);
       // Keeping a BOM makes the text byte-identical to the file, so setup's hashes match the CLI's bytes.
-      try { o.entries.push({ path: `${o.prefix}/${path}`, kind: "file", text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(file)) }); }
+      try { o.inside.set(path, { path, kind: "file", text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(file)) }); }
       catch { bad(`${where} is not UTF-8 text`); }
-    } else o.entries.push({ path: `${o.prefix}/${path}`, kind: "file" });
+    } else o.inside.set(path, { path, kind: "file" });
   }
 }
 
+function checkSkill(name: string, inside: Map<string, SkillEntry>): Skill {
+  const where = `${SKILLS_PATH}/${name}`;
+  const files = new Map<string, string>();
+  if (inside.size > MAX_FILES) bad(`${where} has more than ${MAX_FILES} files`);
+  for (const [path, entry] of inside) {
+    if (entry.kind === "dir" && path.split("/").length >= MAX_DEPTH) bad(`${where}/${path} is nested deeper than ${MAX_DEPTH} folders`);
+    if (entry.kind === "file" && entry.text !== undefined) {
+      if (Buffer.byteLength(entry.text) > MAX_FILE_BYTES) bad(`${where}/${path} is larger than ${MAX_FILE_BYTES} bytes`);
+      files.set(path, entry.text);
+    }
+  }
+  const text = files.get("SKILL.md") ?? bad(`${where} has no SKILL.md`);
+  const meta = frontmatter(text, `${where}/SKILL.md`);
+  if (meta.name !== name) bad(`${where}/SKILL.md: name ${JSON.stringify(meta.name ?? "")} must equal its folder name`);
+  const description = meta.description ?? "";
+  if (!description || description.length > 1024) bad(`${where}/SKILL.md: description must be 1-1024 characters`);
+  return { name, description, files };
+}
+
+function disabledNames(list: unknown): string[] {
+  if (!Array.isArray(list) || !list.every((name) => typeof name === "string" && NAME.test(name) && name.length <= 64) || new Set(list).size !== list.length) bad("disabled-skills.json must be a list of unique skill names");
+  return list as string[];
+}
+
+function settle(skills: Skill[], disabled: string[], options: { includeDisabled?: boolean }): Skill[] {
+  for (const name of disabled) if (!skills.some((skill) => skill.name === name)) bad("disabled-skills.json names a skill that is not installed");
+  return options.includeDisabled ? skills : skills.filter((skill) => !disabled.includes(skill.name));
+}
+
 export function parseSkills(entries: readonly SkillEntry[], disabledList: unknown, options: { includeDisabled?: boolean } = {}): Skill[] {
-  if (!Array.isArray(disabledList) || !disabledList.every((name) => typeof name === "string" && NAME.test(name) && name.length <= 64) || new Set(disabledList).size !== disabledList.length) bad("disabled-skills.json must be a list of unique skill names");
-  const disabled = disabledList as string[];
+  const disabled = disabledNames(disabledList);
   const folders = new Map<string, Map<string, SkillEntry>>();
   for (const entry of entries) {
     const [name, ...rest] = entry.path.split("/");
     if (name === undefined || name.startsWith(".") || (!rest.length && entry.kind !== "dir")) continue;
     if (!folders.has(name)) folders.set(name, new Map());
-    if (!rest.length || rest.some((part) => part.startsWith("."))) continue;
+    if (!rest.length) continue;
     const inside = folders.get(name)!;
     const where = `${SKILLS_PATH}/${name}`;
-    for (let at = 1; at < rest.length; at++) {
+    const hidden = rest.findIndex((part) => part.startsWith("."));
+    for (let at = 1; at < (hidden < 0 ? rest.length : hidden + 1); at++) {
       const dir = rest.slice(0, at).join("/");
       const found = inside.get(dir);
       if (found?.kind === "file") bad(`${where}/${dir} is both a file and a folder`);
       if (!found) inside.set(dir, { path: dir, kind: "dir" });
     }
+    if (hidden >= 0) continue;
     const path = rest.join("/");
     const found = inside.get(path);
     if (found && found.kind !== entry.kind) bad(`${where}/${path} is both a file and a folder`);
@@ -100,28 +130,11 @@ export function parseSkills(entries: readonly SkillEntry[], disabledList: unknow
   }
   const skills: Skill[] = [];
   for (const name of [...folders.keys()].sort((a, b) => a.localeCompare(b))) {
-    const where = `${SKILLS_PATH}/${name}`;
-    if (!NAME.test(name) || name.length > 64) bad(`${where}: a skill name is 1-64 lowercase letters, digits and single hyphens`);
+    if (!NAME.test(name) || name.length > 64) bad(`${SKILLS_PATH}/${name}: a skill name is 1-64 lowercase letters, digits and single hyphens`);
     if (skills.length >= MAX_SKILLS) bad(`${SKILLS_PATH} has more than ${MAX_SKILLS} skills`);
-    const files = new Map<string, string>();
-    const inside = folders.get(name)!;
-    if (inside.size > MAX_FILES) bad(`${where} has more than ${MAX_FILES} files`);
-    for (const [path, entry] of inside) {
-      if (entry.kind === "dir" && path.split("/").length >= MAX_DEPTH) bad(`${where}/${path} is nested deeper than ${MAX_DEPTH} folders`);
-      if (entry.kind === "file" && entry.text !== undefined) {
-        if (Buffer.byteLength(entry.text) > MAX_FILE_BYTES) bad(`${where}/${path} is larger than ${MAX_FILE_BYTES} bytes`);
-        files.set(path, entry.text);
-      }
-    }
-    const text = files.get("SKILL.md") ?? bad(`${where} has no SKILL.md`);
-    const meta = frontmatter(text, `${where}/SKILL.md`);
-    if (meta.name !== name) bad(`${where}/SKILL.md: name ${JSON.stringify(meta.name ?? "")} must equal its folder name`);
-    const description = meta.description ?? "";
-    if (!description || description.length > 1024) bad(`${where}/SKILL.md: description must be 1-1024 characters`);
-    skills.push({ name, description, files });
+    skills.push(checkSkill(name, folders.get(name)!));
   }
-  for (const name of disabled) if (!skills.some((skill) => skill.name === name)) bad("disabled-skills.json names a skill that is not installed");
-  return options.includeDisabled ? skills : skills.filter((skill) => !disabled.includes(skill.name));
+  return settle(skills, disabled, options);
 }
 
 // The agent folder's skills. No skills folder means none; anything there that is not a
@@ -129,27 +142,28 @@ export function parseSkills(entries: readonly SkillEntry[], disabledList: unknow
 export function loadSkills(agentDir: string, options: { includeDisabled?: boolean } = {}): Skill[] {
   const disabledPath = folderFile({ agentDir, path: ".agents/disabled-skills.json", resource: "disabled skills" });
   const disabledStat = lstatSync(disabledPath, { throwIfNoEntry: false });
-  let disabled: unknown = [];
+  let parsed: unknown = [];
   if (disabledStat) {
     if (!disabledStat.isFile() || disabledStat.size > 8192) bad("disabled-skills.json must be a small regular file");
-    try { disabled = JSON.parse(readFileSync(disabledPath, "utf8")); } catch { bad("disabled-skills.json is not valid JSON"); }
+    try { parsed = JSON.parse(readFileSync(disabledPath, "utf8")); } catch { bad("disabled-skills.json is not valid JSON"); }
   }
+  const disabled = disabledNames(parsed);
   const root = folderFile({ agentDir, path: SKILLS_PATH, resource: "skills folder" });
   const stat = lstatSync(root, { throwIfNoEntry: false });
-  if (!stat) return parseSkills([], disabled, options);
+  if (!stat) return settle([], disabled, options);
   if (!stat.isDirectory()) bad(`${SKILLS_PATH} must be a folder`);
-  const entries: SkillEntry[] = [];
-  let folders = 0;
+  const skills: Skill[] = [];
   for (const entry of readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
     const where = `${SKILLS_PATH}/${entry.name}`;
     if (entry.isSymbolicLink()) bad(`${where} is a symlink; copy the skill into the agent folder instead`);
     if (entry.name.startsWith(".") || !entry.isDirectory()) continue;
     if (!NAME.test(entry.name) || entry.name.length > 64) bad(`${where}: a skill name is 1-64 lowercase letters, digits and single hyphens`);
-    if (folders++ >= MAX_SKILLS) bad(`${SKILLS_PATH} has more than ${MAX_SKILLS} skills`);
-    entries.push({ path: entry.name, kind: "dir" });
-    walk({ root: join(root, entry.name), dir: "", depth: 1, entries, where, prefix: entry.name, count: { n: 0 } });
+    if (skills.length >= MAX_SKILLS) bad(`${SKILLS_PATH} has more than ${MAX_SKILLS} skills`);
+    const inside = new Map<string, SkillEntry>();
+    walk({ root: join(root, entry.name), dir: "", depth: 1, inside, where, count: { n: 0 } });
+    skills.push(checkSkill(entry.name, inside));
   }
-  return parseSkills(entries, disabled, options);
+  return settle(skills, disabled, options);
 }
 
 // skill_read: one listed file of one installed skill, SKILL.md by default.

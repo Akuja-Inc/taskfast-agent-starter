@@ -82,3 +82,40 @@ it("keeps redaction out of the memoized rows so a later view cannot see a mutate
   expect(second.savedSkills?.[0]?.description).toBe("Read references");
   expect(JSON.stringify(second)).not.toContain(secret);
 });
+
+const note = (name: string, description: string) => `---\nname: ${name}\ndescription: ${description}\n---\nBody.\n`;
+
+it("refuses to stage a path component longer than 255 bytes and leaves the draft unchanged", async () => {
+  const before = await manager.view();
+  const files = [{ path: "notes/SKILL.md", text: note("notes", "Notes") }, { path: `notes/${"a".repeat(253)}.md`, text: "a" }];
+  await expect(manager.command("stage-skill", { revision: before.revision, files, replace: false, enabled: true })).rejects.toThrow();
+  const after = await manager.view();
+  expect(after.pending).toBe(false);
+  expect(after.revision).toBe(before.revision);
+  const fits = [{ path: "notes/SKILL.md", text: note("notes", "Notes") }, { path: `notes/${"a".repeat(252)}.md`, text: "a" }];
+  expect((await manager.command("stage-skill", { revision: before.revision, files: fits, replace: false, enabled: true })).pending).toBe(true);
+});
+
+it("shows no change for a skill replaced with the same files uploaded in the opposite order", async () => {
+  mkdirSync(join(dir, ".agents/skills/notes"), { recursive: true });
+  writeFileSync(join(dir, ".agents/skills/notes/SKILL.md"), note("notes", "Notes"));
+  writeFileSync(join(dir, ".agents/skills/notes/guide.md"), "guide");
+  await manager.close();
+  manager = new CapabilityManager({ agentDir: dir, env: "local", activate: async () => {} });
+  const first = await manager.view();
+  const extra = [{ path: "extra/SKILL.md", text: note("extra", "Extra") }];
+  const staged = await manager.command("stage-skill", { revision: first.revision, files: extra, replace: false, enabled: true });
+  const forward = [{ path: "notes/SKILL.md", text: note("notes", "Notes") }, { path: "notes/guide.md", text: "guide" }];
+  const reversed = [{ path: "notes/guide.md", text: "guide" }, { path: "notes/SKILL.md", text: note("notes", "Notes") }];
+  const row = (rows?: { name: string }[]) => JSON.stringify(rows?.find((item) => item.name === "notes"));
+  const swapped = await manager.command("stage-skill", { revision: staged.revision, files: forward, replace: true, enabled: true });
+  expect(swapped.pending).toBe(true);
+  expect(row(swapped.skills)).toBe(row(swapped.savedSkills));
+  await manager.close();
+  manager = new CapabilityManager({ agentDir: dir, env: "local", activate: async () => {} });
+  const reopened = await manager.view();
+  expect(reopened.pending).toBe(true);
+  expect(row(reopened.skills)).toBe(row(reopened.savedSkills));
+  const again = await manager.command("stage-skill", { revision: reopened.revision, files: reversed, replace: true, enabled: true });
+  expect(row(again.skills)).toBe(row(again.savedSkills));
+});
