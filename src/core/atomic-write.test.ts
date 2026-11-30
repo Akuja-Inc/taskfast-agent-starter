@@ -8,7 +8,7 @@ import { writeFileAtomic } from "./folder.js";
 
 vi.mock("node:fs", async (original) => {
   const real = await original<typeof import("node:fs")>();
-  return { ...real, openSync: vi.fn(real.openSync), fsyncSync: vi.fn(real.fsyncSync) };
+  return { ...real, openSync: vi.fn(real.openSync), fsyncSync: vi.fn(real.fsyncSync), renameSync: vi.fn(real.renameSync) };
 });
 vi.mock("node:crypto", async (original) => {
   const real = await original<typeof import("node:crypto")>();
@@ -22,6 +22,7 @@ beforeEach(() => {
   roots.push(dir);
   vi.mocked(fs.openSync).mockClear();
   vi.mocked(fs.fsyncSync).mockClear();
+  vi.mocked(fs.renameSync).mockClear();
 });
 afterEach(() => roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true })));
 const mode = (path: string) => statSync(path).mode & 0o777;
@@ -69,12 +70,19 @@ it("creates its temporary file exclusively, without following links, at mode 060
   expect(created).toBe(0o600);
 });
 
-it("syncs the file and then its directory", () => {
+it("flushes the temporary file, then renames it, then flushes the parent directory", () => {
   writeFileAtomic(join(dir, "a.md"), "x", 0o600);
-  const opens = vi.mocked(fs.openSync).mock.calls.map(([path]) => String(path));
-  expect(opens.some((path) => path.includes(".tmp-"))).toBe(true);
-  expect(opens).toContain(dir);
-  expect(vi.mocked(fs.fsyncSync).mock.calls.length).toBeGreaterThanOrEqual(2);
+  const opens = vi.mocked(fs.openSync);
+  const pathOf = (fd: number, before: number) => {
+    const found = opens.mock.calls.map(([path], at) => ({ path: String(path), fd: opens.mock.results[at]!.value as number, order: opens.mock.invocationCallOrder[at]! }))
+      .filter((open) => open.fd === fd && open.order < before).at(-1);
+    return found?.path;
+  };
+  const steps = [
+    ...vi.mocked(fs.fsyncSync).mock.calls.map(([fd], at) => ({ order: vi.mocked(fs.fsyncSync).mock.invocationCallOrder[at]!, step: `flush ${pathOf(fd as number, vi.mocked(fs.fsyncSync).mock.invocationCallOrder[at]!)}` })),
+    ...vi.mocked(fs.renameSync).mock.calls.map(([from, to], at) => ({ order: vi.mocked(fs.renameSync).mock.invocationCallOrder[at]!, step: `rename ${String(from)} ${String(to)}` })),
+  ].sort((a, b) => a.order - b.order).map(({ step }) => step.replaceAll(/\.tmp-[0-9a-f-]+/g, ".tmp-ID"));
+  expect(steps).toEqual([`flush ${dir}/.tmp-ID`, `rename ${dir}/.tmp-ID ${dir}/a.md`, `flush ${dir}`]);
 });
 
 it("refuses a temporary name that already exists as a link and never writes through it", () => {

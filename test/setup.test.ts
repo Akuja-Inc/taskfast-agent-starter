@@ -475,6 +475,18 @@ describe("--taskfast-skill", () => {
     expect(provenance.notes).toEqual(other);
     expect(provenance["taskfast-agent"]).toMatchObject({ source: "taskfast-cli", version: "0.21.0" });
   });
+  it("stops before writing any agent file when the merged provenance would be larger than the console loads", async () => {
+    const k = kit([]);
+    const file = join(agentFolder(k.root), ".agents/provenance.json");
+    mkdirSync(join(agentFolder(k.root), ".agents"), { recursive: true });
+    const original = JSON.stringify({ pad: "x".repeat(262_000) });
+    writeFileSync(file, original);
+    expect(Buffer.byteLength(original)).toBeLessThan(262_144);
+    await expect(k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true })).rejects.toThrow(/provenance\.json would be larger than 262144 bytes/);
+    expect(readFileSync(file, "utf8")).toBe(original);
+    expect(existsSync(join(agentFolder(k.root), "agent.json"))).toBe(false);
+    expect(readdirSync(join(agentFolder(k.root), ".agents"))).toEqual(["provenance.json"]);
+  });
   it.each(["not json", "[]"])("stops before writing any agent file when the existing provenance is %s", async (text) => {
     const k = kit([]);
     mkdirSync(join(agentFolder(k.root), ".agents"), { recursive: true });
@@ -518,6 +530,10 @@ describe("captureProcess", () => {
   });
   it("stops a command whose output passes the limit", () => {
     expect(captureProcess(process.execPath, ["-e", "process.stdout.write('x'.repeat(5000))"], tmpdir(), env, { timeoutMs: 5_000, maxBytes: 100 }).status).not.toBe(0);
+  });
+  it("fails a command that prints a valid version line and then more than the cap, though its exit code is 0", () => {
+    const script = "process.stdout.write('taskfast 0.21.0\\n' + ' '.repeat(128 * 1024))";
+    expect(captureProcess(process.execPath, ["-e", script], tmpdir(), env, { timeoutMs: 5_000, maxBytes: 64 * 1024 }).status).not.toBe(0);
   });
   it("lets a command run past those bounds when none are given", () => {
     expect(captureProcess(process.execPath, ["-e", "process.stdout.write('x'.repeat(5000))"], tmpdir(), env)).toMatchObject({ status: 0 });

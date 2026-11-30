@@ -15,7 +15,7 @@ export const SKILLS_PATH = ".agents/skills";
 const MAX_SKILLS = 20;
 const MAX_FILES = 64;
 const MAX_DEPTH = 3;
-const MAX_FILE_BYTES = 256 * 1024;
+export const MAX_FILE_BYTES = 256 * 1024;
 // Only these are readable; everything else in a skill is never opened.
 const TEXT = new Set([".md", ".txt"]);
 const NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;

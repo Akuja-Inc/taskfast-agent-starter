@@ -1,8 +1,9 @@
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { MAX_FILE_BYTES } from "./core/skills.js";
 import { captureCli, EXPORT_LIMITS, exportTaskfastSkill, mergeProvenance, SkillExportError, type Capture } from "./skill-export.js";
 
 const BUNDLE = join(import.meta.dirname, "../test/fixtures/cli/skills/taskfast-agent");
@@ -80,6 +81,23 @@ it("never runs the export after a failed version check", () => {
   expect(calls).toHaveLength(1);
 });
 
+const noisyCli = () => {
+  const bin = join(parent, "noisy-taskfast");
+  writeFileSync(bin, `#!${process.execPath}\nprocess.stdout.write("taskfast 0.21.0\\n" + " ".repeat(128 * 1024));\n`);
+  chmodSync(bin, 0o700);
+  return bin;
+};
+it("treats a version line followed by more output than the cap as a failed export, though the exit code is 0", () => {
+  const bin = noisyCli();
+  const result = captureCli(bin, ["--version"], parent, { PATH: process.env.PATH ?? "" }, EXPORT_LIMITS);
+  expect(result.status).not.toBe(0);
+  expect(result.error).toMatch(/ENOBUFS/);
+  const scratch = mkdtempSync(join(tmpdir(), "skill-export-parent-"));
+  roots.push(scratch);
+  expect(() => exportTaskfastSkill({ bin, cliEnv: "prod", path: process.env.PATH ?? "", parent: scratch })).toThrow(/version check failed/);
+  expect(readdirSync(scratch)).toEqual([]);
+});
+
 const exported = { version: "0.21.0", files: new Map<string, string>(), hashes: { "SKILL.md": "a".repeat(64) } };
 it("merges one skill's entry without touching the others", () => {
   const other = { source: "owner", version: "1", files: { "SKILL.md": "b".repeat(64) } };
@@ -97,6 +115,13 @@ it("replaces only its own earlier entry", () => {
 
 it("writes two-space JSON with a final newline", () => {
   expect(mergeProvenance(undefined, exported)).toBe(`${JSON.stringify({ "taskfast-agent": { source: "taskfast-cli", version: "0.21.0", files: exported.hashes } }, null, 2)}\n`);
+});
+
+it("accepts a merged provenance file of exactly the console's size limit and refuses one byte more", () => {
+  const sized = (pad: number) => mergeProvenance(JSON.stringify({ pad: "x".repeat(pad) }), exported);
+  const base = Buffer.byteLength(sized(0));
+  expect(Buffer.byteLength(sized(MAX_FILE_BYTES - base))).toBe(MAX_FILE_BYTES);
+  expect(() => sized(MAX_FILE_BYTES - base + 1)).toThrow(/larger than 262144 bytes/);
 });
 
 it.each([["not json", /not valid JSON/], ["[]", /must be a JSON object/], ["null", /must be a JSON object/], ['"text"', /must be a JSON object/]])("refuses an existing provenance file of %s", (text, error) => {

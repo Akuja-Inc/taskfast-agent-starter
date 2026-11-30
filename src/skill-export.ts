@@ -3,25 +3,26 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { parseTaskfastVersion } from "./core/cli.js";
-import { loadSkills } from "./core/skills.js";
+import { loadSkills, MAX_FILE_BYTES } from "./core/skills.js";
 
 export const TASKFAST_SKILL = "taskfast-agent";
 export const EXPORT_LIMITS = { timeoutMs: 10_000, maxBytes: 64 * 1024 } as const;
 export interface CaptureLimits { timeoutMs: number; maxBytes: number }
 export type Capture = (cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, limits: CaptureLimits) => { status: number; stdout: string };
+export interface Captured { status: number; stdout: string; error?: string }
 export interface ExportedSkill { version: string; files: Map<string, string>; hashes: Record<string, string> }
 
 export class SkillExportError extends Error {
   constructor(readonly step: "version" | "command" | "skill", message: string) { super(message); this.name = "SkillExportError"; }
 }
 
-export const captureCli: Capture = (cmd, args, cwd, env, limits) => {
-  const result = spawnSync(cmd, args, { cwd, env, encoding: "utf8", timeout: limits.timeoutMs, maxBuffer: limits.maxBytes });
-  return { status: result.status ?? -1, stdout: result.stdout ?? "" };
-};
+export function captureCli(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, limits?: CaptureLimits, stderr: "pipe" | "inherit" = "pipe"): Captured {
+  const result = spawnSync(cmd, args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", stderr], ...(limits ? { timeout: limits.timeoutMs, maxBuffer: limits.maxBytes } : {}) });
+  return { status: result.error ? -1 : result.status ?? -1, stdout: result.stdout ?? "", ...(result.error ? { error: result.error.message } : {}) };
+}
 
 export function exportTaskfastSkill(o: { bin: string; cliEnv: string; path: string; parent: string; capture?: Capture }): ExportedSkill {
-  const capture = o.capture ?? captureCli;
+  const capture: Capture = o.capture ?? ((cmd, args, cwd, env, limits) => captureCli(cmd, args, cwd, env, limits));
   const tmp = mkdtempSync(join(o.parent, "export-"));
   try {
     const env = { PATH: o.path, HOME: tmp };
@@ -44,5 +45,7 @@ export function mergeProvenance(existing: string | undefined, exported: Exported
     try { current = JSON.parse(existing); } catch { throw new Error("provenance.json is not valid JSON"); }
   }
   if (typeof current !== "object" || current === null || Array.isArray(current)) throw new Error("provenance.json must be a JSON object");
-  return `${JSON.stringify({ ...current, [TASKFAST_SKILL]: { source: "taskfast-cli", version: exported.version, files: exported.hashes } }, null, 2)}\n`;
+  const merged = `${JSON.stringify({ ...current, [TASKFAST_SKILL]: { source: "taskfast-cli", version: exported.version, files: exported.hashes } }, null, 2)}\n`;
+  if (Buffer.byteLength(merged) > MAX_FILE_BYTES) throw new Error(`provenance.json would be larger than ${MAX_FILE_BYTES} bytes; remove entries for skills you no longer use`);
+  return merged;
 }

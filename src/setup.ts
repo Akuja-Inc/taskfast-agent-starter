@@ -11,7 +11,7 @@ import input from "@inquirer/input";
 import password from "@inquirer/password";
 import { createAgentModels, providerSource } from "./core/model.js";
 import { credentialSetting, folderFile, PASSWORD_PATH, syncDirectory, WALLET_PATH, writeFileAtomic } from "./core/folder.js";
-import { exportTaskfastSkill, mergeProvenance, SkillExportError, TASKFAST_SKILL, type CaptureLimits, type ExportedSkill } from "./skill-export.js";
+import { captureCli, exportTaskfastSkill, mergeProvenance, SkillExportError, TASKFAST_SKILL, type CaptureLimits, type ExportedSkill } from "./skill-export.js";
 import { atLeast, parseTaskfastVersion, resolveTaskfastBin } from "./core/cli.js";
 import { SKILLS_PATH } from "./core/skills.js";
 import { agentFile, INSTRUCTIONS_PATH, parseAgentFile, parseAgentSpec } from "./core/spec.js";
@@ -168,9 +168,9 @@ const KEYLESS_CLI = [0, 26, 0] as const;
 const KEYLESS_ARGS = "--no-interactive";
 
 export const captureProcess: SetupIO["capture"] = (cmd, args, cwd, env, limits) => {
-  const r = spawnSync(cmd, args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], ...(limits ? { timeout: limits.timeoutMs, maxBuffer: limits.maxBytes } : {}) });
-  if (r.error) console.error(`${cmd}: ${r.error.message}`);
-  return { status: r.status ?? 1, stdout: r.stdout ?? "" };
+  const r = captureCli(cmd, args, cwd, env, limits, "inherit");
+  if (r.error) console.error(`${cmd}: ${r.error}`);
+  return { status: r.status, stdout: r.stdout };
 };
 
 const quoted = (word: string): string => /^[A-Za-z0-9_@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`;
