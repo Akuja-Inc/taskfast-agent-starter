@@ -123,7 +123,7 @@ A copy of an artifact already on the TaskFast server. A refused delivery can lea
 The identity of a write, such as `bid:<task>` or `escrow:<bid>`. Two attempts with the same key are the same action.
 
 **Reservation:**
-A durably committed `reserved` action and its spending before CLI dispatch. Only the current execution can dispatch it. On reopening, an interrupted reservation becomes `uncertain`, even if the CLI may never have started. An abort or a revoked commit after reservation records `uncertain` at once, so the console shows it without a restart.
+A durably committed `reserved` action and its spending before CLI dispatch. Only the current execution can dispatch it. On reopening, an interrupted reservation becomes `uncertain`, even if the CLI may never have started. An abort or a revoked commit before dispatch records `uncertain` at once when the store is open, so the console shows it without a restart. After dispatch, the command result sets the status.
 
 **Ledger** (`actions`):
 One permanent record per action key in session-scoped `Policy`. Never evicted. Status is `reserved`, `done`, `failed` or `uncertain`. A known failed action may be attempted again; other statuses cannot dispatch again.

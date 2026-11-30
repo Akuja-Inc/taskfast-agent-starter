@@ -677,7 +677,7 @@ function header() {
           render();
         } }, icon(dark ? GLYPH.sun : GLYPH.moon, 18)),
         op ? el("button", { "aria-pressed": String(op.paused), onclick: () => act("POST", "paused", { value: !op.paused }), text: op.paused ? "Resume" : "Pause" }) : null))),
-    op && op.frozen ? el("div", { class: "frozen", role: "alert" }, el("strong", { text: "Spending is frozen. " }), "post_task and escrow_sign are refused before anything is reserved. Reads and messages continue; an action already reserved finishes.") : null,
+    op && op.frozen ? el("div", { class: "frozen", role: "alert" }, el("strong", { text: "Spending is frozen. " }), "post_task and escrow_sign are refused before anything is reserved. Reads and messages continue. The freeze blocks an action that has not passed its final check; it does not cancel a command already sent.") : null,
   ];
 }
 
