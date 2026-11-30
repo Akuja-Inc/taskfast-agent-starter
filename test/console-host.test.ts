@@ -491,7 +491,7 @@ it("adds what only the host knows: unlock file, stream, wallet, dead letters and
   const reads: string[][] = [];
   await host({
     agentsDir: dir, console: { port: 0 },
-    listen: ({ log }) => (log("sentinel connected"), { close: async () => {} }),
+    listen: ({ onStatus }) => (onStatus?.("connected"), { close: async () => {} }),
     command: async (_runtime, args): Promise<CliResult> => {
       reads.push(args);
       if (args[0] === "wallet") return { outcome: "ok", data: { balance: { available_balance: "0x0" } } };

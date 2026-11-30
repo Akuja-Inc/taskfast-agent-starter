@@ -8,9 +8,9 @@ import type { Storage } from "@earendil-works/pi-durable";
 import { setTimeout as sleep } from "node:timers/promises";
 import { openMarketplaceAgent, type MarketplaceAgent } from "../src/core/agent.js";
 import { EVENT_RETRY } from "../src/core/events.js";
-import { cliEnv, runCli } from "../src/core/cli.js";
+import { runCli } from "../src/core/cli.js";
 import type { Command } from "../src/core/cli.js";
-import { runEventPump, runEventPumpForever } from "../src/core/pump.js";
+import { startListener } from "../src/core/listener.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import type { MarketEvent, Runtime } from "../src/core/types.js";
 import { runAgents } from "../src/run.js";
@@ -21,10 +21,12 @@ const context = BACKGROUND_CONTEXT;
 const dirs: string[] = [];
 const agents: MarketplaceAgent[] = [];
 const stops: AbortController[] = [];
+const listeners: { close(): Promise<void> }[] = [];
 const runs: Promise<unknown>[] = [];
 const gates: { resolve(): void }[] = [];
 const originalBin = process.env.TASKFAST_BIN;
 afterEach(async () => {
+  await Promise.allSettled(listeners.splice(0).map((listener) => listener.close()));
   stops.splice(0).forEach((stop) => stop.abort());
   gates.splice(0).forEach((gate) => gate.resolve());
   await Promise.allSettled(runs.splice(0));
@@ -33,6 +35,11 @@ afterEach(async () => {
   else process.env.TASKFAST_BIN = originalBin;
   dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
 });
+function listen(options: Parameters<typeof startListener>[0]) {
+  const listener = startListener(options);
+  listeners.push(listener);
+  return listener;
+}
 function marker() {
   let resolve = () => {};
   const promise = new Promise<void>((done) => { resolve = done; });
@@ -118,23 +125,21 @@ it("the real pump ACKs durable admission, not a blocked model, and the admitted 
   await agent.ping();
   await modelStarted.promise;
   const fixture = streamFixture({ dir, incoming: event("ack-after-admission") });
-  const stop = stopSignal();
   const deliveryStarted = marker();
   const admissionRelease = marker();
-  const pump = runEventPump({
-    taskfastBin: fixture.bin, env: "staging", cliEnv: cliEnv(fixture.runtime), signal: stop.signal,
+  process.env.TASKFAST_BIN = fixture.bin;
+  const listener = listen({
+    runtime: fixture.runtime,
     deliver: async (incoming) => { deliveryStarted.resolve(); await admissionRelease.promise; await agent.deliver(incoming); },
-    deliverTimeoutMs: 4000,
+    tuning: { deliverTimeoutMs: 4000 },
   });
-  runs.push(pump);
   await deliveryStarted.promise;
   expect(records(fixture.journal).filter((item) => item.kind === "ack")).toEqual([]);
   admissionRelease.resolve();
   await waitForRecord({ path: fixture.journal, kind: "ack" });
   expect(selected.faux.state.callCount).toBe(1); // The provider is still blocked.
   expect(records(fixture.journal).filter((item) => item.kind === "ack").map((item) => item.id)).toEqual(["ack-after-admission"]);
-  stop.abort();
-  await pump;
+  await listener.close();
   modelRelease.resolve();
   await agent.recover();
   await agent.waitForIdle();
@@ -153,17 +158,15 @@ it("does not ACK when durable admission fails because the agent's store is close
   const agent = await open({ dir, selected: selectedModels() });
   await agent.close();
   const fixture = streamFixture({ dir, incoming: event("not-admitted") });
-  const stop = stopSignal();
   const logs: string[] = [];
-  const pumping = runEventPump({
-    taskfastBin: fixture.bin, env: "staging", cliEnv: cliEnv(fixture.runtime), signal: stop.signal,
-    deliver: (incoming) => agent.deliver(incoming), log: (line) => logs.push(line), deliverTimeoutMs: 1000,
+  process.env.TASKFAST_BIN = fixture.bin;
+  const listener = listen({
+    runtime: fixture.runtime,
+    deliver: (incoming) => agent.deliver(incoming), log: (line) => logs.push(line), tuning: { deliverTimeoutMs: 1000 },
   });
-  runs.push(pumping);
   await expect.poll(() => logs.some((line) => line.includes("deliver not-admitted failed (1), not acked")), { timeout: 4000 }).toBe(true);
   expect(records(fixture.journal).filter((item) => item.kind === "ack")).toEqual([]);
-  stop.abort();
-  await pumping;
+  await listener.close();
   expectChildrenStopped(fixture.journal);
 });
 
@@ -172,16 +175,14 @@ it("restarts exited stream children and ACKs a replay without duplicating model 
   const selected = selectedModels([fauxAssistantMessage("Event complete")]);
   const agent = await open({ dir, selected });
   const fixture = streamFixture({ dir, incoming: event("replayed-event"), exitAfterAck: true });
-  const stop = stopSignal();
   const logs: string[] = [];
-  const pumping = runEventPumpForever({
-    taskfastBin: fixture.bin, env: "staging", cliEnv: cliEnv(fixture.runtime), signal: stop.signal,
-    deliver: (incoming) => agent.deliver(incoming), log: (line) => logs.push(line), minDelayMs: 10, maxDelayMs: 20,
+  process.env.TASKFAST_BIN = fixture.bin;
+  const listener = listen({
+    runtime: fixture.runtime,
+    deliver: (incoming) => agent.deliver(incoming), log: (line) => logs.push(line), tuning: { minDelayMs: 10, maxDelayMs: 20 },
   });
-  runs.push(pumping);
   await waitForRecord({ path: fixture.journal, kind: "ack", count: 2 });
-  stop.abort();
-  await pumping;
+  await listener.close();
   await agent.recover();
   await agent.waitForIdle();
   expect(logs.some((line) => line.includes("stream exited with 0"))).toBe(true);

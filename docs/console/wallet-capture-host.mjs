@@ -41,8 +41,9 @@ try {
       faux.setResponses(Array.from({ length: 20 }, () => fauxAssistantMessage("Noted. Nothing else needs me yet.")));
       return openMarketplaceAgent({ spec: { ...spec, model: "faux:test" }, runtime, storePath, models, command, log: (line) => process.stdout.write(`shop: ${line}\n`) });
     },
-    listen: ({ deliver, log }) => {
-      log("sentinel connected");
+    listen: ({ deliver, log, onStatus }) => {
+      if (onStatus) onStatus("connected");
+      else log("sentinel connected");
       const pay = () => {
         paid = true;
         deliver({ event_id: "pay-1", event: "payment_released", task_id: TASK })
