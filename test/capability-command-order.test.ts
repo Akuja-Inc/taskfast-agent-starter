@@ -20,23 +20,32 @@ function setup(activate: ConstructorParameters<typeof CapabilityManager>[0]["act
 }
 const status = async (work: Promise<unknown>) => work.then(() => 200, (error: { status?: number }) => error.status ?? 500);
 
-it("answers a command's gates before its fields: replay, stale revision, apply in progress, manual edit, then the field check", async () => {
+it("parses a request body before any gate, so a malformed one is a 400 even when stale, in progress or after a manual edit, and a valid replay still answers first", async () => {
   let release = () => {};
   const { dir, m, revision } = setup(() => new Promise<void>((resolve) => { release = resolve; }));
   const staged = await m.command("stage-skill", { revision: await revision(), files, replace: false, enabled: true });
   expect(await status(m.command("stage-skill", { revision: staged.revision, files, replace: false, enabled: true, extra: 1 }))).toBe(400);
-  expect(await status(m.command("stage-skill", { revision: "stale", files, replace: false, enabled: "yes", extra: 1 }))).toBe(409);
+  expect(await status(m.command("stage-skill", { revision: "stale", files, replace: false, enabled: "yes", extra: 1 }))).toBe(400);
+  expect(await status(m.command("stage-skill", { revision: "stale", files, replace: false, enabled: true }))).toBe(409);
   expect(await status(m.command("nonsense", { revision: staged.revision }))).toBe(400);
-  expect(await status(m.command("nonsense", { revision: "stale" }))).toBe(409);
+  expect(await status(m.command("nonsense", { revision: "stale" }))).toBe(400);
   const body = { revision: staged.revision, requestId: "order" };
   expect((await m.command("apply", body)).apply.state).toBe("waiting");
-  expect(await status(m.command("apply", { ...body, extra: 1 }))).toBe(200);
+  expect(await status(m.command("apply", body))).toBe(200);
+  expect(await status(m.command("apply", { ...body, extra: 1 }))).toBe(400);
   expect(await status(m.command("apply", { ...body, revision: "other" }))).toBe(409);
-  expect(await status(m.command("stage-skill", { revision: staged.revision, files, replace: false, enabled: "yes" }))).toBe(409);
+  expect(await status(m.command("stage-skill", { revision: staged.revision, files, replace: false, enabled: "yes" }))).toBe(400);
+  expect(await status(m.command("stage-skill", { revision: staged.revision, files, replace: false, enabled: true }))).toBe(409);
   await m.command("cancel", { revision: staged.revision, requestId: "order" });
   release();
   await vi.waitFor(async () => expect((await m.view()).apply.state).toBe("cancelled"));
   writeFileSync(join(dir, "mcp.json"), '{"servers":{}}');
   const now = await revision();
-  expect(await status(m.command("stage-skill", { revision: now, files, replace: false, enabled: "yes" }))).toBe(409);
+  expect(await status(m.command("stage-skill", { revision: now, files, replace: false, enabled: "yes" }))).toBe(400);
+  expect(await status(m.command("stage-skill", { revision: now, files, replace: false, enabled: true }))).toBe(409);
+});
+
+it.each(["apply", "cancel", "discard", "preview-taskfast", "discard-item", "stage-skill", "taskfast-skill", "skill", "remove-server", "remove-credential", "test", "server", "invented"])("refuses %s with an extra field, and an unknown action, as a 400", async (action) => {
+  const { m, revision } = setup();
+  expect(await status(m.command(action, { revision: await revision(), requestId: "x", bogus: 1 }))).toBe(400);
 });

@@ -43,6 +43,18 @@ export interface CapabilityApplyHandle {
   commit(): Promise<void>;
   rollback(): Promise<boolean>;
 }
+// A request body after parsing. `revision` is checked against the current one by the manager.
+export type CapabilityCommand = { revision: unknown } & (
+  | { action: "apply" | "cancel"; requestId: string }
+  | { action: "discard" | "preview-taskfast" }
+  | { action: "discard-item"; kind: unknown; name: unknown }
+  | { action: "stage-skill"; files: unknown; replace: boolean; enabled: boolean }
+  | { action: "taskfast-skill"; replace: boolean; enabled: boolean; previewId: string | undefined }
+  | { action: "skill"; name: string; operation: unknown }
+  | { action: "remove-server" | "remove-credential"; name: string }
+  | { action: "test"; name: string; config: CapabilityServerConfig; secrets: unknown; consent: unknown }
+  | { action: "server"; name: string; config: CapabilityServerConfig; secrets: unknown; enabled: boolean; testId: string | undefined; approved: unknown }
+);
 export interface CapabilityManagerOptions {
   agentDir: string; env: Env;
   activate: (apply: CapabilityApplyHandle) => Promise<void>;

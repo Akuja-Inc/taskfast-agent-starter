@@ -8,7 +8,7 @@ import { exportTaskfastSkill, mergeProvenance, SkillExportError, TASKFAST_SKILL,
 import { loadSkills, MAX_FILE_BYTES, parseSkills, SKILLS_PATH, type SkillEntry } from "./core/skills.js";
 import { loadMcpConfig, parseMcpConfig, redact } from "./core/mcp-config.js";
 import { discoverMcp } from "./core/mcp.js";
-import type { CapabilityApply, CapabilityManagerOptions, CapabilityServer, CapabilityServerConfig, CapabilitySkill, CapabilityTest, CapabilityView } from "./capability-types.js";
+import type { CapabilityApply, CapabilityCommand, CapabilityManagerOptions, CapabilityServer, CapabilityServerConfig, CapabilitySkill, CapabilityTest, CapabilityView } from "./capability-types.js";
 
 export class CapabilityError extends Error {
   constructor(message: string, readonly status = 400) { super(message); this.name = "CapabilityError"; }
@@ -254,6 +254,32 @@ function binding(value: unknown): Record<string, string> {
 }
 function configSecrets(config: CapabilityServerConfig): string[] { return Object.values("command" in config ? config.env ?? {} : config.headers ?? {}); }
 
+// Every request body is parsed once here, with its allowed fields and value types.
+function parseCommand(action: string, input: unknown): CapabilityCommand {
+  const body = object(input); const { revision } = body;
+  const only = (...allowed: string[]) => fields(body, ["revision", ...allowed]);
+  const optionalText = (value: unknown) => value === undefined ? undefined : text(value);
+  switch (action) {
+    case "apply": {
+      only("requestId"); const requestId = text(body.requestId, 128);
+      if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(requestId) || ["constructor", "prototype"].includes(requestId)) fail("Invalid apply request ID");
+      return { action, revision, requestId };
+    }
+    case "cancel": only("requestId"); return { action, revision, requestId: typeof body.requestId === "string" ? body.requestId : "" };
+    case "discard": case "preview-taskfast": only(); return { action, revision };
+    case "discard-item": only("kind", "name"); return { action, revision, kind: body.kind, name: body.name };
+    case "stage-skill": only("files", "replace", "enabled"); return { action, revision, files: body.files, replace: boolean(body.replace), enabled: boolean(body.enabled) };
+    case "taskfast-skill": only("replace", "enabled", "previewId"); return { action, revision, replace: boolean(body.replace), enabled: boolean(body.enabled), previewId: optionalText(body.previewId) };
+    case "skill": only("name", "operation"); return { action, revision, name: skillName(body.name), operation: body.operation };
+    case "remove-server": only("name"); return { action, revision, name: named(body.name) };
+    case "remove-credential": only("name"); return { action, revision, name: text(body.name) };
+    case "test": only("name", "config", "secrets", "consent"); return { action, revision, name: named(body.name), config: serverConfig(body.config), secrets: body.secrets, consent: body.consent };
+    case "server": only("name", "config", "secrets", "enabled", "testId", "approved");
+      return { action, revision, name: named(body.name), config: serverConfig(body.config), secrets: body.secrets, enabled: boolean(body.enabled), testId: optionalText(body.testId), approved: body.approved };
+    default: return fail("Unknown capability action");
+  }
+}
+
 export class CapabilityManager {
   private readonly dir: string;
   private pending: Pending | undefined;
@@ -389,30 +415,28 @@ export class CapabilityManager {
   private async execute(action: string, input: unknown): Promise<CapabilityView> {
     this.check();
     if (this.recoveryBlocked) throw new CapabilityError("Capability recovery requires owner review; preserve the journal", 409);
-    const body = object(input); const current = actual(this.dir); const actualRev = revision(current);
+    const command = parseCommand(action, input); const current = actual(this.dir); const actualRev = revision(current);
     const rev = hash({ actual: actualRev, draft: revision(this.hasDraft() ? this.pending!.snapshot : current) });
-    const requestId = typeof body.requestId === "string" ? body.requestId : "";
-    if (action === "apply" && (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(requestId) || ["constructor", "prototype"].includes(requestId))) fail("Invalid apply request ID");
-    if (action === "apply" && requestId && this.pending && Object.hasOwn(this.pending.requests, requestId)) {
-      if (this.pending.requests[requestId]!.revision !== body.revision) throw new CapabilityError("Request ID belongs to a different revision", 409);
+    if (command.action === "apply" && this.pending && Object.hasOwn(this.pending.requests, command.requestId)) {
+      if (this.pending.requests[command.requestId]!.revision !== command.revision) throw new CapabilityError("Request ID belongs to a different revision", 409);
       return this.view();
     }
-    if (body.revision !== rev) throw new CapabilityError("Configuration changed; review the current revision", 409);
-    if (action !== "cancel" && (this.state.state === "waiting" || this.state.state === "applying")) throw new CapabilityError("Apply is already in progress", 409);
-    if (action === "cancel") {
-      fields(body, ["revision", "requestId"]);
+    if (command.revision !== rev) throw new CapabilityError("Configuration changed; review the current revision", 409);
+    if (command.action !== "cancel" && (this.state.state === "waiting" || this.state.state === "applying")) throw new CapabilityError("Apply is already in progress", 409);
+    if (command.action === "cancel") {
+      const { requestId } = command;
       if (this.state.state !== "waiting" || this.state.requestId !== requestId) throw new CapabilityError("Only this waiting apply can be cancelled", 409);
       this.abort?.abort(); this.state = { state: "cancelled", requestId };
       this.pending!.requests[requestId]!.result = this.state; this.persist(); return this.view();
     }
-    if (action === "discard") {
-      fields(body, ["revision"]); this.pending = undefined; this.state = { state: "idle" }; this.tests.clear(); this.latestTest = undefined; this.previews.clear(); this.latestPreview = undefined;
+    if (command.action === "discard") {
+      this.pending = undefined; this.state = { state: "idle" }; this.tests.clear(); this.latestTest = undefined; this.previews.clear(); this.latestPreview = undefined;
       removePrivate(this.dir, PENDING); return this.view();
     }
     const draft = this.draft(current);
     if (draft.baseRevision !== actualRev) throw new CapabilityError("Pending changes conflict with a manual edit; discard and review", 409);
-    if (action === "apply") {
-      fields(body, ["revision", "requestId"]); text(requestId, 128);
+    if (command.action === "apply") {
+      const { requestId } = command;
       if (Object.keys(draft.requests).length >= 256) fail("Too many apply requests; discard completed changes first");
       this.state = { state: "waiting", requestId }; draft.requests[requestId] = { revision: rev, result: this.state };
       this.pending = draft; this.persist(); this.abort = new AbortController();
@@ -421,59 +445,54 @@ export class CapabilityManager {
       this.applying = new Promise<void>((resolve) => setImmediate(resolve)).then(() => this.activate(requestId, current, draft.snapshot, signal));
       return this.view();
     }
-    if (action === "preview-taskfast") {
-      fields(body, ["revision"]);
+    if (command.action === "preview-taskfast") {
       const snapshot: Snapshot = {}; await this.taskfastSkill(snapshot, false, true);
       const skill = (await this.skillView(snapshot))[0]!; const previewId = randomUUID();
       if (this.previews.size >= 4) this.previews.delete(this.previews.keys().next().value!);
       this.previews.set(previewId, { revision: rev, snapshot, skill }); this.latestPreview = previewId;
       return this.view();
     }
-    if (action === "discard-item") {
-      fields(body, ["revision", "kind", "name"]); this.discardItem(draft.snapshot, current, body.kind, body.name);
-    } else if (action === "stage-skill") {
-      fields(body, ["revision", "files", "replace", "enabled"]);
-      await this.stageSkill(draft.snapshot, body.files, boolean(body.replace), boolean(body.enabled));
-    } else if (action === "taskfast-skill") {
-      fields(body, ["revision", "replace", "enabled", "previewId"]);
-      if (body.previewId === undefined) await this.taskfastSkill(draft.snapshot, boolean(body.replace), boolean(body.enabled));
+    if (command.action === "discard-item") {
+      this.discardItem(draft.snapshot, current, command.kind, command.name);
+    } else if (command.action === "stage-skill") {
+      await this.stageSkill(draft.snapshot, command.files, command.replace, command.enabled);
+    } else if (command.action === "taskfast-skill") {
+      if (command.previewId === undefined) await this.taskfastSkill(draft.snapshot, command.replace, command.enabled);
       else {
-        const preview = this.previews.get(text(body.previewId));
+        const preview = this.previews.get(command.previewId);
         if (!preview || preview.revision !== rev) throw new CapabilityError("Skill preview is stale; inspect a fresh export", 409);
-        await this.stageSkill(draft.snapshot, preview.skill.files.map((file) => ({ path: `${preview.skill.name}/${file.path}`, text: file.text })), boolean(body.replace), boolean(body.enabled));
+        await this.stageSkill(draft.snapshot, preview.skill.files.map((file) => ({ path: `${preview.skill.name}/${file.path}`, text: file.text })), command.replace, command.enabled);
         const provenance = object(json(draft.snapshot, ".agents/provenance.json"));
         provenance[preview.skill.name] = clone(object(json(preview.snapshot, ".agents/provenance.json"))[preview.skill.name]);
         draft.snapshot[".agents/provenance.json"] = { text: JSON.stringify(provenance, null, 2) + "\n", mode: draft.snapshot[".agents/provenance.json"]?.mode ?? 0o600 };
       }
-    } else if (action === "skill") {
-      fields(body, ["revision", "name", "operation"]);
-      const name = skillName(body.name); const installed = await this.skillView(draft.snapshot);
+    } else if (command.action === "skill") {
+      const { name } = command; const installed = await this.skillView(draft.snapshot);
       if (!installed.some((skill) => skill.name === name)) fail("Skill is not installed");
       const off = disabled(draft.snapshot).filter((item) => item !== name);
-      if (body.operation === "disable") off.push(name);
-      else if (body.operation === "remove") {
+      if (command.operation === "disable") off.push(name);
+      else if (command.operation === "remove") {
         for (const path of Object.keys(draft.snapshot)) if (path.startsWith(`.agents/skills/${name}/`)) delete draft.snapshot[path];
         this.removeProvenance(draft.snapshot, name);
-      } else if (body.operation !== "enable") fail("Invalid skill operation");
+      } else if (command.operation !== "enable") fail("Invalid skill operation");
       setDisabled(draft.snapshot, off);
-    } else if (action === "remove-server") {
-      fields(body, ["revision", "name"]); const entries = servers(draft.snapshot); const name = named(body.name);
+    } else if (command.action === "remove-server") {
+      const entries = servers(draft.snapshot); const { name } = command;
       if (!Object.hasOwn(entries, name)) fail("Server is not configured"); delete entries[name]; setServers(draft.snapshot, entries);
-    } else if (action === "remove-credential") {
-      fields(body, ["revision", "name"]); const name = text(body.name);
+    } else if (command.action === "remove-credential") {
+      const { name } = command;
       if (this.serverView(draft.snapshot).some((server) => server.credentials.includes(name))) fail("Credential is still used by a server");
       const values = vault(draft.snapshot); if (!(name in values)) fail("Credential is not configured"); delete values[name]; setVault(draft.snapshot, values);
-    } else if (action === "test" || action === "server") {
-      fields(body, action === "test" ? ["revision", "name", "config", "secrets", "consent"] : ["revision", "name", "config", "secrets", "enabled", "testId", "approved"]);
-      const name = named(body.name); const config = serverConfig(body.config);
-      const values = { ...vault(draft.snapshot), ...secretInput(body.secrets) };
+    } else if (command.action === "test" || command.action === "server") {
+      const { name, config } = command;
+      const values = { ...vault(draft.snapshot), ...secretInput(command.secrets) };
       const publicFields = JSON.stringify([name, config, Object.keys(values), "url" in config ? decodeURIComponent(config.url) : ""]);
       if (Object.values(values).some((secret) => secret && publicFields.includes(JSON.stringify(secret).slice(1, -1)))) fail("Credentials cannot appear in public server fields");
-      const enabled = action === "test" ? true : boolean(body.enabled);
+      const enabled = command.action === "test" ? true : command.enabled;
       const parsed = parseMcpConfig(this.dir, { servers: { [name]: { ...config, tools: {}, enabled } } }, new Map(Object.entries(values)))[0];
       const fingerprint = hash({ name, config, values, revision: rev, draft: revision(draft.snapshot) });
-      if (action === "test") {
-        if (body.consent !== true) fail("Explicit owner consent is required before connection testing");
+      if (command.action === "test") {
+        if (command.consent !== true) fail("Explicit owner consent is required before connection testing");
         let tools;
         this.testing = new AbortController();
         try { tools = await discoverMcp(parsed!, { signal: this.testing.signal }); }
@@ -484,12 +503,12 @@ export class CapabilityManager {
         this.tests.set(view.testId, { fingerprint, view }); this.latestTest = view;
         return this.view();
       }
-      const tested = body.testId === undefined ? undefined : this.tests.get(text(body.testId));
-      if ((enabled || body.testId !== undefined) && (!tested || tested.fingerprint !== fingerprint)) throw new CapabilityError("Test is stale; test this configuration again", 409);
-      if (!Array.isArray(body.approved) || body.approved.length > 100) fail("Expected an explicit read approval list");
-      if (enabled && body.approved.length === 0) fail("An enabled server needs at least one explicitly reviewed read tool");
+      const tested = command.testId === undefined ? undefined : this.tests.get(command.testId);
+      if ((enabled || command.testId !== undefined) && (!tested || tested.fingerprint !== fingerprint)) throw new CapabilityError("Test is stale; test this configuration again", 409);
+      if (!Array.isArray(command.approved) || command.approved.length > 100) fail("Expected an explicit read approval list");
+      if (enabled && command.approved.length === 0) fail("An enabled server needs at least one explicitly reviewed read tool");
       const approved: Record<string, string> = {};
-      for (const value of body.approved) {
+      for (const value of command.approved) {
         const item = object(value); fields(item, ["name", "hash", "read"]);
         if (item.read !== true) fail("Each selected tool requires explicit owner read approval");
         const tool = tested?.view.tools.find((tool) => tool.name === item.name && tool.hash === item.hash);
@@ -498,7 +517,7 @@ export class CapabilityManager {
       }
       const entries = servers(draft.snapshot); entries[name] = { ...config, tools: approved, enabled };
       setServers(draft.snapshot, entries); setVault(draft.snapshot, values);
-    } else fail("Unknown capability action");
+    }
     validateSnapshot(draft.snapshot); await this.skillView(draft.snapshot); this.serverView(draft.snapshot);
     this.pending = draft; this.persist(); return this.view();
   }

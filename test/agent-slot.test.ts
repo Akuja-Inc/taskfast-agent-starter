@@ -263,3 +263,18 @@ it("reopenWithSpec restores both files when the reopen fails", async () => {
     expect(slot.editing).toBe(false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+it("activation stops the slot and starts no polling when the host ends while it releases the hold", async () => {
+  const log: string[] = [];
+  const hooks = { onRelease: () => {} };
+  const { slot, state } = await readySlot({ open: async (_item, _signal, held) => stubAgent({
+    close: async () => { log.push(held ? "close replacement" : "close old"); },
+    releaseInitialHold: async () => { hooks.onRelease(); },
+    ping: async () => { log.push("ping"); },
+  }) });
+  hooks.onRelease = () => { state.ended = true; };
+  await expect(slot.activateCapabilities(applying(log))).rejects.toThrow("stopped during capability activation");
+  expect(log).not.toContain("rollback");
+  expect(log.filter((line) => line === "ping")).toEqual([]);
+  expect(slot.entry.state).toBe("stopped");
+});
