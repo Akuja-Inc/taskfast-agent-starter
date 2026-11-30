@@ -37,7 +37,7 @@ function fixture(over: Partial<SlotHost> & { open?: SlotHost["open"] } = {}) {
     open: async () => { const id = ++n; log.push(`open ${id}`); return stubAgent({ close: async () => { log.push(`close ${id}`); }, ping: async () => { log.push(`ping ${id}`); } }); },
     listen: () => ({ close: async () => { log.push("listener close"); } }),
     closeStreams: async () => { log.push("console streams close"); },
-    factSource: () => ({ run: async () => ({ outcome: "failed" }), unlockFile: () => undefined, pollIntervalMs: 1_000, deadLetterPath: "/nonexistent" }),
+    factSource: () => ({ run: async () => ({ outcome: "failed" }), unlockFile: () => undefined, pollIntervalMs: 1_000, deadLetters: () => [] }),
     pollIntervalMs: () => 1_000,
     sleep: (ms, signal) => new Promise<void>((resolve) => { const wake = () => resolve(); state.sleeps.push({ ms, wake }); signal.addEventListener("abort", wake, { once: true }); }),
     opened: () => { state.opened++; },
@@ -110,6 +110,19 @@ it("the old owner closes before the replacement opens", async () => {
   };
   await slot.activateCapabilities(apply);
   expect(log.filter((line) => /^(open|close|stage|verify|commit)/.test(line))).toEqual(["open 1", "stage", "close 1", "open 2", "verify", "commit"]);
+});
+
+it("a typed stream status from the listener sets the console's stream state, and a log line alone does not", async () => {
+  let report: { onStatus(status: "reconnecting" | "connected"): void; log(line: string): void } | undefined;
+  const { slot } = fixture({ listen: (_item, _agent, hooks) => { report = hooks; return { close: async () => {} }; } });
+  slot.schedule();
+  await slot.pending;
+  const stream = async () => (await slot.readyAgent()!.host!([], { actions: {}, events: {} })).stream;
+  expect(await stream()).toBe("starting");
+  report!.log("sentinel connected");
+  expect(await stream()).toBe("starting");
+  report!.onStatus("reconnecting");
+  expect(await stream()).toBe("reconnecting");
 });
 
 it("streams close before the store closes", async () => {

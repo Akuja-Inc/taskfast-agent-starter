@@ -50,3 +50,8 @@ it("names MCP files, caps and naming rules in capability management only through
   expect(text).not.toContain("[a-z0-9][a-z0-9-]{0,31}");
   expect(text).not.toContain("[A-Z][A-Z0-9_]{0,127}");
 });
+
+it("keeps the event stream, its dead-letter file and its status inside listener.ts", async () => {
+  for (const name of ["pump", "jsonl"]) expect(existsSync(join(ROOT, "src/core", `${name}.ts`))).toBe(false);
+  expect(Object.keys(await import("../src/host-facts.js"))).not.toContain("streamStatus");
+});

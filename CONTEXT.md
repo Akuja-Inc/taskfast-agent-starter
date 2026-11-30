@@ -98,7 +98,7 @@ A marketplace event from `taskfast events stream`, with an `event_id` and an `ev
 `deliver()` durably records a validated event, deduplicated by event id, before resolving. Admission is not completion of model work. Stored event work is submitted and recovered separately.
 
 **Pump / listener:**
-The pump runs a stream and acknowledges an event after `deliver()` resolves (`pump.ts`). Failed admission is not acknowledged. Repeated failures or invalid events are recorded in `dead-letter.jsonl` next to the TaskFast config before acknowledgement; if recording fails the stream stops without acknowledging. The host owns one listener per agent and restarts streams with backoff (`listener.ts`).
+The pump runs a stream and acknowledges an event after `deliver()` resolves (`listener.ts`). Failed admission is not acknowledged. Repeated failures or invalid events are recorded in `dead-letter.jsonl` next to the TaskFast config before acknowledgement; if recording fails the stream stops without acknowledging. The host owns one listener per agent and restarts streams with backoff, reporting typed stream status (`listener.ts`).
 
 **Ping / poll:**
 A host wake-up: `pnpm agents` polls immediately, then waits `pollIntervalMinutes` after each check (15 minutes by default, whole minutes from 1 to 1,440). The owner edits the interval in Settings or `agent.json`. An explicit host `pingEveryMs` override takes precedence. It submits marketplace work when idle. Events do not cover discovery of every new open task.

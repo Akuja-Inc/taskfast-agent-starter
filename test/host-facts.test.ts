@@ -5,7 +5,7 @@ import { afterEach, expect, it } from "vitest";
 import type { Ledger } from "../src/console.js";
 import type { CliResult } from "../src/core/cli.js";
 import type { Json } from "../src/core/types.js";
-import { HostFactCache, streamStatus, WALLET_TTL_MS, READ_TTL_MS } from "../src/host-facts.js";
+import { HostFactCache, WALLET_TTL_MS, READ_TTL_MS } from "../src/host-facts.js";
 
 const TASK = "11111111-1111-4111-8111-111111111111";
 const empty: Ledger = { actions: {}, events: {} };
@@ -14,11 +14,11 @@ const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 const gate = () => { let release = () => {}; const promise = new Promise<void>((resolve) => { release = resolve; }); return { promise, release }; };
 
-function cache(run: (args: string[]) => Promise<CliResult>, extra: { deadLetterPath?: string } = {}) {
+function cache(run: (args: string[]) => Promise<CliResult>, extra: { deadLetters?: () => { id: string; at: string; reason: string; line: string }[] } = {}) {
   const state = { now: 1_000, live: true };
   const subject = new HostFactCache({
     run, live: () => state.live, now: () => state.now, unlockFile: () => undefined, pollIntervalMs: 60_000,
-    deadLetterPath: extra.deadLetterPath ?? "/nonexistent/dead-letter.jsonl",
+    deadLetters: extra.deadLetters ?? (() => []),
   });
   return { subject, state };
 }
@@ -169,32 +169,4 @@ it("HostFactCache shows a refused read as an error, not as data", async () => {
   await subject.facts([], empty);
   await settle();
   expect((await subject.facts([], empty)).wallet).toEqual({ error: "offline" });
-});
-
-it("dead letters reread only after mtime or size change, and skip lines that are not records", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "host-facts-"));
-  dirs.push(dir);
-  const path = join(dir, "dead-letter.jsonl");
-  const record = (n: number) => JSON.stringify({ at: "t", reason: "r", line: `l${n}` });
-  writeFileSync(path, `${record(1)}\nnot json\n[1]\n${JSON.stringify({ at: 1 })}\n`);
-  utimesSync(path, 1_000, 1_000);
-  const { subject } = cache(async () => ok(null), { deadLetterPath: path });
-  const first = (await subject.facts([], empty)).deadLetters;
-  expect(first).toEqual([{ at: "t", reason: "r", line: "l1" }]);
-  expect((await subject.facts([], empty)).deadLetters).toBe(first);
-  appendFileSync(path, `${record(2)}\n`);
-  utimesSync(path, 1_000, 1_000);
-  const second = (await subject.facts([], empty)).deadLetters;
-  expect(second.map((line) => line.line)).toEqual(["l1", "l2"]);
-  expect((await subject.facts([], empty)).deadLetters).toBe(second);
-  writeFileSync(path, readFileSync(path, "utf8").replace("l1", "l8").replace("l2", "l9"));
-  utimesSync(path, 2_000, 2_000);
-  expect((await subject.facts([], empty)).deadLetters.map((line) => line.line)).toEqual(["l8", "l9"]);
-  rmSync(path);
-  expect((await subject.facts([], empty)).deadLetters).toEqual([]);
-});
-
-it("maps stream log lines to a stream state and ignores the rest", () => {
-  expect(["sentinel connected", "sentinel resumed", "sentinel reconnecting", "sentinel auth_failed", "stream exited 1", "other"].map(streamStatus))
-    .toEqual(["connected", "connected", "reconnecting", "auth failed", "restarting", undefined]);
 });

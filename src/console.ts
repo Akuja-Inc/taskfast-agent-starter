@@ -5,6 +5,7 @@ import { consoleNavigation } from "./console-navigation.js";
 import { PAGE } from "./console-page.js";
 import type { MarketplaceAgent } from "./core/agent.js";
 import type { EventWork } from "./core/events.js";
+import type { DeadLetter, StreamStatus } from "./core/listener.js";
 import type { Action } from "./core/money.js";
 import { marketplacePrompt } from "./core/prompt.js";
 import { parseAgentSpec } from "./core/spec.js";
@@ -32,11 +33,11 @@ export interface HostFacts {
   unlockFile: boolean;
   // Actual host delay, including an embedding override. Absent for other hosts.
   pollIntervalMs?: number;
-  stream: "starting" | "connected" | "reconnecting" | "restarting" | "auth failed";
+  stream: "starting" | StreamStatus;
   wallet?: unknown;
   tasks: Record<string, unknown>;
   // dead-letter.jsonl records: events the stream gave up on and acknowledged.
-  deadLetters: { at: string; reason: string; line: string }[];
+  deadLetters: DeadLetter[];
 }
 export interface ConsoleOptions {
   // 0 picks a free port.
@@ -62,13 +63,6 @@ const TRANSCRIPT_ENTRIES = 400;
 // Task cards read the newest tasks the timeline mentions, at most this many.
 const TASK_READS = 20;
 const MAX_BODY = 64 * 1024;
-function eventIdOf(line: string): string | undefined {
-  try {
-    const value: unknown = JSON.parse(line);
-    const id = field(value, "event_id");
-    return typeof id === "string" ? id : undefined;
-  } catch { return undefined; }
-}
 const MAX_TEXT = 4000;
 const REQUEST_ID_PROBLEM = "requestId must be 1-100 letters, digits, - or _";
 const validRequestId = (value: unknown): value is string => typeof value === "string" && /^[\w-]{1,100}$/.test(value);
@@ -143,7 +137,7 @@ export async function view(env: Env, { id, spec, agent, host }: ConsoleAgent) {
   const timeline = buildTimeline(transcript);
   const taskIds = [...new Set(timeline.flatMap((turn) => [field(turn.event, "task_id"), ...turn.replies.flatMap((reply) => reply.tasks.map((task) => task.id))].filter((id): id is string => typeof id === "string")))].slice(-TASK_READS);
   const facts = await host?.(taskIds, { actions: policy.actions, events });
-  const deadLetters = (facts?.deadLetters ?? []).map((record) => ({ kind: "dead-letter" as const, id: `dead-letter:${eventIdOf(record.line) ?? record.at}`, ...record }));
+  const deadLetters = (facts?.deadLetters ?? []).map((record) => ({ kind: "dead-letter" as const, ...record }));
   const attention = [
     ...Object.entries(policy.actions).filter(([key, action]) => action.status === "uncertain" && !operator.checked[key])
       .map(([key, action]) => ({ kind: "uncertain" as const, id: key, at: action.at, amount: action.amount })),

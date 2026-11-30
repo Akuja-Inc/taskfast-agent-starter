@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { PING_MS, type HostFacts, type Ledger } from "./console.js";
 import type { CliResult } from "./core/cli.js";
 import { isMarketEvent } from "./core/event.js";
@@ -15,30 +15,13 @@ export function moves({ actions, events }: Ledger): number {
   return settled.length + paid.length;
 }
 
-export function streamStatus(line: string): HostFacts["stream"] | undefined {
-  if (line === "sentinel connected" || line === "sentinel resumed") return "connected";
-  if (line === "sentinel reconnecting") return "reconnecting";
-  if (line === "sentinel auth_failed") return "auth failed";
-  if (line.startsWith("stream exited")) return "restarting";
-  return undefined;
-}
-
-function deadLetter(line: string): HostFacts["deadLetters"][number] | undefined {
-  let value: unknown;
-  try { value = JSON.parse(line); } catch { return undefined; }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
-  if (typeof record.at !== "string" || typeof record.reason !== "string" || typeof record.line !== "string") return undefined;
-  return { at: record.at, reason: record.reason, line: record.line };
-}
-
 export interface HostFactSource {
   run(args: string[]): Promise<CliResult>;
   // False once the owner stops admitting work, or the host is ending.
   live(): boolean;
   unlockFile(): string | undefined;
   pollIntervalMs: number;
-  deadLetterPath: string;
+  deadLetters(): HostFacts["deadLetters"];
   now?(): number;
 }
 
@@ -51,7 +34,6 @@ export class HostFactCache {
   stream: HostFacts["stream"] = "starting";
   private readonly reads = new Map<string, Read>();
   private readonly listeners = new Set<() => void>();
-  private deadLetters?: { stat: { mtimeMs: number; size: number }; lines: HostFacts["deadLetters"] };
   constructor(private readonly source: HostFactSource) {}
 
   subscribe(listener: () => void): () => void {
@@ -69,7 +51,7 @@ export class HostFactCache {
       unlockFile: unlock !== undefined && existsSync(unlock), stream: this.stream,
       wallet: this.read(["wallet", "balance"], WALLET_TTL_MS, moves(seen)),
       tasks: Object.fromEntries(taskIds.filter((id) => UUID.test(id)).map((id) => [id, this.read(["task", "get", "--", id])])),
-      deadLetters: this.readDeadLetters(),
+      deadLetters: this.source.deadLetters(),
       pollIntervalMs: this.source.pollIntervalMs,
     };
   }
@@ -92,16 +74,5 @@ export class HostFactCache {
       if (this.reads.get(key) === entry) this.reads.delete(key);
     });
     return entry.value;
-  }
-
-  private readDeadLetters(): HostFacts["deadLetters"] {
-    const path = this.source.deadLetterPath;
-    let stat: { mtimeMs: number; size: number };
-    try { stat = statSync(path); } catch { return []; }
-    const cached = this.deadLetters;
-    if (cached && cached.stat.mtimeMs === stat.mtimeMs && cached.stat.size === stat.size) return cached.lines;
-    const lines = readFileSync(path, "utf8").split("\n").filter(Boolean).flatMap((line) => deadLetter(line) ?? []);
-    this.deadLetters = { stat: { mtimeMs: stat.mtimeMs, size: stat.size }, lines };
-    return lines;
   }
 }

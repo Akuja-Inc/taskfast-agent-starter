@@ -3,8 +3,9 @@ import type { ConsoleAgent, Ledger } from "./console.js";
 import type { AgentRosterEntry } from "./console-lifecycle.js";
 import type { CapabilityManager } from "./capabilities.js";
 import type { CapabilityApplyHandle } from "./capability-types.js";
-import { HostFactCache, streamStatus, type HostFactSource } from "./host-facts.js";
+import { HostFactCache, type HostFactSource } from "./host-facts.js";
 import type { MarketplaceAgent } from "./core/agent.js";
+import type { StreamStatus } from "./core/listener.js";
 import { CleanupError } from "./core/cleanup-error.js";
 import { providerSettings, writeFileAtomic } from "./core/folder.js";
 import { createAgentModels } from "./core/model.js";
@@ -20,7 +21,7 @@ export interface SlotHost {
   selectConfig(id: string): void;
   recover(id: string): void;
   open(item: AgentItem, signal: AbortSignal, startHeld: boolean): Promise<AgentHandle>;
-  listen(item: AgentItem, agent: AgentHandle, log: (line: string) => void): { close(): Promise<void> | void };
+  listen(item: AgentItem, agent: AgentHandle, hooks: { log(line: string): void; onStatus(status: StreamStatus): void }): { close(): Promise<void> | void };
   closeStreams(id: string): Promise<void>;
   factSource(item: AgentItem): Omit<HostFactSource, "live">;
   pollIntervalMs(spec: AgentSpec): number;
@@ -139,10 +140,9 @@ export class AgentSlot {
     const owned: Owned = { item, agent, poll: new AbortController(), active: false, cache };
     if (!this.current(generation)) { await this.closeOwned(owned); return; }
     try {
-      owned.listener = this.host.listen(item, agent, (line) => {
-        const stream = streamStatus(line);
-        if (stream) cache.stream = stream;
-        this.host.log(`${item.id}: ${line}`);
+      owned.listener = this.host.listen(item, agent, {
+        log: (line) => this.host.log(`${item.id}: ${line}`),
+        onStatus: (status) => { cache.stream = status; },
       });
     } catch (error) { await this.closeOwned(owned); throw error; }
     this.owned = owned;

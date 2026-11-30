@@ -10,7 +10,7 @@ import { CapabilityManager, recoverCapabilities } from "./capabilities.js";
 import { runCli } from "./core/cli.js";
 import type { Command } from "./core/cli.js";
 import { openMarketplaceAgent } from "./core/agent.js";
-import { startListener } from "./core/listener.js";
+import { deadLettersFor, startListener } from "./core/listener.js";
 import { hasStaleCharacter, INSTRUCTIONS_PATH, parseAgentFile, parseAgentSpec, POLL_MINUTES, STALE_CHARACTER } from "./core/spec.js";
 import { parseWalletPasswordFile } from "./core/cli.js";
 import { parseTaskfastConfig, taskfastEnv } from "./core/environment.js";
@@ -84,11 +84,11 @@ export async function runAgents(o: RunOptions): Promise<void> {
     open: (item, signal, startHeld) => o.openAgent
       ? o.openAgent({ ...item, signal, startHeld })
       : openMarketplaceAgent({ spec: item.spec, runtime: item.runtime, storePath: item.storePath, signal, startHeld, log: (line) => o.log(`${item.id}: ${line}`) }),
-    listen: (item, agent, log) => (o.listen ?? startListener)({ runtime: item.runtime, deliver: (event) => agent.deliver(event), log }),
+    listen: (item, agent, hooks) => (o.listen ?? startListener)({ runtime: item.runtime, deliver: (event) => agent.deliver(event), ...hooks }),
     closeStreams: async (id) => { await consoleServer?.closeStreams(id); },
     factSource: (item) => ({
       run: (args) => (o.command ?? runCli)(item.runtime, args), unlockFile: () => findUnlockFile(item.agentDir),
-      pollIntervalMs: pollIntervalMs(item.spec), deadLetterPath: join(dirname(item.runtime.configPath), "dead-letter.jsonl"),
+      pollIntervalMs: pollIntervalMs(item.spec), deadLetters: deadLettersFor(item.runtime),
     }),
     pollIntervalMs,
     sleep: (ms, signal) => sleep(ms, undefined, { signal }),

@@ -1,4 +1,5 @@
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
 // All fixture instructions come from this synthetic account file, not the host.
@@ -8,7 +9,7 @@ const unexpected = Object.keys(process.env).filter((key) => !["PATH", "HOME", "T
 if (unexpected.length) throw new Error(`unexpected child environment: ${unexpected.join(", ")}`);
 if (JSON.stringify(process.argv.slice(2)) === JSON.stringify(["--version"])) {
   record("version");
-  process.stdout.write("taskfast 0.19.0\n");
+  process.stdout.write(`taskfast ${config.version ?? "0.19.0"}\n`);
   process.exit(0);
 }
 if (JSON.stringify(process.argv.slice(2)) === JSON.stringify(["--env", "staging", "me"])) {
@@ -24,7 +25,10 @@ process.once("SIGTERM", () => { record("stop"); process.exit(0); });
 const input = createInterface({ input: process.stdin });
 input.on("line", (id) => {
   if (!config.event || id !== config.event.event_id) throw new Error(`unexpected ACK: ${id}`);
-  record("ack", { id });
+  const letters = join(dirname(process.env.TASKFAST_CONFIG), "dead-letter.jsonl");
+  record("ack", { id, deadLetterOnDisk: existsSync(letters) && readFileSync(letters, "utf8").includes(id) });
   if (config.exitAfterAck) process.exit(0);
 });
+for (const sentinel of config.sentinels ?? []) process.stdout.write(JSON.stringify({ sentinel }) + "\n");
+if (config.exitAfterSentinels) process.exit(0);
 if (config.event) process.stdout.write(JSON.stringify(config.event) + "\n");
