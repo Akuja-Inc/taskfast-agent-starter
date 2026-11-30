@@ -1,10 +1,17 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import * as fs from "node:fs";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loadSkills, parseSkills, type SkillEntry } from "./skills.js";
 
+vi.mock("node:fs", async (original) => {
+  const real = await original<typeof import("node:fs")>();
+  return { ...real, readFileSync: vi.fn(real.readFileSync), readdirSync: vi.fn(real.readdirSync) };
+});
+
 const dirs: string[] = [];
+beforeEach(() => { vi.mocked(fs.readFileSync).mockClear(); vi.mocked(fs.readdirSync).mockClear(); });
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 const doc = (name: string, description = "A skill.") => `---\nname: ${name}\ndescription: ${description}\n---\nBody.\n`;
 type Fixture = { files?: Record<string, string>; dirs?: string[]; disabled?: unknown };
@@ -108,4 +115,41 @@ it.each(Object.entries(expected))("parseSkills gives the documented outcome: %s"
   const fixture = fixtures[name]!;
   const run = () => parseSkills(entries(fixture), fixture.disabled ?? []).map((skill) => skill.name);
   if (want instanceof RegExp) expect(run).toThrow(want); else expect(run()).toEqual(want);
+});
+
+const skillReads = () => vi.mocked(fs.readFileSync).mock.calls.filter(([path]) => String(path).includes("/.agents/skills/")).length;
+const listings = () => vi.mocked(fs.readdirSync).mock.calls.filter(([path]) => String(path).includes("/.agents/skills")).length;
+
+it.each([
+  ["a file before its folder", ["notes/reference.md", "notes/reference.md/example.md"]],
+  ["a folder's file before the file", ["notes/reference.md/example.md", "notes/reference.md"]],
+])("parseSkills rejects a path that is both a file and a folder: %s", (_name, paths) => {
+  const list: SkillEntry[] = [{ path: "notes/SKILL.md", kind: "file", text: doc("notes") }, ...paths.map((path): SkillEntry => ({ path, kind: "file", text: "x" }))];
+  expect(() => parseSkills(list, [])).toThrow(/both a file and a folder/);
+});
+
+it("parseSkills rejects an explicit folder that is also a file", () => {
+  const list: SkillEntry[] = [{ path: "notes/SKILL.md", kind: "file", text: doc("notes") }, { path: "notes/ref.md", kind: "file", text: "x" }, { path: "notes/ref.md", kind: "dir" }];
+  expect(() => parseSkills(list, [])).toThrow(/both a file and a folder/);
+});
+
+it("loadSkills stops reading after the entry limit", () => {
+  const root = onDisk({ files: { "big/SKILL.md": doc("big"), ...Object.fromEntries(Array.from({ length: 1024 }, (_, at) => [`big/r${at}.md`, "x"])) } });
+  vi.mocked(fs.readFileSync).mockClear();
+  expect(() => loadSkills(root)).toThrow(/more than 64 files/);
+  expect(skillReads()).toBeLessThanOrEqual(64);
+});
+
+it("loadSkills refuses a deep folder before listing it", () => {
+  const root = onDisk({ files: { "a/SKILL.md": doc("a"), "a/one/two/three/four/five/B.md": "b" } });
+  vi.mocked(fs.readdirSync).mockClear();
+  expect(() => loadSkills(root)).toThrow(/nested deeper than 3 folders/);
+  expect(listings()).toBeLessThanOrEqual(4);
+});
+
+it("loadSkills opens no skill folder past the skill limit", () => {
+  const root = onDisk({ files: Object.fromEntries(Array.from({ length: 25 }, (_, at) => [`s${String(at).padStart(2, "0")}/SKILL.md`, doc(`s${String(at).padStart(2, "0")}`)])) });
+  vi.mocked(fs.readFileSync).mockClear();
+  expect(() => loadSkills(root)).toThrow(/more than 20 skills/);
+  expect(skillReads()).toBeLessThanOrEqual(20);
 });

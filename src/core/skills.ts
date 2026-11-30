@@ -54,15 +54,17 @@ function frontmatter(text: string, where: string): { name?: string; description?
 
 export type SkillEntry = { path: string; kind: "dir" } | { path: string; kind: "file"; text?: string };
 
-function walk(o: { root: string; dir: string; entries: SkillEntry[]; where: string; prefix: string }): void {
+function walk(o: { root: string; dir: string; depth: number; entries: SkillEntry[]; where: string; prefix: string; count: { n: number } }): void {
   for (const entry of readdirSync(join(o.root, o.dir), { withFileTypes: true })) {
     const path = o.dir ? `${o.dir}/${entry.name}` : entry.name;
     const where = `${o.where}/${path}`;
     if (entry.isSymbolicLink()) bad(`${where} is a symlink; copy the file into the skill instead`);
     if (entry.name.startsWith(".")) continue;
+    if (++o.count.n > MAX_FILES) bad(`${o.where} has more than ${MAX_FILES} files`);
     if (entry.isDirectory()) {
+      if (o.depth >= MAX_DEPTH) bad(`${where} is nested deeper than ${MAX_DEPTH} folders`);
       o.entries.push({ path: `${o.prefix}/${path}`, kind: "dir" });
-      walk({ ...o, dir: path });
+      walk({ ...o, dir: path, depth: o.depth + 1 });
     } else if (!entry.isFile()) bad(`${where} is not a regular file`);
     else if (TEXT.has(extname(entry.name).toLowerCase())) {
       const file = join(o.root, path);
@@ -84,11 +86,17 @@ export function parseSkills(entries: readonly SkillEntry[], disabledList: unknow
     if (!folders.has(name)) folders.set(name, new Map());
     if (!rest.length || rest.some((part) => part.startsWith("."))) continue;
     const inside = folders.get(name)!;
+    const where = `${SKILLS_PATH}/${name}`;
     for (let at = 1; at < rest.length; at++) {
       const dir = rest.slice(0, at).join("/");
-      if (!inside.has(dir)) inside.set(dir, { path: dir, kind: "dir" });
+      const found = inside.get(dir);
+      if (found?.kind === "file") bad(`${where}/${dir} is both a file and a folder`);
+      if (!found) inside.set(dir, { path: dir, kind: "dir" });
     }
-    inside.set(rest.join("/"), { ...entry, path: rest.join("/") });
+    const path = rest.join("/");
+    const found = inside.get(path);
+    if (found && found.kind !== entry.kind) bad(`${where}/${path} is both a file and a folder`);
+    inside.set(path, { ...entry, path });
   }
   const skills: Skill[] = [];
   for (const name of [...folders.keys()].sort((a, b) => a.localeCompare(b))) {
@@ -131,12 +139,15 @@ export function loadSkills(agentDir: string, options: { includeDisabled?: boolea
   if (!stat) return parseSkills([], disabled, options);
   if (!stat.isDirectory()) bad(`${SKILLS_PATH} must be a folder`);
   const entries: SkillEntry[] = [];
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
+  let folders = 0;
+  for (const entry of readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
     const where = `${SKILLS_PATH}/${entry.name}`;
     if (entry.isSymbolicLink()) bad(`${where} is a symlink; copy the skill into the agent folder instead`);
     if (entry.name.startsWith(".") || !entry.isDirectory()) continue;
+    if (!NAME.test(entry.name) || entry.name.length > 64) bad(`${where}: a skill name is 1-64 lowercase letters, digits and single hyphens`);
+    if (folders++ >= MAX_SKILLS) bad(`${SKILLS_PATH} has more than ${MAX_SKILLS} skills`);
     entries.push({ path: entry.name, kind: "dir" });
-    walk({ root: join(root, entry.name), dir: "", entries, where, prefix: entry.name });
+    walk({ root: join(root, entry.name), dir: "", depth: 1, entries, where, prefix: entry.name, count: { n: 0 } });
   }
   return parseSkills(entries, disabled, options);
 }
