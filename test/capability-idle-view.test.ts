@@ -119,3 +119,23 @@ it("shows no change for a skill replaced with the same files uploaded in the opp
   const again = await manager.command("stage-skill", { revision: reopened.revision, files: reversed, replace: true, enabled: true });
   expect(row(again.skills)).toBe(row(again.savedSkills));
 });
+
+it("refuses to stage a file and a folder that differ only by case, in both orders, and leaves the draft unchanged", async () => {
+  const before = await manager.view();
+  const files = [{ path: "notes/SKILL.md", text: note("notes", "Notes") }, { path: "notes/Guide.md", text: "g" }, { path: "notes/guide.md/example.md", text: "e" }];
+  for (const order of [files, [...files].reverse()]) {
+    await expect(manager.command("stage-skill", { revision: before.revision, files: order, replace: false, enabled: true })).rejects.toThrow();
+    const after = await manager.view();
+    expect(after.pending).toBe(false);
+    expect(after.revision).toBe(before.revision);
+  }
+});
+
+it("validates a rejected import without keeping it in the view cache", async () => {
+  const view = await manager.view();
+  const files = [{ path: "research/SKILL.md", text: note("research", "Replacement") }, { path: "research/big.md", text: "x".repeat(1000) }];
+  const calls = () => vi.mocked(parseSkills).mock.calls.length;
+  const start = calls();
+  for (let at = 0; at < 3; at++) await expect(manager.command("stage-skill", { revision: view.revision, files, replace: false, enabled: true })).rejects.toThrow(/replace/);
+  expect(calls() - start).toBe(3);
+});

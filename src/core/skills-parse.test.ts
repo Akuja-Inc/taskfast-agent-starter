@@ -53,6 +53,8 @@ const fixtures: Record<string, Fixture> = {
   "hidden file in a too deep folder": { files: { "a/SKILL.md": doc("a"), "a/one/two/three/.keep": "k" } },
   "hidden folder in a too deep folder": { files: { "a/SKILL.md": doc("a"), "a/one/two/three/.git/c.md": "c" } },
   "hidden file at the deepest allowed folder": { files: { "a/SKILL.md": doc("a"), "a/one/two/.keep": "k" } },
+  "file and folder differing only by case": { files: { "a/SKILL.md": doc("a"), "a/Guide.md": "g", "a/guide.md/example.md": "e" } },
+  "two files differing only by case": { files: { "a/SKILL.md": doc("a"), "a/Guide.md": "g", "a/guide.md": "g2" } },
   "folder at the deepest level": { files: { "a/SKILL.md": doc("a"), "a/one/two/B.md": "b" } },
   "empty folder nested too deep": { files: { "a/SKILL.md": doc("a") }, dirs: ["a/x/y/z"] },
   "non text file counted": { files: { "a/SKILL.md": doc("a"), "a/run.sh": "#!/bin/sh" } },
@@ -103,6 +105,8 @@ const expected: Record<string, RegExp | string[]> = {
   "hidden file in a too deep folder": /nested deeper than 3 folders/,
   "hidden folder in a too deep folder": /nested deeper than 3 folders/,
   "hidden file at the deepest allowed folder": ["a"],
+  "file and folder differing only by case": /differs only by case from a/,
+  "two files differing only by case": ["a"],
   "folder at the deepest level": ["a"],
   "empty folder nested too deep": /nested deeper than 3 folders/,
   "non text file counted": ["a"],
@@ -166,4 +170,17 @@ it("loadSkills stops at the first broken skill before reading later bundles", ()
   vi.mocked(fs.readFileSync).mockClear();
   expect(() => loadSkills(root)).toThrow(/frontmatter/);
   expect(skillReads()).toBeLessThanOrEqual(1);
+});
+
+it.each([
+  ["a file before its folder", ["a/Guide.md", "a/guide.md/example.md"]],
+  ["a folder's file before the file", ["a/guide.md/example.md", "a/Guide.md"]],
+])("parseSkills rejects a file and a folder that differ only by case: %s", (_name, paths) => {
+  const list: SkillEntry[] = [{ path: "a/SKILL.md", kind: "file", text: doc("a") }, ...paths.map((path): SkillEntry => ({ path, kind: "file", text: "x" }))];
+  expect(() => parseSkills(list, [])).toThrow(/differs only by case/);
+});
+
+it("parseSkills rejects a nested file and folder that differ only by case across folders that differ by case", () => {
+  const list: SkillEntry[] = [{ path: "a/SKILL.md", kind: "file", text: doc("a") }, { path: "a/ref/Guide.md", kind: "file", text: "g" }, { path: "a/REF/guide.md/e.md", kind: "file", text: "e" }];
+  expect(() => parseSkills(list, [])).toThrow(/differs only by case/);
 });

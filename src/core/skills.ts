@@ -80,7 +80,12 @@ function checkSkill(name: string, inside: Map<string, SkillEntry>): Skill {
   const where = `${SKILLS_PATH}/${name}`;
   const files = new Map<string, string>();
   if (inside.size > MAX_FILES) bad(`${where} has more than ${MAX_FILES} files`);
+  const folded = new Map<string, SkillEntry["kind"]>();
   for (const [path, entry] of inside) {
+    const key = path.toLowerCase();
+    const other = folded.get(key);
+    if (other !== undefined && other !== entry.kind) bad(`${where}/${path} differs only by case from a ${other}`);
+    folded.set(key, entry.kind);
     if (entry.kind === "dir" && path.split("/").length >= MAX_DEPTH) bad(`${where}/${path} is nested deeper than ${MAX_DEPTH} folders`);
     if (entry.kind === "file" && entry.text !== undefined) {
       if (Buffer.byteLength(entry.text) > MAX_FILE_BYTES) bad(`${where}/${path} is larger than ${MAX_FILE_BYTES} bytes`);

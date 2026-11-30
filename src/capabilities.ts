@@ -318,7 +318,7 @@ export class CapabilityManager {
   private draft(current: Snapshot): Pending {
     return clone(this.hasDraft() ? this.pending! : { version: 1, baseRevision: revision(current), snapshot: current, requests: this.pending?.requests ?? {} });
   }
-  private async skillView(snapshot: Snapshot): Promise<CapabilitySkill[]> {
+  private async skillView(snapshot: Snapshot, cache = true): Promise<CapabilitySkill[]> {
     const agentFiles = Object.fromEntries(Object.entries(snapshot).filter(([path]) => path.startsWith(".agents/")));
     const key = revision(agentFiles);
     const cached = this.skillViews.get(key);
@@ -343,8 +343,10 @@ export class CapabilityManager {
       }
       return row;
     });
-    if (this.skillViews.size >= 8) this.skillViews.delete(this.skillViews.keys().next().value!);
-    this.skillViews.set(key, rows);
+    if (cache) {
+      if (this.skillViews.size >= 8) this.skillViews.delete(this.skillViews.keys().next().value!);
+      this.skillViews.set(key, rows);
+    }
     return rows;
   }
   private serverView(snapshot: Snapshot): CapabilityServer[] {
@@ -552,7 +554,7 @@ export class CapabilityManager {
       name = candidate; paths.add(path); imported[`.agents/skills/${path}`] = { text: file.text, mode: 0o600 };
     }
     if (!name) return fail("No skill to import");
-    await this.skillView(imported);
+    await this.skillView(imported, false);
     const prefix = `.agents/skills/${name}/`;
     const existing = Object.keys(snapshot).some((path) => path.startsWith(prefix));
     if (existing && !replace) fail("Skill exists; explicit replace is required");
