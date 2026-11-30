@@ -12,6 +12,7 @@ export const MCP_SECRETS = ".mcp.env";
 const MAX_SERVERS = 8;
 const SERVER = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const SETTING = /^[A-Z][A-Z0-9_]*$/;
+const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,127}$/;
 const HEADER = /^[A-Za-z0-9-]{1,64}$/;
 const HASH = /^[0-9a-f]{64}$/;
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
@@ -87,7 +88,7 @@ export function parseMcpConfig(agentDir: string, raw: unknown, vault: ReadonlyMa
     for (const [target, secret] of Object.entries(bindings)) {
       const at = `${where}.${kind}.${target}`;
       if (local && (target === "PATH" || target === "HOME")) bad(`${at}: PATH and HOME are set by the host`);
-      if (!SETTING.test(secret)) bad(`${at} must name a setting in ${MCP_SECRETS}, such as DOCS_TOKEN`);
+      if (!SECRET_NAME.test(secret)) bad(`${at} must name a setting in ${MCP_SECRETS}, such as DOCS_TOKEN`);
       credentials[target] = vault.get(secret) ?? (enabled ? bad(`${at}: ${secret} is not set in ${MCP_SECRETS}`) : "");
     }
     if (!local) {

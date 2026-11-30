@@ -14,6 +14,7 @@ import type { Capability } from "./capability.js";
 const MAX_TOOLS = 100;
 const MAX_SCHEMA = 16 * 1024;
 const MAX_DESCRIPTION = 1024;
+const MAX_DEFINITION = 48 * 1024;
 const CONNECT_TIMEOUT_MS = 10_000;
 const CALL_TIMEOUT_MS = 30_000;
 // A 50 MB image, the server's upload limit, is about 70 MB of base64 in one JSON-RPC
@@ -78,6 +79,38 @@ async function connectServer(server: McpServer, client: McpClient, close: () => 
   }
 }
 
+interface CheckedTool { tool: Tool; name: string; hash: string; blocked: boolean; parameters: TSchema; shown: string }
+
+// The one review of a server's listed tools, run by discovery and at every agent open. A tool
+// is bounded and named the same way on both paths, so what the owner reviewed is what runs.
+function checkTools(server: McpServer, listed: Tool[]): CheckedTool[] {
+  const where = `mcp ${server.name}`;
+  const secrets = Object.values(server.credentials);
+  if (listed.length > MAX_TOOLS) throw new Error(`${where}: the server offers more than ${MAX_TOOLS} tools`);
+  const names = new Set<string>();
+  return listed.map((tool) => {
+    // Do not rewrite schemas/names to hide secrets: doing so could change the
+    // approved contract. Refuse the definition before any diagnostic or exposure.
+    if (secrets.some((secret) => secret && JSON.stringify(tool).includes(JSON.stringify(secret).slice(1, -1)))) {
+      throw new Error(`${where}: a tool definition contains a configured credential; remove it on the server`);
+    }
+    if (!tool.name || tool.name.length > 128) throw new Error(`${where}: a tool name must be 1-128 characters`);
+    const shown = tool.description ?? tool.title ?? "";
+    if (shown.length > MAX_DESCRIPTION) throw new Error(`${where}: tool ${tool.name}'s description is longer than ${MAX_DESCRIPTION} characters`);
+    // Only the reviewed fields count, so a size refusal always comes with a new fingerprint.
+    const { name, title, description, inputSchema, outputSchema, annotations } = tool;
+    if (JSON.stringify({ name, title, description, inputSchema, outputSchema, annotations }).length > MAX_DEFINITION) throw new Error(`${where}: tool ${tool.name}'s definition is larger than ${MAX_DEFINITION} characters`);
+    if (outputSchema !== undefined && JSON.stringify(outputSchema).length > MAX_SCHEMA) throw new Error(`${where}: tool ${tool.name}'s output schema is larger than ${MAX_SCHEMA} characters`);
+    const modelName = mcpToolName(server.name, tool.name);
+    if (names.has(modelName)) throw new Error(`${where}: tool ${tool.name} would be named ${modelName}, which another tool already uses`);
+    names.add(modelName);
+    return {
+      tool, name: modelName, shown, hash: toolHash(tool), parameters: parameters(tool, where),
+      blocked: annotations?.readOnlyHint === false || annotations?.destructiveHint === true,
+    };
+  });
+}
+
 export interface DiscoveredMcpTool {
   name: string; description: string; inputSchema: unknown; outputSchema?: unknown;
   annotations?: unknown; hash: string; blocked: boolean;
@@ -90,24 +123,12 @@ export async function discoverMcp(server: McpServer, options: { signal?: AbortSi
   const close = () => closing ??= Promise.resolve().then(() => client.close());
   try {
     const tools = await connectServer(server, client, close, options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS, options.signal);
-    if (tools.length > MAX_TOOLS) throw new Error("too many tools");
-    const names = new Set<string>();
-    return tools.map((tool) => {
-      const definition = JSON.stringify(tool);
-      if (Object.values(server.credentials).some((secret) => secret && definition.includes(JSON.stringify(secret).slice(1, -1)))) throw new Error("tool definition contains a credential");
-      if (!tool.name || tool.name.length > 128 || (tool.description?.length ?? 0) > MAX_DESCRIPTION || definition.length > 48 * 1024) throw new Error("tool metadata exceeds review limits");
-      const name = mcpToolName(server.name, tool.name);
-      if (names.has(name)) throw new Error("tool names collide");
-      names.add(name);
-      parameters(tool, `mcp ${server.name}`);
-      if (tool.outputSchema !== undefined && JSON.stringify(tool.outputSchema).length > MAX_SCHEMA) throw new Error("output schema exceeds review limits");
-      return {
-        name: tool.name, description: tool.description ?? tool.title ?? "", inputSchema: tool.inputSchema,
-        ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
-        ...(tool.annotations === undefined ? {} : { annotations: tool.annotations }),
-        hash: toolHash(tool), blocked: tool.annotations?.readOnlyHint === false || tool.annotations?.destructiveHint === true,
-      };
-    });
+    return checkTools(server, tools).map(({ tool, shown, hash, blocked }) => ({
+      name: tool.name, description: shown, inputSchema: tool.inputSchema,
+      ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
+      ...(tool.annotations === undefined ? {} : { annotations: tool.annotations }),
+      hash, blocked,
+    }));
   } catch (error) {
     throw new Error(redact(`mcp ${server.name}: discovery failed: ${message(error)}`, Object.values(server.credentials)));
   } finally { await close(); }
@@ -118,18 +139,11 @@ function approvedTools(server: McpServer, client: McpClient, listed: Tool[], o: 
   const where = `mcp ${server.name}`;
   const secrets = Object.values(server.credentials);
   const { callTimeoutMs } = o;
-  if (listed.length > MAX_TOOLS) throw new Error(`${where}: the server offers more than ${MAX_TOOLS} tools`);
+  const checked = checkTools(server, listed);
   const offered = new Set(listed.map((tool) => tool.name));
   for (const name of Object.keys(server.tools)) if (!offered.has(name)) throw new Error(`${where}: approved tool ${name} is not offered by the server`);
   const registrations: ToolRegistration[] = [];
-  for (const tool of listed) {
-    // Do not rewrite schemas/names to hide secrets: doing so could change the
-    // approved contract. Refuse the definition before any diagnostic or exposure.
-    const definition = JSON.stringify(tool);
-    if (secrets.some((secret) => secret && definition.includes(JSON.stringify(secret).slice(1, -1)))) {
-      throw new Error(`${where}: a tool definition contains a configured credential; remove it on the server`);
-    }
-    const hash = toolHash(tool);
+  for (const { tool, name, hash, blocked, parameters: schema, shown } of checked) {
     const approved = server.tools[tool.name];
     if (approved === undefined) {
       o.log(`${where}: tool ${tool.name} is not approved; to approve it, add ${JSON.stringify(tool.name)}: "${hash}" to servers.${server.name}.tools in mcp.json`);
@@ -137,16 +151,15 @@ function approvedTools(server: McpServer, client: McpClient, listed: Tool[], o: 
     }
     if (approved !== hash) throw new Error(`${where}: tool ${tool.name} changed since you approved it; review it, then approve its new fingerprint ${hash}`);
     // A server's own claim that a tool writes is believed; its claim that a tool only reads approves nothing.
-    if (tool.annotations?.readOnlyHint === false || tool.annotations?.destructiveHint === true) throw new Error(`${where}: tool ${tool.name} is marked by its server as a write; only reads can be approved`);
-    const name = mcpToolName(server.name, tool.name);
+    if (blocked) throw new Error(`${where}: tool ${tool.name} is marked by its server as a write; only reads can be approved`);
     if (o.taken.has(name)) throw new Error(`${where}: tool ${tool.name} would be named ${name}, which another tool already uses`);
     o.taken.add(name);
     // The call keeps only the server's name for the tool, not its whole definition.
     const remote = tool.name;
     registrations.push(defineTool({
       name,
-      description: `From MCP server ${server.name}, approved by your operator as a read: ${(tool.description ?? tool.title ?? tool.name).slice(0, MAX_DESCRIPTION)}`,
-      parameters: parameters(tool, where),
+      description: `From MCP server ${server.name}, approved by your operator as a read: ${shown || tool.name}`,
+      parameters: schema,
       // An external read can cost money or change over time, so an interrupted call is never rerun.
       replay: "unsafe", executionMode: "sequential",
       execute: async (args, api, ctx) => {

@@ -64,6 +64,7 @@ const malformed: { name: string; config: unknown; secrets?: string; mode?: numbe
   { name: "env on a remote server", config: { servers: { web: { url: "https://x.example/mcp", env: {}, tools: {} } } }, error: /servers\.web has no field env/ },
   { name: "a bad tool fingerprint", config: { servers: { docs: { ...local, tools: { search: "abc" } } } }, error: /servers\.docs\.tools\.search must be the 64-character sha256 fingerprint the host logs/ },
   { name: "a credential name that is not a setting name", config: { servers: { docs: { ...local, env: { TOKEN: "lower" } } } }, error: /servers\.docs\.env\.TOKEN must name a setting in \.mcp\.env/ },
+  { name: "a credential reference longer than 128 characters", config: { servers: { docs: { ...local, env: { TOKEN: "A".repeat(129) } } } }, secrets: `${"A".repeat(129)}=x\n`, error: /servers\.docs\.env\.TOKEN must name a setting/ },
   { name: "a missing credentials file", config: { servers: { docs: { ...local, env: { TOKEN: "DOCS_SECRET" } } } }, error: /servers\.docs\.env\.TOKEN: DOCS_SECRET is not set in \.mcp\.env/ },
   { name: "a missing credential", config: { servers: { docs: { ...local, env: { TOKEN: "DOCS_SECRET" } } } }, secrets: "OTHER=x\n", error: /DOCS_SECRET is not set in \.mcp\.env/ },
   { name: "an empty credential", config: { servers: { docs: { ...local, env: { TOKEN: "DOCS_SECRET" } } } }, secrets: "DOCS_SECRET=\n", error: /DOCS_SECRET is not set in \.mcp\.env/ },

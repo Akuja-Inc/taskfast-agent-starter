@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { afterEach, expect, it, vi } from "vitest";
 import { approve, expectGone, FIXTURE, httpFixture, writeMcp } from "../../test/mcp-fixture.js";
-import { AUDIO, FILES, PNG } from "../../test/fixtures/mcp/server.mjs";
+import { AUDIO, FILES, MODES, PNG } from "../../test/fixtures/mcp/server.mjs";
 import { connectMcp, discoverMcp } from "./mcp.js";
 import type { Capability } from "./capability.js";
 import { loadMcpConfig } from "./mcp-config.js";
@@ -214,12 +214,17 @@ it("reaches a remote server over Streamable HTTP with its header credential", as
 
 it("refuses a redirect instead of following it with credentials", async () => {
   const { createServer } = await import("node:http");
-  const redirect = createServer((_request, response) => { response.writeHead(307, { location: "http://127.0.0.1:1/elsewhere" }).end(); });
+  const hits: (string | string[] | undefined)[] = [];
+  const target = createServer((request, response) => { hits.push(request.headers.authorization); response.writeHead(500).end(); });
+  await new Promise<void>((resolve) => target.listen(0, "127.0.0.1", resolve));
+  servers.push({ close: () => new Promise((resolve) => { target.closeAllConnections(); target.close(() => resolve()); }) });
+  const redirect = createServer((_request, response) => { response.writeHead(307, { location: `http://127.0.0.1:${(target.address() as { port: number }).port}/elsewhere` }).end(); });
   await new Promise<void>((resolve) => redirect.listen(0, "127.0.0.1", resolve));
   servers.push({ close: () => new Promise((resolve) => redirect.close(() => resolve())) });
   const dir = agentDir();
-  writeMcp(dir, { web: { url: `http://127.0.0.1:${(redirect.address() as { port: number }).port}/mcp`, tools: {} } });
+  writeMcp(dir, { web: { url: `http://127.0.0.1:${(redirect.address() as { port: number }).port}/mcp`, headers: { Authorization: "TOKEN" }, tools: {} } }, { TOKEN: "redirect-secret" });
   await expect(connect(dir)).rejects.toThrow(/mcp web: could not connect/);
+  expect(hits).toEqual([]);
 });
 
 it("reports a server's tool error as a tool error, and bounds a large answer", async () => {
@@ -282,6 +287,7 @@ const refusals: { name: string; servers: Record<string, unknown>; secrets?: Reco
   { name: "an approved tool the server marks as a write", servers: { docs: local({ delete: approve("delete") }) }, error: /mcp docs: tool delete is marked by its server as a write; only reads can be approved/ },
   { name: "a name taken by a kit tool", servers: { docs: local({ search: approve("search") }) }, reserved: ["mcp_docs_search"], error: /mcp docs: tool search would be named mcp_docs_search, which another tool already uses/ },
   { name: "a server that exits during startup", servers: { docs: local({}, { env: { FIXTURE_MODE: "MODE" } }) }, secrets: { MODE: "crash" }, error: /mcp docs: could not connect/ },
+  { name: "an unapproved tool beyond the review limits", servers: { docs: local({}, { env: { FIXTURE_MODE: "MODE" } }) }, secrets: { MODE: "limit-long" }, error: /mcp docs: tool search's description is longer than 1024 characters/ },
   { name: "an unreachable remote server", servers: { web: { url: "http://127.0.0.1:1/mcp", tools: {} } }, error: /mcp web: could not connect/ },
 ];
 it.each(refusals)("fails closed on $name, closing every server it started", async ({ servers, secrets, reserved, error }) => {
@@ -300,4 +306,35 @@ it("refuses two servers whose tools normalize to the same name", async () => {
   writeMcp(dir, { docs: local({ search: approve("search") }) });
   const config = loadMcpConfig(dir);
   await expect(connectMcp([...config, { ...config[0]! }], { log: () => {}, reserved: [] })).rejects.toThrow(/which another tool already uses/);
+});
+
+// Discovery and startup approval share one check, so each limit gives one reason on both paths.
+const limits: { name: string; mode: string; error: RegExp }[] = [
+  { name: "a description over 1,024 characters", mode: "limit-long", error: /mcp docs: tool search's description is longer than 1024 characters/ },
+  { name: "a title over 1,024 characters on a tool without a description", mode: "limit-title", error: /mcp docs: tool search's description is longer than 1024 characters/ },
+  { name: "an output schema over 16 KiB", mode: "limit-output", error: /mcp docs: tool search's output schema is larger than 16384 characters/ },
+  { name: "a reviewed definition over 48 KiB", mode: "limit-wide", error: /mcp docs: tool search's definition is larger than 49152 characters/ },
+  { name: "a tool name over 128 characters", mode: "limit-name", error: /mcp docs: a tool name must be 1-128 characters/ },
+  { name: "two tools of one server that normalize to one name", mode: "limit-collide", error: /mcp docs: tool sea_rch would be named mcp_docs_sea_rch, which another tool already uses/ },
+  { name: "more than 100 tools", mode: "limit-many", error: /mcp docs: the server offers more than 100 tools/ },
+  { name: "a non-object input schema", mode: "limit-loose", error: /mcp docs: tool search's input schema must be an object schema/ },
+  { name: "an input schema over 16 KiB", mode: "limit-bigin", error: /mcp docs: tool search's input schema is larger than 16384 characters/ },
+];
+it.each(limits)("refuses $name in discovery and at startup with one reason", async ({ mode, error }) => {
+  const dir = agentDir();
+  const pidfile = join(dir, "grandchild.pid");
+  const approved: Record<string, string> = !(mode in MODES) ? {} : { search: approve("search", MODES[mode]!) };
+  writeMcp(dir, { docs: local(approved, { env: { FIXTURE_MODE: "MODE", FIXTURE_PIDFILE: "PIDFILE" } }) }, { MODE: mode, PIDFILE: pidfile });
+  await expect(discoverMcp(loadMcpConfig(dir)[0]!)).rejects.toThrow(error);
+  await expectGone(Number(readFileSync(pidfile, "utf8")));
+  await expect(connectMcp(loadMcpConfig(dir), { log: () => {}, reserved: [] })).rejects.toThrow(error);
+  await expectGone(Number(readFileSync(pidfile, "utf8")));
+});
+
+it("accepts a _meta over 48 KiB, which the fingerprint does not cover, on both paths", async () => {
+  const dir = agentDir();
+  writeMcp(dir, { docs: local({ search: approve("search") }, { env: { FIXTURE_MODE: "MODE" } }) }, { MODE: "limit-meta" });
+  expect((await discoverMcp(loadMcpConfig(dir)[0]!)).find((tool) => tool.name === "search")?.hash).toBe(approve("search"));
+  const mcp = await connect(dir);
+  expect(mcp.tools.map((tool) => tool.name)).toEqual(["mcp_docs_search"]);
 });
