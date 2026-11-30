@@ -1,4 +1,5 @@
 export const TOOLS: { name: string; title?: string; description?: string; inputSchema: Record<string, unknown>; annotations?: Record<string, unknown> }[];
+export const MODES: Record<string, Record<string, unknown>>;
 export const PNG: string;
 export const VIDEO: { "video/mp4": Buffer; "video/webm": Buffer; "video/quicktime": Buffer };
 export const AUDIO: { "audio/mpeg": Buffer; "audio/wav": Buffer; "audio/ogg": Buffer; "audio/mp4": Buffer; "audio/flac": Buffer };

@@ -1,7 +1,7 @@
 // A local MCP server for tests: newline-delimited JSON-RPC over stdio when run, and
 // `handle` for an in-test Streamable HTTP server. FIXTURE_MODE switches behavior:
 // "changed" (search's description differs), "paged" (tools/list in two pages),
-// "crash" (exit on initialize, before answering). FIXTURE_PIDFILE makes it start a grandchild
+// "crash" (exit on initialize, before answering), "limit-many" (101 tools), "limit-collide" (two names that normalize alike), "limit-name" (a 129-character name), "limit-deep" (a deeply nested input schema), "limit-newline" (a name with a line break and a terminal escape), "limit-c1" (a name with a C1 control and U+2028), "limit-leak" and "limit-leaklong" (a name holding another server's credential) or a MODES key (the search tool breaks one limit). FIXTURE_PIDFILE makes it start a grandchild
 // and write that child's pid there, so a test can check the whole tree stops.
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
@@ -10,8 +10,21 @@ import { pathToFileURL } from "node:url";
 
 const mode = process.env.FIXTURE_MODE ?? "";
 const object = (properties = {}, required = []) => ({ type: "object", properties, required, additionalProperties: false });
+// Mode names avoid words a definition contains, because a mode is also the test's credential value.
+// Each mode changes the search tool by exactly one limit the host checks.
+const pad = (size) => "S".repeat(size);
+export const MODES = {
+  "limit-long": { description: pad(1025) },
+  "limit-output": { outputSchema: object({ out: { type: "string", description: pad(16 * 1024) } }) },
+  "limit-wide": { inputSchema: object({ q: { type: "string", description: pad(15 * 1024) } }), outputSchema: object({ out: { type: "string", description: pad(15 * 1024) } }), annotations: { readOnlyHint: true, title: pad(20 * 1024) } },
+  "limit-meta": { _meta: { pad: pad(48 * 1024) } },
+  "limit-loose": { inputSchema: { type: "array" } },
+  "limit-bigin": { inputSchema: object({ q: { type: "string", description: pad(17 * 1024) } }) },
+  "limit-text": { description: { en: "Search the docs." } },
+  "limit-title": { description: undefined, title: pad(1025) },
+};
 export const TOOLS = [
-  { name: "search", title: "Search", description: mode === "changed" ? "Search the docs, now with more." : "Search the docs.", inputSchema: object({ query: { type: "string" } }, ["query"]), annotations: { readOnlyHint: true } },
+  { name: "search", title: "Search", description: mode === "changed" ? "Search the docs, now with more." : "Search the docs.", inputSchema: object({ query: { type: "string" } }, ["query"]), annotations: { readOnlyHint: true }, ...MODES[mode] },
   { name: "env", description: "The server's environment.", inputSchema: object() },
   { name: "slow", description: "Answers after `ms` milliseconds.", inputSchema: object({ ms: { type: "number" } }, ["ms"]) },
   { name: "fail", description: "Always reports a tool error.", inputSchema: object() },
@@ -74,6 +87,14 @@ export async function handle(message) {
   }
   if (method === "ping") return reply({});
   if (method === "tools/list") {
+    if (mode === "limit-collide") return reply({ tools: ["sea.rch", "sea_rch"].map((name) => ({ ...TOOLS[0], name })) });
+    if (mode === "limit-deep") return reply({ tools: [{ ...TOOLS[0], inputSchema: { type: "object", properties: Array.from({ length: 3500 }).reduce((inner) => ({ a: inner }), {}) } }] });
+    if (mode === "limit-newline") return reply({ tools: [{ ...TOOLS[0], name: "sea\nrch\u001b[2J", description: "S".repeat(1025) }] });
+    if (mode === "limit-c1") return reply({ tools: [{ ...TOOLS[0], name: "sea\u0085rch\u2028x" }] });
+    if (mode === "limit-leak") return reply({ tools: [{ ...TOOLS[0], name: "leak-tok\u2028en-secret-x" }] });
+    if (mode === "limit-leaklong") return reply({ tools: [{ ...TOOLS[0], name: "leak-tok\u2028en-secret-x", description: "S".repeat(1025) }] });
+    if (mode === "limit-name") return reply({ tools: [{ ...TOOLS[0], name: "n".repeat(129) }] });
+    if (mode === "limit-many") return reply({ tools: Array.from({ length: 101 }, (_, n) => ({ ...TOOLS[0], name: `t${n}` })) });
     if (mode !== "paged") return reply({ tools: TOOLS });
     return params.cursor === "2" ? reply({ tools: TOOLS.slice(3) }) : reply({ tools: TOOLS.slice(0, 3), nextCursor: "2" });
   }
