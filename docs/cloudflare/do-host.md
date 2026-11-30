@@ -66,6 +66,8 @@ The Container library retries only its readiness ping (`waitForPort`), never a p
 
 TaskFast posts each marketplace event to `POST /webhooks/taskfast`. That one path sits outside the Access check; its credential is the webhook signing secret.
 
+The Worker answers only the exact path `/webhooks/taskfast` as a webhook. Every other path, such as `/webhooks/taskfast/x`, goes through the Access JWT check like the console (`ingress.test.ts`). The Worker reads the path of `request.url` as it arrives. This kit sets up no edge rule that compares the raw path with the normalized one.
+
 | Request | Outcome | Test |
 |---|---|---|
 | Any method but POST | 405 | `worker.test.ts` |
