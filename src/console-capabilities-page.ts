@@ -7,7 +7,7 @@ import type { CapabilityApproval, CapabilityFile, CapabilityServerConfig, Capabi
 export async function readCapabilityFolder(files: readonly Pick<File, "name" | "size" | "webkitRelativePath" | "arrayBuffer">[]): Promise<{ name: string; description: string; files: CapabilityFile[] }> {
   if (!files.length || files.length > 64) throw new Error("Choose a folder containing 1–64 text files.");
   const result: CapabilityFile[] = [], seen = new Set<string>();
-  let root = "", total = 0;
+  let root = "";
   for (const file of files) {
     const parts = file.webkitRelativePath.split("/");
     if (parts.length < 2) throw new Error(file.name + ": the browser did not supply a folder path. Use a browser with directory upload support.");
@@ -20,8 +20,6 @@ export async function readCapabilityFolder(files: readonly Pick<File, "name" | "
     if (seen.has(path)) throw new Error(path + ": duplicate path.");
     seen.add(path);
     if (file.size > 256 * 1024) throw new Error(path + ": exceeds the 256 KiB file limit.");
-    total += file.size;
-    if (total > 1024 * 1024) throw new Error(path + ": the folder exceeds the 1 MiB upload limit.");
     let text: string;
     try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer()); }
     catch { throw new Error(path + ": cannot read this file as UTF-8 text."); }
@@ -96,18 +94,56 @@ header nav { flex-wrap:wrap; max-width:100%; }
 /** Destination identity only. Never serialize editor fields, credentials or approvals. */
 type CapabilityRoute = ConsoleDestination["capability"];
 
+/** Serialized into the single console page like capabilitiesPage, so it closes over nothing. */
+export function capabilityRules() {
+  const MAX_BODY = 4 * 1024 * 1024, MAX_FILES = 64, MAX_FILE = 256 * 1024;
+  const unavailable = [
+    { command: "init", words: "account setup" },
+    { command: "webhook", words: "webhooks" },
+    { command: "escalate", words: "on-chain dispute signing" },
+    { command: "fee retry", words: "signed fee recovery" },
+    { command: "artifact cid", words: "delivery by a pinned CID" },
+    { command: "backer", words: "backer allowlists" },
+    { command: "agent update-me", words: "profile limit changes" },
+  ];
+  function bindingProblem(bindings: { target: string; name: string; value: string; configured: boolean }[], transport: "local" | "remote"): string | null {
+    const targets = new Set<string>(), values = new Map<string, string>();
+    for (const binding of bindings) {
+      if (!/^[A-Z][A-Z0-9_]*$/.test(binding.name)) return "Credential binding: use an uppercase environment-style name.";
+      if (transport === "local" ? !/^[A-Z][A-Z0-9_]*$/.test(binding.target) || ["PATH", "HOME"].includes(binding.target) : !/^[A-Za-z0-9-]{1,64}$/.test(binding.target)) return "Credential destination: use a valid header name or uppercase environment variable. PATH and HOME belong to the host.";
+      if (targets.has(binding.target)) return "Credential bindings: each destination must be unique.";
+      targets.add(binding.target);
+      if (!binding.value) continue;
+      if (values.has(binding.name) && values.get(binding.name) !== binding.value) return "Credential binding " + binding.name + ": one name cannot carry two different new values.";
+      values.set(binding.name, binding.value);
+    }
+    const missing = bindings.find((binding) => !values.has(binding.name) && !binding.configured);
+    return missing ? "Credential binding " + missing.name + ": enter a new value or use an existing configured name." : null;
+  }
+  function importProblem(body: { files?: { path: string; text: string }[]; revision?: string; replace?: boolean; enabled?: boolean }): string | null {
+    const files = Array.isArray(body.files) ? body.files : [];
+    if (!files.length || files.length > MAX_FILES) return "Choose a folder containing 1–" + MAX_FILES + " text files.";
+    const oversized = files.find((file) => new TextEncoder().encode(file.text).length > MAX_FILE);
+    if (oversized) return oversized.path + ": exceeds the 256 KiB file limit.";
+    if (new TextEncoder().encode(JSON.stringify(body)).length > MAX_BODY) return "The request for this folder exceeds the 4 MiB limit once it is encoded. Remove files or text from a copy of the folder.";
+    return null;
+  }
+  return { unavailable, bindingProblem, importProblem };
+}
+
 /** This function is serialized into the single console page. Keep its dependencies explicit. */
 export function capabilitiesPage(deps: {
   el: (tag: string, attrs: Record<string, unknown>, ...children: unknown[]) => HTMLElement;
   api: (method: string, path: string, body?: unknown, signal?: AbortSignal) => Promise<CapabilityView>;
   readFolder: typeof readCapabilityFolder;
+  rules: ReturnType<typeof capabilityRules>;
   navigate: (route: CapabilityRoute) => void;
 }) {
-  const { el, api, readFolder } = deps;
+  const { el, api, readFolder, rules } = deps;
   type Upload = Awaited<ReturnType<typeof readFolder>>;
   type Binding = { target: string; name: string; value: string; configured: boolean };
   type Editor = { name: string; transport: "remote" | "local"; url: string; command: string; args: string[]; cwd: string; bindings: Binding[]; step: number; consent: boolean; test: CapabilityTest | null; approved: Set<string>; revision: string };
-  type State = { id: string; name: string; root: HTMLElement; body: HTMLElement; feedback: HTMLElement; pending: HTMLElement; data: CapabilityView | null; screen: CapabilityRoute["screen"]; item: string; step: number; dirty: boolean; busy: boolean; loading: boolean; revision: string; editor: Editor | null; upload: Upload | null; preview: (NonNullable<CapabilityView["skillPreview"]> & { revision: string }) | null; epoch: number; scroll: number; origin: string; error: string; notice: string; filter: string; requestId: string | null; readVersion: number };
+  type State = { id: string; root: HTMLElement; body: HTMLElement; feedback: HTMLElement; pending: HTMLElement; data: CapabilityView | null; screen: CapabilityRoute["screen"]; item: string; step: number; dirty: boolean; busy: boolean; loading: boolean; revision: string; editor: Editor | null; upload: Upload | null; preview: (NonNullable<CapabilityView["skillPreview"]> & { revision: string }) | null; epoch: number; scroll: number; origin: string; error: string; notice: string; filter: string; requestId: string | null; readVersion: number };
   const states = new Map<string, State>();
   let current: State | null = null;
   function route(): CapabilityRoute {
@@ -163,6 +199,8 @@ export function capabilitiesPage(deps: {
     s.readVersion++;
     s.busy = true; s.error = ""; s.notice = action === "test" ? "Testing connection and discovering tools. No sample tools are called." : action === "preview-taskfast" ? "Reading the installed CLI bundle into temporary preview storage. No pending changes are being saved." : "Saving request…";
     message(s); pending(s);
+    const refused = action === "stage-skill" ? rules.importProblem({ ...body, revision }) : null;
+    if (refused) { s.error = refused; s.busy = false; s.notice = ""; message(s); pending(s); return null; }
     try {
       const data = await api("POST", path(s, action), { ...body, revision });
       receive(s, data);
@@ -196,7 +234,7 @@ export function capabilitiesPage(deps: {
   }
   function leave() {
     if (!current) return true;
-    if (current.busy || current.dirty) { if (!confirm("Leave unsaved capability edits for " + current.name + "? New credential entries and test approvals will be cleared. Saved pending changes remain with this agent.")) return false; }
+    if (current.busy || current.dirty) { if (!confirm("Leave unsaved capability edits for " + current.id + "? New credential entries and test approvals will be cleared. Saved pending changes remain with this agent.")) return false; }
     abandon(current);
     if (current.screen === "server" || current.screen === "import" || current.screen === "taskfast") current.screen = "overview";
     current = null;
@@ -228,7 +266,7 @@ export function capabilitiesPage(deps: {
     const progress = state === "waiting" ? "Waiting for idle. This agent finishes its current run; new runs wait. You can cancel this apply request." : state === "applying" ? "Applying. Publishing and reopening only this agent. Publication cannot be cancelled." : state === "failed" ? "Apply failed. " + data.apply.error + " Active revision: " + (data.activeRevision || "none") + ". Check the agent's running or stopped status before retrying." : state === "succeeded" ? "Applied. Active revision: " + (data.activeRevision || "none") : state === "cancelled" ? "Apply cancelled. Pending changes remain." : data.pending ? "Pending changes. The active configuration has not changed." : "No pending changes.";
     s.pending.replaceChildren(el("strong", { text: progress }), para("Active revision: " + (data.activeRevision || "none") + " · Reviewed revision: " + data.revision),
       group(data.pending ? button("Review changes", () => go(s, "review"), { disabled: s.busy || state === "applying" || state === "waiting" }) : null,
-        data.pending && !locked(s) ? button("Discard pending changes", () => { if (confirm("Discard all saved pending capability changes for " + s.name + "? Private staged credentials will be removed.")) void command(s, "discard", {}, { revision: data.revision }); }) : null,
+        data.pending && !locked(s) ? button("Discard pending changes", () => { if (confirm("Discard all saved pending capability changes for " + s.id + "? Private staged credentials will be removed.")) void command(s, "discard", {}, { revision: data.revision }); }) : null,
         state === "waiting" ? button("Cancel waiting apply", () => { void command(s, "cancel", { requestId: data.apply.state !== "idle" ? data.apply.requestId : "" }, { stay: true, revision: data.revision }); }, { disabled: s.busy }) : null));
     if (focused) {
       const next = [...s.pending.querySelectorAll("button")].find((node) => node.textContent === focused);
@@ -270,7 +308,7 @@ export function capabilitiesPage(deps: {
     const removed = [...savedSkills(data).filter((item) => !data.skills.some((after) => after.name === item.name)).map((item) => "Skill " + item.name), ...savedServers(data).filter((item) => !data.servers.some((after) => after.name === item.name)).map((item) => "Server " + item.name)];
     s.body.append(data.skills.length + data.servers.length > 8 ? filter : nullNode(), columns, removed.length ? el("div", { class: "note" }, el("strong", { text: "Pending removal" }), ...removed.map((name) => para(name + ": Saved on disk → Removed after apply"))) : nullNode(),
       data.credentials.length ? el("details", {}, el("summary", { text: "Configured credential bindings · names only" }), para("Removing a connection or binding does not silently delete its saved value. Remove unused credentials explicitly; bindings used by another server are protected."),
-        ...data.credentials.map((name) => { const used = data.servers.some((server) => server.credentials.includes(name)); return group(para(name + " · Configured" + (used ? " · In use" : " · Unused")), button("Stage removal of " + name, () => { if (confirm("Remove unused private credential " + name + " from " + s.name + " after apply?")) void command(s, "remove-credential", { name }, { revision: data.revision }); }, { disabled: used || locked(s) })); })) : nullNode());
+        ...data.credentials.map((name) => { const used = data.servers.some((server) => server.credentials.includes(name)); return group(para(name + " · Configured" + (used ? " · In use" : " · Unused")), button("Stage removal of " + name, () => { if (confirm("Remove unused private credential " + name + " from " + s.id + " after apply?")) void command(s, "remove-credential", { name }, { revision: data.revision }); }, { disabled: used || locked(s) })); })) : nullNode());
   }
   function nullNode() { return document.createTextNode(""); }
   async function taskfast(s: State) {
@@ -310,7 +348,7 @@ export function capabilitiesPage(deps: {
       return el("details", {}, el("summary", { text: file.path }), status, el("pre", { class: "cap-preview", text: file.text }));
     }));
   }
-  function compatibility() { return el("div", { class: "note" }, para("Skills add guidance only. No shell, scripts, raw HTML or remote images execute. They never change tool permissions or marketplace policy.", ""), para("Use the agent's existing TaskFast tools. File artifacts, payments, reviews, account setup, webhooks and CLI-only task changes remain unavailable. The agent must not claim work that needs an unavailable command."), para("Disabling or removing a skill cannot erase instructions already loaded into conversation history.")); }
+  function compatibility() { return el("div", { class: "note" }, para("Skills add guidance only. No shell, scripts, raw HTML or remote images execute. They never change tool permissions or marketplace policy.", ""), para("Use the agent's existing TaskFast tools. Not available to the agent: " + rules.unavailable.map((item) => item.words).join(", ") + ". The agent must not claim work that needs an unavailable command."), para("Disabling or removing a skill cannot erase instructions already loaded into conversation history.")); }
   function skill(s: State) {
     const after = s.data!.skills.find((item) => item.name === s.item);
     // draw() shows "Destination unavailable" for a skill that no longer exists.
@@ -327,10 +365,10 @@ export function capabilitiesPage(deps: {
       group(button(installed.enabled ? "Stage disable" : "Stage enable", () => { void command(s, "skill", { name: installed.name, operation: installed.enabled ? "disable" : "enable" }); }, { disabled: locked(s) }),
         button("Replace from folder", () => go(s, "import", installed.name), { disabled: locked(s) }),
         installed.name === "taskfast-agent" ? button("Review CLI bundle replacement", () => { void taskfast(s); }, { disabled: locked(s) }) : null,
-        button("Stage removal", () => { if (confirm("Remove only " + s.name + "'s installed copy of " + installed.name + " after apply? Loaded conversation history is retained.")) void command(s, "skill", { name: installed.name, operation: "remove" }); }, { disabled: locked(s) })));
+        button("Stage removal", () => { if (confirm("Remove only " + s.id + "'s installed copy of " + installed.name + " after apply? Loaded conversation history is retained.")) void command(s, "skill", { name: installed.name, operation: "remove" }); }, { disabled: locked(s) })));
   }
   function importer(s: State) {
-    s.body.append(title(s.item ? "Replace skill from folder" : "Import a skill folder"), para("Choose one local folder with SKILL.md at its root. Keep only .md and .txt files. Up to 64 files, 256 KiB per file and 1 MiB total. Nested paths stay intact.", ""), para("Browsers cannot attest symlink provenance. Import a copied text-only folder; the server validates destination paths and refuses unsafe files."));
+    s.body.append(title(s.item ? "Replace skill from folder" : "Import a skill folder"), para("Choose one local folder with SKILL.md at its root. Keep only .md and .txt files. Up to 64 files, 256 KiB per file and 4 MiB in the request. Nested paths stay intact.", ""), para("Browsers cannot attest symlink provenance. Import a copied text-only folder; the server validates destination paths and refuses unsafe files."));
     const picker = el("input", { type: "file", webkitdirectory: true, multiple: true, "aria-label": "Skill folder", onchange: async (event: Event) => {
       if (!(event.target instanceof HTMLInputElement) || !event.target.files) return;
       const files = [...event.target.files], epoch = ++s.epoch;
@@ -378,14 +416,8 @@ export function capabilitiesPage(deps: {
       try { const url = new URL(editor.url); if (url.username || url.password || url.hash || url.search || !(url.protocol === "https:" || (url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))) return "Remote URL: use HTTPS (HTTP only for loopback), without credentials, query parameters or fragments."; }
       catch { return "Remote URL: enter a complete HTTPS destination."; }
     }
-    const targets = new Set(), names = new Set();
-    for (const binding of editor.bindings) {
-      if (!/^[A-Z][A-Z0-9_]*$/.test(binding.name)) return "Credential binding: use an uppercase environment-style name.";
-      if (editor.transport === "local" ? !/^[A-Z][A-Z0-9_]*$/.test(binding.target) || ["PATH", "HOME"].includes(binding.target) : !/^[A-Za-z0-9-]{1,64}$/.test(binding.target)) return "Credential destination: use a valid header name or uppercase environment variable. PATH and HOME belong to the host.";
-      if (targets.has(binding.target) || names.has(binding.name)) return "Credential bindings: each destination and binding name must be unique.";
-      if (!binding.value && !binding.configured) return "Credential binding " + binding.name + ": enter a new value or use an existing configured name.";
-      targets.add(binding.target); names.add(binding.name);
-    }
+    const problem = rules.bindingProblem(editor.bindings, editor.transport);
+    if (problem) return problem;
     const publicFields = JSON.stringify(editor.transport === "remote" ? [editor.name, editor.url] : [editor.name, editor.command, editor.args, editor.cwd]);
     if (editor.bindings.some((binding) => binding.value && publicFields.includes(JSON.stringify(binding.value).slice(1, -1)))) return "Connection details: keep credential values out of names, URLs, executable paths, arguments and working directories. Use the named credential bindings instead.";
     return "";
@@ -485,7 +517,7 @@ export function capabilitiesPage(deps: {
     if (installed) s.body.append(health(s, installed.name), para(editor.test ? "Last discovery: Passed for this form. Still not activation." : "Last discovery: No current test for this form. Existing access is not approval of edited settings."), group(after?.enabled ? button("Stage disable without editing", () => {
       if (s.dirty && !confirm("Discard unsaved connection and credential edits and stage disable?")) return;
       void command(s, "server", { name: installed.name, config: installed.config, secrets: {}, enabled: false, approved: [] });
-    }, { disabled: locked(s) }) : null, button("Stage server removal", () => { if (confirm("Remove server " + installed.name + " from " + s.name + " after apply? Shared credential values are retained, not silently deleted.")) void command(s, "remove-server", { name: installed.name }); }, { disabled: locked(s) })));
+    }, { disabled: locked(s) }) : null, button("Stage server removal", () => { if (confirm("Remove server " + installed.name + " from " + s.id + " after apply? Shared credential values are retained, not silently deleted.")) void command(s, "remove-server", { name: installed.name }); }, { disabled: locked(s) })));
   }
   async function discardItem(s: State, kind: "skill" | "server" | "credential", name: string) {
     const data = await command(s, "discard-item", { kind, name }, { stay: true, revision: s.revision });
@@ -498,7 +530,7 @@ export function capabilitiesPage(deps: {
     s.body.append(title("Manage credential binding " + name), para("Only the binding name is visible. Replace a value in a server's Connection step. New entries stay masked and require a new test before enabling tools.", ""),
       para("Removing a binding from a connection does not delete its private value. A credential used by another server cannot be removed."),
       related.length ? group(...related.map((server) => button("Edit server " + server, () => go(s, "server", server)))) : para("No connection currently refers to this binding. To replace or use it, add a named credential binding on a server. To undo a pending addition or removal, choose Discard this change in Review changes."),
-      group(button("Add MCP server", () => go(s, "server")), button("Stage removal of " + name, () => { if (confirm("Remove unused credential " + name + " from " + s.name + " after apply?")) void command(s, "remove-credential", { name }); }, { disabled: locked(s) || !data.credentials.includes(name) || data.servers.some((server) => server.credentials.includes(name)) })));
+      group(button("Add MCP server", () => go(s, "server")), button("Stage removal of " + name, () => { if (confirm("Remove unused credential " + name + " from " + s.id + " after apply?")) void command(s, "remove-credential", { name }); }, { disabled: locked(s) || !data.credentials.includes(name) || data.servers.some((server) => server.credentials.includes(name)) })));
   }
   function reviewItems(s: State) {
     const data = s.data!;
@@ -551,7 +583,7 @@ export function capabilitiesPage(deps: {
   function review(s: State) {
     const data = s.data!;
     s.revision = data.revision;
-    s.body.append(title("Review capability changes"), para("This configuration belongs to " + s.name + "'s folder, shared across environments. Other environments, including production, read it on their next open.", "note"),
+    s.body.append(title("Review capability changes"), para("This configuration belongs to " + s.id + "'s folder, shared across environments. Other environments, including production, read it on their next open.", "note"),
       para("Review saved on-disk configuration → After apply, with runtime Active now shown separately. Saved installation does not mean a stopped agent has loaded it. The model never approves a tool or credential change."),
       para("Active revision: " + (data.activeRevision || "none") + " → Reviewed after-apply revision: " + data.revision), reviewItems(s),
       para("Applying can run each enabled local program again, or contact each remote destination with its configured bindings. Local programs run unsandboxed. Approved reads can disclose task content or incur costs outside TaskFast limits. Disabled or removed skills cannot erase loaded conversation history.", "note"),
@@ -590,12 +622,12 @@ export function capabilitiesPage(deps: {
       case "credential": credential(s); break;
     }
   }
-  function mount(id: string, name: string, destination?: CapabilityRoute) {
+  function mount(id: string, destination?: CapabilityRoute) {
     let s = states.get(id);
     if (!s) {
       const body = el("div", { class: "cap-fields" }), feedback = el("div", {}), bar = el("section", { class: "cap-pending", "aria-label": "Pending capability changes", hidden: true });
-      const root = el("div", { id: "capabilities-root", class: "page cap-page", "data-agent": id }, el("div", { class: "cap-identity" }, el("h1", { tabindex: "-1", text: "Capabilities · " + name }), para("Agent folder: agents/" + id + "/", "mono"), para("Manage this agent only. Configuration is shared across environments; staging edits are not staging-only.")), feedback, body, bar);
-      s = { id, name, root, body, feedback, pending: bar, data: null, screen: "overview", item: "", step: 0, dirty: false, busy: false, loading: false, revision: "", editor: null, upload: null, preview: null, epoch: 0, scroll: 0, origin: "", error: "", notice: "", filter: "", requestId: null, readVersion: 0 };
+      const root = el("div", { id: "capabilities-root", class: "page cap-page", "data-agent": id }, el("div", { class: "cap-identity" }, el("h1", { tabindex: "-1", text: "Capabilities · " + id }), para("Agent folder: agents/" + id + "/", "mono"), para("Manage this agent only. Configuration is shared across environments; staging edits are not staging-only.")), feedback, body, bar);
+      s = { id, root, body, feedback, pending: bar, data: null, screen: "overview", item: "", step: 0, dirty: false, busy: false, loading: false, revision: "", editor: null, upload: null, preview: null, epoch: 0, scroll: 0, origin: "", error: "", notice: "", filter: "", requestId: null, readVersion: 0 };
       states.set(id, s);
     }
     if (current !== s) {

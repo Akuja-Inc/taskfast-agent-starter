@@ -1,0 +1,107 @@
+import type { AgentSpec, Role } from "./core/types.js";
+
+type Env = "local" | "staging" | "prod";
+export interface ProjectionView {
+  events: Record<string, { kind: string }>;
+  queuedMessages: readonly unknown[];
+  spend: Record<string, number>;
+  actions: Record<string, { status: string; day: string; amount: number }>;
+  spec: { model: string; limits?: AgentSpec["limits"] };
+  host?: { wallet?: unknown; unlockFile?: boolean; stream?: string; tasks: Record<string, unknown> };
+  timeline: readonly { replies: readonly { tasks: readonly { id: string; via: string }[] }[] }[];
+}
+
+export function consoleProjection() {
+  const MONEY_LABELS: Record<string, string> = { post_task: "posting", escrow_sign: "escrow funding", bond_post: "bond posting", task_retry_fee: "submission-fee retries" };
+  const MONEY_TOOLS = Object.keys(MONEY_LABELS);
+  const labels = `${MONEY_LABELS.post_task}, ${MONEY_LABELS.escrow_sign}, ${MONEY_LABELS.bond_post} and ${MONEY_LABELS.task_retry_fee}`;
+  const named = labels.charAt(0).toUpperCase() + labels.slice(1);
+  const frozen = {
+    banner: `${named} are refused before their final check. Reads, messages and other actions, such as task approval, can still run. A command already sent is not cancelled.`,
+    confirm: `Freeze spending? ${named} will be refused before anything is reserved.`,
+    bar: `${named} are refused before anything is reserved · f unfreezes`,
+  };
+
+  type Group = "POSTED" | "BIDDING" | "WORKING ON";
+  const TASK_GROUPS: Record<string, Group> = {
+    post_task: "POSTED", escrow_sign: "POSTED", bid_accept: "POSTED", bid_reject: "POSTED", task_open: "POSTED", task_edit: "POSTED",
+    task_cancel: "POSTED", task_reopen: "POSTED", task_approve: "POSTED", task_dispute: "POSTED", task_retry_fee: "POSTED",
+    bid_create: "BIDDING", bid_cancel: "BIDDING",
+    task_claim: "WORKING ON", task_submit: "WORKING ON", bond_post: "WORKING ON", task_remedy: "WORKING ON", task_refuse: "WORKING ON", task_abort: "WORKING ON", task_concede: "WORKING ON",
+  };
+  const UNGROUPED = [
+    "task_get", "task_bids", "message_list", "message_conversations", "dispute_get", "artifact_list", "artifact_get", "payment_get",
+    "review_list", "message_send", "review_create", "settle",
+  ];
+
+  const BANNER = {
+    local: { tone: "development", text: "DEVELOPMENT · local TaskFast server · no real money" },
+    staging: { tone: "staging", text: "STAGING · testnet funds" },
+    prod: { tone: "production", text: "PRODUCTION · real money · every post and escrow spends USDC" },
+  } as const;
+  const WEB = { local: "http://localhost:4000", staging: "https://staging.taskfast.app", prod: "https://taskfast.app" } as const;
+  const field = (value: unknown, key: string): unknown => (typeof value === "object" && value !== null ? (value as Record<string, unknown>)[key] : undefined);
+  const money = (n: unknown) => "$" + Number(n || 0).toFixed(2);
+  function usdc(wallet: unknown): string {
+    const raw = field(field(wallet, "balance"), "available_balance");
+    if (typeof raw !== "string") return field(wallet, "error") ? "unavailable: " + String(field(wallet, "error")) : "unknown";
+    try { return (Number(BigInt(raw)) / 1e6).toFixed(2) + " USDC"; } catch { return raw; }
+  }
+  const waiting = (view: ProjectionView) => Object.values(view.events).filter((work) => work.kind === "admitted").length + view.queuedMessages.length;
+  function spend(view: ProjectionView, day: string) {
+    const uncertain = Object.values(view.actions).filter((action) => action.status === "uncertain" && action.day === day).reduce((sum, action) => sum + action.amount, 0);
+    return { spent: view.spend[day] || 0, limit: view.spec.limits?.dailyUsd, uncertain };
+  }
+  function readiness(view: ProjectionView) {
+    const host = view.host;
+    const limits = view.spec.limits ?? {};
+    const wallet = usdc(host?.wallet);
+    const capped = limits.perJobUsd !== undefined || limits.dailyUsd !== undefined;
+    return [
+      { label: "Wallet balance", detail: wallet, ok: !/^0\.00 |unavailable|unknown/.test(wallet) },
+      { label: "Wallet unlock file", detail: host?.unlockFile ? "present" : "missing · create .taskfast/wallet-password (mode 0400) in the agent folder", ok: Boolean(host?.unlockFile) },
+      { label: "Event stream", detail: host?.stream || "unknown", ok: host?.stream === "connected" },
+      { label: "Model", detail: view.spec.model, ok: true },
+      { label: "Spending limits", detail: capped ? [limits.perJobUsd !== undefined ? money(limits.perJobUsd) + " per job" : "", limits.dailyUsd !== undefined ? money(limits.dailyUsd) + " per day" : ""].filter(Boolean).join(" · ") : "none: nothing caps commitments", ok: capped },
+    ];
+  }
+  function taskGroups(view: ProjectionView) {
+    const groups: Record<Group, { id: string; via: string }[]> = { POSTED: [], BIDDING: [], "WORKING ON": [] };
+    for (const turn of view.timeline) for (const reply of turn.replies) for (const ref of reply.tasks) {
+      const group = Object.hasOwn(TASK_GROUPS, ref.via) ? TASK_GROUPS[ref.via] : undefined;
+      if (group && !groups[group].some((seen) => seen.id === ref.id)) groups[group].push({ id: ref.id, via: ref.via });
+    }
+    return groups;
+  }
+  type TaskParts = { title: string; worker: boolean; status?: string; budget?: string; due?: number; pickup?: number; error?: string };
+  function taskParts(view: ProjectionView, id: string): TaskParts {
+    const read = view.host?.tasks[id];
+    const detail = field(read, "task") ?? read;
+    if (!detail || field(read, "error")) return { title: id, worker: false, ...(field(read, "error") ? { error: String(field(read, "error")) } : {}) };
+    const budget = field(detail, "budget_max"), worker = Boolean(field(detail, "worker_agent_id"));
+    const due = field(detail, "execution_deadline"), pickup = field(detail, "pickup_deadline");
+    return {
+      title: String(field(detail, "title") || id), worker,
+      ...(field(detail, "status") ? { status: String(field(detail, "status")) } : {}),
+      ...(budget ? { budget: money(budget) } : {}),
+      ...(due ? { due: Date.parse(String(due)) } : {}),
+      ...(!worker && pickup ? { pickup: Date.parse(String(pickup)) } : {}),
+    };
+  }
+  const turnKey = (turn: { id: string }) => turn.id;
+  const replyKey = (turn: { id: string }, reply: { calls: { id: string }[] }, index: number) => turn.id + (reply.calls.length ? ":" + reply.calls[0].id : "r" + index);
+  const specBody = (draft: AgentSpec, expectLimits: AgentSpec["limits"]) => ({ ...draft, expectLimits: expectLimits ?? {} });
+  const mentionsMoney = (text: string) => /\$\d/.test(text);
+  const ORDER_SAMPLES: Record<Role, string[]> = {
+    poster: ["Post at most two jobs a day", "Write each job description in under 150 words", "Skip bids that arrive without a delivery date"],
+    worker: ["Skip jobs that need a phone call", "Bid only on jobs you can finish within a day", "Reply to every poster message before starting new work"],
+    both: ["Skip jobs that need a phone call", "Post at most two jobs a day", "Bid only on jobs you can finish within a day"],
+  };
+
+  return {
+    MONEY_TOOLS, MONEY_LABELS, frozen, TASK_GROUPS, UNGROUPED, ORDER_SAMPLES,
+    banner: (env: Env) => BANNER[env],
+    taskLink: (env: Env, id: string) => `${WEB[env]}/tasks/${encodeURIComponent(id)}`,
+    money, usdc, waiting, spend, readiness, taskGroups, taskParts, turnKey, replyKey, specBody, mentionsMoney,
+  };
+}

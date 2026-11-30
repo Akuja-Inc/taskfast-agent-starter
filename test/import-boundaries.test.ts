@@ -20,7 +20,7 @@ function edges(file: string): Edge[] {
     if (!specifier?.startsWith(".")) return [];
     const typeOnly = ts.isImportDeclaration(node)
       ? !!node.importClause && (node.importClause.isTypeOnly || (!node.importClause.name && !!node.importClause.namedBindings && ts.isNamedImports(node.importClause.namedBindings) && node.importClause.namedBindings.elements.every((item) => item.isTypeOnly)))
-      : node.isTypeOnly;
+      : ts.isExportDeclaration(node) && node.isTypeOnly;
     return [{ from: file, to: resolve(dirname(file), specifier.replace(/\.js$/, ".ts")), typeOnly }];
   });
 }

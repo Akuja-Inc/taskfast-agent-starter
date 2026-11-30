@@ -4,7 +4,7 @@
 import type { AgentRosterEntry, StartupAction } from "../console-lifecycle.js";
 import type { ConsoleView } from "../console.js";
 import type { AgentSpec } from "../core/types.js";
-import { screen } from "./screen.js";
+import { projection, screen } from "./screen.js";
 
 export interface Ui {
   tab: "timeline" | "settings";
@@ -31,6 +31,7 @@ export interface Ui {
   order: number;
   field: number;
   draft?: AgentSpec;
+  draftLimits?: AgentSpec["limits"];
 }
 export type Effect =
   | { kind: "call"; method: "POST" | "PUT" | "DELETE"; action: string; body?: unknown }
@@ -54,7 +55,9 @@ export function messageBody(attempt: MessageAttempt) {
   return { requestId: attempt.requestId, text: attempt.text, ...(attempt.mode === "steer" ? { steer: true } : {}) };
 }
 const ALREADY_PLACED = "The agent already has this message.";
+const LIMITS_CHANGED = "Limits changed elsewhere. Esc drops this draft and shows the current limits.";
 export function actionError(action: string, status: number | undefined, reason: string): string {
+  if (action === "spec" && status === 409 && reason === "limits changed; refresh") return LIMITS_CHANGED;
   return (action.startsWith("steer/") || action.startsWith("messages/")) && (status === 404 || status === 409) ? ALREADY_PLACED : reason;
 }
 
@@ -89,7 +92,7 @@ export function setField(ui: Ui, view: ConsoleView, field: Field, value: string)
     if (Object.keys(limits).length) draft.limits = limits;
     else delete draft.limits;
   } else draft.dials[field] = Number(value);
-  return { ...ui, draft };
+  return { ...ui, draft, draftLimits: ui.draft ? ui.draftLimits : structuredClone(view.spec.limits) };
 }
 
 const money = (n: number | undefined) => (n === undefined ? "none" : Number.isFinite(n) ? `$${n.toFixed(2)}` : "invalid");
@@ -116,7 +119,7 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
   const call = (method: "POST" | "PUT" | "DELETE", action: string, body?: unknown): Effect => ({ kind: "call", method, action, ...(body === undefined ? {} : { body }) });
   if (ui.confirm) {
     if (key === "y") {
-      const effect = ui.confirm.kind === "freeze" ? call("POST", "frozen", { value: true }) : call("PUT", "spec", ui.draft);
+      const effect = ui.confirm.kind === "freeze" ? call("POST", "frozen", { value: true }) : call("PUT", "spec", ui.draft && projection.specBody(ui.draft, ui.draftLimits));
       return { ui: { ...ui, confirm: undefined }, effect };
     }
     return { ui: key === "n" || key === "escape" ? { ...ui, confirm: undefined } : ui };
@@ -163,7 +166,7 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
     case "p": return { ui, effect: call("POST", "paused", { value: !view.operator.paused }) };
     case "f": return view.operator.frozen ? { ui, effect: call("POST", "frozen", { value: false }) } : { ui: { ...ui, confirm: { kind: "freeze" } } };
     case "m": return { ui: { ...ui, tab: "timeline", editing: "message" } };
-    case "escape": return { ui: { ...ui, editing: undefined, draft: ui.tab === "settings" ? undefined : ui.draft } };
+    case "escape": return { ui: { ...ui, editing: undefined, draft: ui.tab === "settings" ? undefined : ui.draft, draftLimits: ui.tab === "settings" ? undefined : ui.draftLimits } };
   }
   if (ui.tab === "settings") {
     if (key === "a") return { ui: { ...ui, editing: "order" } };
@@ -198,7 +201,7 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
     case "R": return alert?.kind === "abandoned" ? { ui, effect: call("POST", "retry", { eventId: alert.id }) } : { ui };
     case "r":
       if (ui.panel === "attention") return { ui: alert?.raw ? { ...ui, raw: toggle(ui.raw, `alert:${alert.id}`) } : ui };
-      return { ui: selected && selected.turn.raw ? { ...ui, raw: toggle(ui.raw, `turn:${selected.turn.at}`) } : ui };
+      return { ui: selected && selected.turn.raw ? { ...ui, raw: toggle(ui.raw, `turn:${selected.turn.key}`) } : ui };
     case "enter": return { ui: selected?.reply?.badge ? { ...ui, open: toggle(ui.open, selected.reply.key) } : ui };
     case "o": {
       const link = selected?.reply?.tasks[0]?.link ?? selected?.turn.link;

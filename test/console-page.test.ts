@@ -107,7 +107,7 @@ const bootPage = (fetch: (path?: unknown, init?: unknown) => Promise<unknown> = 
   const boot = new Function(
     "document", "Node", "sessionStorage", "localStorage", "location", "history",
     "addEventListener", "ResizeObserver", "fetch", "matchMedia", "setInterval", "confirm", "innerHeight", "scrollY", "scrollBy",
-    `${script}\nreturn { header, turnCard, replyBlock, lastSaid, timelineTab, showFrom, jumpTo, onScroll, render, refresh, selectAgent, selectTab, destination, navigate, capabilities, location, history, setDiscard(value) { confirm = () => value; }, acceptView(next) { view = next; render(); }, startupAction, ui, document, app, unlock, submitMessage, promoteMessage, withdrawMessage, viaLabel, setRoster(entries) { token = 'test'; list = { env: 'local', agents: entries }; if (!ui.agent) ui.agent = entries[0]?.id; syncSelection(); render(); }, setView(next) { token = 'test'; ui.agent = 'shop'; list = { env: 'local', agents: [{ id: 'shop', name: 'Demo', role: 'poster' }] }; view = next; following.key = 'test shop 0'; following.up = true; }, setEnv(env) { list = { ...list, env }; } };`,
+    `${script}\nreturn { header, turnCard, replyBlock, lastSaid, timelineTab, showFrom, jumpTo, onScroll, render, refresh, selectAgent, selectTab, destination, navigate, capabilities, location, history, setDiscard(value) { confirm = () => value; }, acceptView(next) { view = next; render(); }, startupAction, ui, document, app, unlock, submitMessage, promoteMessage, withdrawMessage, viaLabel, setRoster(entries) { token = 'test'; list = { env: 'local', agents: entries }; if (!ui.agent) ui.agent = entries[0]?.id; syncSelection(); render(); }, setView(next) { token = 'test'; ui.agent = 'shop'; list = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] }; view = next; following.key = 'test shop 0'; following.up = true; }, setEnv(env) { list = { ...list, env }; } };`,
   );
   return Object.assign(boot(
     fakeDocument, FakeNode, storage, storage,
@@ -414,7 +414,7 @@ it("holds the reading anchor when a turn arrives while the reader is scrolled up
 });
 
 it("scrolls an admitted send into view from any position while focus restores without scrolling", async () => {
-  const roster = rosterOf({ id: 'shop', name: 'Demo', role: 'poster', state: 'ready', generation: 0 });
+  const roster = rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 });
   const page = bootPage((path, init) => {
     if ((init as RequestInit | undefined)?.method === 'POST') return Promise.resolve(new Response(null, { status: 204 }));
     if (path === '/api/agents') return Promise.resolve(new Response(JSON.stringify(roster)));
@@ -722,7 +722,7 @@ it("shows the paused waiting count the timeline shows, from queued messages and 
   const page = bootPage();
   page.setView({ ...demoView(), events: { event: { kind: 'admitted' } }, queuedMessages: [{ requestId: 'placed', text: 'Placed in the Pi inbox', mode: 'followUp' }] });
   const header = page.header().flatMap((node) => node ? nodes(node) : []).map((node) => node.textContent);
-  expect(header).toContain('Paused · 2 waiting');
+  expect(header).toContain('paused · 2 waiting');
   expect(nodes(page.timelineTab()).find((node) => node.getAttribute('class') === 'note')?.textContent).toContain('2 waiting');
 });
 
@@ -1477,7 +1477,7 @@ const ordersPage = (orders: string[], answer: (method: string, path: string, bod
   const calls: [string, string, unknown][] = [];
   const page = bootPage(async (path: unknown, init?: unknown) => {
     const { method = 'GET', body } = (init ?? {}) as RequestInit;
-    if (path === '/api/agents') return new Response(JSON.stringify(rosterOf({ id: 'shop', name: 'Demo', role: 'poster', state: 'ready', generation: 0 })));
+    if (path === '/api/agents') return new Response(JSON.stringify(rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 })));
     const parsed = body ? JSON.parse(String(body)) : undefined;
     calls.push([method, String(path), parsed]);
     return answer(method, String(path), parsed);
@@ -1583,7 +1583,7 @@ it("sends the list revision it rendered with an order edit and delete, and one m
   const calls: [string, unknown][] = [];
   const page = bootPage(async (path: unknown, init?: unknown) => {
     const { method = 'GET', body } = (init ?? {}) as RequestInit;
-    if (path === '/api/agents') return new Response(JSON.stringify(rosterOf({ id: 'shop', name: 'Demo', role: 'poster', state: 'ready', generation: 0 })));
+    if (path === '/api/agents') return new Response(JSON.stringify(rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 })));
     calls.push([method, body ? JSON.parse(String(body)) : undefined]);
     return new Response(null, { status: 204 });
   });
@@ -1659,7 +1659,7 @@ const notesPage = (notes: string[], answer: () => Promise<Response>) => {
   const calls: [string, string, unknown][] = [];
   const page = bootPage(async (path: unknown, init?: unknown) => {
     const { method = 'GET', body } = (init ?? {}) as RequestInit;
-    if (path === '/api/agents') return new Response(JSON.stringify(rosterOf({ id: 'shop', name: 'Demo', role: 'poster', state: 'ready', generation: 0 })));
+    if (path === '/api/agents') return new Response(JSON.stringify(rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 })));
     calls.push([method, String(path), body ? JSON.parse(String(body)) : undefined]);
     return answer();
   });
@@ -1713,7 +1713,7 @@ const limitsPage = (answer: () => Response) => {
   const calls: [string, string, unknown][] = [];
   const page = bootPage(async (path: unknown, init?: unknown) => {
     const { method = 'GET', body } = (init ?? {}) as RequestInit;
-    if (path === '/api/agents') return new Response(JSON.stringify(rosterOf({ id: 'shop', name: 'Demo', role: 'poster', state: 'ready', generation: 0 })));
+    if (path === '/api/agents') return new Response(JSON.stringify(rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 })));
     calls.push([method, String(path), body ? JSON.parse(String(body)) : undefined]);
     return answer();
   });
@@ -1789,11 +1789,11 @@ it("pins the limits the agent.json form was drafted against when it saves", () =
 });
 
 it("keeps the agent.json draft and says why when its save is refused because the limits changed elsewhere", async () => {
-  const page = bootPage(() => Promise.resolve(new Response(JSON.stringify({ error: 'limits changed; refresh' }), { status: 409, headers: { 'content-type': 'application/json' } })));
+  const page = bootPage((_path, init) => (init as RequestInit).method === 'PUT' ? Promise.resolve(new Response(JSON.stringify({ error: 'limits changed; refresh' }), { status: 409, headers: { 'content-type': 'application/json' } })) : new Promise<never>(() => {}));
   page.setView({ ...demoView(), spec: { ...demoView().spec, limits: { perJobUsd: 20, dailyUsd: 50 } } }); page.ui.tab = 'settings'; page.render();
   page.ui.specDraft = { ...demoView().spec, instructions: 'New words' }; page.render();
   nodes(page.app).find((node) => node.tagName === 'BUTTON' && node.textContent === 'Save & reopen')!.listeners.click[0]({});
   await settle();
-  expect(page.ui.error).toContain('Limits changed in another tab or the terminal UI');
+  expect((page.ui as unknown as { error: string }).error).toContain('Limits changed in another tab or the terminal UI');
   expect(page.ui.specDraft).toMatchObject({ instructions: 'New words' });
 });

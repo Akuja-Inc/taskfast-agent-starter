@@ -7,9 +7,8 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "so
 import type { ConsoleView } from "../console.js";
 import { follow } from "../console-live.js";
 import { markdown, type Block, type List, type Run } from "../console-markdown.js";
-import { mentionsMoney } from "../console-orders.js";
 import { actionError, FIELDS, fieldValue, initialUi, messageAttempt, messageBody, press, setField, withdrawnSelection, type Effect, type Field, type MessageAttempt, type MessageMode, type Ui } from "./keys.js";
-import { clean, environmentBanner, screen, startupScreen, type Screen } from "./screen.js";
+import { clean, environmentBanner, projection, screen, startupScreen, type Screen } from "./screen.js";
 import { roster, sameAgent, startupAllowed, type Listing } from "./link.js";
 
 const TONE = { development: "#1d4ed8", staging: "#b45309", production: "#b91c1c" };
@@ -110,7 +109,7 @@ export function App(p: AppProps) {
   let polling = false;
   const [selectedId, setSelectedId] = createSignal<string>();
   const [startupBusy, setStartupBusy] = createSignal(new Set<string>());
-  const drafts = new Map<string, Pick<Ui, "messageText" | "draft">>();
+  const drafts = new Map<string, Pick<Ui, "messageText" | "draft" | "draftLimits">>();
   onCleanup(() => { closed = true; gen++; stop(); clearInterval(rosterTimer); });
 
   async function api(method: string, path: string, body?: unknown): Promise<unknown> {
@@ -155,7 +154,7 @@ export function App(p: AppProps) {
       if (closed) return;
       const before = agent();
       const next = listing.agents.find((entry) => entry.id === selectedId()) ?? listing.agents[0];
-      if (before && before.id !== next?.id) drafts.set(before.id, { messageText: ui().messageText, draft: ui().draft });
+      if (before && before.id !== next?.id) drafts.set(before.id, { messageText: ui().messageText, draft: ui().draft, draftLimits: ui().draftLimits });
       setList(listing);
       setSelectedId(next?.id);
       const index = Math.max(0, listing.agents.findIndex((entry) => entry.id === next?.id));
@@ -220,7 +219,7 @@ export function App(p: AppProps) {
       if (effect.method === "DELETE" && effect.action.startsWith("orders/")) setNotice("Order removed.");
       if (effect.method === "PUT" && effect.action.startsWith("orders/")) setNotice("Order saved.");
       if (effect.action === "spec") {
-        setUi({ ...ui(), draft: undefined });
+        setUi({ ...ui(), draft: undefined, draftLimits: undefined });
         setNotice("Saved. Only this agent reopened.");
       }
     } catch (error) {
@@ -263,7 +262,7 @@ export function App(p: AppProps) {
   useKeyboard((event) => {
     const key = keyName(event);
     const id = agentId();
-    if (id) drafts.set(id, { messageText: ui().messageText, draft: ui().draft });
+    if (id) drafts.set(id, { messageText: ui().messageText, draft: ui().draft, draftLimits: ui().draftLimits });
     if (ui().editing) {
       if (ui().editing === "message" && ui().tab === "timeline" && (key === "ctrl+s" || key === "enter")) {
         // Global listeners run before focused renderables. Consume the shortcut so
@@ -286,7 +285,7 @@ export function App(p: AppProps) {
 
   const drawn = createMemo(() => { const current = view(); return current && screen(current, dims().width); });
   const narrow = () => drawn()?.narrow ?? false;
-  const items = createMemo(() => (drawn()?.turns ?? []).flatMap((turn) => (turn.replies.length ? turn.replies.map((reply) => reply.key) : [`turn${turn.at}`])));
+  const items = createMemo(() => (drawn()?.turns ?? []).flatMap((turn) => (turn.replies.length ? turn.replies.map((reply) => reply.key) : [turn.key])));
   const selected = () => items()[Math.max(0, Math.min(ui().reply, items().length - 1))];
   let scroll: ScrollBoxRenderable | undefined;
   let sidebarScroll: ScrollBoxRenderable | undefined;
@@ -347,7 +346,7 @@ export function App(p: AppProps) {
               </text>
             </box>
             <Show when={s().frozen}>
-              <box height={1} flexShrink={0} backgroundColor="#7f1d1d" paddingX={1}><text fg="#ffffff"><b>SPENDING FROZEN</b>{"  post_task and escrow_sign are refused before anything is reserved · f unfreezes"}</text></box>
+              <box flexShrink={0} backgroundColor="#7f1d1d" paddingX={1}><text fg="#ffffff"><b>SPENDING FROZEN</b>{`  ${s().freeze.bar}`}</text></box>
             </Show>
             <Show when={view()?.operator.paused}>
               <box height={1} paddingX={1}><text fg={WARN}>{`Paused: events are still received and stored. ${s().state.replace("paused · ", "")}; steers run before follow-ups on resume (p).`}</text></box>
@@ -356,7 +355,7 @@ export function App(p: AppProps) {
               {(confirm: () => NonNullable<Ui["confirm"]>) => (
                 <box flexDirection="column" flexShrink={0} border borderColor={WARN} title=" Confirm " paddingX={1}>
                   <Show when={confirm().kind === "freeze"} fallback={<text>Save agent.json and reopen only this agent? Saving mid-turn records a write in flight as uncertain.</text>}>
-                    <text>Freeze spending? post_task and escrow_sign will be refused before anything is reserved.</text>
+                    <text>{s().freeze.confirm}</text>
                   </Show>
                   <For each={(() => { const c = confirm(); return c.kind === "save" ? c.lines : []; })()}>{(line) => <text fg={WARN}>{`Confirm spending change: ${line}`}</text>}</For>
                   <text><b>y</b> yes · <b>n</b> no</text>
@@ -390,11 +389,11 @@ export function App(p: AppProps) {
                     <For each={s().turns}>{(turn) => (
                       <box flexDirection="column" paddingX={1} marginBottom={1}>
                         <text><Span fg={TAG[turn.tag]}><b>{turn.tag}</b></Span><Span fg={MUTED}>{`  ${time(turn.at)}  `}</Span><Show when={turn.link} fallback={turn.title}><a href={turn.link!}>{turn.title}</a></Show></text>
-                        <Show when={turn.raw && ui().raw.includes(`turn:${turn.at}`)}>
+                        <Show when={turn.raw && ui().raw.includes(`turn:${turn.key}`)}>
                           <box border borderColor={MUTED} title=" raw event · plain text " paddingX={1}><text fg={MUTED}>{turn.raw}</text></box>
                         </Show>
                         <Show when={!turn.replies.length}>
-                          <box id={`turn${turn.at}`} backgroundColor={selected() === `turn${turn.at}` ? SELECTED : undefined}><text fg={MUTED}>{`${selected() === `turn${turn.at}` ? "▶ " : "  "}No reply yet.`}</text></box>
+                          <box id={turn.key} backgroundColor={selected() === turn.key ? SELECTED : undefined}><text fg={MUTED}>{`${selected() === turn.key ? "▶ " : "  "}No reply yet.`}</text></box>
                         </Show>
                         <For each={turn.replies}>{(reply) => {
                           const open = () => ui().open.includes(reply.key);
@@ -478,7 +477,7 @@ export function App(p: AppProps) {
                     </For>
                     <Show when={ui().editing === "order"}>
                       <input focused placeholder="New standing order; enter adds it" onInput={(text: string) => setOrderDraft(text)} onSubmit={(text: unknown) => { void sendOrder(String(text)); setOrderDraft(""); done(); }} />
-                      <Show when={mentionsMoney(orderDraft())}><text fg={WARN}>Orders guide the agent. Nothing enforces them. The cap that holds is the spending limits below.</text></Show>
+                      <Show when={projection.mentionsMoney(orderDraft())}><text fg={WARN}>Orders guide the agent. Nothing enforces them. The cap that holds is the spending limits below.</text></Show>
                     </Show>
                   </box>
                   <box flexDirection="column" border borderColor={ui().panel === "fields" ? ACCENT : MUTED} title=" agent.json · enter edit · ctrl+s save & reopen · esc discard " paddingX={1}>

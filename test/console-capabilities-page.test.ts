@@ -87,7 +87,7 @@ it.skipIf(!browserPath)("exercises real browser consent, read approvals, apply s
   const server = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url === "/") { res.setHeader("content-type", "text/html"); res.end(PAGE); return; }
-    if (req.url === "/api/agents") { res.end(JSON.stringify(roster({ id: "alpha", name: "Alpha", state: "stopped", reason: "held", generation: 1 }, { id: "beta", name: "Beta", state: "stopped", reason: "held", generation: 1 }))); return; }
+    if (req.url === "/api/agents") { res.end(JSON.stringify(roster({ id: "alpha", state: "stopped", reason: "held", generation: 1 }, { id: "beta", state: "stopped", reason: "held", generation: 1 }))); return; }
     const route = /^\/api\/agents\/(alpha|beta)\/capabilities(?:\/([a-z-]+))?$/.exec(req.url || "");
     if (!route) { res.writeHead(404); res.end("{}"); return; }
     const id = route[1]!, action = route[2] || "", view = views[id]!;
@@ -203,7 +203,7 @@ it.skipIf(!browserPath)("previews exact CLI bundles, reviews item and credential
   const server = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url === "/") { res.setHeader("content-type", "text/html"); res.end(PAGE); return; }
-    if (req.url === "/api/agents") { res.end(JSON.stringify(roster({ id: "alpha", name: "Alpha", state: "stopped", reason: "held", generation: 1 }, { id: "beta", name: "Beta", state: "stopped", reason: "held", generation: 1 }))); return; }
+    if (req.url === "/api/agents") { res.end(JSON.stringify(roster({ id: "alpha", state: "stopped", reason: "held", generation: 1 }, { id: "beta", state: "stopped", reason: "held", generation: 1 }))); return; }
     const route = /^\/api\/agents\/(alpha|beta)\/capabilities(?:\/([a-z-]+))?$/.exec(req.url || "");
     if (!route) { res.writeHead(404); res.end("{}"); return; }
     const id = route[1]!, action = route[2] || "", view = views[id]!;
@@ -313,7 +313,7 @@ it.skipIf(!browserPath)("keeps stopped-agent removals reviewable after reload an
     // Match the real host's shell route when the browser reloads its canonical agent URL.
     const pathname = new URL(req.url || "/", "http://console").pathname;
     if (req.method === "GET" && (pathname === "/" || pathname === "/agents/stopped")) { res.setHeader("content-type", "text/html"); res.end(PAGE); return; }
-    if (req.url === "/api/agents") { res.end(JSON.stringify(roster({ id: "stopped", name: "Stopped agent", state: "stopped", reason: "held", generation: 1 }))); return; }
+    if (req.url === "/api/agents") { res.end(JSON.stringify(roster({ id: "stopped", state: "stopped", reason: "held", generation: 1 }))); return; }
     const route = /^\/api\/agents\/stopped\/capabilities(?:\/([a-z-]+))?$/.exec(req.url || "");
     if (!route) { res.writeHead(404); res.end("{}"); return; }
     if (req.method === "POST") {

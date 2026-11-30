@@ -8,6 +8,7 @@ export function follow(path: string, token: string, onView: (view: unknown) => v
   let stopped = false;
   let controller: AbortController | null = null;
   let polling: ReturnType<typeof setInterval> | null = null;
+  let reconnect: ReturnType<typeof setTimeout> | null = null;
   async function connect() {
     if (stopped) return;
     controller = new AbortController();
@@ -39,8 +40,8 @@ export function follow(path: string, token: string, onView: (view: unknown) => v
     controller.abort();
     if (stopped) return;
     if (polling === null) { polling = setInterval(poll, 3000); poll(); }
-    setTimeout(connect, 5000);
+    reconnect = setTimeout(connect, 5000);
   }
   void connect();
-  return () => { stopped = true; controller?.abort(); clearInterval(polling ?? undefined); };
+  return () => { stopped = true; controller?.abort(); clearInterval(polling ?? undefined); clearTimeout(reconnect ?? undefined); };
 }
