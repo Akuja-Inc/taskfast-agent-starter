@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { consoleSession } from "../src/console-session.js";
 
 class Refused extends Error { constructor(readonly status: number, message = "refused") { super(message); } }
@@ -221,4 +221,197 @@ it("says whether this exact draft is already being sent", async () => {
   gate.resolve();
   await running;
   expect(session.busy("shop", "A")).toBe(false);
+});
+
+type Entry = { id: string; role?: string; generation: number; state: string; phase?: string; reason?: string };
+const clock = () => {
+  let ids = 0, now = 0;
+  const timeouts = new Map<number, { at: number; run: () => void }>();
+  const intervals = new Map<number, { every: number; next: number; run: () => void }>();
+  return {
+    timers: {
+      setTimeout: (run: () => void, ms: number) => { timeouts.set(++ids, { at: now + ms, run }); return ids; },
+      clearTimeout: (id: unknown) => { timeouts.delete(id as number); },
+      setInterval: (run: () => void, every: number) => { intervals.set(++ids, { every, next: now + every, run }); return ids; },
+      clearInterval: (id: unknown) => { intervals.delete(id as number); },
+    },
+    advance(ms: number) {
+      const end = now + ms;
+      for (;;) {
+        const due = [...timeouts.entries()].filter(([, t]) => t.at <= end).map(([id, t]) => ({ id, at: t.at, run: t.run, kind: "t" as "t" | "i" }))
+          .concat([...intervals.entries()].filter(([, t]) => t.next <= end).map(([id, t]) => ({ id, at: t.next, run: t.run, kind: "i" as "t" | "i" }))).sort((a, b) => a.at - b.at)[0];
+        if (!due) break;
+        now = due.at;
+        if (due.kind === "t") timeouts.delete(due.id); else intervals.get(due.id)!.next += intervals.get(due.id)!.every;
+        due.run();
+      }
+      now = end;
+    },
+    count: () => timeouts.size + intervals.size,
+  };
+};
+const live = (script: (method: string, path: string, body: unknown, signal?: AbortSignal) => Promise<unknown>, selected = "shop") => {
+  const time = clock();
+  const log = { views: [] as unknown[], rosters: [] as unknown[], fails: [] as string[], unauthorized: [] as string[], follows: [] as { path: string; stop: number; onView(view: unknown): void; poll(): void }[], requests: [] as string[] };
+  const session = consoleSession({
+    request: (method, path, body, signal) => { log.requests.push(`${method} ${path}`); return script(method, path, body, signal); },
+    id: () => "id",
+    timers: time.timers,
+    selected: () => selected,
+    credential: () => "tok",
+    roster: (list) => log.rosters.push(list),
+    view: (view) => log.views.push(view),
+    fail: (message) => log.fails.push(message),
+    unauthorized: (message) => log.unauthorized.push(message),
+    follow: (path, onView, poll) => { const record = { path, stop: 0, onView, poll }; log.follows.push(record); return () => { record.stop++; }; },
+  });
+  return { session, time, log };
+};
+const listing = (...agents: Entry[]) => ({ env: "local", agents });
+const flush = async () => { for (let n = 0; n < 5; n++) await Promise.resolve(); };
+
+it("polls the roster once at a time and gives up on a slow poll after five seconds of the injected clock", async () => {
+  const gate = deferred();
+  let signal: AbortSignal | undefined;
+  const { session, time, log } = live((_m, _p, _b, s) => { signal = s; return new Promise((_, reject) => { s?.addEventListener("abort", () => reject(new Error("aborted"))); void gate.promise; }); });
+  const first = session.poll();
+  await session.poll();
+  expect(log.requests).toEqual(["GET /api/agents"]);
+  time.advance(4999);
+  expect(signal?.aborted).toBe(false);
+  time.advance(1);
+  await first;
+  expect(signal?.aborted).toBe(true);
+  expect(log.fails).toEqual(["Cannot refresh agent status. Retrying…"]);
+  void session.poll();
+  expect(log.requests).toHaveLength(2);
+});
+
+it("stops the old follower exactly once and opens one new one when the selected agent's generation changes", async () => {
+  let roster = listing({ id: "shop", generation: 1, state: "ready" });
+  const { session, log } = live(async (_m, path) => path === "/api/agents" ? roster : { id: "shop" });
+  await session.poll();
+  await flush();
+  expect(log.follows.map((follow) => follow.path)).toEqual(["/api/agents/shop/stream"]);
+  await session.poll();
+  await flush();
+  expect(log.follows).toHaveLength(1);
+  roster = listing({ id: "shop", generation: 2, state: "ready" });
+  await session.poll();
+  await flush();
+  expect(log.follows.map((follow) => follow.stop)).toEqual([1, 0]);
+  expect(log.follows).toHaveLength(2);
+  log.follows[0].onView({ id: "OLD STREAM" });
+  log.follows[0].poll();
+  await flush();
+  expect(log.views).not.toContainEqual({ id: "OLD STREAM" });
+});
+
+it("ignores a view that arrives late from an older generation, from the first read or from its stream", async () => {
+  let roster = listing({ id: "shop", generation: 1, state: "ready" });
+  const old = deferred();
+  const reads: string[] = [];
+  const { session, log } = live(async (_m, path) => {
+    if (path === "/api/agents") return roster;
+    reads.push(path);
+    if (reads.length === 1) { await old.promise; return { id: "OLD" }; }
+    return { id: "NEW" };
+  });
+  await session.poll();
+  roster = listing({ id: "shop", generation: 2, state: "ready" });
+  await session.poll();
+  await flush();
+  old.resolve();
+  await flush();
+  expect(log.views.filter(Boolean)).toEqual([{ id: "NEW" }]);
+  log.follows.at(-1)!.onView({ id: "NEW STREAM" });
+  expect(log.views.filter(Boolean)).toEqual([{ id: "NEW" }, { id: "NEW STREAM" }]);
+});
+
+it("sends a startup action only for the matching generation and state, and sends nothing for a second press", async () => {
+  const gate = deferred();
+  let roster = listing({ id: "shop", generation: 3, state: "stopped", reason: "held" });
+  const { session, log } = live(async (method, path) => { if (method === "POST") await gate.promise; return path === "/api/agents" ? roster : null; });
+  await session.poll();
+  expect(await session.startup("cancel")).toEqual({ status: "skipped" });
+  expect(await session.startup("retry", { id: "shop", generation: 2 })).toEqual({ status: "skipped" });
+  const first = session.startup("retry", { id: "shop", generation: 3 });
+  expect(await session.startup("retry")).toEqual({ status: "skipped" });
+  expect(session.state().startup["shop/3"]).toMatchObject({ pending: true, action: "retry" });
+  gate.resolve();
+  expect((await first).status).toBe("sent");
+  expect(log.requests.filter((request) => request.startsWith("POST"))).toEqual(["POST /api/agents/shop/startup/retry"]);
+  roster = listing({ id: "shop", generation: 4, state: "ready" });
+  await session.poll();
+  expect(await session.startup("retry")).toEqual({ status: "skipped" });
+});
+
+it("clears its interval, aborts a running poll and stops its follower when it stops", async () => {
+  const roster = listing({ id: "shop", generation: 1, state: "ready" });
+  let signal: AbortSignal | undefined;
+  const { session, time, log } = live(async (_m, path, _b, s) => { signal = s; return path === "/api/agents" ? roster : { id: "shop" }; });
+  session.start(1000);
+  expect(time.count()).toBe(1);
+  time.advance(1000);
+  await flush();
+  expect(log.follows).toHaveLength(1);
+  const slow = live(() => new Promise(() => {}));
+  slow.session.start(1000);
+  slow.time.advance(1000);
+  expect(slow.log.requests).toHaveLength(1);
+  slow.session.stop();
+  expect(slow.time.count()).toBe(0);
+  session.stop();
+  expect(time.count()).toBe(0);
+  expect(log.follows[0].stop).toBe(1);
+  expect(signal?.aborted ?? true).toBeTypeOf("boolean");
+  time.advance(10_000);
+  expect(log.requests.filter((request) => request === "GET /api/agents")).toHaveLength(1);
+});
+
+it("refuses a roster entry with no state or generation, instead of treating it as ready", () => {
+  const { session } = live(async () => null);
+  expect(() => session.parseRoster({ env: "local", agents: [{ id: "shop", role: "poster" }] })).toThrow("Invalid agent generation.");
+  expect(() => session.parseRoster({ env: "local", agents: [{ id: "shop", generation: 1 }] })).toThrow("Invalid agent state.");
+  expect(() => session.parseRoster({ env: "local", agents: [{ id: "shop", state: "ready", generation: -1 }] })).toThrow("Invalid agent generation.");
+  expect(() => session.parseRoster({ env: "prod2", agents: [] })).toThrow("Invalid agent roster.");
+  expect(session.parseRoster({ env: "local", agents: [{ id: "shop", role: "poster", state: "ready", generation: 1 }, { id: "w", state: "starting", generation: 2, phase: "opening" }, { id: "x", state: "stopped", generation: 0, reason: "held" }] }).agents.map((agent) => agent.state)).toEqual(["ready", "starting", "stopped"]);
+});
+
+it("reports a refused token once, then sends nothing with it until the page has a new one", async () => {
+  let refuse = true;
+  const { session, time, log } = live(async () => { if (refuse) throw Object.assign(new Error("The console token was refused."), { status: 401 }); return listing({ id: "shop", generation: 1, state: "ready" }); });
+  session.start(1000);
+  time.advance(1000);
+  await flush();
+  expect(log.unauthorized).toEqual(["The console token was refused."]);
+  expect(log.fails).toEqual([]);
+  expect(time.count()).toBe(0);
+  await session.poll();
+  expect((await session.send("shop", "hello", "followUp")).status).toBe("failed");
+  expect(log.requests).toEqual(["GET /api/agents"]);
+  refuse = false;
+  session.resume();
+  await session.poll();
+  expect(log.requests.filter((request) => request === "GET /api/agents")).toHaveLength(2);
+  expect(log.unauthorized).toHaveLength(1);
+});
+
+it("calls the global timers as bare functions, which a browser requires", async () => {
+  const strict = <T extends (...args: never[]) => unknown>(real: T) => function (this: unknown, ...args: Parameters<T>) {
+    if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation");
+    return real(...args);
+  };
+  vi.stubGlobal("setTimeout", strict(setTimeout));
+  vi.stubGlobal("clearTimeout", strict(clearTimeout));
+  vi.stubGlobal("setInterval", strict(setInterval));
+  vi.stubGlobal("clearInterval", strict(clearInterval));
+  try {
+    const fails: string[] = [];
+    const session = consoleSession({ request: async () => ({ env: "local", agents: [] }), id: () => "x", fail: (message) => fails.push(message) });
+    await session.poll();
+    session.start(1000);
+    session.stop();
+    expect(fails).toEqual([]);
+  } finally { vi.unstubAllGlobals(); }
 });

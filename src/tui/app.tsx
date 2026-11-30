@@ -7,10 +7,9 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "so
 import type { ConsoleView } from "../console.js";
 import { follow } from "../console-live.js";
 import { markdown, type Block, type List, type Run } from "../console-markdown.js";
-import { consoleSession } from "../console-session.js";
+import { consoleSession, type Listing } from "../console-session.js";
 import { FIELDS, fieldValue, initialUi, press, setField, specError, type Effect, type Field, type MessageMode, type Ui } from "./keys.js";
 import { clean, environmentBanner, projection, screen, startupScreen, type Screen } from "./screen.js";
-import { roster, sameAgent, startupAllowed, type Listing } from "./link.js";
 
 const TONE = { development: "#1d4ed8", staging: "#b45309", production: "#b91c1c" };
 const OUTCOME = { ok: "#22c55e", failed: "#f59e0b", uncertain: "#f59e0b", pending: "#9ca3af" };
@@ -98,25 +97,49 @@ export function App(p: AppProps) {
   const [notice, showNotice] = createSignal("");
   const setNotice = (text: string) => showNotice(clean(text));
   const [ui, setUi] = createSignal<Ui>(initialUi());
-  // The session keeps each agent's message attempt (retries keep identity and mode) and
-  // its steer and withdrawal tracking. The in-flight guard for other actions stays here.
   const pending = new Set<string>();
-  // A started queue request clears the last notice, so an old success never shows beside it.
-  const session = consoleSession({ request: (method, path, body) => api(method, path, body), id: () => crypto.randomUUID(), changed: (scope, started) => { if (scope === "queue" && started) setNotice(""); } });
-  let stop = () => {};
-  // Retry and agent switches fire unawaited connects; each is numbered so a stale one
-  // can't assign its follow later or overwrite the newer agent's view.
-  let gen = 0;
   let closed = false;
-  let polling = false;
   const [selectedId, setSelectedId] = createSignal<string>();
   const [startupBusy, setStartupBusy] = createSignal(new Set<string>());
   const drafts = new Map<string, Pick<Ui, "messageText" | "draft" | "draftLimits">>();
-  onCleanup(() => { closed = true; gen++; stop(); clearInterval(rosterTimer); });
+  const session = consoleSession({
+    request: (method, path, body, signal) => api(method, path, body, signal),
+    id: () => crypto.randomUUID(),
+    credential: () => p.token,
+    selected: () => selectedId(),
+    list: () => list(),
+    follow: (path, onView, poll) => follow(p.origin + path, p.token, onView, poll),
+    changed: (scope, started) => {
+      if (scope === "queue" && started) setNotice("");
+      if (scope === "startup") setStartupBusy(new Set(Object.entries(session.state().startup).filter(([, row]) => row.pending).map(([key]) => key)));
+    },
+    roster: (listing) => {
+      const before = agent();
+      const next = listing.agents.find((entry) => entry.id === selectedId()) ?? listing.agents[0];
+      if (before && before.id !== next?.id) drafts.set(before.id, { messageText: ui().messageText, draft: ui().draft, draftLimits: ui().draftLimits });
+      setList(listing);
+      setSelectedId(next?.id);
+      const index = Math.max(0, listing.agents.findIndex((entry) => entry.id === next?.id));
+      setUi(before?.id !== next?.id ? { ...initialUi(index), ...drafts.get(next?.id ?? "") } : { ...ui(), agent: index });
+      if (!next) setDown("the host shows no agents");
+      else if (next.state !== "ready") setDown(undefined);
+    },
+    view: (next) => {
+      if (next === null) {
+        setView(undefined);
+        setDown(undefined);
+        setUi({ ...ui(), confirm: undefined, editing: undefined });
+      } else if (!closed) { setView(next as ConsoleView); setDown(undefined); }
+    },
+    fail: (text, scope) => { if (closed) return; if (scope === "view") setView(undefined); setDown(text); },
+    unauthorized: (text) => setDown(text),
+  });
+  onCleanup(() => { closed = true; session.stop(); });
 
-  async function api(method: string, path: string, body?: unknown): Promise<unknown> {
-    const res = await fetch(p.origin + path, { method, headers: { authorization: `Bearer ${p.token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
-    if (res.status === 401) throw new Error("the console refused the token. A restarted host prints a new link.");
+
+  async function api(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
+    const res = await fetch(p.origin + path, { method, headers: { authorization: `Bearer ${p.token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body), signal });
+    if (res.status === 401) throw new ApiError(401, "the console refused the token. A restarted host prints a new link.");
     if (!res.ok) {
       let reason = res.statusText;
       try { reason = ((await res.json()) as { error?: string }).error ?? reason; } catch {}
@@ -127,74 +150,31 @@ export function App(p: AppProps) {
   const agentPath = (id: string) => `/api/agents/${encodeURIComponent(id)}`;
   const agent = () => list()?.agents.find((entry) => entry.id === selectedId());
   const agentId = () => agent()?.id;
-  const current = (entry: Pick<NonNullable<ReturnType<typeof agent>>, "id" | "generation"> | undefined, epoch: number) => !closed && gen === epoch && sameAgent(entry, agent());
+  const current = (entry: Pick<NonNullable<ReturnType<typeof agent>>, "id" | "generation"> | undefined, epoch: number) => !closed && session.epoch() === epoch && session.same(entry, agent());
   const busy = () => startupBusy().has(`${agent()?.id}/${agent()?.generation}`);
-  function connect() {
-    const g = ++gen;
-    stop();
-    setView(undefined);
-    setDown(undefined);
-    setUi({ ...ui(), confirm: undefined, editing: undefined });
-    const entry = agent();
-    if (entry?.state !== "ready") return;
-    const accept = (next: unknown) => { if (current(entry, g)) { setView(next as ConsoleView); setDown(undefined); } };
-    const fail = (error: unknown) => { if (current(entry, g)) { setView(undefined); setDown(message(error)); } };
-    void api("GET", agentPath(entry.id)).then((next) => {
-      if (!current(entry, g)) return;
-      accept(next);
-      stop = follow(p.origin + agentPath(entry.id) + "/stream", p.token, accept, () => {
-        if (current(entry, g)) void api("GET", agentPath(entry.id)).then(accept, fail);
-      });
-    }, fail);
-  }
-  // Roster polling never waits for a selected agent's view or stream to open.
-  async function pollRoster() {
-    if (polling || closed) return;
-    polling = true;
-    try {
-      const listing = roster(await api("GET", "/api/agents"));
-      if (closed) return;
-      const before = agent();
-      const next = listing.agents.find((entry) => entry.id === selectedId()) ?? listing.agents[0];
-      if (before && before.id !== next?.id) drafts.set(before.id, { messageText: ui().messageText, draft: ui().draft, draftLimits: ui().draftLimits });
-      setList(listing);
-      setSelectedId(next?.id);
-      const index = Math.max(0, listing.agents.findIndex((entry) => entry.id === next?.id));
-      setUi(before?.id !== next?.id ? { ...initialUi(index), ...drafts.get(next?.id ?? "") } : { ...ui(), agent: index });
-      if (!sameAgent(before, next) || before?.state !== next?.state) connect();
-      if (!next) setDown("the host shows no agents");
-      else if (next.state !== "ready") setDown(undefined);
-    } catch (error) { if (!closed) setDown(message(error)); }
-    finally { polling = false; }
-  }
-  const rosterTimer = setInterval(() => { void pollRoster(); }, 1000);
-  void pollRoster();
+  session.start(1000);
+  void session.poll();
 
   async function run(effect: Effect) {
     if (effect.kind === "notice") return setNotice(effect.text);
     if (effect.kind === "message") return sendMessage(effect.text, effect.mode);
-    if (effect.kind === "quit") { stop(); renderer.destroy(); return p.quit(); }
+    if (effect.kind === "quit") { session.stop(); renderer.destroy(); return p.quit(); }
     if (effect.kind === "open") return p.open(effect.url);
-    if (effect.kind === "retry") { connect(); return pollRoster(); }
+    if (effect.kind === "retry") { session.sync(true); return session.poll(); }
     if (effect.kind === "agent") {
       setSelectedId(list()?.agents[effect.index]?.id);
       setUi({ ...ui(), ...drafts.get(agentId() ?? "") });
       setNotice("");
-      return connect();
+      return session.sync();
     }
     if (effect.kind === "startup") {
-      const { intent } = effect;
-      if (!startupAllowed(intent, agent()) || busy()) return;
-      const key = `${intent.id}/${intent.generation}`, epoch = gen;
-      setStartupBusy(new Set([...startupBusy(), key]));
-      try {
-        await api("POST", `${agentPath(intent.id)}/startup/${intent.action}`, { generation: intent.generation });
-        if (current(intent, epoch)) setNotice("Startup request accepted. Watching for the new state.");
-      } catch (error) { if (current(intent, epoch)) setNotice(message(error)); }
-      finally { setStartupBusy(new Set([...startupBusy()].filter((item) => item !== key))); void pollRoster(); }
-      return;
+      const { intent } = effect, epoch = session.epoch();
+      const result = await session.startup(intent.action, intent);
+      if (result.status === "skipped") return;
+      if (current(intent, epoch)) setNotice(result.status === "sent" ? "Startup request accepted. Watching for the new state." : result.reason);
+      return session.poll();
     }
-    const entry = agent(), epoch = gen;
+    const entry = agent(), epoch = session.epoch();
     const id = entry?.id;
     if (!id || entry?.state !== "ready" || !view()) return setNotice("Not sent: the agent is not ready.");
     const requestId = (prefix: string) => effect.action.startsWith(prefix) ? decodeURIComponent(effect.action.slice(prefix.length)) : undefined;
@@ -242,7 +222,7 @@ export function App(p: AppProps) {
     } finally { pending.delete(actionKey); }
   }
   async function sendMessage(text: string, mode: MessageMode) {
-    const entry = agent(), epoch = gen;
+    const entry = agent(), epoch = session.epoch();
     const id = entry?.id;
     if (!id || entry?.state !== "ready" || !view()) return setNotice("Not queued: the agent is not ready. Your draft is kept.");
     const sent = await session.send(id, text, mode);
@@ -258,7 +238,7 @@ export function App(p: AppProps) {
     setNotice(attempt.mode === "steer" ? "Steer queued; read after the current tool round, or on resume." : "Follow-up queued; read on the next run, or on resume.");
   }
   async function sendOrder(text: string) {
-    const entry = agent(), epoch = gen;
+    const entry = agent(), epoch = session.epoch();
     const id = entry?.id;
     if (!id || entry?.state !== "ready" || !view() || !text.trim()) return;
     try { await api("POST", `${agentPath(id)}/orders`, { text: text.trim() }); if (current(entry, epoch)) setNotice("Order added."); }
@@ -286,7 +266,7 @@ export function App(p: AppProps) {
     const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy());
     // A line opened by this key gets the keyboard after it, so the key isn't typed into it.
     if (next.ui.editing) {
-      const entry = agent(), epoch = gen;
+      const entry = agent(), epoch = session.epoch();
       setTimeout(() => { if (current(entry, epoch)) setUi(next.ui); }, 0);
     }
     else setUi(next.ui);

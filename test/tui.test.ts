@@ -8,7 +8,7 @@ import { initialOperator, MESSAGE_PREFIX } from "../src/core/operator.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import { buildTimeline } from "../src/core/timeline.js";
 import { initialUi, press, setField, specError, type Effect, type Ui } from "../src/tui/keys.js";
-import { roster, sameAgent, startupAllowed, parseLink } from "../src/tui/link.js";
+import { parseLink } from "../src/tui/link.js";
 import { clean, screen, startupScreen } from "../src/tui/screen.js";
 import { example } from "./example.js";
 
@@ -394,8 +394,6 @@ it("switches agents without a view and routes startup actions by state and gener
   expect(press(initialUi(), "x", undefined, 2, waiting).effect).toEqual({ kind: "startup", intent: { id: "slow", generation: 3, action: "cancel" } });
   expect(press(initialUi(), "x", undefined, 2, waiting, true).effect).toBeUndefined();
   expect(startupScreen(waiting).action).toBe("x cancel startup");
-  expect(startupAllowed({ id: "slow", generation: 3, action: "cancel" }, waiting)).toBe(true);
-  expect(startupAllowed({ id: "slow", generation: 2, action: "cancel" }, waiting)).toBe(false);
   expect(press(initialUi(), "R", undefined, 2, stopped, true).effect).toBeUndefined();
   expect(press(initialUi(), "x", undefined, 2, starting, true).effect).toBeUndefined();
   expect(press(initialUi(), "x", fixtureView(), 2, { id: "slow", generation: 3, state: "ready" }).effect).toBeUndefined();
@@ -403,18 +401,6 @@ it("switches agents without a view and routes startup actions by state and gener
   expect(press(draft, "enter", undefined, 2, starting)).toEqual({ ui: draft, effect: { kind: "notice", text: "Not queued: the agent is not ready. Your draft is kept." } });
   expect(startupScreen(stopped)).toMatchObject({ title: "Agent stopped", detail: "MCP failed", action: "R retry startup" });
   expect(startupScreen({ ...starting, phase: "waiting-for-close" }).detail).toContain("previous attempt to close");
-});
-
-it("validates roster state, supports legacy fixtures, and refuses stale startup intents", () => {
-  expect(roster({ env: "local", agents: [{ id: "old", role: "worker" }] }).agents).toEqual([{ id: "old", role: "worker", state: "ready", generation: 0 }]);
-  expect(() => roster({ env: "prod", agents: [{ id: "bad", state: "mystery", generation: 1 }] })).toThrow();
-  const entry = { id: "a", generation: 5, state: "stopped", reason: "Failed" } as const;
-  expect(roster({ env: "staging", agents: [entry] }).agents[0]).toMatchObject(entry);
-  expect(startupAllowed({ id: "a", generation: 5, action: "retry" }, entry)).toBe(true);
-  expect(startupAllowed({ id: "a", generation: 4, action: "retry" }, entry)).toBe(false);
-  expect(startupAllowed({ id: "b", generation: 5, action: "retry" }, entry)).toBe(false);
-  expect(startupAllowed({ id: "a", generation: 5, action: "cancel" }, entry)).toBe(false);
-  expect(sameAgent(entry, { id: "a", generation: 6 })).toBe(false);
 });
 
 it("offers retry and quit when the console can't be reached", () => {

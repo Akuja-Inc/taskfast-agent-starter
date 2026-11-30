@@ -273,12 +273,11 @@ let token = store.get("token");
 const ui = { agent: initialDestination.agent || (initialDestination.invalid ? null : store.get("agent")), tab: initialDestination.tab, capability: initialDestination.capability, invalidDestination: initialDestination.invalid, open: new Set(initialDestination.open), raw: new Set(initialDestination.raw), folds: new Set(), checks: new Set(), draft: "", messageError: "", notices: new Map(), orderDraft: "", error: "", specDraft: null, reopening: false, focusComposer: true, scrollComposer: false, windowN: 12 };
 let revealLinkedPanels = true;
 let list = null, view = null;
-const drafts = new Map(), startupRequests = new Map();
+const drafts = new Map();
 const selected = () => list && list.agents.find((a) => a.id === ui.agent);
-const stateOf = (entry) => entry ? entry.state || "ready" : "missing";
-const generationOf = (entry) => entry ? entry.generation || 0 : 0;
+const stateOf = (entry) => entry ? entry.state : "missing";
+const generationOf = (entry) => entry ? entry.generation : 0;
 const ready = () => stateOf(selected()) === "ready";
-const selectionKey = () => token && ready() ? token + " " + ui.agent + " " + generationOf(selected()) : null;
 function selectAgent(id) {
   if (id === ui.agent) return;
   if (!navigate(destinationAt({ agent: id, open: [], raw: [] }))) {
@@ -367,7 +366,7 @@ function jsonBlock(key, value) {
 }
 async function api(method, path, body, signal) {
   const res = await fetch(path, { method, signal, headers: { authorization: "Bearer " + token, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
-  if (res.status === 401) { capabilities.clear(); token = null; store.drop("token"); render(); throw new Error("The console token was refused. Paste the link pnpm agents printed."); }
+  if (res.status === 401) { capabilities.clear(); token = null; store.drop("token"); render(); const refused = new Error("The console token was refused. Paste the link pnpm agents printed."); refused.status = 401; throw refused; }
   if (!res.ok) {
     let message = res.statusText, safeCapability = false;
     try {
@@ -431,7 +430,24 @@ ${LIVE}
 ${MARKDOWN}
 ${FOLD_POLLS}
 const projection = (${PROJECTION})();
-const session = (${SESSION})({ request: (method, path, body) => api(method, path, body), id: () => crypto.randomUUID(), changed: (scope) => { if (scope === "queue") render(); else updateMessageStatus(); } });
+const session = (${SESSION})({
+  request: (method, path, body, signal) => api(method, path, body, signal), id: () => crypto.randomUUID(),
+  credential: () => token, selected: () => ui.agent, list: () => list, follow: (path, onView, poll) => follow(path, token, onView, poll),
+  changed: (scope) => { if (scope === "queue") render(); else if (scope === "startup") updateStartupStatus(); else updateMessageStatus(); },
+  roster: (next) => {
+    list = next;
+    if (!ui.agent && !ui.invalidDestination) ui.agent = list.agents[0] ? list.agents[0].id : null;
+    if (!ui.invalidDestination) writeDestination(true);
+    ui.reopening = !!ui.agent && !selected();
+  },
+  settled: (differs) => { if (differs) render(); },
+  view: (next) => {
+    view = next;
+    if (next === null) { ui.folds.clear(); ui.checks.clear(); ui.windowN = 12; timelineLength = 0; toEnd = !ui.open.size && !ui.raw.size; } else render();
+  },
+  fail: (text) => { ui.error = text; render(); },
+  unauthorized: (text) => { ui.error = text; render(); },
+});
 const { mentionsMoney, ORDER_SAMPLES, money, usdc, replyKey } = projection;
 const capabilities = (${capabilitiesPage.toString()})({ el, api, readFolder: ${readCapabilityFolder.toString()}, rules: (${capabilityRules.toString()})(), navigate: (route) => {
   ui.capability = route;
@@ -475,7 +491,7 @@ function navigate(next, traversed = false) {
   ui.open = new Set(next.open); ui.raw = new Set(next.raw); ui.error = "";
   toEnd = false; revealLinkedPanels = true;
   if (!traversed) writeDestination();
-  syncSelection(); render(true); void refresh();
+  ui.reopening = !!ui.agent && !selected(); session.sync(); render(true); void refresh();
   return true;
 }
 addEventListener("popstate", (event) => {
@@ -526,76 +542,21 @@ function inlineMarkdown(text) {
 const plain = (node) => node.text !== undefined ? node.text
   : node.head ? [node.head, ...node.rows].flat().map((cell) => cell.map(plain).join("")).join(" ")
   : node.runs ? node.runs.map(plain).join("") + (node.list ? " " + plain(node.list) : "") : node.items.map(plain).join(" ");
-// The stream being followed: which agent with which token, whether it is delivering,
-// and how to stop it.
-let following = { key: null, up: false, stop: () => {} };
-let detailRequest = null, rosterRequest = null;
-function syncSelection() {
-  const key = selectionKey();
-  ui.reopening = !!ui.agent && !selected();
-  if (key === following.key) return;
-  following.stop();
-  if (detailRequest) detailRequest.abort();
-  detailRequest = null; view = null;
-  // Explicit URL references survive startup and generation changes; opaque IDs prevent row drift.
-  ui.folds.clear(); ui.checks.clear(); revealLinkedPanels = true;
-  ui.windowN = 12; timelineLength = 0; toEnd = !ui.open.size && !ui.raw.size;
-  following = { key, up: false, stop: () => {} };
-  if (key) following.stop = follow("/api/agents/" + encodeURIComponent(ui.agent) + "/stream", token,
-    (next) => { if (selectionKey() !== key || following.key !== key) return; view = next; following.up = true; render(); },
-    () => { if (selectionKey() !== key || following.key !== key) return; following.up = false; refreshDetail(); });
-}
-async function refreshDetail() {
-  const key = selectionKey();
-  if (!key || following.up || detailRequest) return;
-  const controller = new AbortController();
-  detailRequest = controller;
-  try {
-    const next = await api("GET", "/api/agents/" + encodeURIComponent(ui.agent), undefined, controller.signal);
-    if (!controller.signal.aborted && selectionKey() === key && following.key === key && !following.up) { view = next; render(); }
-  } catch (error) {
-    if (!controller.signal.aborted && selectionKey() === key) { ui.error = error.message; render(); }
-  } finally { if (detailRequest === controller) detailRequest = null; }
-}
-// Roster polling never awaits a view or MCP. Even a hung detail request cannot
-// hide another agent's startup outcome or keep a cancelled generation on screen.
 async function refresh() {
-  if (!token || rosterRequest) { render(); return; }
-  const auth = token;
-  const controller = new AbortController();
-  rosterRequest = controller;
-  const timeout = setTimeout(() => controller.abort(), 5000);
-  try {
-    const next = await api("GET", "/api/agents", undefined, controller.signal);
-    if (token !== auth) return;
-    const changed = JSON.stringify(list) !== JSON.stringify(next);
-    list = next;
-    if (!ui.agent && !ui.invalidDestination) ui.agent = list.agents[0] ? list.agents[0].id : null;
-    if (!ui.invalidDestination) writeDestination(true);
-    syncSelection();
-    if (changed) render();
-    void refreshDetail();
-  } catch (error) { if (token === auth) { ui.error = controller.signal.aborted ? "Cannot refresh agent status. Retrying…" : error.message; render(); } }
-  finally { clearTimeout(timeout); if (rosterRequest === controller) rosterRequest = null; }
+  if (!token) { render(); return; }
+  await session.poll();
 }
 async function startupAction(action) {
-  const entry = selected();
-  if (!entry || (action === "retry" ? stateOf(entry) !== "stopped" : stateOf(entry) !== "starting")) return;
-  const key = entry.id + "/" + generationOf(entry);
-  if (startupRequests.get(key)?.pending) return;
-  const state = { pending: true, text: action === "retry" ? "Requesting retry…" : "Requesting cancellation…" };
-  startupRequests.set(key, state);
-  updateStartupStatus();
-  try {
-    await api("POST", "/api/agents/" + encodeURIComponent(entry.id) + "/startup/" + action, { generation: generationOf(entry) });
-    state.text = action === "retry" ? "Retry accepted. Waiting for startup status." : "Cancellation accepted. Waiting for startup status.";
-  } catch (error) { state.text = "Request not confirmed. " + error.message; }
-  finally { state.pending = false; updateStartupStatus(); void refresh(); }
+  await session.startup(action);
+  void refresh();
 }
+const startupText = (state) => state.pending ? (state.action === "retry" ? "Requesting retry…" : "Requesting cancellation…")
+  : state.sent ? (state.action === "retry" ? "Retry accepted. Waiting for startup status." : "Cancellation accepted. Waiting for startup status.")
+  : "Request not confirmed. " + state.error;
 function updateStartupStatus() {
-  const state = startupRequests.get(ui.agent + "/" + generationOf(selected()));
+  const state = session.state().startup[ui.agent + "/" + generationOf(selected())];
   const feedback = document.querySelector(".startup-feedback"), button = document.querySelector(".startup-action");
-  if (feedback) feedback.textContent = state ? state.text : "";
+  if (feedback) feedback.textContent = state ? startupText(state) : "";
   if (button) button.setAttribute("aria-disabled", String(!!state?.pending));
 }
 function startupPanel() {
@@ -1364,7 +1325,7 @@ function unlock() {
     el("div", { class: "brand" }, el("span", { class: "sq you" }, pict("agent", 16)), "Agent console"),
     el("h1", { style: "margin:0", text: "Unlock the console" }),
     el("p", { style: "margin:0", text: "When pnpm agents --console starts, it prints a console link with a one-time token. Open that link, or paste the token here." }),
-    el("form", { style: "display:flex;flex-direction:column;gap:12px", onsubmit: (e) => { e.preventDefault(); if (/^[0-9a-f]{64}$/.test(value.trim())) { token = value.trim(); store.set("token", token); refresh(); } else { ui.error = "That is not a console token."; render(); } } },
+    el("form", { style: "display:flex;flex-direction:column;gap:12px", onsubmit: (e) => { e.preventDefault(); if (/^[0-9a-f]{64}$/.test(value.trim())) { token = value.trim(); store.set("token", token); session.resume(); refresh(); } else { ui.error = "That is not a console token."; render(); } } },
       el("label", {}, "Console token", el("input", { type: "password", autocomplete: "off", oninput: (e) => { value = e.target.value; } })),
       el("button", { type: "submit", class: "primary", style: "align-self:flex-start", text: "Unlock" })),
     ui.error ? el("div", { class: "error", role: "alert", text: ui.error }) : null,
