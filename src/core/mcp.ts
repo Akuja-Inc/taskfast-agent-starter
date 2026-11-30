@@ -1,7 +1,6 @@
-import { McpAbortError, McpClient, McpTimeoutError, StreamableHttpTransport, type McpTransport, type Tool } from "@earendil-works/pi-mcp";
-import { OwnedStdioTransport } from "./mcp-transport.js";
-import { mcpOutput } from "./mcp-output.js";
-import { saveMedia, AV_LIMIT } from "./artifacts.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { McpAbortError, McpClient, McpTimeoutError, StdioTransport, StreamableHttpTransport, toLlmContent, type CallToolResult, type McpTransport, type Tool } from "@earendil-works/pi-mcp";
+import { saveMedia, isMediaType, omittedLine, AV_LIMIT } from "./artifacts.js";
 import { CleanupError } from "./cleanup-error.js";
 import type { TSchema } from "@earendil-works/pi-ai";
 import { defineTool, ROOT_CONVERSATION_ID, type ToolRegistration } from "@earendil-works/pi-durable";
@@ -22,6 +21,93 @@ const CALL_TIMEOUT_MS = 30_000;
 // ponytail: Pi-mcp 1.2.0's stdio reader copies its whole buffer per chunk, so a 50 MB
 // image takes about 23 s of the 30 s call timeout; revisit at the next Pi pin.
 const MAX_MESSAGE_BYTES = 80 * 1024 * 1024;
+
+const MAX_BYTES = 32 * 1024;
+const TRUNCATED = "\n[truncated]";
+
+// media turns a direct image or audio block, or an embedded media blob, into the line the model reads.
+export function mcpOutput(result: CallToolResult, secrets: readonly string[], media = (mimeType: string, _data: string) => omittedLine(mimeType)): string {
+  // Pi replaces non-image blobs with placeholders. Capture every media blob from the
+  // original blocks first; resource links remain text and are never fetched.
+  const parts = (result.content ?? []).flatMap((block) => {
+    if (block.type === "resource" && "blob" in block.resource) {
+      const { mimeType, blob } = block.resource;
+      if (isMediaType(mimeType)) return [media(mimeType, blob)];
+    }
+    // Pi turns an audio block into a text placeholder, so capture it from the original.
+    if (block.type === "audio" && isMediaType(block.mimeType)) return [media(block.mimeType, block.data)];
+    return toLlmContent({ content: [block] }).map((part) => part.type === "text" ? part.text : media(part.mimeType, part.data));
+  });
+  if (result.structuredContent !== undefined) parts.push(JSON.stringify(result.structuredContent, null, 2));
+  // Redact before cutting so even a credential that crosses the boundary is removed.
+  const text = redact(parts.join("\n"), secrets);
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= MAX_BYTES) return text;
+  let end = MAX_BYTES - Buffer.byteLength(TRUNCATED, "utf8");
+  // The first excluded byte must not be a UTF-8 continuation byte.
+  while ((bytes.readUInt8(end) & 0xc0) === 0x80) end--;
+  return bytes.subarray(0, end).toString("utf8") + TRUNCATED;
+}
+
+// Pi-mcp 1.2.0 forgets the process group when the direct child exits. Retain our
+// ownership until cleanup completes, including a crash before client.close().
+export class OwnedStdioTransport extends StdioTransport {
+  private group: number | undefined;
+  private closing: Promise<void> | undefined;
+  private watching: ReturnType<typeof setInterval> | undefined;
+
+  constructor(options: ConstructorParameters<typeof StdioTransport>[0]) {
+    super(options);
+    this.onClose(() => { void this.close().catch(() => {}); });
+  }
+
+  override async start(): Promise<void> {
+    const starting = super.start();
+    // spawn is synchronous inside start(), before its first await.
+    if (process.platform !== "win32") this.group = this.pid;
+    await starting;
+    if (this.group !== undefined && !this.closing) {
+      // Node's child "close" waits for inherited pipes, even after parent exit.
+      // The pinned transport exposes only its PID, not the child exit event.
+      this.watching = setInterval(() => {
+        if (this.group !== undefined && !parentAlive(this.group)) void this.close().catch(() => {});
+      }, 100);
+      this.watching.unref();
+    }
+  }
+
+  override close(): Promise<void> {
+    // Assign before super.close can synchronously emit a close notification.
+    return this.closing ??= Promise.resolve().then(async () => {
+      clearInterval(this.watching);
+      try { await super.close(); }
+      finally {
+        const group = this.group;
+        this.group = undefined;
+        if (group !== undefined && signalGroup(group, "SIGTERM")) {
+          await delay(100);
+          signalGroup(group, "SIGKILL");
+        }
+        this.emitClose();
+      }
+    });
+  }
+}
+
+function parentAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; }
+  catch (error) {
+    return !(error instanceof Error && "code" in error && error.code === "ESRCH");
+  }
+}
+
+function signalGroup(group: number, signal: NodeJS.Signals): boolean {
+  try { process.kill(-group, signal); return true; }
+  catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ESRCH") return false;
+    throw error;
+  }
+}
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 

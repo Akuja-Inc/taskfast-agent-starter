@@ -1,6 +1,6 @@
 import type { CallToolResult } from "@earendil-works/pi-mcp";
 import { expect, it } from "vitest";
-import { mcpOutput } from "./mcp-output.js";
+import { mcpOutput } from "./mcp.js";
 import { AUDIO, FILES } from "../../test/fixtures/mcp/server.mjs";
 
 const textResult = (text: string): CallToolResult => ({ content: [{ type: "text", text }] });
