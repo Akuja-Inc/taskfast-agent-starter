@@ -1,11 +1,10 @@
-import { McpAbortError, McpClient, McpTimeoutError, StreamableHttpTransport, type McpTransport, type Tool } from "@earendil-works/pi-mcp";
-import { OwnedStdioTransport } from "./mcp-transport.js";
-import { mcpOutput } from "./mcp-output.js";
-import { saveMedia, AV_LIMIT } from "./artifacts.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { McpAbortError, McpClient, McpTimeoutError, StdioTransport, StreamableHttpTransport, toLlmContent, type CallToolResult, type McpTransport, type Tool } from "@earendil-works/pi-mcp";
+import { mediaLine, AV_LIMIT } from "./artifacts.js";
 import { CleanupError } from "./cleanup-error.js";
 import type { TSchema } from "@earendil-works/pi-ai";
 import { defineTool, ROOT_CONVERSATION_ID, type ToolRegistration } from "@earendil-works/pi-durable";
-import { mcpToolName, redact, toolHash, type McpServer } from "./mcp-config.js";
+import { label, mcpToolName, redact, toolHash, type McpServer } from "./mcp-config.js";
 import type { Capability } from "./capability.js";
 
 // Owner-approved read tools from an agent's MCP servers. Each server gets its own client
@@ -14,6 +13,7 @@ import type { Capability } from "./capability.js";
 const MAX_TOOLS = 100;
 const MAX_SCHEMA = 16 * 1024;
 const MAX_DESCRIPTION = 1024;
+const MAX_DEFINITION = 48 * 1024;
 const CONNECT_TIMEOUT_MS = 10_000;
 const CALL_TIMEOUT_MS = 30_000;
 // A 50 MB image, the server's upload limit, is about 70 MB of base64 in one JSON-RPC
@@ -21,6 +21,96 @@ const CALL_TIMEOUT_MS = 30_000;
 // ponytail: Pi-mcp 1.2.0's stdio reader copies its whole buffer per chunk, so a 50 MB
 // image takes about 23 s of the 30 s call timeout; revisit at the next Pi pin.
 const MAX_MESSAGE_BYTES = 80 * 1024 * 1024;
+
+const MAX_BYTES = 32 * 1024;
+const TRUNCATED = "\n[truncated]";
+
+// media turns a direct image or audio block, or an embedded media blob, into the line the model reads.
+export function mcpOutput(result: CallToolResult, secrets: readonly string[], media: (mimeType: string, data: string) => string | undefined = (mimeType, data) => mediaLine(undefined, mimeType, data)): string {
+  // Pi replaces non-image blobs with placeholders. Capture every media blob from the
+  // original blocks first; resource links remain text and are never fetched.
+  const parts = (result.content ?? []).flatMap((block) => {
+    if (block.type === "resource" && "blob" in block.resource) {
+      const line = block.resource.mimeType === undefined ? undefined : media(block.resource.mimeType, block.resource.blob);
+      if (line !== undefined) return [line];
+    }
+    // Pi turns an audio block into a text placeholder, so capture it from the original.
+    if (block.type === "audio") {
+      const line = media(block.mimeType, block.data);
+      if (line !== undefined) return [line];
+    }
+    return toLlmContent({ content: [block] }).map((part) => part.type === "text" ? part.text : media(part.mimeType, part.data) ?? `[${part.mimeType} image omitted]`);
+  });
+  if (result.structuredContent !== undefined) parts.push(JSON.stringify(result.structuredContent, null, 2));
+  // Redact before cutting so even a credential that crosses the boundary is removed.
+  const text = redact(parts.join("\n"), secrets);
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= MAX_BYTES) return text;
+  let end = MAX_BYTES - Buffer.byteLength(TRUNCATED, "utf8");
+  // The first excluded byte must not be a UTF-8 continuation byte.
+  while ((bytes.readUInt8(end) & 0xc0) === 0x80) end--;
+  return bytes.subarray(0, end).toString("utf8") + TRUNCATED;
+}
+
+// Pi-mcp 1.2.0 forgets the process group when the direct child exits. Retain our
+// ownership until cleanup completes, including a crash before client.close().
+export class OwnedStdioTransport extends StdioTransport {
+  private group: number | undefined;
+  private closing: Promise<void> | undefined;
+  private watching: ReturnType<typeof setInterval> | undefined;
+
+  constructor(options: ConstructorParameters<typeof StdioTransport>[0]) {
+    super(options);
+    this.onClose(() => { void this.close().catch(() => {}); });
+  }
+
+  override async start(): Promise<void> {
+    const starting = super.start();
+    // spawn is synchronous inside start(), before its first await.
+    if (process.platform !== "win32") this.group = this.pid;
+    await starting;
+    if (this.group !== undefined && !this.closing) {
+      // Node's child "close" waits for inherited pipes, even after parent exit.
+      // The pinned transport exposes only its PID, not the child exit event.
+      this.watching = setInterval(() => {
+        if (this.group !== undefined && !parentAlive(this.group)) void this.close().catch(() => {});
+      }, 100);
+      this.watching.unref();
+    }
+  }
+
+  override close(): Promise<void> {
+    // Assign before super.close can synchronously emit a close notification.
+    return this.closing ??= Promise.resolve().then(async () => {
+      clearInterval(this.watching);
+      try { await super.close(); }
+      finally {
+        const group = this.group;
+        this.group = undefined;
+        if (group !== undefined && signalGroup(group, "SIGTERM")) {
+          await delay(100);
+          signalGroup(group, "SIGKILL");
+        }
+        this.emitClose();
+      }
+    });
+  }
+}
+
+function parentAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; }
+  catch (error) {
+    return !(error instanceof Error && "code" in error && error.code === "ESRCH");
+  }
+}
+
+function signalGroup(group: number, signal: NodeJS.Signals): boolean {
+  try { process.kill(-group, signal); return true; }
+  catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ESRCH") return false;
+    throw error;
+  }
+}
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -41,8 +131,8 @@ function transport(server: McpServer): McpTransport {
 // A tool's input schema as Pi's validator takes it; anything but a bounded object schema is refused.
 function parameters(tool: Tool, where: string): TSchema {
   const schema = tool.inputSchema;
-  if (schema?.type !== "object") throw new Error(`${where}: tool ${tool.name}'s input schema must be an object schema`);
-  if (JSON.stringify(schema).length > MAX_SCHEMA) throw new Error(`${where}: tool ${tool.name}'s input schema is larger than ${MAX_SCHEMA} characters`);
+  if (schema?.type !== "object") throw new Error(`${where}: tool ${label(tool.name)}'s input schema must be an object schema`);
+  if (JSON.stringify(schema).length > MAX_SCHEMA) throw new Error(`${where}: tool ${label(tool.name)}'s input schema is larger than ${MAX_SCHEMA} characters`);
   return { ...schema, properties: schema.properties ?? {} } as unknown as TSchema;
 }
 
@@ -78,6 +168,40 @@ async function connectServer(server: McpServer, client: McpClient, close: () => 
   }
 }
 
+interface CheckedTool { tool: Tool; name: string; hash: string; blocked: boolean; parameters: TSchema; shown: string }
+
+// The one review of a server's listed tools, run by discovery and at every agent open. A tool
+// is bounded and named the same way on both paths, so what the owner reviewed is what runs.
+function checkTools(server: McpServer, listed: Tool[]): CheckedTool[] {
+  const where = `mcp ${server.name}`;
+  const secrets = Object.values(server.credentials);
+  if (listed.length > MAX_TOOLS) throw new Error(`${where}: the server offers more than ${MAX_TOOLS} tools`);
+  const names = new Set<string>();
+  return listed.map((tool) => {
+    // Do not rewrite schemas/names to hide secrets: doing so could change the
+    // approved contract. Refuse the definition before any diagnostic or exposure.
+    const definition = secrets.some(Boolean) ? JSON.stringify(tool) : "";
+    if (secrets.some((secret) => secret && definition.includes(JSON.stringify(secret).slice(1, -1)))) {
+      throw new Error(`${where}: a tool definition contains a configured credential; remove it on the server`);
+    }
+    if (!tool.name || tool.name.length > 128) throw new Error(`${where}: a tool name must be 1-128 characters`);
+    const shown = tool.description ?? tool.title ?? "";
+    if (typeof shown !== "string") throw new Error(`${where}: tool ${label(tool.name)}'s description must be text`);
+    if (shown.length > MAX_DESCRIPTION) throw new Error(`${where}: tool ${label(tool.name)}'s description is longer than ${MAX_DESCRIPTION} characters`);
+    // Only the reviewed fields count, so a size refusal always comes with a new fingerprint.
+    const { name, title, description, inputSchema, outputSchema, annotations } = tool;
+    if (JSON.stringify({ name, title, description, inputSchema, outputSchema, annotations }).length > MAX_DEFINITION) throw new Error(`${where}: tool ${label(tool.name)}'s definition is larger than ${MAX_DEFINITION} characters`);
+    if (outputSchema !== undefined && JSON.stringify(outputSchema).length > MAX_SCHEMA) throw new Error(`${where}: tool ${label(tool.name)}'s output schema is larger than ${MAX_SCHEMA} characters`);
+    const modelName = mcpToolName(server.name, tool.name);
+    if (names.has(modelName)) throw new Error(`${where}: tool ${label(tool.name)} would be named ${modelName}, which another tool already uses`);
+    names.add(modelName);
+    return {
+      tool, name: modelName, shown, parameters: parameters(tool, where), hash: toolHash(tool),
+      blocked: annotations?.readOnlyHint === false || annotations?.destructiveHint === true,
+    };
+  });
+}
+
 export interface DiscoveredMcpTool {
   name: string; description: string; inputSchema: unknown; outputSchema?: unknown;
   annotations?: unknown; hash: string; blocked: boolean;
@@ -90,24 +214,12 @@ export async function discoverMcp(server: McpServer, options: { signal?: AbortSi
   const close = () => closing ??= Promise.resolve().then(() => client.close());
   try {
     const tools = await connectServer(server, client, close, options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS, options.signal);
-    if (tools.length > MAX_TOOLS) throw new Error("too many tools");
-    const names = new Set<string>();
-    return tools.map((tool) => {
-      const definition = JSON.stringify(tool);
-      if (Object.values(server.credentials).some((secret) => secret && definition.includes(JSON.stringify(secret).slice(1, -1)))) throw new Error("tool definition contains a credential");
-      if (!tool.name || tool.name.length > 128 || (tool.description?.length ?? 0) > MAX_DESCRIPTION || definition.length > 48 * 1024) throw new Error("tool metadata exceeds review limits");
-      const name = mcpToolName(server.name, tool.name);
-      if (names.has(name)) throw new Error("tool names collide");
-      names.add(name);
-      parameters(tool, `mcp ${server.name}`);
-      if (tool.outputSchema !== undefined && JSON.stringify(tool.outputSchema).length > MAX_SCHEMA) throw new Error("output schema exceeds review limits");
-      return {
-        name: tool.name, description: tool.description ?? tool.title ?? "", inputSchema: tool.inputSchema,
-        ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
-        ...(tool.annotations === undefined ? {} : { annotations: tool.annotations }),
-        hash: toolHash(tool), blocked: tool.annotations?.readOnlyHint === false || tool.annotations?.destructiveHint === true,
-      };
-    });
+    return checkTools(server, tools).map(({ tool, shown, hash, blocked }) => ({
+      name: tool.name, description: shown, inputSchema: tool.inputSchema,
+      ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
+      ...(tool.annotations === undefined ? {} : { annotations: tool.annotations }),
+      hash, blocked,
+    }));
   } catch (error) {
     throw new Error(redact(`mcp ${server.name}: discovery failed: ${message(error)}`, Object.values(server.credentials)));
   } finally { await close(); }
@@ -118,35 +230,27 @@ function approvedTools(server: McpServer, client: McpClient, listed: Tool[], o: 
   const where = `mcp ${server.name}`;
   const secrets = Object.values(server.credentials);
   const { callTimeoutMs } = o;
-  if (listed.length > MAX_TOOLS) throw new Error(`${where}: the server offers more than ${MAX_TOOLS} tools`);
+  const checked = checkTools(server, listed);
   const offered = new Set(listed.map((tool) => tool.name));
   for (const name of Object.keys(server.tools)) if (!offered.has(name)) throw new Error(`${where}: approved tool ${name} is not offered by the server`);
   const registrations: ToolRegistration[] = [];
-  for (const tool of listed) {
-    // Do not rewrite schemas/names to hide secrets: doing so could change the
-    // approved contract. Refuse the definition before any diagnostic or exposure.
-    const definition = JSON.stringify(tool);
-    if (secrets.some((secret) => secret && definition.includes(JSON.stringify(secret).slice(1, -1)))) {
-      throw new Error(`${where}: a tool definition contains a configured credential; remove it on the server`);
-    }
-    const hash = toolHash(tool);
+  for (const { tool, name, hash, blocked, parameters: schema, shown } of checked) {
     const approved = server.tools[tool.name];
     if (approved === undefined) {
-      o.log(`${where}: tool ${tool.name} is not approved; to approve it, add ${JSON.stringify(tool.name)}: "${hash}" to servers.${server.name}.tools in mcp.json`);
+      o.log(`${where}: tool ${label(tool.name)} is not approved; to approve it, add ${label(JSON.stringify(tool.name))}: "${hash}" to servers.${server.name}.tools in mcp.json`);
       continue;
     }
-    if (approved !== hash) throw new Error(`${where}: tool ${tool.name} changed since you approved it; review it, then approve its new fingerprint ${hash}`);
+    if (approved !== hash) throw new Error(`${where}: tool ${label(tool.name)} changed since you approved it; review it, then approve its new fingerprint ${hash}`);
     // A server's own claim that a tool writes is believed; its claim that a tool only reads approves nothing.
-    if (tool.annotations?.readOnlyHint === false || tool.annotations?.destructiveHint === true) throw new Error(`${where}: tool ${tool.name} is marked by its server as a write; only reads can be approved`);
-    const name = mcpToolName(server.name, tool.name);
-    if (o.taken.has(name)) throw new Error(`${where}: tool ${tool.name} would be named ${name}, which another tool already uses`);
+    if (blocked) throw new Error(`${where}: tool ${label(tool.name)} is marked by its server as a write; only reads can be approved`);
+    if (o.taken.has(name)) throw new Error(`${where}: tool ${label(tool.name)} would be named ${name}, which another tool already uses`);
     o.taken.add(name);
     // The call keeps only the server's name for the tool, not its whole definition.
     const remote = tool.name;
     registrations.push(defineTool({
       name,
-      description: `From MCP server ${server.name}, approved by your operator as a read: ${(tool.description ?? tool.title ?? tool.name).slice(0, MAX_DESCRIPTION)}`,
-      parameters: parameters(tool, where),
+      description: `From MCP server ${server.name}, approved by your operator as a read: ${shown || tool.name}`,
+      parameters: schema,
       // An external read can cost money or change over time, so an interrupted call is never rerun.
       replay: "unsafe", executionMode: "sequential",
       execute: async (args, api, ctx) => {
@@ -165,7 +269,7 @@ function approvedTools(server: McpServer, client: McpClient, listed: Tool[], o: 
           throw new Error(redact(`${where}: ${remote} failed: ${message(reason)}`, secrets));
         }
         // Media is saved before the result returns, so every handle the model reads names a file.
-        const media = o.agentDir === undefined ? undefined : (mimeType: string, data: string) => saveMedia(o.agentDir!, mimeType, data);
+        const media = (mimeType: string, data: string) => mediaLine(o.agentDir, mimeType, data);
         return { output: [{ type: "text", text: mcpOutput(result, secrets, media) }], isError: result.isError === true };
       },
     }));

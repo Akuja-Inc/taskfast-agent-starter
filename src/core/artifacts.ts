@@ -60,9 +60,15 @@ export const MEDIA_FILES = or((["image", "video", "audio", "document", "archive"
 export const mediaDigest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex").slice(0, 16);
 // Own keys only, so a type such as "constructor" finds nothing.
 const mediaType = (mimeType: string | undefined) => mimeType !== undefined && Object.hasOwn(MEDIA_TYPES, mimeType) ? MEDIA_TYPES[mimeType] : undefined;
-export const isMediaType = (mimeType: string | undefined): mimeType is string => mediaType(mimeType) !== undefined;
 // Pi hands over any image/* block, so a type outside the table is an image.
-export const omittedLine = (mimeType: string, why = "") => `[${mimeType} ${mediaType(mimeType)?.kind ?? "image"} omitted${why}]`;
+const omittedLine = (mimeType: string, why = "") => `[${mimeType} ${mediaType(mimeType)?.kind ?? "image"} omitted${why}]`;
+
+// The line an MCP result shows for one media block: nothing for a type the kit never captures,
+// an omitted line when there is no agent folder to save into, otherwise the saved handle.
+export function mediaLine(agentDir: string | undefined, mimeType: string, data: string): string | undefined {
+  if (!mediaType(mimeType)) return undefined;
+  return agentDir === undefined ? omittedLine(mimeType) : saveMedia(agentDir, mimeType, data);
+}
 
 // Saves one media block before returning its handle. Other kinds keep the server's size
 // limit; video and audio have a lower capture cap to fit the pinned MCP transport.
