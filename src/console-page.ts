@@ -1095,7 +1095,7 @@ function updateQueueRow(row, message) {
   const text = row.querySelector(".queue-text");
   if (text.textContent !== message.text) text.textContent = message.text;
   const agent = ui.agent, tracked = (session.state().queue[agent] || {})[message.requestId];
-  const state = tracked && tracked.op === "steer" ? tracked : undefined, withdrawal = tracked && tracked.op === "withdraw" ? tracked : undefined;
+  const state = tracked && tracked.op === "steer" ? tracked : undefined, withdrawal = tracked && tracked.op === "withdraw" ? tracked : undefined, steered = !!(tracked && (tracked.steered || (state && state.done)));
   row.querySelector(".queue-error").textContent = (withdrawal && withdrawal.error) || (state && state.error) || "";
   const actions = row.querySelector(".queue-actions");
   let withdraw = row.querySelector(".queue-withdraw");
@@ -1108,10 +1108,10 @@ function updateQueueRow(row, message) {
   let button = row.querySelector(".queue-promote");
   if (message.mode === "followUp") {
     if (!button) { button = el("button", { type: "button", class: "queue-promote", "aria-describedby": text.getAttribute("id"), onclick: () => promoteMessage(message.requestId, agent) }); actions.insertBefore(button, withdraw); }
-    button.textContent = state && state.pending ? "Steering…" : state && state.done ? "Sent" : "Steer";
+    button.textContent = state && state.pending ? "Steering…" : steered ? "Sent" : "Steer";
     // aria-disabled keeps focused controls in the keyboard order. Both handlers
     // ignore duplicate clicks and serialize this row's two actions.
-    button.setAttribute("aria-disabled", String(!!((state && (state.pending || state.done)) || (withdrawal && (withdrawal.pending || withdrawal.done)))));
+    button.setAttribute("aria-disabled", String(!!((state && state.pending) || steered || (withdrawal && (withdrawal.pending || withdrawal.done)))));
   } else if (button) { if (document.activeElement === button) withdraw.focus({ preventScroll: true }); button.remove(); }
 }
 // No band: each waiting row is muted and marked "Queued" at its top right. The

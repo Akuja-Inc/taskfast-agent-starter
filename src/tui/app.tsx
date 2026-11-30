@@ -102,7 +102,7 @@ export function App(p: AppProps) {
   // its steer and withdrawal tracking. The in-flight guard for other actions stays here.
   const pending = new Set<string>();
   // A started queue request clears the last notice, so an old success never shows beside it.
-  const session = consoleSession({ request: (method, path, body) => api(method, path, body), id: () => crypto.randomUUID(), changed: (scope) => { if (scope === "queue") setNotice(""); } });
+  const session = consoleSession({ request: (method, path, body) => api(method, path, body), id: () => crypto.randomUUID(), changed: (scope, started) => { if (scope === "queue" && started) setNotice(""); } });
   let stop = () => {};
   // Retry and agent switches fire unawaited connects; each is numbered so a stale one
   // can't assign its follow later or overwrite the newer agent's view.

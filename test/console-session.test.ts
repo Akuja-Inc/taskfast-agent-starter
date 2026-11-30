@@ -157,3 +157,40 @@ it("announces a started queue request, and nothing for a request it ignores", as
   await first;
   expect(scopes).toEqual(["queue", "queue"]);
 });
+
+it("sends a different draft while an earlier send is still running, and blocks only a repeat of the same text", async () => {
+  const gates = [deferred(), deferred()];
+  let n = 0;
+  const { session, calls } = make(() => gates[n++].promise);
+  const first = session.send("shop", "follow up", "followUp");
+  expect(await session.send("shop", " follow up ", "steer")).toEqual({ status: "skipped" });
+  const second = session.send("shop", "urgent", "steer");
+  expect(calls.map((call) => call.body)).toEqual([{ requestId: "id-1", text: "follow up" }, { requestId: "id-2", text: "urgent", steer: true }]);
+  expect(session.state().composer.shop.pending).toBe(true);
+  gates[0].resolve();
+  expect((await first).status).toBe("sent");
+  expect(session.state().composer.shop).toMatchObject({ pending: true, attempt: { requestId: "id-2" } });
+  gates[1].resolve();
+  expect((await second).status).toBe("sent");
+  expect(session.state().composer).toEqual({});
+});
+
+it("keeps a finished steer on the row when a later withdrawal fails, beside the withdrawal's error", async () => {
+  let fail = false;
+  const { session, calls } = make(async () => { if (fail) throw new Refused(500, "boom"); return null; });
+  expect((await session.steer("shop", "a")).status).toBe("done");
+  fail = true;
+  expect((await session.withdraw("shop", "a")).status).toBe("failed");
+  expect(session.state().queue.shop.a).toMatchObject({ op: "withdraw", steered: true, error: "Could not withdraw this message. Try again. boom" });
+  expect(await session.steer("shop", "a")).toEqual({ status: "skipped" });
+  fail = false;
+  expect((await session.withdraw("shop", "a")).status).toBe("done");
+  expect(calls).toHaveLength(3);
+});
+
+it("tells the adapter which call starts a queue request, so a finishing request can leave notices alone", async () => {
+  const seen: unknown[][] = [];
+  const session = consoleSession({ request: async () => null, id: () => "x", changed: (...args) => seen.push(args) });
+  await session.withdraw("shop", "a");
+  expect(seen).toEqual([["queue", true], ["queue", false]]);
+});

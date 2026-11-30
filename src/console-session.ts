@@ -7,16 +7,17 @@ export type SessionMode = "followUp" | "steer";
 export interface SessionDeps {
   request(method: string, path: string, body?: unknown): Promise<unknown>;
   id(): string;
-  changed?(scope: "composer" | "queue"): void;
+  changed?(scope: "composer" | "queue", started: boolean): void;
 }
 
 export function consoleSession(deps: SessionDeps) {
   type Attempt = { requestId: string; text: string; mode: SessionMode };
   type Composer = { attempt?: Attempt; pending: boolean; error: string };
-  type Row = { op: "steer" | "withdraw"; pending: boolean; done: boolean; error: string };
+  type Row = { op: "steer" | "withdraw"; pending: boolean; done: boolean; error: string; steered?: boolean };
   const composer: Record<string, Composer> = Object.create(null);
   const queue: Record<string, Record<string, Row>> = Object.create(null);
-  const changed = (scope: "composer" | "queue") => deps.changed?.(scope);
+  const changed = (scope: "composer" | "queue", started: boolean) => deps.changed?.(scope, started);
+  const sending: Record<string, Set<string>> = Object.create(null);
   const base = (agent: string) => "/api/agents/" + encodeURIComponent(agent);
   const reason = (error: unknown) => error instanceof Error ? error.message : String(error);
   const statusOf = (error: unknown) => (error as { status?: number } | null)?.status;
@@ -30,19 +31,26 @@ export function consoleSession(deps: SessionDeps) {
   async function send(agent: string, text: string, mode: SessionMode) {
     const trimmed = text.trim();
     const state: Composer = composer[agent] ??= { pending: false, error: "" };
-    if (!trimmed || state.pending) return { status: "skipped" as const };
+    const running = sending[agent] ??= new Set();
+    if (!trimmed || running.has(trimmed)) return { status: "skipped" as const };
     const attempt = state.attempt?.text === trimmed ? state.attempt : state.attempt = { requestId: deps.id(), text: trimmed, mode };
+    running.add(trimmed);
     state.pending = true;
     state.error = "";
-    changed("composer");
+    changed("composer", true);
     try {
       await deps.request("POST", base(agent) + "/messages", { requestId: attempt.requestId, text: attempt.text, ...(attempt.mode === "steer" ? { steer: true } : {}) });
-      delete composer[agent];
+      if (state.attempt === attempt) delete composer[agent];
       return { status: "sent" as const, attempt };
     } catch (error) {
-      state.error = reason(error);
-      return { status: "failed" as const, attempt, reason: state.error };
-    } finally { state.pending = false; changed("composer"); }
+      if (state.attempt === attempt) state.error = reason(error);
+      return { status: "failed" as const, attempt, reason: reason(error) };
+    } finally {
+      running.delete(trimmed);
+      if (!running.size) delete sending[agent];
+      state.pending = running.size > 0;
+      changed("composer", false);
+    }
   }
 
   // One entry per visible row. A steer waits out a steer or withdrawal that is running
@@ -50,9 +58,9 @@ export function consoleSession(deps: SessionDeps) {
   async function act(agent: string, requestId: string, op: Row["op"], path: string, method: string, failure: string) {
     const rows = queue[agent] ??= Object.create(null);
     const previous = rows[requestId];
-    if (previous && (op === "steer" ? previous.pending || previous.done : previous.op === "withdraw" ? previous.pending || previous.done : previous.pending)) return { status: "skipped" as const };
-    const row: Row = rows[requestId] = { op, pending: true, done: false, error: "" };
-    changed("queue");
+    if (previous && (op === "steer" ? previous.pending || previous.done || previous.steered : previous.op === "withdraw" ? previous.pending || previous.done : previous.pending)) return { status: "skipped" as const };
+    const row: Row = rows[requestId] = { op, pending: true, done: false, error: "", steered: previous?.steered || (previous?.op === "steer" && previous.done) || undefined };
+    changed("queue", true);
     try {
       await deps.request(method, base(agent) + path);
       row.done = true;
@@ -61,7 +69,7 @@ export function consoleSession(deps: SessionDeps) {
       if (late(error)) { row.done = true; return { status: "late" as const }; }
       row.error = failure + reason(error);
       return { status: "failed" as const, reason: reason(error) };
-    } finally { row.pending = false; changed("queue"); }
+    } finally { row.pending = false; changed("queue", false); }
   }
 
   // Forgets finished rows the view no longer lists, so tracking never outgrows the queue.
