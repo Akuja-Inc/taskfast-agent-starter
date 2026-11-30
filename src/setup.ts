@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 import input from "@inquirer/input";
 import password from "@inquirer/password";
 import { createAgentModels, providerSource } from "./core/model.js";
-import { credentialSetting, folderFile, PASSWORD_PATH, syncDirectory, WALLET_PATH, writeFileAtomic } from "./core/folder.js";
+import { assertFlushable, credentialSetting, folderFile, PASSWORD_PATH, syncDirectory, WALLET_PATH, writeFileAtomic } from "./core/folder.js";
 import { captureCli, exportTaskfastSkill, mergeProvenance, readProvenance, SkillExportError, TASKFAST_SKILL, type CaptureLimits, type ExportedSkill } from "./skill-export.js";
 import { atLeast, parseTaskfastVersion, resolveTaskfastBin } from "./core/cli.js";
 import { SKILLS_PATH } from "./core/skills.js";
@@ -280,13 +280,14 @@ const agentProblem = (root: string, v: string) => {
 
 const SKILL = TASKFAST_SKILL;
 type Bundle = { version: string; files: Map<string, string>; provenance: string };
-function exportBundle(io: SetupIO, cliEnv: string, dir: string): Bundle {
+function exportBundle(io: SetupIO, cliEnv: string, dir: string, id: string): Bundle {
   let exported: ExportedSkill;
   try { exported = exportTaskfastSkill({ bin: cliBin(io), cliEnv, path: io.env.PATH ?? "", parent: tmpdir(), capture: io.capture }); }
   catch (error) {
     if (error instanceof SkillExportError && error.step !== "skill") throw new Error("taskfast skills did not finish; install the taskfast CLI, or run setup without --taskfast-skill");
     throw error;
   }
+  for (const folder of [".agents", SKILLS_PATH]) assertFlushable(folderFile({ agentDir: dir, path: folder, resource: "agent resource" }), `agents/${id}/${folder}`);
   const provenancePath = folderFile({ agentDir: dir, path: ".agents/provenance.json", resource: "agent resource" });
   return { version: exported.version, files: exported.files, provenance: mergeProvenance(readProvenance(provenancePath), exported) };
 }
@@ -424,7 +425,7 @@ export async function setup(io: SetupIO, o: SetupOptions = {}): Promise<void> {
   if (o.taskfastSkill && existsSync(folderFile({ agentDir: dir, path: `${SKILLS_PATH}/${SKILL}`, resource: "agent resource" }))) {
     throw new Error(`agents/${id}/${SKILLS_PATH}/${SKILL} already exists; setup never replaces a skill`);
   }
-  const bundle = o.taskfastSkill ? exportBundle(io, taskfastEnv(environment), dir) : undefined;
+  const bundle = o.taskfastSkill ? exportBundle(io, taskfastEnv(environment), dir, id) : undefined;
   let envText = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
   const save = (name: string, value: string) => {
     envText = upsertEnv(envText, name, credentialSetting({ agentDir: dir, name, value }));

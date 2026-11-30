@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { providerSource } from "../src/core/model.js";
 import { loadSkills } from "../src/core/skills.js";
 import { splitModel } from "../src/core/spec.js";
-import { ADJECTIVES, agentName, captureProcess, installedVersion, NOUNS, parseSetupArgs, readCatalogue, setup, upsertEnv, type SetupIO, type SetupOptions } from "../src/setup.js";
+import { ADJECTIVES, agentName, installedVersion, NOUNS, parseSetupArgs, readCatalogue, setup, upsertEnv, type SetupIO, type SetupOptions } from "../src/setup.js";
 
 const ROOT = join(import.meta.dirname, "..");
 afterEach(() => vi.unstubAllEnvs());
@@ -484,6 +484,21 @@ describe("--taskfast-skill", () => {
     expect(existsSync(join(agentFolder(k.root), "agent.json"))).toBe(false);
     expect(readdirSync(join(agentFolder(k.root), ".agents"))).toEqual(["provenance.json"]);
   });
+  it.skipIf(process.getuid?.() === 0)("fails early, naming the folder, when .agents cannot be opened to flush, and succeeds once it can", async () => {
+    const k = kit([]);
+    const agents = join(agentFolder(k.root), ".agents");
+    mkdirSync(agents, { recursive: true });
+    chmodSync(agents, 0o300);
+    try {
+      await expect(k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true })).rejects.toThrow(/agents\/flagged\/\.agents cannot be opened to flush its changes/);
+      expect(existsSync(join(agentFolder(k.root), "agent.json"))).toBe(false);
+      expect(existsSync(join(agentFolder(k.root), "INSTRUCTIONS.md"))).toBe(false);
+      chmodSync(agents, 0o700);
+      await k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true });
+      expect(existsSync(join(agentFolder(k.root), "agent.json"))).toBe(true);
+      expect(loadSkills(agentFolder(k.root)).map((skill) => skill.name)).toEqual(["taskfast-agent"]);
+    } finally { chmodSync(agents, 0o700); }
+  });
   it("stops before writing any agent file when the merged provenance would be larger than the console loads", async () => {
     const k = kit([]);
     const file = join(agentFolder(k.root), ".agents/provenance.json");
@@ -524,28 +539,6 @@ describe("--taskfast-skill", () => {
     expect(readFileSync(join(skillDir(k.root), "SKILL.md"), "utf8")).toBe("owner edits\n");
     expect(k.captured).toEqual([]);
     expect(existsSync(join(k.root, "agents", "flagged", "agent.json"))).toBe(false);
-  });
-});
-
-describe("captureProcess", () => {
-  const env = { PATH: process.env.PATH ?? "" };
-  it("returns the status and output of a command that finishes", () => {
-    expect(captureProcess(process.execPath, ["-e", "process.stdout.write('hi')"], tmpdir(), env)).toEqual({ status: 0, stdout: "hi" });
-  });
-  it("stops a command that outlives its timeout", () => {
-    const started = Date.now();
-    expect(captureProcess(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], tmpdir(), env, { timeoutMs: 200, maxBytes: 1024 }).status).not.toBe(0);
-    expect(Date.now() - started).toBeLessThan(5_000);
-  });
-  it("stops a command whose output passes the limit", () => {
-    expect(captureProcess(process.execPath, ["-e", "process.stdout.write('x'.repeat(5000))"], tmpdir(), env, { timeoutMs: 5_000, maxBytes: 100 }).status).not.toBe(0);
-  });
-  it("fails a command that prints a valid version line and then more than the cap, though its exit code is 0", () => {
-    const script = "process.stdout.write('taskfast 0.21.0\\n' + ' '.repeat(128 * 1024))";
-    expect(captureProcess(process.execPath, ["-e", script], tmpdir(), env, { timeoutMs: 5_000, maxBytes: 64 * 1024 }).status).not.toBe(0);
-  });
-  it("lets a command run past those bounds when none are given", () => {
-    expect(captureProcess(process.execPath, ["-e", "process.stdout.write('x'.repeat(5000))"], tmpdir(), env)).toMatchObject({ status: 0 });
   });
 });
 

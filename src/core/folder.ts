@@ -68,6 +68,12 @@ export function syncDirectory(path: string): void {
   try { fsyncSync(fd); } finally { closeSync(fd); }
 }
 
+export function assertFlushable(path: string, label: string): void {
+  if (!lstatSync(path, { throwIfNoEntry: false })) return;
+  try { syncDirectory(path); }
+  catch { throw new Error(`${label} cannot be opened to flush its changes; give its owner read permission, or run setup without --taskfast-skill`); }
+}
+
 export function writeFileAtomic(path: string, text: string, mode?: number): void {
   const found = lstatSync(path, { throwIfNoEntry: false });
   const final = mode ?? (found?.isFile() ? found.mode & 0o777 : 0o644);
