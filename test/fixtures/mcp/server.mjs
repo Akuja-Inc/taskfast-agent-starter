@@ -20,6 +20,7 @@ export const MODES = {
   "limit-meta": { _meta: { pad: pad(48 * 1024) } },
   "limit-loose": { inputSchema: { type: "array" } },
   "limit-bigin": { inputSchema: object({ q: { type: "string", description: pad(17 * 1024) } }) },
+  "limit-text": { description: { en: "Search the docs." } },
   "limit-title": { description: undefined, title: pad(1025) },
 };
 export const TOOLS = [

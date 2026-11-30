@@ -311,6 +311,7 @@ it("refuses two servers whose tools normalize to the same name", async () => {
 // Discovery and startup approval share one check, so each limit gives one reason on both paths.
 const limits: { name: string; mode: string; error: RegExp }[] = [
   { name: "a description over 1,024 characters", mode: "limit-long", error: /mcp docs: tool search's description is longer than 1024 characters/ },
+  { name: "a description that is not text", mode: "limit-text", error: /mcp docs: tool search's description must be text/ },
   { name: "a title over 1,024 characters on a tool without a description", mode: "limit-title", error: /mcp docs: tool search's description is longer than 1024 characters/ },
   { name: "an output schema over 16 KiB", mode: "limit-output", error: /mcp docs: tool search's output schema is larger than 16384 characters/ },
   { name: "a reviewed definition over 48 KiB", mode: "limit-wide", error: /mcp docs: tool search's definition is larger than 49152 characters/ },
@@ -323,7 +324,7 @@ const limits: { name: string; mode: string; error: RegExp }[] = [
 it.each(limits)("refuses $name in discovery and at startup with one reason", async ({ mode, error }) => {
   const dir = agentDir();
   const pidfile = join(dir, "grandchild.pid");
-  const approved: Record<string, string> = !(mode in MODES) ? {} : { search: approve("search", MODES[mode]!) };
+  const approved: Record<string, string> = !(mode in MODES) ? {} : { search: approve("search", MODES[mode] as never) };
   writeMcp(dir, { docs: local(approved, { env: { FIXTURE_MODE: "MODE", FIXTURE_PIDFILE: "PIDFILE" } }) }, { MODE: mode, PIDFILE: pidfile });
   await expect(discoverMcp(loadMcpConfig(dir)[0]!)).rejects.toThrow(error);
   await expectGone(Number(readFileSync(pidfile, "utf8")));
@@ -337,4 +338,14 @@ it("accepts a _meta over 48 KiB, which the fingerprint does not cover, on both p
   expect((await discoverMcp(loadMcpConfig(dir)[0]!)).find((tool) => tool.name === "search")?.hash).toBe(approve("search"));
   const mcp = await connect(dir);
   expect(mcp.tools.map((tool) => tool.name)).toEqual(["mcp_docs_search"]);
+});
+
+it("serializes each tool once for its credential scan, however many credentials a server has", async () => {
+  const dir = agentDir();
+  writeMcp(dir, { docs: local({}, { env: { FIXTURE_MODE: "MODE", FIRST: "ONE", SECOND: "TWO", THIRD: "THREE" } }) }, { MODE: "limit-meta", ONE: "first-value", TWO: "second-value", THREE: "third-value" });
+  const stringify = vi.spyOn(JSON, "stringify");
+  try {
+    await discoverMcp(loadMcpConfig(dir)[0]!);
+    expect(stringify.mock.calls.filter(([value]) => typeof value === "object" && value !== null && "_meta" in value)).toHaveLength(1);
+  } finally { stringify.mockRestore(); }
 });

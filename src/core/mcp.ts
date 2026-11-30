@@ -91,11 +91,13 @@ function checkTools(server: McpServer, listed: Tool[]): CheckedTool[] {
   return listed.map((tool) => {
     // Do not rewrite schemas/names to hide secrets: doing so could change the
     // approved contract. Refuse the definition before any diagnostic or exposure.
-    if (secrets.some((secret) => secret && JSON.stringify(tool).includes(JSON.stringify(secret).slice(1, -1)))) {
+    const definition = secrets.some(Boolean) ? JSON.stringify(tool) : "";
+    if (secrets.some((secret) => secret && definition.includes(JSON.stringify(secret).slice(1, -1)))) {
       throw new Error(`${where}: a tool definition contains a configured credential; remove it on the server`);
     }
     if (!tool.name || tool.name.length > 128) throw new Error(`${where}: a tool name must be 1-128 characters`);
     const shown = tool.description ?? tool.title ?? "";
+    if (typeof shown !== "string") throw new Error(`${where}: tool ${tool.name}'s description must be text`);
     if (shown.length > MAX_DESCRIPTION) throw new Error(`${where}: tool ${tool.name}'s description is longer than ${MAX_DESCRIPTION} characters`);
     // Only the reviewed fields count, so a size refusal always comes with a new fingerprint.
     const { name, title, description, inputSchema, outputSchema, annotations } = tool;
