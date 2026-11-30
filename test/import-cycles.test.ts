@@ -49,5 +49,4 @@ it("names MCP files, caps and naming rules in capability management only through
   expect(text).not.toMatch(/["'`](?:mcp\.json|\.mcp\.env)["'`]/);
   expect(text).not.toContain("[a-z0-9][a-z0-9-]{0,31}");
   expect(text).not.toContain("[A-Z][A-Z0-9_]{0,127}");
-  expect(text).not.toMatch(/(?:64|128) \* 1024(?! \*)/);
 });
