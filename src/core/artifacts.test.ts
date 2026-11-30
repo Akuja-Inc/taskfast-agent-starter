@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { MAX_FILE_BYTES } from "./artifact-files.js";
-import { artifacts, clearOwnUploads, resolveArtifacts, ownUploads, MAX_AV_BYTES, MEDIA_TYPES, mediaDigest as digest, saveMedia, writeArtifactFiles, materializeArtifacts, AV_CAP, MEDIA_FILES } from "./artifacts.js";
+import { artifacts, clearOwnUploads, resolveArtifacts, ownUploads, MAX_AV_BYTES, MEDIA_TYPES, mediaDigest as digest, saveMedia, mediaLine, writeArtifactFiles, materializeArtifacts, AV_CAP, MEDIA_FILES } from "./artifacts.js";
 import type { CliResult } from "./cli.js";
 import { AUDIO, FILES, VIDEO } from "../../test/fixtures/mcp/server.mjs";
 
@@ -299,4 +299,16 @@ describe("clearOwnUploads", () => {
     expect(await clearOwnUploads(T, me, run)).toBe(`could not delete earlier upload ${ids[0]}: stopped`);
     expect(calls).toHaveLength(2);
   });
+});
+
+it("gives an MCP result one line per media type: none for a type the kit never captures, an omitted line without a folder, the saved handle with one", () => {
+  const dir = agentDir();
+  const data = PNG.toString("base64");
+  expect(mediaLine(dir, "image/svg+xml", data)).toBeUndefined();
+  expect(mediaLine(undefined, "application/vnd.openxmlformats-officedocument.presentationml.presentation", "cHB0")).toBeUndefined();
+  expect(mediaLine(undefined, "constructor", "eA==")).toBeUndefined();
+  expect(mediaLine(undefined, "image/png", data)).toBe("[image/png image omitted]");
+  expect(mediaLine(undefined, "audio/mpeg", "YXVkaW8=")).toBe("[audio/mpeg audio omitted]");
+  expect(mediaLine(dir, "image/png", data)).toBe(saveMedia(dir, "image/png", data));
+  expect(existsSync(join(dir, ".pi-state/media", `${digest(PNG)}.png`))).toBe(true);
 });

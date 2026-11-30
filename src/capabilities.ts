@@ -6,7 +6,7 @@ import { taskfastBin } from "./core/cli.js";
 import { folderFile, syncDirectory, writeFileAtomic } from "./core/folder.js";
 import { exportTaskfastSkill, mergeProvenance, SkillExportError, TASKFAST_SKILL, type ExportedSkill } from "./skill-export.js";
 import { loadSkills, MAX_FILE_BYTES, parseSkills, SKILLS_PATH, type SkillEntry } from "./core/skills.js";
-import { loadMcpConfig, parseMcpConfig, redact } from "./core/mcp-config.js";
+import { loadMcpConfig, MAX_CONFIG_BYTES, MAX_SECRETS_BYTES, MCP_CONFIG, MCP_SECRETS, parseMcpConfig, redact, SECRET_NAME, SERVER_NAME } from "./core/mcp-config.js";
 import { discoverMcp } from "./core/mcp.js";
 import type { CapabilityApply, CapabilityManagerOptions, CapabilityServer, CapabilityServerConfig, CapabilitySkill, CapabilityTest, CapabilityView } from "./capability-types.js";
 
@@ -22,15 +22,13 @@ interface Pending {
 interface Journal { version: 1; before: Snapshot; after: Snapshot; requestId: string; phase: "publishing" | "committed" }
 interface TestRecord { fingerprint: string; view: CapabilityTest }
 interface SkillPreview { revision: string; snapshot: Snapshot; skill: CapabilitySkill }
-const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,127}$/;
 const MAX_TOTAL = 4 * 1024 * 1024;
 const MAX_FILE = MAX_FILE_BYTES;
 const PRIVATE = ".capabilities";
 const PENDING = `${PRIVATE}/pending.json`;
 const JOURNAL = `${PRIVATE}/journal.json`;
-const managed = (path: string) => ["mcp.json", ".mcp.env", ".agents/provenance.json", ".agents/disabled-skills.json"].includes(path) || /^\.agents\/skills\/[a-z0-9][a-z0-9-]*\/(?:[^/]+\/)*[^/]+$/.test(path);
+const managed = (path: string) => [MCP_CONFIG, MCP_SECRETS, ".agents/provenance.json", ".agents/disabled-skills.json"].includes(path) || /^\.agents\/skills\/[a-z0-9][a-z0-9-]*\/(?:[^/]+\/)*[^/]+$/.test(path);
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const revision = (snapshot: Snapshot) => hash(Object.keys(snapshot).sort().map((path) => [path, snapshot[path]!.text, snapshot[path]!.mode]));
 const clone = <T>(value: T): T => structuredClone(value);
@@ -53,7 +51,7 @@ function text(value: unknown, max = 128): string {
   return value;
 }
 function boolean(value: unknown): boolean { if (typeof value !== "boolean") return fail("Expected boolean"); return value; }
-function named(value: unknown): string { const name = text(value, 32); if (!NAME.test(name)) fail("Invalid server name"); return name; }
+function named(value: unknown): string { const name = text(value, 32); if (!SERVER_NAME.test(name)) fail("Invalid server name"); return name; }
 function skillName(value: unknown): string { const name = text(value, 64); if (!SKILL_NAME.test(name)) fail("Invalid skill name"); return name; }
 function pathIn(agentDir: string, path: string): string { return folderFile({ agentDir, path, resource: "Capability file" }); }
 function safeDirectory(agentDir: string, path: string): string {
@@ -93,7 +91,7 @@ function validateSnapshot(value: unknown): Snapshot {
     if (!managed(path) || path.split("/").some((part) => part === ".." || part === ".") || path.includes("\\")) fail("Invalid capability snapshot path");
     const file = object(item);
     if (typeof file.text !== "string" || Buffer.byteLength(file.text) > MAX_FILE || typeof file.mode !== "number" || !Number.isInteger(file.mode) || file.mode < 0 || file.mode > 0o777) fail("Invalid capability snapshot file");
-    if (path === ".mcp.env" && (file.mode & 0o077)) fail("Invalid private file permissions");
+    if (path === MCP_SECRETS && (file.mode & 0o077)) fail("Invalid private file permissions");
     total += Buffer.byteLength(file.text); if (total > MAX_TOTAL || ++count > 1400) fail("Capability snapshot exceeds limits");
     result[path] = { text: file.text, mode: file.mode };
   }
@@ -101,8 +99,8 @@ function validateSnapshot(value: unknown): Snapshot {
 }
 function actual(agentDir: string): Snapshot {
   const result: Snapshot = {};
-  for (const path of ["mcp.json", ".mcp.env", ".agents/provenance.json", ".agents/disabled-skills.json"]) {
-    const file = readImage(agentDir, path, path === ".mcp.env"); if (file) result[path] = file;
+  for (const path of [MCP_CONFIG, MCP_SECRETS, ".agents/provenance.json", ".agents/disabled-skills.json"]) {
+    const file = readImage(agentDir, path, path === MCP_SECRETS); if (file) result[path] = file;
   }
   const walk = (path: string, depth: number) => {
     const dir = pathIn(agentDir, path); const stat = lstatSync(dir, { throwIfNoEntry: false });
@@ -191,7 +189,7 @@ export function recoverCapabilities(agentDir: string): void {
 }
 function json(snapshot: Snapshot, path: string): unknown { return snapshot[path] ? JSON.parse(snapshot[path]!.text) as unknown : {}; }
 function vault(snapshot: Snapshot): Record<string, string> {
-  const parsed = parseEnv(snapshot[".mcp.env"]?.text ?? "");
+  const parsed = parseEnv(snapshot[MCP_SECRETS]?.text ?? "");
   return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== ""));
 }
 function setVault(snapshot: Snapshot, values: Record<string, string>): void {
@@ -205,8 +203,8 @@ function setVault(snapshot: Snapshot, values: Record<string, string>): void {
     if (parseEnv(line)[name] !== value) fail("Credential cannot be represented without changing its bytes");
     return line;
   }).join("\n") + "\n";
-  if (Buffer.byteLength(encoded) > 64 * 1024) fail("MCP credentials exceed the 64 KiB private file limit");
-  snapshot[".mcp.env"] = { text: encoded, mode: snapshot[".mcp.env"]?.mode ?? 0o600 };
+  if (Buffer.byteLength(encoded) > MAX_SECRETS_BYTES) fail("MCP credentials exceed the 64 KiB private file limit");
+  snapshot[MCP_SECRETS] = { text: encoded, mode: snapshot[MCP_SECRETS]?.mode ?? 0o600 };
 }
 function secretInput(input: unknown): Record<string, string> {
   if (input === undefined) return {};
@@ -219,12 +217,12 @@ function secretInput(input: unknown): Record<string, string> {
   return result;
 }
 function servers(snapshot: Snapshot): Record<string, unknown> {
-  const config = object(json(snapshot, "mcp.json")); return snapshot["mcp.json"] ? object(config.servers) : {};
+  const config = object(json(snapshot, MCP_CONFIG)); return snapshot[MCP_CONFIG] ? object(config.servers) : {};
 }
 function setServers(snapshot: Snapshot, entries: Record<string, unknown>): void {
   const text = JSON.stringify({ servers: entries }, null, 2) + "\n";
-  if (Buffer.byteLength(text) > 128 * 1024) fail("MCP configuration exceeds the 128 KiB file limit");
-  snapshot["mcp.json"] = { text, mode: snapshot["mcp.json"]?.mode ?? 0o600 };
+  if (Buffer.byteLength(text) > MAX_CONFIG_BYTES) fail("MCP configuration exceeds the 128 KiB file limit");
+  snapshot[MCP_CONFIG] = { text, mode: snapshot[MCP_CONFIG]?.mode ?? 0o600 };
 }
 function disabled(snapshot: Snapshot): string[] {
   const value = snapshot[".agents/disabled-skills.json"] ? json(snapshot, ".agents/disabled-skills.json") : [];
@@ -344,7 +342,7 @@ export class CapabilityManager {
   }
   private serverView(snapshot: Snapshot): CapabilityServer[] {
     const values = vault(snapshot);
-    parseMcpConfig(this.dir, snapshot["mcp.json"] ? json(snapshot, "mcp.json") : { servers: {} }, new Map(Object.entries(values)));
+    parseMcpConfig(this.dir, snapshot[MCP_CONFIG] ? json(snapshot, MCP_CONFIG) : { servers: {} }, new Map(Object.entries(values)));
     return Object.entries(servers(snapshot)).map(([name, input]) => {
       const row = object(input); const { tools, enabled, ...rest } = row; const config = serverConfig(rest);
       const publicConfig = JSON.stringify([name, config, Object.keys(values), "url" in config ? decodeURIComponent(config.url) : ""]);
@@ -520,14 +518,14 @@ export class CapabilityManager {
     } else if (kind === "server") {
       const name = named(inputName); const entries = servers(snapshot); const original = servers(current);
       if (Object.hasOwn(original, name)) entries[name] = clone(original[name]); else delete entries[name];
-      if (Object.keys(entries).length === Object.keys(original).length && Object.entries(entries).every(([key, value]) => JSON.stringify(value) === JSON.stringify(original[key]))) restoreFile("mcp.json");
+      if (Object.keys(entries).length === Object.keys(original).length && Object.entries(entries).every(([key, value]) => JSON.stringify(value) === JSON.stringify(original[key]))) restoreFile(MCP_CONFIG);
       else setServers(snapshot, entries);
     } else if (kind === "credential") {
       const name = text(inputName); if (!SECRET_NAME.test(name)) fail("Invalid credential name");
       const values = vault(snapshot); const original = vault(current);
       if (original[name] === undefined && this.serverView(snapshot).some((server) => server.credentials.includes(name))) fail("Credential is used by a staged server; discard that server first");
       if (original[name] === undefined) delete values[name]; else values[name] = original[name];
-      if (Object.keys(values).length === Object.keys(original).length && Object.entries(values).every(([key, value]) => original[key] === value)) restoreFile(".mcp.env");
+      if (Object.keys(values).length === Object.keys(original).length && Object.entries(values).every(([key, value]) => original[key] === value)) restoreFile(MCP_SECRETS);
       else setVault(snapshot, values);
     } else fail("Invalid discard item kind");
   }
