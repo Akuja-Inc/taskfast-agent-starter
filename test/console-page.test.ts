@@ -300,6 +300,18 @@ const pollingHistory = (count: number) => Array.from({ length: count }, (_, i) =
 }));
 const openDetails = (details: FakeNode, open = true) => { details.open = open; details.listeners.toggle[0]({ target: details }); };
 
+it("keeps a linked tool call revealed when the agent reopens with the same call", () => {
+  const page = bootPage(undefined, '/agents/shop?open=folded-2%3Aread-2', { token: 'test' });
+  const timeline = pollingHistory(4).map((turn, i) => ({ ...turn, id: 'folded-' + i }));
+  page.setRoster([{ id: 'shop', state: 'ready', generation: 0 }]);
+  page.acceptView({ ...demoView(), timeline });
+  expect(page.app.querySelector('.turn[data-i="2"]')!.closest('.poll-run')!.open).toBe(true);
+  page.setRoster([{ id: 'shop', state: 'ready', generation: 1 }]);
+  page.acceptView({ ...demoView(), timeline: structuredClone(timeline) });
+  const turn = page.app.querySelector('.turn[data-i="2"]')!;
+  expect(turn.closest('.poll-run')!.open).toBe(true);
+  expect(turn.closest('.poll-check')!.open).toBe(true);
+});
 it("reveals a linked tool panel inside a folded check without forcing a user-closed group open on live refresh", () => {
   const page = bootPage(undefined, '/agents/shop?open=folded-2%3Aread-2', { token: 'test' });
   const timeline = pollingHistory(4).map((turn, i) => ({ ...turn, id: 'folded-' + i }));

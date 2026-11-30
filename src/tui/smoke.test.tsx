@@ -604,6 +604,36 @@ test("the last queue notice clears when the next withdrawal starts", async () =>
     await until((frame) => frame.includes("Message withdrawn."));
   } finally { release(); requests.mockRestore(); setup.renderer.destroy(); other.host.kill("SIGTERM"); }
 }, 60_000);
+test("a refused token clears the view, keeps the error on screen and opens no new stream", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  let refuse = false, streams = 0;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (refuse) return Response.json({ error: "no" }, { status: 401 });
+    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
+    if (path.endsWith("/stream")) { streams++; return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } }); }
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline") && frame.includes("A new bid arrived"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Keep this draft.");
+    keys.pressEscape();
+    await until(() => setup.renderer.currentFocusedEditor === null);
+    const before = streams;
+    refuse = true;
+    await until((frame) => frame.includes("refused the token"));
+    await Bun.sleep(2500);
+    await setup.renderOnce();
+    const frame = setup.captureCharFrame();
+    expect(frame).toContain("refused the token");
+    expect(frame).not.toContain("Queued messages");
+    expect(frame).not.toContain("A new bid arrived");
+    expect(streams).toBe(before);
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
 test("a late reply for one agent leaves the notice of the agent now selected", async () => {
   const other = await startHost();
   const key = other.link.hash.slice("#token=".length);

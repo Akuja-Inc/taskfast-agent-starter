@@ -44,7 +44,7 @@ export function consoleSession(deps: SessionDeps) {
   const call = async (method: string, path: string, body?: unknown, signal?: AbortSignal) => {
     if (revoked) throw new Error("The console token was refused.");
     try { return await deps.request(method, path, body, signal); } catch (error) {
-      if (statusOf(error) === 401 && !revoked) { revoked = true; halt(); deps.unauthorized?.(reason(error)); }
+      if (statusOf(error) === 401 && !revoked) { revoked = true; halt(); deps.view?.(null); deps.unauthorized?.(reason(error)); }
       throw error;
     }
   };
@@ -150,7 +150,7 @@ export function consoleSession(deps: SessionDeps) {
   const shown = () => deps.list ? deps.list() : list;
   const entry = () => shown()?.agents.find((agent) => agent.id === deps.selected?.());
   const failed = (error: unknown, scope: "roster" | "view", run: AbortController) => {
-    if (statusOf(error) !== 401) deps.fail?.(run.signal.aborted && scope === "roster" ? "Cannot refresh agent status. Retrying…" : reason(error), scope);
+    if (statusOf(error) !== 401) deps.fail?.(run.signal.aborted ? "Cannot refresh agent status. Retrying…" : reason(error), scope);
   };
 
   function halt() {
@@ -165,6 +165,7 @@ export function consoleSession(deps: SessionDeps) {
   }
 
   function sync(force = false) {
+    if (revoked) return;
     const target = entry(), credential = who();
     const next = credential !== null && target?.state === "ready" ? credential + " " + target.id + " " + target.generation : null;
     if (next === key && !force) return;
@@ -178,10 +179,18 @@ export function consoleSession(deps: SessionDeps) {
     const path = base(target.id);
     const run = viewRun = new AbortController();
     const current = () => key === next && !run.signal.aborted;
+    let pushes = 0, reading: AbortController | undefined;
     const load = async () => {
-      try { const view = await call("GET", path, undefined, run.signal); if (current()) deps.view?.(view); } catch (error) { if (current()) failed(error, "view", run); }
+      if (reading) return;
+      const read = reading = new AbortController();
+      const abort = () => read.abort();
+      run.signal.addEventListener("abort", abort);
+      const timer = timers.setTimeout(abort, 5000);
+      const started = pushes;
+      try { const view = await call("GET", path, undefined, read.signal); if (current() && pushes === started) deps.view?.(view); } catch (error) { if (current() && pushes === started) failed(error, "view", read); }
+      finally { timers.clearTimeout(timer); run.signal.removeEventListener("abort", abort); if (reading === read) reading = undefined; }
     };
-    stopStream = deps.follow!(path + "/stream", (view) => { if (current()) deps.view?.(view); }, () => { if (current()) void load(); });
+    stopStream = deps.follow!(path + "/stream", (view) => { if (current()) { pushes++; deps.view?.(view); } }, () => { if (current()) void load(); });
     void load();
   }
 

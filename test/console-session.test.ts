@@ -415,3 +415,61 @@ it("calls the global timers as bare functions, which a browser requires", async 
     expect(fails).toEqual([]);
   } finally { vi.unstubAllGlobals(); }
 });
+
+it("lets a newer stream update win over a view read that started before it, whether the read answers or fails", async () => {
+  for (const outcome of ["answers", "fails"] as const) {
+    const gate = deferred();
+    const roster = listing({ id: "shop", generation: 1, state: "ready" });
+    const { session, log } = live(async (_m, path) => {
+      if (path === "/api/agents") return roster;
+      await gate.promise;
+      return { frozen: true };
+    });
+    const reads = outcome === "fails" ? () => { gate.reject(new Error("read failed")); } : () => { gate.resolve(); };
+    await session.poll();
+    await flush();
+    log.follows[0].onView({ frozen: false });
+    reads();
+    await flush();
+    expect(log.views.filter(Boolean)).toEqual([{ frozen: false }]);
+    expect(log.fails).toEqual([]);
+  }
+});
+
+it("starts no second view read while one is stalled, and reads again once it times out", async () => {
+  const roster = listing({ id: "shop", generation: 1, state: "ready" });
+  let reads = 0;
+  const { session, time, log } = live((_m, path, _b, signal) => {
+    if (path === "/api/agents") return Promise.resolve(roster);
+    reads++;
+    return new Promise((_, reject) => { signal?.addEventListener("abort", () => reject(new Error("aborted"))); });
+  });
+  await session.poll();
+  await flush();
+  expect(reads).toBe(1);
+  for (let tick = 0; tick < 4; tick++) log.follows[0].poll();
+  expect(reads).toBe(1);
+  time.advance(5000);
+  await flush();
+  log.follows[0].poll();
+  expect(reads).toBe(2);
+});
+
+it("clears the view and opens no stream while the token is refused, even when the roster is refused first", async () => {
+  let refuse = false;
+  const { session, log } = live(async (_m, path) => {
+    if (refuse) throw Object.assign(new Error("The console token was refused."), { status: 401 });
+    return path === "/api/agents" ? listing({ id: "shop", generation: 1, state: "ready" }) : { id: "shop" };
+  });
+  await session.poll();
+  await flush();
+  expect(log.views.at(-1)).toEqual({ id: "shop" });
+  refuse = true;
+  await session.poll();
+  expect(log.views.at(-1)).toBeNull();
+  expect(log.unauthorized).toEqual(["The console token was refused."]);
+  expect(log.follows.map((follow) => follow.stop)).toEqual([1]);
+  session.sync(true);
+  await flush();
+  expect(log.follows).toHaveLength(1);
+});

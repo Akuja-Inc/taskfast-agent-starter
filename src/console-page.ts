@@ -443,7 +443,7 @@ const session = (${SESSION})({
   settled: (differs) => { if (differs) render(); },
   view: (next) => {
     view = next;
-    if (next === null) { ui.folds.clear(); ui.checks.clear(); ui.windowN = 12; timelineLength = 0; toEnd = !ui.open.size && !ui.raw.size; } else render();
+    if (next === null) { ui.folds.clear(); ui.checks.clear(); ui.windowN = 12; timelineLength = 0; toEnd = !ui.open.size && !ui.raw.size; revealLinkedPanels = true; } else render();
   },
   fail: (text) => { ui.error = text; render(); },
   unauthorized: (text) => { ui.error = text; render(); },
