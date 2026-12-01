@@ -97,7 +97,6 @@ export function App(p: AppProps) {
   const [notice, showNotice] = createSignal("");
   const setNotice = (text: string) => showNotice(clean(text));
   const [lost, setLost] = createSignal("");
-  const status = () => [lost(), notice()].filter(Boolean).join(" ");
   const [ui, setUi] = createSignal<Ui>(initialUi());
   // The session keeps each agent's message attempt (retries keep identity and mode) and
   // its steer and withdrawal tracking. The in-flight guard for other actions stays here.
@@ -255,25 +254,22 @@ export function App(p: AppProps) {
       if (current(entry, epoch)) setNotice(effect.action === "spec" ? specError(error instanceof ApiError ? error.status : undefined, message(error)) : message(error));
     } finally { pending.delete(actionKey); }
   }
-  let sendSeq = 0;
   async function sendMessage(text: string, mode: MessageMode) {
-    const entry = agent(), epoch = gen;
+    const entry = agent();
     const id = entry?.id;
     if (!id || entry?.state !== "ready" || !view()) return setNotice("Not queued: the agent is not ready. Your draft is kept.");
-    if (session.busy(id, text)) return;
-    const mine = ++sendSeq;
-    const live = () => !closed && mine === sendSeq && (list() ? current(entry, epoch) : selectedId() === id);
+    const label = `"${text.trim().slice(0, 12)}${text.trim().length > 12 ? "…" : ""}"`;
     const sent = await session.send(id, text, mode);
     if (sent.status === "skipped") return;
-    if (sent.status === "failed") { if (live()) setNotice(sent.reason); return; }
+    if (sent.status === "failed") { if (!closed && selectedId() === id) setNotice(`${label}: ${sent.reason}`); return; }
     const { attempt } = sent;
     // Admission belongs to this agent even if selection changed while awaiting ACK.
     // Keep the Settings draft, other agents' drafts and any newer message text.
     const saved = drafts.get(id);
     if (saved?.messageText.trim() === attempt.text) drafts.set(id, { ...saved, messageText: "" });
     if (!closed && agentId() === id && ui().messageText.trim() === attempt.text) setUi({ ...ui(), editing: undefined, messageText: "" });
-    if (!live()) return;
-    setNotice(attempt.mode === "steer" ? "Steer queued; read after the current tool round, or on resume." : "Follow-up queued; read on the next run, or on resume.");
+    if (closed || selectedId() !== id) return;
+    setNotice(attempt.mode === "steer" ? `Steer queued for ${label}; read after the current tool round, or on resume.` : `Follow-up queued for ${label}; read on the next run, or on resume.`);
   }
   async function sendOrder(text: string) {
     const entry = agent(), epoch = gen;
@@ -353,7 +349,8 @@ export function App(p: AppProps) {
             <Show when={ui().messageText || ui().draft}><text fg={WARN}>Your unsent draft is kept in memory.</text></Show>
             <text><b>&lt; / &gt;</b> switch agent · <b>?</b> help</text>
             <text><b>r</b> retry · <b>q</b> quit</text>
-            <Show when={status()}><text fg={WARN}>{status()}</text></Show>
+            <Show when={lost()}><text fg={WARN}>{lost()}</text></Show>
+            <Show when={notice()}><text fg={WARN}>{notice()}</text></Show>
           </box>
           <Show when={ui().help}><box flexDirection="column" paddingX={2}>
             <text>Starting: x cancels startup. Stopped: R retries startup.</text>
@@ -529,8 +526,9 @@ export function App(p: AppProps) {
                 </scrollbox>
               </box>
             </Show>
+            <Show when={lost()}><box height={1} paddingX={1}><text fg={WARN}>{lost()}</text></box></Show>
             <box height={1} paddingX={1}>
-              <text fg={status() ? WARN : MUTED}>{status() || (ui().tab === "settings"
+              <text fg={notice() ? WARN : MUTED}>{notice() || (ui().tab === "settings"
                 ? "tab orders/fields · j/k move · a add · d delete · enter edit · ctrl+s save · esc discard · 1 timeline · ? help · q quit"
                 : narrow()
                 ? `i sidebar · Tab queue · s steer · w withdraw · a alerts (${s().attention.length}) · m message · p pause · ? help · q quit`
