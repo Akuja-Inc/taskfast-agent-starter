@@ -96,6 +96,8 @@ export function App(p: AppProps) {
   const [down, setDown] = createSignal<string>();
   const [notice, showNotice] = createSignal("");
   const setNotice = (text: string) => showNotice(clean(text));
+  const [lost, setLost] = createSignal("");
+  const status = () => [lost(), notice()].filter(Boolean).join(" ");
   const [ui, setUi] = createSignal<Ui>(initialUi());
   // The session keeps each agent's message attempt (retries keep identity and mode) and
   // its steer and withdrawal tracking. The in-flight guard for other actions stays here.
@@ -162,7 +164,7 @@ export function App(p: AppProps) {
         setList(undefined);
         connect();
         setDown(message(invalid));
-        if (unsaved) setNotice("Unsaved changes were discarded because the agent list was invalid.");
+        if (unsaved) setLost("Unsaved changes were discarded because the agent list was invalid.");
         return;
       }
       const before = agent();
@@ -191,6 +193,7 @@ export function App(p: AppProps) {
       setSelectedId(list()?.agents[effect.index]?.id);
       setUi({ ...ui(), ...drafts.get(agentId() ?? "") });
       setNotice("");
+      setLost("");
       return connect();
     }
     if (effect.kind === "startup") {
@@ -257,6 +260,7 @@ export function App(p: AppProps) {
     const entry = agent(), epoch = gen;
     const id = entry?.id;
     if (!id || entry?.state !== "ready" || !view()) return setNotice("Not queued: the agent is not ready. Your draft is kept.");
+    if (session.busy(id, text)) return;
     const mine = ++sendSeq;
     const live = () => !closed && mine === sendSeq && (list() ? current(entry, epoch) : selectedId() === id);
     const sent = await session.send(id, text, mode);
@@ -349,7 +353,7 @@ export function App(p: AppProps) {
             <Show when={ui().messageText || ui().draft}><text fg={WARN}>Your unsent draft is kept in memory.</text></Show>
             <text><b>&lt; / &gt;</b> switch agent · <b>?</b> help</text>
             <text><b>r</b> retry · <b>q</b> quit</text>
-            <Show when={notice()}><text fg={WARN}>{notice()}</text></Show>
+            <Show when={status()}><text fg={WARN}>{status()}</text></Show>
           </box>
           <Show when={ui().help}><box flexDirection="column" paddingX={2}>
             <text>Starting: x cancels startup. Stopped: R retries startup.</text>
@@ -526,7 +530,7 @@ export function App(p: AppProps) {
               </box>
             </Show>
             <box height={1} paddingX={1}>
-              <text fg={notice() ? WARN : MUTED}>{notice() || (ui().tab === "settings"
+              <text fg={status() ? WARN : MUTED}>{status() || (ui().tab === "settings"
                 ? "tab orders/fields · j/k move · a add · d delete · enter edit · ctrl+s save · esc discard · 1 timeline · ? help · q quit"
                 : narrow()
                 ? `i sidebar · Tab queue · s steer · w withdraw · a alerts (${s().attention.length}) · m message · p pause · ? help · q quit`

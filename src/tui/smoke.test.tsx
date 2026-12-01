@@ -806,6 +806,65 @@ test("a late refusal of an earlier message does not replace the confirmation of 
     expect(setup.captureCharFrame()).not.toContain("Old refusal.");
   } finally { release(); setup.renderer.destroy(); server.stop(true); }
 }, 30_000);
+test("pressing Enter twice while a message is pending makes one request and still shows its result", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const posts: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") { posts.push(path); await held; return new Response(null, { status: 204 }); }
+    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline") && frame.includes("A new bid arrived"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Only once");
+    keys.pressEnter();
+    await until(() => posts.length === 1);
+    keys.pressEnter();
+    await Bun.sleep(300);
+    release();
+    await until((frame) => frame.includes("Follow-up queued"));
+    expect(posts).toEqual(["/api/agents/shop/messages"]);
+  } finally { release(); setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("a message result does not erase the warning that a later draft was discarded", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };
+  let roster: unknown = good, release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const posts: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") { posts.push(path); await held; return new Response(null, { status: 204 }); }
+    if (path === "/api/agents") return Response.json(roster);
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline") && frame.includes("A new bid arrived"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("First text");
+    keys.pressEnter();
+    await until(() => posts.length === 1);
+    await keys.typeText(" and a different draft");
+    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    await until((frame) => frame.includes("Invalid agent") && frame.includes("Unsaved changes were discarded"));
+    release();
+    await until((frame) => frame.includes("Follow-up queued"));
+    expect(setup.captureCharFrame()).toContain("Unsaved changes were discarded");
+    roster = good;
+    await until((frame) => !frame.includes("Invalid agent") && frame.includes("A new bid arrived"));
+    expect(setup.captureCharFrame()).toContain("Unsaved changes were discarded");
+  } finally { release(); setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
 test("an invalid agent list closes a limit edit and discards it, so a later save keeps the saved cap", async () => {
   const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
   const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };
