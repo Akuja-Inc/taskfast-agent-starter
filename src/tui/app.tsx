@@ -151,8 +151,16 @@ export function App(p: AppProps) {
     if (polling || closed) return;
     polling = true;
     try {
-      const listing = session.parseRoster(await api("GET", "/api/agents"));
+      const body = await api("GET", "/api/agents");
       if (closed) return;
+      let listing: Listing;
+      try { listing = session.parseRoster(body); } catch (invalid) {
+        const held = agent();
+        if (held) drafts.set(held.id, { messageText: ui().messageText, draft: ui().draft, draftLimits: ui().draftLimits });
+        setList(undefined);
+        connect();
+        throw invalid;
+      }
       const before = agent();
       const next = listing.agents.find((entry) => entry.id === selectedId()) ?? listing.agents[0];
       if (before && before.id !== next?.id) drafts.set(before.id, { messageText: ui().messageText, draft: ui().draft, draftLimits: ui().draftLimits });

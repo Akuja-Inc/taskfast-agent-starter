@@ -3,6 +3,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
+import { consoleSession } from "../src/console-session.js";
 import { COALESCE_MS, MAX_STREAMS, PING_MS, startConsole, type ConsoleAgent } from "../src/console.js";
 import { initialOperator, type OperatorState } from "../src/core/operator.js";
 import { parseAgentSpec } from "../src/core/spec.js";
@@ -148,6 +149,14 @@ function stream(port: number, path = "/api/agents/foo/stream", headers: Record<s
     req.end();
   });
 }
+
+it("serves a roster the shared parser accepts when the host passes no roster callback", async () => {
+  const { port } = await serve();
+  const reply = await call(port, "/api/agents", { headers: auth });
+  const session = consoleSession({ request: async () => null, id: () => "x" });
+  const parsed = session.parseRoster(JSON.parse(reply.text));
+  expect(parsed.agents.map((agent) => [agent.state, agent.generation])).toEqual([["ready", 0]]);
+});
 
 it("only answers this machine's own pages, and only with the token", async () => {
   const { port, url } = await serve();

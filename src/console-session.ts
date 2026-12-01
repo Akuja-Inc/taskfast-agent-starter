@@ -110,7 +110,7 @@ export function consoleSession(deps: SessionDeps) {
 
   function parseRoster(value: unknown): Listing {
     const root = value as { env?: unknown; agents?: unknown } | null;
-    if (!root || typeof root !== "object" || !["local", "staging", "prod"].includes(String(root.env)) || !Array.isArray(root.agents)) throw new Error("Invalid agent roster.");
+    if (!root || typeof root !== "object" || (root.env !== "local" && root.env !== "staging" && root.env !== "prod") || !Array.isArray(root.agents)) throw new Error("Invalid agent roster.");
     const agents = root.agents.map((row: any): AgentRosterEntry => {
       if (!row || typeof row !== "object" || typeof row.id !== "string") throw new Error("Invalid agent roster entry.");
       if (typeof row.generation !== "number" || !Number.isSafeInteger(row.generation) || row.generation < 0) throw new Error("Invalid agent generation.");
@@ -121,7 +121,7 @@ export function consoleSession(deps: SessionDeps) {
       if (row.state === "stopped" && typeof row.reason === "string") return { ...entry, state: "stopped", reason: row.reason };
       throw new Error("Invalid agent state.");
     });
-    return { env: root.env as Listing["env"], agents };
+    return { env: root.env, agents };
   }
   const sameAgent = (a?: { id: string; generation: number }, b?: { id: string; generation: number }) => !!a && !!b && a.id === b.id && a.generation === b.generation;
   const startupAllowed = (intent: StartupAction, current?: AgentRosterEntry) => sameAgent(intent, current) && (intent.action === "cancel" ? current?.state === "starting" : current?.state === "stopped");

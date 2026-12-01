@@ -812,6 +812,33 @@ it("shows a roster error and no message box when an agent entry has no state or 
   expect(valid.app.textContent).not.toContain('Invalid agent');
 });
 
+it("disables sending while the agent list is invalid, keeps the draft and destination, and sends again once a valid list returns", async () => {
+  const good = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }, { id: 'other', role: 'poster', state: 'ready', generation: 0 }] };
+  const bad = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'stopped', generation: 1, reason: 'held' }, { id: 'other', role: 'poster', state: 'ready' }] };
+  let roster: unknown = good; const posts: string[] = [];
+  const page = bootPage((path, init) => {
+    if ((init as RequestInit | undefined)?.method === 'POST') { posts.push(String(path)); return Promise.resolve(new Response(null, { status: 204 })); }
+    return Promise.resolve(new Response(JSON.stringify(path === '/api/agents' ? roster : demoView())));
+  }, '/', { token: 'test' });
+  await page.refresh(); await settle();
+  page.setView(demoView()); page.render();
+  page.ui.draft = 'Keep this draft';
+  expect(page.app.querySelector('.send')?.getAttribute('aria-disabled')).toBe('false');
+  roster = bad; await page.refresh(); await settle();
+  expect(page.app.textContent).toContain('Invalid agent');
+  expect(page.app.textContent).toContain('Messages cannot be sent until this agent is ready');
+  expect(page.app.querySelector('.send')?.getAttribute('aria-disabled')).toBe('true');
+  await page.submitMessage('steer');
+  expect(posts).toEqual([]);
+  expect(page.ui.draft).toBe('Keep this draft'); expect(page.ui.agent).toBe('shop');
+  roster = good; await page.refresh(); await settle();
+  page.setView(demoView()); page.render();
+  expect(page.app.querySelector('.send')?.getAttribute('aria-disabled')).toBe('false');
+  expect(page.ui.draft).toBe('Keep this draft'); expect(page.ui.agent).toBe('shop');
+  await page.submitMessage('followUp');
+  expect(posts).toEqual(['/api/agents/shop/messages']);
+});
+
 it("keeps failed promotions retryable without marking the draft send failed", async () => {
   let posts = 0;
   const page = bootPage((_path, init) => { if ((init as { method: string }).method === 'POST') { posts++; return Promise.reject(new Error('offline')); } return new Promise<never>(() => {}); });

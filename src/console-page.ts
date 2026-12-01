@@ -566,8 +566,10 @@ async function refresh() {
   rosterRequest = controller;
   const timeout = setTimeout(() => controller.abort(), 5000);
   try {
-    const next = session.parseRoster(await api("GET", "/api/agents", undefined, controller.signal));
+    const body = await api("GET", "/api/agents", undefined, controller.signal);
     if (token !== auth) return;
+    let next;
+    try { next = session.parseRoster(body); } catch (invalid) { list = null; syncSelection(); throw invalid; }
     const changed = JSON.stringify(list) !== JSON.stringify(next);
     list = next;
     if (!ui.agent && !ui.invalidDestination) ui.agent = list.agents[0] ? list.agents[0].id : null;

@@ -408,6 +408,11 @@ it("switches agents without a view and routes startup actions by state and gener
   expect(startupScreen({ ...starting, phase: "waiting-for-close" }).detail).toContain("previous attempt to close");
 });
 
+it("refuses an environment that is not one of the three literals, including an array or a boxed string", () => {
+  for (const env of [["prod"], ["local"], new String("local"), 1, null, "production"]) expect(() => roster({ env, agents: [] }), String(env)).toThrow("Invalid agent roster.");
+  expect(roster({ env: "staging", agents: [] }).env).toBe("staging");
+});
+
 it("validates roster state, refuses incomplete entries, and refuses stale startup intents", () => {
   expect(() => roster({ env: "local", agents: [{ id: "old", role: "worker" }] })).toThrow("Invalid agent generation.");
   expect(() => roster({ env: "local", agents: [{ id: "old", generation: 1 }] })).toThrow("Invalid agent state.");

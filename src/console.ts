@@ -214,7 +214,7 @@ export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleReques
   if (denied) return denied;
   if (pathChanges(req.rawPath)) return reply(404, { error: "not found" });
   if (req.method === "GET" && route?.roster) {
-    return reply(200, { env: o.env, agents: o.roster?.() ?? o.agents().map(({ id, spec }) => ({ id, role: spec.role })) });
+    return reply(200, { env: o.env, agents: o.roster?.() ?? o.agents().map(({ id, spec }) => ({ id, role: spec.role, state: "ready" as const, generation: 0 })) });
   }
   const id = route?.id;
   const item = id === undefined ? undefined : o.agents().find((candidate) => candidate.id === id);
