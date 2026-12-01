@@ -157,11 +157,11 @@ export function App(p: AppProps) {
       try { listing = session.parseRoster(body); } catch (invalid) {
         const open = agent();
         if (open) drafts.delete(open.id);
-        if (view()) setNotice("Unsaved changes were discarded because the agent list was invalid.");
         setUi({ ...ui(), messageText: "", draft: undefined, draftLimits: undefined });
         setList(undefined);
         connect();
-        throw invalid;
+        setDown(message(invalid) + " Unsaved changes were discarded because the agent list was invalid.");
+        return;
       }
       const before = agent();
       const next = listing.agents.find((entry) => entry.id === selectedId()) ?? listing.agents[0];
@@ -256,14 +256,14 @@ export function App(p: AppProps) {
     if (!id || entry?.state !== "ready" || !view()) return setNotice("Not queued: the agent is not ready. Your draft is kept.");
     const sent = await session.send(id, text, mode);
     if (sent.status === "skipped") return;
-    if (sent.status === "failed") { if (current(entry, epoch)) setNotice(sent.reason); return; }
+    if (sent.status === "failed") { if (!closed && selectedId() === id) setNotice(sent.reason); return; }
     const { attempt } = sent;
     // Admission belongs to this agent even if selection changed while awaiting ACK.
     // Keep the Settings draft, other agents' drafts and any newer message text.
     const saved = drafts.get(id);
     if (saved?.messageText.trim() === attempt.text) drafts.set(id, { ...saved, messageText: "" });
     if (!closed && agentId() === id && ui().messageText.trim() === attempt.text) setUi({ ...ui(), editing: undefined, messageText: "" });
-    if (!current(entry, epoch)) return;
+    if (closed || selectedId() !== id) return;
     setNotice(attempt.mode === "steer" ? "Steer queued; read after the current tool round, or on resume." : "Follow-up queued; read on the next run, or on resume.");
   }
   async function sendOrder(text: string) {

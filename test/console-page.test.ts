@@ -2010,3 +2010,32 @@ it("draws the refused save's warning in place when the instructions field has fo
   expect(page.app.contains(field)).toBe(true);
   expect(page.ui.specDraft).toMatchObject({ instructions: 'New words' });
 });
+
+const goneRoster = (agents: unknown[]) => ({ env: 'local', agents });
+const shopOnly = [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }];
+const badShop = [{ id: 'shop', role: 'poster', state: 'ready' }];
+
+it("shows and clears the roster warning while the agent picker keeps focus", async () => {
+  let roster: unknown = goneRoster(shopOnly);
+  const page = bootPage((path) => Promise.resolve(new Response(JSON.stringify(path === '/api/agents' ? roster : demoView()))), '/agents/gone', { token: 'test' });
+  await page.refresh(); await settle();
+  page.app.querySelector('select[aria-label="Agent"]')!.focus();
+  roster = goneRoster(badShop); await page.refresh(); await settle();
+  expect(page.app.textContent).toContain('Invalid agent');
+  expect(page.app.querySelector('form.composer')).toBeNull();
+  roster = goneRoster(shopOnly); await page.refresh(); await settle();
+  expect(page.app.textContent).not.toContain('Invalid agent');
+  expect(page.document.activeElement?.getAttribute('aria-label')).toBe('Agent');
+});
+
+it("removes the composer on the first invalid poll and erases nothing typed on the second", async () => {
+  let roster: unknown = goneRoster(shopOnly);
+  const page = bootPage((path) => Promise.resolve(new Response(JSON.stringify(path === '/api/agents' ? roster : demoView()))), '/agents/gone', { token: 'test' });
+  await page.refresh(); await settle();
+  page.app.querySelector('select[aria-label="Agent"]')!.focus();
+  roster = goneRoster(badShop); await page.refresh(); await settle();
+  expect(page.app.querySelector('form.composer')).toBeNull();
+  expect(page.app.querySelector('textarea')).toBeNull();
+  await page.refresh(); await settle();
+  expect(page.app.querySelector('textarea')).toBeNull();
+});

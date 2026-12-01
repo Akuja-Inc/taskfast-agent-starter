@@ -678,6 +678,57 @@ test("a message confirmed while the agent list is invalid does not return as a d
     expect(setup.captureCharFrame()).not.toContain("Already queued text");
   } finally { release(); setup.renderer.destroy(); server.stop(true); }
 }, 30_000);
+test("a draft dropped while the agent starts gets a discard notice", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const entry = { id: "shop", role: "poster", generation: 1, state: "ready" };
+  let roster: unknown = { env: "local", agents: [entry] };
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") return new Response(null, { status: 204 });
+    if (path === "/api/agents") return Response.json(roster);
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline") && frame.includes("A new bid arrived"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Keep this draft.");
+    keys.pressEscape();
+    await until(() => setup.renderer.currentFocusedEditor === null);
+    roster = { env: "local", agents: [{ ...entry, generation: 2, state: "starting", phase: "opening" }] };
+    await until((frame) => frame.includes("Agent starting"));
+    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    await until((frame) => frame.includes("Unsaved changes were discarded"));
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test.each([[204, "Follow-up queued"], [400, "Reason from the host."]])("a message answered %i after the list turned invalid still shows its result", async (status, shown) => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  let roster: unknown = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] }, release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const posts: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") { posts.push(path); await held; return status === 204 ? new Response(null, { status }) : Response.json({ error: "Reason from the host." }, { status }); }
+    if (path === "/api/agents") return Response.json(roster);
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline") && frame.includes("A new bid arrived"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Already queued text");
+    keys.pressEnter();
+    await until(() => posts.length === 1);
+    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    await until((frame) => frame.includes("Invalid agent"));
+    release();
+    await until((frame) => frame.includes(shown));
+  } finally { release(); setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
 test("an invalid agent list closes a limit edit and discards it, so a later save keeps the saved cap", async () => {
   const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
   const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };

@@ -1378,7 +1378,7 @@ let renderedSelection = null, timelineLength = 0;
 function render(force = false) {
   if (view) session.observe(ui.agent, view.queuedMessages);
   const entry = selected();
-  const current = [token, ui.agent, stateOf(entry), generationOf(entry), entry?.phase, entry?.reason, !!view].join("/");
+  const current = [token, ui.agent, stateOf(entry), generationOf(entry), entry?.phase, entry?.reason, !!view, !!list].join("/");
   const changed = force || current !== renderedSelection;
   // Reconcile queue rows by ID before protecting the active editor. A stream push
   // must not hide a promotion or consume the composer's focus and selection.
