@@ -7,10 +7,9 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "so
 import type { ConsoleView } from "../console.js";
 import { follow } from "../console-live.js";
 import { markdown, type Block, type List, type Run } from "../console-markdown.js";
-import { consoleSession } from "../console-session.js";
+import { consoleSession, type Listing } from "../console-session.js";
 import { FIELDS, fieldValue, initialUi, press, setField, specError, type Effect, type Field, type MessageMode, type Ui } from "./keys.js";
 import { clean, environmentBanner, projection, screen, startupScreen, type Screen } from "./screen.js";
-import { roster, sameAgent, startupAllowed, type Listing } from "./link.js";
 
 const TONE = { development: "#1d4ed8", staging: "#b45309", production: "#b91c1c" };
 const OUTCOME = { ok: "#22c55e", failed: "#f59e0b", uncertain: "#f59e0b", pending: "#9ca3af" };
@@ -127,7 +126,7 @@ export function App(p: AppProps) {
   const agentPath = (id: string) => `/api/agents/${encodeURIComponent(id)}`;
   const agent = () => list()?.agents.find((entry) => entry.id === selectedId());
   const agentId = () => agent()?.id;
-  const current = (entry: Pick<NonNullable<ReturnType<typeof agent>>, "id" | "generation"> | undefined, epoch: number) => !closed && gen === epoch && sameAgent(entry, agent());
+  const current = (entry: Pick<NonNullable<ReturnType<typeof agent>>, "id" | "generation"> | undefined, epoch: number) => !closed && gen === epoch && session.sameAgent(entry, agent());
   const busy = () => startupBusy().has(`${agent()?.id}/${agent()?.generation}`);
   function connect() {
     const g = ++gen;
@@ -152,8 +151,18 @@ export function App(p: AppProps) {
     if (polling || closed) return;
     polling = true;
     try {
-      const listing = roster(await api("GET", "/api/agents"));
+      const body = await api("GET", "/api/agents");
       if (closed) return;
+      let listing: Listing;
+      try { listing = session.parseRoster(body); } catch (invalid) {
+        const open = agent();
+        if (open) drafts.delete(open.id);
+        if (view()) setNotice("Unsaved changes were discarded because the agent list was invalid.");
+        setUi({ ...ui(), messageText: "", draft: undefined, draftLimits: undefined });
+        setList(undefined);
+        connect();
+        throw invalid;
+      }
       const before = agent();
       const next = listing.agents.find((entry) => entry.id === selectedId()) ?? listing.agents[0];
       if (before && before.id !== next?.id) drafts.set(before.id, { messageText: ui().messageText, draft: ui().draft, draftLimits: ui().draftLimits });
@@ -161,7 +170,7 @@ export function App(p: AppProps) {
       setSelectedId(next?.id);
       const index = Math.max(0, listing.agents.findIndex((entry) => entry.id === next?.id));
       setUi(before?.id !== next?.id ? { ...initialUi(index), ...drafts.get(next?.id ?? "") } : { ...ui(), agent: index });
-      if (!sameAgent(before, next) || before?.state !== next?.state) connect();
+      if (!session.sameAgent(before, next) || before?.state !== next?.state) connect();
       if (!next) setDown("the host shows no agents");
       else if (next.state !== "ready") setDown(undefined);
     } catch (error) { if (!closed) setDown(message(error)); }
@@ -184,7 +193,7 @@ export function App(p: AppProps) {
     }
     if (effect.kind === "startup") {
       const { intent } = effect;
-      if (!startupAllowed(intent, agent()) || busy()) return;
+      if (!session.startupAllowed(intent, agent()) || busy()) return;
       const key = `${intent.id}/${intent.generation}`, epoch = gen;
       setStartupBusy(new Set([...startupBusy(), key]));
       try {

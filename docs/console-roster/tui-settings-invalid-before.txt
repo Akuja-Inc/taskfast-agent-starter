@@ -1,0 +1,40 @@
+                                                                                                                                  
+ ┌─ Can't reach the console ────────────────────────────────────────────────────────────────────────────────────────────────────┐ 
+ │                                                                                                                              │ 
+ │ Console                                                                                                                      │ 
+ │ Connecting to http://127.0.0.1:36343…                                                                                        │ 
+ │ Invalid agent generation.                                                                                                    │ 
+ │ Console: http://127.0.0.1:36343. Is pnpm agents --console still running? A restarted host prints a new link with a new       │ 
+ │ token.                                                                                                                       │ 
+ │                                                                                                                              │ 
+ │ Messages are not queued until this agent is ready.                                                                           │ 
+ │ < / > switch agent · ? help                                                                                                  │ 
+ │ r retry · q quit                                                                                                             │ 
+ │                                                                                                                              │ 
+ └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘ 
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  
+                                                                                                                                  

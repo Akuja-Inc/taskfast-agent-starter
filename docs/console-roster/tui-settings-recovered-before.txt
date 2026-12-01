@@ -1,0 +1,40 @@
+ DEVELOPMENT · local TaskFast server · no real money                                                                              
+ ‹ shop (poster) › [1 Timeline] 2 Settings    ● running   spend $0.00 of $50.00   ? help                                          
+ SPENDING FROZEN  Posting, escrow funding, bond posting and submission-fee retries are refused before anything is reserved · f    
+ unfreezes                                                                                                                        
+┌─ Needs attention · 1 ────────────────────────────────────────────────────────────────┐┌─ Agent ────────────────────────────────┐
+│ › DEAD-LETTERED event has no name   c mark checked                                   ││ Queued messages · 0                    │
+│     The stream gave up on this event at 2026-10-13T08:00:00Z and acknowledged it.    ││ Tab focus · j/k select · w withdraw    │
+└──────────────────────────────────────────────────────────────────────────────────────┘│ None waiting.                          │
+┌─ Timeline ───────────────────────────────────────────────────────────────────────────┐│                                        │
+│ ▶ shop — (tool calls only)                                                           ││ Ready to work? yes                     │
+│     [▸ 4 tool calls · 1 failed · 1 uncertain]                                        ││ ✓ Wallet balance: 50.00 USDC           │
+│     TASK_CLAIM  Edit 12 product photos  in_progress · budget $18.00 · worker         ││ ✓ Wallet unlock file: present          │
+│ assigned  http://localhost:4000/tasks/11111111-1111-4111-8111-111111111111          ▄││ ✓ Event stream: connected              │
+│     MESSAGE_SEND  Write 5 product descriptions  open · budget $20.00  http://       █││ ✓ Model: anthropic:claude-haiku-5-5    │
+│ localhost:4000/tasks/22222222-2222-4222-8222-222222222222                           █││ ✓ Spending limits: $20.00 per job ·    │
+│   shop — Claimed the photo edit. The message was refused and the bid acceptance     █││ $50.00 per day                         │
+│ timed out, so it is uncertain: please check it before I do anything else on that    █││                                        │
+│ task.                                                                               █││ Tasks                                  │
+│                                                                                     █││ POSTED · 0                             │
+│ EVENT  14:29  bid.created · task 22222222-2222-4222-8222-222222222222               █││ BIDDING · 0                            │
+│   shop — A new bid arrived on the copywriting job. I will wait for your check on the█││ WORKING ON · 1                         │
+│ uncertain acceptance first.                                                         █││   Edit 12 product photos               │
+│     Before I act                                                                    █││                                        │
+│     • The acceptance of bid 44444444 is uncertain and counted as spent              █││ Spend today (UTC) $0.00 of $50.00      │
+│     • I will not retry it:                                                          █││                                        │
+│       • read the task on the task page (https://example.com/tasks/22222222)         █││ Standing orders · 0                    │
+│     1. Check the bid                                                                 ││                                        │
+│     2. Reply here                                                                    ││                                        │
+│     Field  Value                                                                     ││                                        │
+│     ────────────────                                                                 ││                                        │
+│     bid    44444444                                                                  ││                                        │
+│     fee    0.25 USDC                                                                 ││                                        │
+│      taskfast bid accept xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx  ││                                        │
+│      xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx  ││                                        │
+│      xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx  ││                                        │
+└──────────────────────────────────────────────────────────────────────────────────────┘│                                        │
+┌─ Message · Enter follow-up · Ctrl+S steer ───────────────────────────────────────────┐│                                        │
+│ m to write to shop; Enter next run / Ctrl+S after tool round                         ││                                        │
+└──────────────────────────────────────────────────────────────────────────────────────┘└────────────────────────────────────────┘
+ j/k move · enter calls · r raw · o open · m message · Tab queue · s steer · w withdraw · p pause · f freeze · ? help · q quit    

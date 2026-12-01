@@ -8,9 +8,12 @@ import { initialOperator, MESSAGE_PREFIX } from "../src/core/operator.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import { buildTimeline } from "../src/core/timeline.js";
 import { initialUi, press, setField, specError, type Effect, type Ui } from "../src/tui/keys.js";
-import { roster, sameAgent, startupAllowed, parseLink } from "../src/tui/link.js";
+import { parseLink } from "../src/tui/link.js";
+import { consoleSession } from "../src/console-session.js";
 import { clean, screen, startupScreen } from "../src/tui/screen.js";
 import { example } from "./example.js";
+
+const { parseRoster: roster, sameAgent, startupAllowed } = consoleSession({ request: async () => null, id: () => "x" });
 
 const token = "c".repeat(64);
 const TASK = "11111111-1111-4111-8111-111111111111";
@@ -405,8 +408,18 @@ it("switches agents without a view and routes startup actions by state and gener
   expect(startupScreen({ ...starting, phase: "waiting-for-close" }).detail).toContain("previous attempt to close");
 });
 
-it("validates roster state, supports legacy fixtures, and refuses stale startup intents", () => {
-  expect(roster({ env: "local", agents: [{ id: "old", role: "worker" }] }).agents).toEqual([{ id: "old", role: "worker", state: "ready", generation: 0 }]);
+it("refuses an environment that is not one of the three literals, including an array or a boxed string", () => {
+  for (const env of [["prod"], ["local"], new String("local"), 1, null, "production"]) expect(() => roster({ env, agents: [] }), String(env)).toThrow("Invalid agent roster.");
+  expect(roster({ env: "staging", agents: [] }).env).toBe("staging");
+});
+
+it("validates roster state, refuses incomplete entries, and refuses stale startup intents", () => {
+  expect(() => roster({ env: "local", agents: [{ id: "old", role: "worker" }] })).toThrow("Invalid agent generation.");
+  expect(() => roster({ env: "local", agents: [{ id: "old", generation: 1 }] })).toThrow("Invalid agent state.");
+  expect(() => roster({ env: "local", agents: [{ id: "old", state: "ready", generation: -1 }] })).toThrow("Invalid agent generation.");
+  expect(() => roster({ env: "local", agents: [{ id: "old", state: "ready", generation: 1.5 }] })).toThrow("Invalid agent generation.");
+  expect(() => roster({ env: "local", agents: [{ id: "old", state: "starting", generation: 1 }] })).toThrow("Invalid agent state.");
+  expect(roster({ env: "local", agents: [{ id: "old", role: "worker", state: "ready", generation: 0 }] }).agents).toEqual([{ id: "old", role: "worker", state: "ready", generation: 0 }]);
   expect(() => roster({ env: "prod", agents: [{ id: "bad", state: "mystery", generation: 1 }] })).toThrow();
   const entry = { id: "a", generation: 5, state: "stopped", reason: "Failed" } as const;
   expect(roster({ env: "staging", agents: [entry] }).agents[0]).toMatchObject(entry);

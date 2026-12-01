@@ -114,7 +114,7 @@ const bootPage = (fetch: (path?: unknown, init?: unknown) => Promise<unknown> = 
     location, history,
     (name: string, listener: (event: unknown) => void) => { events.set(name, listener); }, class { observe() {} disconnect() {} },
     fetch, () => ({ matches: false }), () => 0, () => discard, 800, 0, (_x: number, y: number) => { fakeDocument.scrollMoves.push(y); },
-  ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; refresh: () => Promise<void>; selectAgent: (id: string) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean }; viaLabel: (via: string | undefined) => string }, { events, values });
+  ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; refresh: () => Promise<void>; selectAgent: (id: string) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean; error: string }; viaLabel: (via: string | undefined) => string }, { events, values });
 };
 
 it("reloads automatically on a valid token hashchange without installing it in the old document", () => {
@@ -789,7 +789,7 @@ it("serializes paused promotion and reports placement and stale-row races as not
     const requests: string[] = []; let resolve!: (response: Response) => void;
     const page = bootPage((path, init) => {
       if ((init as { method: string }).method === 'POST') { requests.push(String(path)); return new Promise<Response>((done) => { resolve = done; }); }
-      return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+      return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
     });
     page.setView({ ...demoView(), queuedMessages: [{ requestId: 'stable/id', text: 'Visible', mode: 'followUp' }] }); page.render(); page.ui.draft = 'Unrelated draft';
     const first = page.promoteMessage('stable/id', 'shop'), second = page.promoteMessage('stable/id', 'shop');
@@ -798,6 +798,135 @@ it("serializes paused promotion and reports placement and stale-row races as not
     expect(page.app.querySelector('.queue-notice')?.textContent).toBe('The agent already has this message.');
     expect(page.app.querySelector('.message-status')?.textContent).toBe(''); expect(page.ui.draft).toBe('Unrelated draft');
   }
+});
+
+it("shows a roster error and no message box when an agent entry has no state or generation", async () => {
+  for (const entry of [{ id: 'shop' }, { id: 'shop', state: 'ready' }, { id: 'shop', generation: 0 }, { id: 'shop', state: 'ready', generation: -1 }]) {
+    const page = bootPage((path) => Promise.resolve(new Response(JSON.stringify(path === '/api/agents' ? { env: 'local', agents: [entry] } : demoView()))), '/', { token: 'test' });
+    await page.refresh(); await settle();
+    expect(page.app.textContent).toContain('Invalid agent');
+    expect(page.app.querySelector('form.composer')).toBeNull();
+  }
+  const valid = bootPage((path) => Promise.resolve(new Response(JSON.stringify(path === '/api/agents' ? { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] } : demoView()))), '/', { token: 'test' });
+  await valid.refresh(); await settle();
+  expect(valid.app.textContent).not.toContain('Invalid agent');
+});
+
+it("disables sending while the agent list is invalid, discards the draft, keeps the destination, and sends again once a valid list returns", async () => {
+  const good = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }, { id: 'other', role: 'poster', state: 'ready', generation: 0 }] };
+  const bad = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'stopped', generation: 1, reason: 'held' }, { id: 'other', role: 'poster', state: 'ready' }] };
+  let roster: unknown = good; const posts: string[] = [];
+  const page = bootPage((path, init) => {
+    if ((init as RequestInit | undefined)?.method === 'POST') { posts.push(String(path)); return Promise.resolve(new Response(null, { status: 204 })); }
+    return Promise.resolve(new Response(JSON.stringify(path === '/api/agents' ? roster : demoView())));
+  }, '/', { token: 'test' });
+  await page.refresh(); await settle();
+  page.setView(demoView()); page.render();
+  page.ui.draft = 'Keep this draft';
+  expect(page.app.querySelector('.send')?.getAttribute('aria-disabled')).toBe('false');
+  roster = bad; await page.refresh(); await settle();
+  expect(page.app.textContent).toContain('Invalid agent');
+  expect(page.app.textContent).toContain('Messages cannot be sent until this agent is ready');
+  expect(page.app.querySelector('.send')).toBeNull();
+  await page.submitMessage('steer');
+  expect(posts).toEqual([]);
+  expect(page.app.textContent).toContain('Unsaved changes were discarded');
+  expect(page.ui.draft).toBe(''); expect(page.ui.agent).toBe('shop');
+  roster = good; await page.refresh(); await settle();
+  page.setView(demoView()); page.render();
+  expect(page.app.querySelector('.send')?.getAttribute('aria-disabled')).toBe('false');
+  expect(page.ui.draft).toBe(''); expect(page.ui.agent).toBe('shop');
+  page.ui.draft = 'Fresh text'; await page.submitMessage('followUp');
+  expect(posts).toEqual(['/api/agents/shop/messages']);
+});
+
+it("drops an open Instructions edit with a discard message when the agent list turns invalid, and shows the saved text on recovery", async () => {
+  const good = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] };
+  const bad = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready' }] };
+  let roster: unknown = good;
+  const savedView = { ...demoView(), spec: { ...demoView().spec, instructions: 'Saved instructions' } };
+  const page = bootPage((path) => Promise.resolve(new Response(JSON.stringify(path === '/api/agents' ? roster : savedView))));
+  const saved = () => page.setView(savedView);
+  saved(); page.ui.tab = 'settings'; page.render();
+  nodes(page.app).find((node) => node.getAttribute('id') === 'instructions-editor')!.value = 'Typed but never blurred';
+  roster = bad; await page.refresh(); await settle();
+  expect(page.app.textContent).toContain('Invalid agent generation.');
+  expect(page.app.textContent).toContain('Unsaved changes were discarded because the agent list was invalid.');
+  roster = good; await page.refresh(); await settle();
+  saved(); page.ui.tab = 'settings'; page.render();
+  expect(page.app.textContent).not.toContain('Invalid agent');
+  expect(page.app.textContent).not.toContain('Unsaved changes were discarded');
+  expect(nodes(page.app).find((node) => node.getAttribute('id') === 'instructions-editor')!.textContent).toBe('Saved instructions');
+  expect(page.ui.specDraft).toMatchObject({ instructions: 'Saved instructions' });
+});
+
+it("keeps a Settings error across an invalid and a valid agent list, and clears only the roster warning", async () => {
+  const good = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] };
+  const bad = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready' }] };
+  let roster: unknown = good;
+  const page = bootPage((path) => Promise.resolve(new Response(JSON.stringify(path === '/api/agents' ? roster : demoView()))));
+  page.setView(demoView()); page.ui.tab = 'settings'; page.render();
+  nodes(page.app).find((node) => node.getAttribute('id') === 'poll-interval')!.listeners.change[0]({ target: { value: '0' } });
+  nodes(page.app).find((node) => node.tagName === 'BUTTON' && node.textContent === 'Save & reopen')!.listeners.click[0]({});
+  const settingsError = page.ui.error;
+  expect(settingsError).toContain('Check-for-work interval');
+  roster = bad; await page.refresh(); await settle();
+  expect(page.app.textContent).toContain('Invalid agent generation.');
+  expect(page.ui.error).toBe(settingsError);
+  roster = good; await page.refresh(); await settle();
+  page.setView(demoView()); page.ui.tab = 'settings'; page.render();
+  expect(page.app.textContent).not.toContain('Invalid agent');
+  expect(page.ui.error).toBe(settingsError);
+  expect(page.app.textContent).toContain(settingsError);
+});
+
+it("hides the message draft field while the agent list is invalid and keeps it for ordinary startup", async () => {
+  const good = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'stopped', generation: 1, reason: 'held' }] };
+  const bad = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready' }] };
+  let roster: unknown = good;
+  const page = bootPage((path) => Promise.resolve(new Response(JSON.stringify(path === '/api/agents' ? roster : demoView()))), '/', { token: 'test' });
+  await page.refresh(); await settle();
+  expect(page.app.querySelector('textarea')).not.toBeNull();
+  roster = bad; await page.refresh(); await settle();
+  expect(page.app.textContent).toContain('Unsaved changes were discarded');
+  expect(page.app.querySelector('textarea')).toBeNull();
+  expect(page.app.querySelector('form.composer')).toBeNull();
+});
+
+it("does not throw when a pending note removal is answered after the agent list turned invalid", async () => {
+  const bad = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready' }] };
+  let release = (_: Response) => {}; let roster: unknown = rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 });
+  const page = bootPage(async (path: unknown, init?: unknown) => {
+    if (path === '/api/agents') return new Response(JSON.stringify(roster));
+    if ((init as RequestInit | undefined)?.method === 'DELETE') return new Promise<Response>((resolve) => { release = resolve; });
+    return new Response(JSON.stringify(demoView()));
+  });
+  page.setView({ ...demoView(), notes: ['First', 'Second'], notesRevision: 4 }); page.ui.tab = 'settings'; page.render();
+  const removal = page.app.querySelectorAll('.reads-block')[1].querySelectorAll('.row-actions button').find((button) => button.getAttribute('aria-label') === 'Remove note 1')!.listeners.click[0]({}) as unknown as Promise<void>;
+  roster = bad; await page.refresh(); await settle();
+  expect(page.app.textContent).toContain('Unsaved changes were discarded');
+  release(new Response(null, { status: 204 }));
+  await expect(removal).resolves.toBeUndefined();
+});
+
+it("shows a late action error in its own box and keeps the roster warning", async () => {
+  const bad = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready' }] };
+  let fail = (_: Response) => {}; let roster: unknown = rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 });
+  const page = bootPage(async (path: unknown, init?: unknown) => {
+    if (path === '/api/agents') return new Response(JSON.stringify(roster));
+    if ((init as RequestInit | undefined)?.method === 'POST') return new Promise<Response>((resolve) => { fail = resolve; });
+    return new Response(JSON.stringify(demoView()));
+  });
+  page.setView(demoView()); page.ui.tab = 'timeline'; page.render();
+  const toggle = nodes(page.app).find((node) => node.getAttribute('aria-label') === 'Freeze spending')!;
+  void toggle.listeners.click[0]({});
+  roster = bad; await page.refresh(); await settle();
+  fail(new Response(JSON.stringify({ error: 'freeze failed' }), { status: 500 }));
+  await settle();
+  const boxes = page.app.querySelectorAll('.error').map((box) => box.textContent);
+  expect(boxes.filter((text) => text.includes('Unsaved changes were discarded'))).toHaveLength(1);
+  expect(boxes.filter((text) => text.includes('freeze failed'))).toHaveLength(1);
+  expect(page.app.textContent.split('freeze failed')).toHaveLength(2);
 });
 
 it("keeps failed promotions retryable without marking the draft send failed", async () => {
@@ -814,7 +943,7 @@ it("sends a steer from an edited draft while a follow-up is still sending", asyn
   const page = bootPage((path, init) => {
     const request = init as RequestInit;
     if (request.method === 'POST' && String(path).endsWith('/messages')) { posts.push(JSON.parse(String(request.body))); return new Promise<Response>(() => {}); }
-    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
   });
   page.setView(demoView()); page.render();
   page.ui.draft = 'first follow-up'; void page.submitMessage('followUp');
@@ -829,7 +958,7 @@ it("keeps Send available for a new draft while an earlier one is still sending, 
   const page = bootPage((path, init) => {
     const request = init as RequestInit;
     if (request.method === 'POST' && String(path).endsWith('/messages')) return new Promise<Response>(() => {});
-    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
   });
   page.setView(demoView()); page.render();
   page.ui.draft = 'A'; void page.submitMessage('followUp');
@@ -846,7 +975,7 @@ it("keeps the steer disabled and confirmed when a later withdrawal of the same r
     const request = init as RequestInit;
     if (request.method === 'POST') return Promise.resolve(new Response(null, { status: 204 }));
     if (request.method === 'DELETE') return Promise.resolve(new Response(JSON.stringify({ error: 'boom' }), { status: 500 }));
-    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
   });
   page.setView({ ...demoView(), queuedMessages: [{ requestId: 'first', text: 'Visible', mode: 'followUp' }] }); page.render();
   await page.promoteMessage('first', 'shop');
@@ -864,7 +993,7 @@ it("withdraws either queue mode with one body-free DELETE and preserves an edite
     const page = bootPage((path, init) => {
       const request = init as RequestInit;
       if (request.method === 'DELETE') { requests.push({ path: String(path), init: request }); return new Promise<Response>((resolve) => { finish = resolve; }); }
-      return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+      return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
     });
     const message = { requestId: 'stable/id', text: 'Withdraw this', mode };
     page.setView({ ...demoView(), queuedMessages: [message] }); page.render();
@@ -894,7 +1023,7 @@ it("keeps offline withdrawal retryable with the same ID, including a lost succes
       paths.push(String(path));
       return paths.length === 1 ? Promise.reject(new Error('offline')) : Promise.resolve(new Response(null, { status: 204 }));
     }
-    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
   });
   page.setView({ ...demoView(), queuedMessages: [{ requestId: 'first', text: 'Visible', mode: 'steer' }] }); page.render();
   const button = page.app.querySelector('.queue-withdraw')!; page.document.activeElement = button;
@@ -914,7 +1043,7 @@ it("leaves a failed composer's draft, retry identity and feedback untouched by w
     const request = init as RequestInit;
     if (request.method === 'POST') { sends.push(JSON.parse(String(request.body))); return Promise.reject(new Error('send offline')); }
     if (request.method === 'DELETE') return Promise.resolve(new Response(null, { status: 204 }));
-    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
   });
   page.setView({ ...demoView(), queuedMessages: [{ requestId: 'queued', text: 'Old message', mode: 'followUp' }] }); page.render();
   const textarea = page.app.querySelector('form.composer textarea')!; page.document.activeElement = textarea;
@@ -931,7 +1060,7 @@ it("keeps focus on the composer when a withdrawal view arrives before its acknow
   let finish!: (response: Response) => void;
   const page = bootPage((_path, init) => (init as RequestInit).method === 'DELETE'
     ? new Promise<Response>((resolve) => { finish = resolve; })
-    : Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] }))));
+    : Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] }))));
   page.setView({ ...demoView(), queuedMessages: [{ requestId: 'only', text: 'Only', mode: 'steer' }] }); page.render();
   page.document.activeElement = page.app.querySelector('.queue-withdraw');
   const pending = page.withdrawMessage('only', 'shop');
@@ -948,7 +1077,7 @@ it("reports withdrawal placement and stale-row races as the same notice as steer
     let deletes = 0;
     const page = bootPage((_path, init) => {
       if ((init as RequestInit).method === 'DELETE') { deletes++; return Promise.resolve(new Response(JSON.stringify({ error: status === 404 ? 'Queued message not found.' : 'The agent already has this message.' }), { status })); }
-      return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+      return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
     });
     page.setView({ ...demoView(), queuedMessages: [{ requestId: 'first', text: 'Visible', mode: 'steer' }] }); page.render();
     page.ui.draft = 'Do not change this';
@@ -965,7 +1094,7 @@ it("serializes steering and withdrawal of the same row in either order", async (
     const page = bootPage((_path, init) => {
       const method = (init as RequestInit).method!;
       if (method !== 'GET') { methods.push(method); return new Promise<Response>((resolve) => { finish = resolve; }); }
-      return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+      return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
     });
     page.setView({ ...demoView(), queuedMessages: [{ requestId: 'first', text: 'Visible', mode: 'followUp' }] }); page.render();
     page.document.activeElement = page.app.querySelector(firstAction === 'steer' ? '.queue-promote' : '.queue-withdraw');
@@ -1022,7 +1151,7 @@ it("clears only the admitted draft after 204 and keeps a newer edit intact", asy
   let finish!: (response: Response) => void;
   const page = bootPage((_path, init) => (init as { method: string }).method === 'POST'
     ? new Promise<Response>((resolve) => { finish = resolve; })
-    : Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] }))));
+    : Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] }))));
   page.setView(demoView()); page.render();
   const textarea = page.app.querySelector('textarea')!;
   page.document.activeElement = textarea; page.ui.draft = 'First'; textarea.value = 'First';
@@ -1239,7 +1368,7 @@ it("says when each queued message runs, lists the rows and keeps focus on Steer 
   let resolve!: (response: Response) => void;
   const page = bootPage((_path, init) => (init as { method: string }).method === 'POST'
     ? new Promise<Response>((done) => { resolve = done; })
-    : Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] }))));
+    : Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] }))));
   const queued =[{ requestId: 'first', text: 'Hold the photo task', mode: 'followUp' }, { requestId: 'second', text: 'Skip big bids', mode: 'steer' }];
   page.setView({ ...demoView(), queuedMessages: queued }); page.render();
   const modes = page.app.querySelectorAll('.queue-mode').map((node) => node.textContent);
