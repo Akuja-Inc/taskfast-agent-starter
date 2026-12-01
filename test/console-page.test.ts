@@ -114,7 +114,7 @@ const bootPage = (fetch: (path?: unknown, init?: unknown) => Promise<unknown> = 
     location, history,
     (name: string, listener: (event: unknown) => void) => { events.set(name, listener); }, class { observe() {} disconnect() {} },
     fetch, () => ({ matches: false }), () => 0, () => discard, 800, 0, (_x: number, y: number) => { fakeDocument.scrollMoves.push(y); },
-  ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; refresh: () => Promise<void>; selectAgent: (id: string) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean }; viaLabel: (via: string | undefined) => string }, { events, values });
+  ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; refresh: () => Promise<void>; selectAgent: (id: string) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean; error: string }; viaLabel: (via: string | undefined) => string }, { events, values });
 };
 
 it("reloads automatically on a valid token hashchange without installing it in the old document", () => {
@@ -837,6 +837,28 @@ it("disables sending while the agent list is invalid, keeps the draft and destin
   expect(page.ui.draft).toBe('Keep this draft'); expect(page.ui.agent).toBe('shop');
   await page.submitMessage('followUp');
   expect(posts).toEqual(['/api/agents/shop/messages']);
+});
+
+it("clears the invalid roster alert when a valid roster arrives, and keeps an unrelated action error", async () => {
+  const good = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] };
+  const bad = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready' }] };
+  let roster: unknown = good;
+  const page = bootPage((path) => Promise.resolve(new Response(JSON.stringify(path === '/api/agents' ? roster : demoView()))), '/', { token: 'test' });
+  await page.refresh(); await settle();
+  page.setView(demoView()); page.render();
+  roster = bad; await page.refresh(); await settle();
+  expect(page.app.textContent).toContain('Invalid agent generation.');
+  roster = good; await page.refresh(); await settle();
+  page.setView(demoView()); page.render();
+  expect(page.app.textContent).not.toContain('Invalid agent');
+  expect(page.app.querySelector('.send')?.getAttribute('aria-disabled')).toBe('false');
+  page.ui.error = 'Limits changed in another tab or terminal UI.'; page.render();
+  await page.refresh(); await settle();
+  expect(page.ui.error).toBe('Limits changed in another tab or terminal UI.');
+  roster = bad; await page.refresh(); await settle();
+  page.ui.error = 'Limits changed in another tab or terminal UI.';
+  roster = good; await page.refresh(); await settle();
+  expect(page.ui.error).toBe('Limits changed in another tab or terminal UI.');
 });
 
 it("keeps failed promotions retryable without marking the draft send failed", async () => {
