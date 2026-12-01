@@ -157,7 +157,7 @@ export function App(p: AppProps) {
       let listing: Listing;
       try { listing = session.parseRoster(body); } catch (invalid) {
         const open = agent();
-        const unsaved = !!(ui().messageText || ui().draft || ui().draftLimits || ui().editing);
+        const unsaved = !!(ui().messageText || ui().draft || ui().draftLimits || (ui().editing && ui().editing !== "message"));
         if (open) drafts.delete(open.id);
         setUi({ ...ui(), messageText: "", draft: undefined, draftLimits: undefined });
         setList(undefined);
@@ -170,7 +170,7 @@ export function App(p: AppProps) {
       const next = listing.agents.find((entry) => entry.id === selectedId()) ?? listing.agents[0];
       if (before && before.id !== next?.id) drafts.set(before.id, { messageText: ui().messageText, draft: ui().draft, draftLimits: ui().draftLimits });
       setList(listing);
-      if (next?.id !== selectedId()) picks++;
+      if (next?.id !== selectedId()) { picks++; setNotice(""); }
       setSelectedId(next?.id);
       const index = Math.max(0, listing.agents.findIndex((entry) => entry.id === next?.id));
       setUi(before?.id !== next?.id ? { ...initialUi(index), ...drafts.get(next?.id ?? "") } : { ...ui(), agent: index });
