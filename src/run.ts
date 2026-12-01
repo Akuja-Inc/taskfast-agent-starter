@@ -53,7 +53,7 @@ export async function runAgents(o: RunOptions): Promise<void> {
     try { selectedConfig(id); return true; }
     catch (error) { excluded.push(`${id}: ${message(error)}`); o.log(`${id}: skipped: ${message(error)}`); return false; }
   });
-  if (!ids.length) throw new Error(`no agents match ${o.env}: ${excluded.join("; ")}`);
+  if (!ids.length) throw new Error(`no agents match ${o.env}${o.env === "prod" ? " (production is the default)" : ""}. Pass --env production|staging|development to match your folders. Skipped: ${excluded.join("; ")}`);
   // Re-read each folder only when its previous owner has finished closing. A bad
   // folder stops that slot, never validation or marketplace work in its siblings.
   function load(id: string) {
