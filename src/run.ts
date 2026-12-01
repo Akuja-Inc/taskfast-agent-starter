@@ -13,7 +13,7 @@ import { openMarketplaceAgent } from "./core/agent.js";
 import { deadLettersFor, startListener } from "./core/listener.js";
 import { hasStaleCharacter, INSTRUCTIONS_PATH, parseAgentFile, parseAgentSpec, POLL_MINUTES, STALE_CHARACTER } from "./core/spec.js";
 import { parseWalletPasswordFile } from "./core/cli.js";
-import { parseTaskfastConfig, taskfastEnv } from "./core/environment.js";
+import { ENVIRONMENTS, parseTaskfastConfig, taskfastEnv } from "./core/environment.js";
 import { PASSWORD_PATH, folderFile, portableFile, providerSettings } from "./core/folder.js";
 import type { AgentSpec, Env, Runtime } from "./core/types.js";
 
@@ -32,6 +32,8 @@ export interface RunOptions {
   pingEveryMs?: number;
 }
 
+export class NoMatchingAgents extends Error {}
+
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 export async function runAgents(o: RunOptions): Promise<void> {
@@ -40,20 +42,26 @@ export async function runAgents(o: RunOptions): Promise<void> {
     const local = folderFile({ agentDir, path: PASSWORD_PATH, resource: "wallet unlock file" });
     return existsSync(local) ? local : walletPasswordFile;
   }
-  function selectedConfig(id: string) {
+  function selectedConfig(id: string, env: Env = o.env) {
     const configPath = folderFile({ agentDir: resolve(o.agentsDir, id), path: ".taskfast/config.json", resource: "TaskFast config" });
     if (!existsSync(configPath)) throw new Error(`no ${configPath}; run \`taskfast --env ${o.env} init\` in ${join(o.agentsDir, id)}`);
-    const config = parseTaskfastConfig(readFileSync(configPath, "utf8"), o.env, ".taskfast/config.json", "set it explicitly with taskfast config set environment prod|staging|local in this folder after checking the account");
+    const config = parseTaskfastConfig(readFileSync(configPath, "utf8"), env, ".taskfast/config.json", "set it explicitly with taskfast config set environment prod|staging|local in this folder after checking the account");
     return { configPath, config };
   }
   const discovered = existsSync(o.agentsDir) ? readdirSync(o.agentsDir).filter((id) => existsSync(join(o.agentsDir, id, "agent.json"))) : [];
   if (!discovered.length) throw new Error(`no agents: put one in ${o.agentsDir}/<id>/ with agent.json and ${INSTRUCTIONS_PATH} (copy a folder from examples/)`);
   const excluded: string[] = [];
+  const elsewhere = new Set<string>();
   const ids = discovered.filter((id) => {
     try { selectedConfig(id); return true; }
-    catch (error) { excluded.push(`${id}: ${message(error)}`); o.log(`${id}: skipped: ${message(error)}`); return false; }
+    catch (error) {
+      excluded.push(`${id}: ${message(error)}`); o.log(`${id}: skipped: ${message(error)}`);
+      const name = Object.entries(ENVIRONMENTS).find(([, env]) => { try { selectedConfig(id, env); return true; } catch { return false; } })?.[0];
+      if (name !== undefined) elsewhere.add(name);
+      return false;
+    }
   });
-  if (!ids.length) throw new Error(`no agents match ${o.env}: ${excluded.join("; ")}`);
+  if (!ids.length) throw new NoMatchingAgents([`no agents match ${o.env}${o.env === "prod" ? " (production is the default)" : ""}. Skipped: ${excluded.join("; ")}`, ...[...elsewhere].flatMap((name) => [`To run the folders configured for ${name}:`, `  pnpm agents --env ${name}`])].join("\n"));
   // Re-read each folder only when its previous owner has finished closing. A bad
   // folder stops that slot, never validation or marketplace work in its siblings.
   function load(id: string) {
@@ -175,7 +183,12 @@ Production is real money. Mismatched agents are skipped, not retargeted.
   const stop = new AbortController();
   process.once("SIGINT", () => stop.abort());
   process.once("SIGTERM", () => stop.abort());
-  await runAgents({ agentsDir: "agents", env: taskfastEnv(values.env), ...(file === undefined ? {} : { walletPasswordFile: resolve(file) }), ...(values.console ? { console: { port } } : {}), signal: stop.signal, log: (line) => process.stdout.write(`${line}\n`) });
+  await runAgents({ agentsDir: "agents", env: taskfastEnv(values.env), ...(file === undefined ? {} : { walletPasswordFile: resolve(file) }), ...(values.console ? { console: { port } } : {}), signal: stop.signal, log: (line) => process.stdout.write(`${line}\n`) }).catch((error) => {
+    // A wrong --env is a usage mistake, not a crash: print the fix, no stack.
+    if (!(error instanceof NoMatchingAgents)) throw error;
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 1;
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
