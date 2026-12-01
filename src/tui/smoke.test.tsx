@@ -846,6 +846,49 @@ test("a refusal that arrives after switching away and back does not replace a ne
     expect(setup.captureCharFrame()).not.toContain("Old refusal.");
   } finally { gates.forEach((gate) => gate()); setup.renderer.destroy(); server.stop(true); }
 }, 30_000);
+test("a refusal of an earlier send stays visible and distinct beside a newer confirmation with the same prefix", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };
+  let roster: unknown = good;
+  const gates: (() => void)[] = [];
+  const posts: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") {
+      const index = posts.push(path) - 1;
+      await new Promise<void>((resolve) => { gates[index] = resolve; });
+      return index === 0 ? Response.json({ error: "Old refusal." }, { status: 400 }) : new Response(null, { status: 204 });
+    }
+    if (path === "/api/agents") return Response.json(roster);
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Use version A only");
+    keys.pressEnter();
+    await until(() => posts.length === 1);
+    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    await until((frame) => frame.includes("Invalid agent"));
+    roster = good;
+    await until((frame) => !frame.includes("Invalid agent") && frame.includes("Timeline") && frame.includes("running"));
+    keys.pressKey("m");
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    await keys.typeText("Use version B only");
+    keys.pressEnter();
+    await until(() => posts.length === 2);
+    gates[1]();
+    await until((frame) => frame.includes("Follow-up queued"));
+    gates[0]();
+    await until((frame) => frame.includes("Old refusal."));
+    const frame = setup.captureCharFrame().replace(/\s+/g, " ");
+    expect(frame).toContain("Follow-up queued for #2 \"Use version …\"");
+    expect(frame).toContain("#1 \"Use version …\": Old refusal.");
+  } finally { gates.forEach((gate) => gate()); setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
 test("at 80 columns a steer result with a full preview shows its whole outcome", async () => {
   const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
@@ -866,7 +909,7 @@ test("at 80 columns a steer result with a full preview shows its whole outcome",
     await Bun.sleep(300);
     await setup.renderOnce();
     const frame = setup.captureCharFrame().replace(/\s+/g, " ");
-    expect(frame).toContain("Steer queued for \"Check the bi…\"; read after the current tool round, or on resume.");
+    expect(frame).toContain("Steer queued for #1 \"Check the bi…\"; read after the current tool round, or on resume.");
     expect(frame).toContain("i sidebar");
   } finally { setup.renderer.destroy(); server.stop(true); }
 }, 30_000);
