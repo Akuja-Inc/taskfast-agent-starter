@@ -789,7 +789,7 @@ it("serializes paused promotion and reports placement and stale-row races as not
     const requests: string[] = []; let resolve!: (response: Response) => void;
     const page = bootPage((path, init) => {
       if ((init as { method: string }).method === 'POST') { requests.push(String(path)); return new Promise<Response>((done) => { resolve = done; }); }
-      return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+      return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
     });
     page.setView({ ...demoView(), queuedMessages: [{ requestId: 'stable/id', text: 'Visible', mode: 'followUp' }] }); page.render(); page.ui.draft = 'Unrelated draft';
     const first = page.promoteMessage('stable/id', 'shop'), second = page.promoteMessage('stable/id', 'shop');
@@ -798,6 +798,18 @@ it("serializes paused promotion and reports placement and stale-row races as not
     expect(page.app.querySelector('.queue-notice')?.textContent).toBe('The agent already has this message.');
     expect(page.app.querySelector('.message-status')?.textContent).toBe(''); expect(page.ui.draft).toBe('Unrelated draft');
   }
+});
+
+it("shows a roster error and no message box when an agent entry has no state or generation", async () => {
+  for (const entry of [{ id: 'shop' }, { id: 'shop', state: 'ready' }, { id: 'shop', generation: 0 }, { id: 'shop', state: 'ready', generation: -1 }]) {
+    const page = bootPage((path) => Promise.resolve(new Response(JSON.stringify(path === '/api/agents' ? { env: 'local', agents: [entry] } : demoView()))), '/', { token: 'test' });
+    await page.refresh(); await settle();
+    expect(page.app.textContent).toContain('Invalid agent');
+    expect(page.app.querySelector('form.composer')).toBeNull();
+  }
+  const valid = bootPage((path) => Promise.resolve(new Response(JSON.stringify(path === '/api/agents' ? { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] } : demoView()))), '/', { token: 'test' });
+  await valid.refresh(); await settle();
+  expect(valid.app.textContent).not.toContain('Invalid agent');
 });
 
 it("keeps failed promotions retryable without marking the draft send failed", async () => {
@@ -814,7 +826,7 @@ it("sends a steer from an edited draft while a follow-up is still sending", asyn
   const page = bootPage((path, init) => {
     const request = init as RequestInit;
     if (request.method === 'POST' && String(path).endsWith('/messages')) { posts.push(JSON.parse(String(request.body))); return new Promise<Response>(() => {}); }
-    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
   });
   page.setView(demoView()); page.render();
   page.ui.draft = 'first follow-up'; void page.submitMessage('followUp');
@@ -829,7 +841,7 @@ it("keeps Send available for a new draft while an earlier one is still sending, 
   const page = bootPage((path, init) => {
     const request = init as RequestInit;
     if (request.method === 'POST' && String(path).endsWith('/messages')) return new Promise<Response>(() => {});
-    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
   });
   page.setView(demoView()); page.render();
   page.ui.draft = 'A'; void page.submitMessage('followUp');
@@ -846,7 +858,7 @@ it("keeps the steer disabled and confirmed when a later withdrawal of the same r
     const request = init as RequestInit;
     if (request.method === 'POST') return Promise.resolve(new Response(null, { status: 204 }));
     if (request.method === 'DELETE') return Promise.resolve(new Response(JSON.stringify({ error: 'boom' }), { status: 500 }));
-    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
   });
   page.setView({ ...demoView(), queuedMessages: [{ requestId: 'first', text: 'Visible', mode: 'followUp' }] }); page.render();
   await page.promoteMessage('first', 'shop');
@@ -864,7 +876,7 @@ it("withdraws either queue mode with one body-free DELETE and preserves an edite
     const page = bootPage((path, init) => {
       const request = init as RequestInit;
       if (request.method === 'DELETE') { requests.push({ path: String(path), init: request }); return new Promise<Response>((resolve) => { finish = resolve; }); }
-      return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+      return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
     });
     const message = { requestId: 'stable/id', text: 'Withdraw this', mode };
     page.setView({ ...demoView(), queuedMessages: [message] }); page.render();
@@ -894,7 +906,7 @@ it("keeps offline withdrawal retryable with the same ID, including a lost succes
       paths.push(String(path));
       return paths.length === 1 ? Promise.reject(new Error('offline')) : Promise.resolve(new Response(null, { status: 204 }));
     }
-    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
   });
   page.setView({ ...demoView(), queuedMessages: [{ requestId: 'first', text: 'Visible', mode: 'steer' }] }); page.render();
   const button = page.app.querySelector('.queue-withdraw')!; page.document.activeElement = button;
@@ -914,7 +926,7 @@ it("leaves a failed composer's draft, retry identity and feedback untouched by w
     const request = init as RequestInit;
     if (request.method === 'POST') { sends.push(JSON.parse(String(request.body))); return Promise.reject(new Error('send offline')); }
     if (request.method === 'DELETE') return Promise.resolve(new Response(null, { status: 204 }));
-    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
   });
   page.setView({ ...demoView(), queuedMessages: [{ requestId: 'queued', text: 'Old message', mode: 'followUp' }] }); page.render();
   const textarea = page.app.querySelector('form.composer textarea')!; page.document.activeElement = textarea;
@@ -931,7 +943,7 @@ it("keeps focus on the composer when a withdrawal view arrives before its acknow
   let finish!: (response: Response) => void;
   const page = bootPage((_path, init) => (init as RequestInit).method === 'DELETE'
     ? new Promise<Response>((resolve) => { finish = resolve; })
-    : Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] }))));
+    : Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] }))));
   page.setView({ ...demoView(), queuedMessages: [{ requestId: 'only', text: 'Only', mode: 'steer' }] }); page.render();
   page.document.activeElement = page.app.querySelector('.queue-withdraw');
   const pending = page.withdrawMessage('only', 'shop');
@@ -948,7 +960,7 @@ it("reports withdrawal placement and stale-row races as the same notice as steer
     let deletes = 0;
     const page = bootPage((_path, init) => {
       if ((init as RequestInit).method === 'DELETE') { deletes++; return Promise.resolve(new Response(JSON.stringify({ error: status === 404 ? 'Queued message not found.' : 'The agent already has this message.' }), { status })); }
-      return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+      return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
     });
     page.setView({ ...demoView(), queuedMessages: [{ requestId: 'first', text: 'Visible', mode: 'steer' }] }); page.render();
     page.ui.draft = 'Do not change this';
@@ -965,7 +977,7 @@ it("serializes steering and withdrawal of the same row in either order", async (
     const page = bootPage((_path, init) => {
       const method = (init as RequestInit).method!;
       if (method !== 'GET') { methods.push(method); return new Promise<Response>((resolve) => { finish = resolve; }); }
-      return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] })));
+      return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
     });
     page.setView({ ...demoView(), queuedMessages: [{ requestId: 'first', text: 'Visible', mode: 'followUp' }] }); page.render();
     page.document.activeElement = page.app.querySelector(firstAction === 'steer' ? '.queue-promote' : '.queue-withdraw');
@@ -1022,7 +1034,7 @@ it("clears only the admitted draft after 204 and keeps a newer edit intact", asy
   let finish!: (response: Response) => void;
   const page = bootPage((_path, init) => (init as { method: string }).method === 'POST'
     ? new Promise<Response>((resolve) => { finish = resolve; })
-    : Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] }))));
+    : Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] }))));
   page.setView(demoView()); page.render();
   const textarea = page.app.querySelector('textarea')!;
   page.document.activeElement = textarea; page.ui.draft = 'First'; textarea.value = 'First';
@@ -1239,7 +1251,7 @@ it("says when each queued message runs, lists the rows and keeps focus on Steer 
   let resolve!: (response: Response) => void;
   const page = bootPage((_path, init) => (init as { method: string }).method === 'POST'
     ? new Promise<Response>((done) => { resolve = done; })
-    : Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop' }] }))));
+    : Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] }))));
   const queued =[{ requestId: 'first', text: 'Hold the photo task', mode: 'followUp' }, { requestId: 'second', text: 'Skip big bids', mode: 'steer' }];
   page.setView({ ...demoView(), queuedMessages: queued }); page.render();
   const modes = page.app.querySelectorAll('.queue-mode').map((node) => node.textContent);

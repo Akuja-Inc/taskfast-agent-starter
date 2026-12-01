@@ -3,7 +3,10 @@
 // embeds its source and Bun imports it. The adapters own their own draft text, wording
 // and drawing; the session owns attempt identity, the in-flight guards and the queue
 // tracking, and forgets a row once the view no longer lists it.
+import type { AgentRosterEntry, StartupAction } from "./console-lifecycle.js";
+
 export type SessionMode = "followUp" | "steer";
+export type Listing = { env: "local" | "staging" | "prod"; agents: AgentRosterEntry[] };
 export interface SessionDeps {
   request(method: string, path: string, body?: unknown): Promise<unknown>;
   id(): string;
@@ -105,7 +108,28 @@ export function consoleSession(deps: SessionDeps) {
     return (order.find((row) => remaining.some((visible) => visible.requestId === row.requestId)) ?? remaining[0])?.requestId;
   }
 
+  function parseRoster(value: unknown): Listing {
+    const root = value as { env?: unknown; agents?: unknown } | null;
+    if (!root || typeof root !== "object" || !["local", "staging", "prod"].includes(String(root.env)) || !Array.isArray(root.agents)) throw new Error("Invalid agent roster.");
+    const agents = root.agents.map((row: any): AgentRosterEntry => {
+      if (!row || typeof row !== "object" || typeof row.id !== "string") throw new Error("Invalid agent roster entry.");
+      if (typeof row.generation !== "number" || !Number.isSafeInteger(row.generation) || row.generation < 0) throw new Error("Invalid agent generation.");
+      const role = row.role === "worker" || row.role === "poster" || row.role === "both" ? row.role : undefined;
+      const entry = { id: row.id, role, generation: row.generation };
+      if (row.state === "ready") return { ...entry, state: "ready" };
+      if (row.state === "starting" && (row.phase === "opening" || row.phase === "waiting-for-close")) return { ...entry, state: "starting", phase: row.phase };
+      if (row.state === "stopped" && typeof row.reason === "string") return { ...entry, state: "stopped", reason: row.reason };
+      throw new Error("Invalid agent state.");
+    });
+    return { env: root.env as Listing["env"], agents };
+  }
+  const sameAgent = (a?: { id: string; generation: number }, b?: { id: string; generation: number }) => !!a && !!b && a.id === b.id && a.generation === b.generation;
+  const startupAllowed = (intent: StartupAction, current?: AgentRosterEntry) => sameAgent(intent, current) && (intent.action === "cancel" ? current?.state === "starting" : current?.state === "stopped");
+
   return {
+    parseRoster,
+    sameAgent,
+    startupAllowed,
     send,
     busy: (agent: string, text: string) => !!sending[agent]?.has(text.trim()),
     steer: (agent: string, requestId: string) => act(agent, requestId, "steer", "/steer/" + encodeURIComponent(requestId), "POST", "Could not steer this message. Try again. "),

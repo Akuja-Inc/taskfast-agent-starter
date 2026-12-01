@@ -275,8 +275,8 @@ let revealLinkedPanels = true;
 let list = null, view = null;
 const drafts = new Map(), startupRequests = new Map();
 const selected = () => list && list.agents.find((a) => a.id === ui.agent);
-const stateOf = (entry) => entry ? entry.state || "ready" : "missing";
-const generationOf = (entry) => entry ? entry.generation || 0 : 0;
+const stateOf = (entry) => entry ? entry.state : "missing";
+const generationOf = (entry) => entry ? entry.generation : 0;
 const ready = () => stateOf(selected()) === "ready";
 const selectionKey = () => token && ready() ? token + " " + ui.agent + " " + generationOf(selected()) : null;
 function selectAgent(id) {
@@ -566,7 +566,7 @@ async function refresh() {
   rosterRequest = controller;
   const timeout = setTimeout(() => controller.abort(), 5000);
   try {
-    const next = await api("GET", "/api/agents", undefined, controller.signal);
+    const next = session.parseRoster(await api("GET", "/api/agents", undefined, controller.signal));
     if (token !== auth) return;
     const changed = JSON.stringify(list) !== JSON.stringify(next);
     list = next;
