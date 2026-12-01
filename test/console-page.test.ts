@@ -827,7 +827,7 @@ it("disables sending while the agent list is invalid, discards the draft, keeps 
   roster = bad; await page.refresh(); await settle();
   expect(page.app.textContent).toContain('Invalid agent');
   expect(page.app.textContent).toContain('Messages cannot be sent until this agent is ready');
-  expect(page.app.querySelector('.send')?.getAttribute('aria-disabled')).toBe('true');
+  expect(page.app.querySelector('.send')).toBeNull();
   await page.submitMessage('steer');
   expect(posts).toEqual([]);
   expect(page.app.textContent).toContain('Unsaved changes were discarded');
@@ -878,6 +878,55 @@ it("keeps a Settings error across an invalid and a valid agent list, and clears 
   expect(page.app.textContent).not.toContain('Invalid agent');
   expect(page.ui.error).toBe(settingsError);
   expect(page.app.textContent).toContain(settingsError);
+});
+
+it("hides the message draft field while the agent list is invalid and keeps it for ordinary startup", async () => {
+  const good = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'stopped', generation: 1, reason: 'held' }] };
+  const bad = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready' }] };
+  let roster: unknown = good;
+  const page = bootPage((path) => Promise.resolve(new Response(JSON.stringify(path === '/api/agents' ? roster : demoView()))), '/', { token: 'test' });
+  await page.refresh(); await settle();
+  expect(page.app.querySelector('textarea')).not.toBeNull();
+  roster = bad; await page.refresh(); await settle();
+  expect(page.app.textContent).toContain('Unsaved changes were discarded');
+  expect(page.app.querySelector('textarea')).toBeNull();
+  expect(page.app.querySelector('form.composer')).toBeNull();
+});
+
+it("does not throw when a pending note removal is answered after the agent list turned invalid", async () => {
+  const bad = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready' }] };
+  let release = (_: Response) => {}; let roster: unknown = rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 });
+  const page = bootPage(async (path: unknown, init?: unknown) => {
+    if (path === '/api/agents') return new Response(JSON.stringify(roster));
+    if ((init as RequestInit | undefined)?.method === 'DELETE') return new Promise<Response>((resolve) => { release = resolve; });
+    return new Response(JSON.stringify(demoView()));
+  });
+  page.setView({ ...demoView(), notes: ['First', 'Second'], notesRevision: 4 }); page.ui.tab = 'settings'; page.render();
+  const removal = page.app.querySelectorAll('.reads-block')[1].querySelectorAll('.row-actions button').find((button) => button.getAttribute('aria-label') === 'Remove note 1')!.listeners.click[0]({}) as unknown as Promise<void>;
+  roster = bad; await page.refresh(); await settle();
+  expect(page.app.textContent).toContain('Unsaved changes were discarded');
+  release(new Response(null, { status: 204 }));
+  await expect(removal).resolves.toBeUndefined();
+});
+
+it("shows a late action error in its own box and keeps the roster warning", async () => {
+  const bad = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready' }] };
+  let fail = (_: Response) => {}; let roster: unknown = rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 });
+  const page = bootPage(async (path: unknown, init?: unknown) => {
+    if (path === '/api/agents') return new Response(JSON.stringify(roster));
+    if ((init as RequestInit | undefined)?.method === 'POST') return new Promise<Response>((resolve) => { fail = resolve; });
+    return new Response(JSON.stringify(demoView()));
+  });
+  page.setView(demoView()); page.ui.tab = 'timeline'; page.render();
+  const toggle = nodes(page.app).find((node) => node.getAttribute('aria-label') === 'Freeze spending')!;
+  void toggle.listeners.click[0]({});
+  roster = bad; await page.refresh(); await settle();
+  fail(new Response(JSON.stringify({ error: 'freeze failed' }), { status: 500 }));
+  await settle();
+  const boxes = page.app.querySelectorAll('.error').map((box) => box.textContent);
+  expect(boxes.filter((text) => text.includes('Unsaved changes were discarded'))).toHaveLength(1);
+  expect(boxes.filter((text) => text.includes('freeze failed'))).toHaveLength(1);
+  expect(page.app.textContent.split('freeze failed')).toHaveLength(2);
 });
 
 it("keeps failed promotions retryable without marking the draft send failed", async () => {

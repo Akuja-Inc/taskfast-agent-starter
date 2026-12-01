@@ -383,11 +383,11 @@ async function api(method, path, body, signal) {
   return res.status === 204 ? null : res.json();
 }
 function showError() {
-  const box = document.querySelector('.error[role="alert"]');
+  const box = document.querySelector(".action-error");
   if (box) { box.textContent = ui.error; return; }
   const anchor = document.querySelector(".page");
-  if (!ui.error || !anchor || !anchor.parentElement || anchor.parentElement.querySelector('.error[role="alert"]')) return;
-  anchor.parentElement.insertBefore(el("div", { class: "page" }, el("div", { class: "error", role: "alert", text: ui.error })), anchor);
+  if (!ui.error || !anchor || !anchor.parentElement || anchor.parentElement.querySelector(".action-error")) return;
+  anchor.parentElement.insertBefore(el("div", { class: "page" }, el("div", { class: "error action-error", role: "alert", text: ui.error })), anchor);
 }
 async function act(method, action, body) {
   try { ui.error = ""; await api(method, "/api/agents/" + encodeURIComponent(ui.agent) + "/" + action, body); await refresh(); }
@@ -425,7 +425,7 @@ async function changeList(kind, method, action, body, done) {
   await refresh();
   render(true);
   // With no row left to take it, focus goes to the add input, or to the last note.
-  (focus && document.querySelector(focus) || document.querySelector(kind === "orders" ? "#order-input" : '[data-focus="note-x:' + (view.notes.length - 1) + '"]'))?.focus({ preventScroll: true });
+  (focus && document.querySelector(focus) || document.querySelector(kind === "orders" ? "#order-input" : '[data-focus="note-x:' + ((view?.notes.length ?? 0) - 1) + '"]'))?.focus({ preventScroll: true });
 }
 ${LIVE}
 ${MARKDOWN}
@@ -614,7 +614,7 @@ function startupPanel() {
       el("div", { class: "startup-actions" },
         state === "stopped" || state === "starting" ? el("button", { type: "button", class: "startup-action", "aria-disabled": "false", onclick: () => startupAction(state === "stopped" ? "retry" : "cancel"), text: state === "stopped" ? "Retry startup" : "Cancel startup" }) : null),
       el("div", { class: "small startup-feedback", role: "status", "aria-live": "polite" })),
-    ui.tab === "timeline" && ui.agent ? el("form", { class: "card composer", onsubmit: (e) => { e.preventDefault(); } },
+    ui.tab === "timeline" && ui.agent && list ? el("form", { class: "card composer", onsubmit: (e) => { e.preventDefault(); } },
       el("label", {}, "Draft for " + ui.agent, el("textarea", { rows: 3, "aria-label": "Message " + ui.agent, "aria-describedby": "startup-draft-note", text: ui.draft, oninput: (e) => { ui.draft = e.target.value; }, onkeydown: (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" || e.key === "Enter" && !e.shiftKey && !e.isComposing) e.preventDefault(); } })),
       el("button", { type: "button", class: "primary send", "aria-disabled": "true", text: "Send" }),
       el("div", { class: "small", id: "startup-draft-note", style: "grid-column:1 / -1", text: "Not sent. Waiting for this agent to be ready." })) : null));
@@ -1438,7 +1438,7 @@ function render(force = false) {
   renderedSelection = current;
   const missingPanels = ready() && view && ui.tab === "timeline" ? resolvePanels() : false;
   app.replaceChildren(...(!token ? [unlock()] :
-    [...header(), ui.rosterWarning ? el("div", { class: "page" }, el("div", { class: "error", role: "alert", text: ui.rosterWarning })) : null, ui.error ? el("div", { class: "page" }, el("div", { class: "error", role: "alert", text: ui.error })) : null,
+    [...header(), ui.rosterWarning ? el("div", { class: "page" }, el("div", { class: "error", role: "alert", text: ui.rosterWarning })) : null, ui.error ? el("div", { class: "page" }, el("div", { class: "error action-error", role: "alert", text: ui.error })) : null,
       ui.invalidDestination || missingPanels ? el("div", { class: "page" }, unavailableDestination()) : ui.tab === "capabilities" && ui.agent && selected() ? capabilities.mount(ui.agent, ui.capability) : !ready() || !view ? startupPanel() : ui.tab === "timeline" ? timelineTab() : settingsTab()].filter(Boolean)));
   updateStartupStatus();
   if (activeTag === "SELECT" && changed) document.querySelector('select[aria-label="Agent"]')?.focus({ preventScroll: true });
