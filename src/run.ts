@@ -32,6 +32,8 @@ export interface RunOptions {
   pingEveryMs?: number;
 }
 
+export class NoMatchingAgents extends Error {}
+
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 export async function runAgents(o: RunOptions): Promise<void> {
@@ -53,7 +55,7 @@ export async function runAgents(o: RunOptions): Promise<void> {
     try { selectedConfig(id); return true; }
     catch (error) { excluded.push(`${id}: ${message(error)}`); o.log(`${id}: skipped: ${message(error)}`); return false; }
   });
-  if (!ids.length) throw new Error(`no agents match ${o.env}${o.env === "prod" ? " (production is the default)" : ""}. If a folder is configured for a different environment, pass that one environment name (production, staging or development) after --env, for example: pnpm agents --env staging. Skipped: ${excluded.join("; ")}`);
+  if (!ids.length) throw new NoMatchingAgents(`no agents match ${o.env}${o.env === "prod" ? " (production is the default)" : ""}. If a folder is configured for a different environment, pass that one environment name (production, staging or development) after --env, for example: pnpm agents --env staging. Skipped: ${excluded.join("; ")}`);
   // Re-read each folder only when its previous owner has finished closing. A bad
   // folder stops that slot, never validation or marketplace work in its siblings.
   function load(id: string) {
@@ -175,7 +177,12 @@ Production is real money. Mismatched agents are skipped, not retargeted.
   const stop = new AbortController();
   process.once("SIGINT", () => stop.abort());
   process.once("SIGTERM", () => stop.abort());
-  await runAgents({ agentsDir: "agents", env: taskfastEnv(values.env), ...(file === undefined ? {} : { walletPasswordFile: resolve(file) }), ...(values.console ? { console: { port } } : {}), signal: stop.signal, log: (line) => process.stdout.write(`${line}\n`) });
+  await runAgents({ agentsDir: "agents", env: taskfastEnv(values.env), ...(file === undefined ? {} : { walletPasswordFile: resolve(file) }), ...(values.console ? { console: { port } } : {}), signal: stop.signal, log: (line) => process.stdout.write(`${line}\n`) }).catch((error) => {
+    // A wrong --env is a usage mistake, not a crash: print the fix, no stack.
+    if (!(error instanceof NoMatchingAgents)) throw error;
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 1;
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
