@@ -569,8 +569,8 @@ async function refresh() {
     const body = await api("GET", "/api/agents", undefined, controller.signal);
     if (token !== auth) return;
     let next;
-    try { next = session.parseRoster(body); } catch (invalid) { list = null; syncSelection(); ui.rosterWarning = invalid.message; throw invalid; }
-    if (ui.rosterWarning) { if (ui.error === ui.rosterWarning) ui.error = ""; ui.rosterWarning = ""; }
+    try { next = session.parseRoster(body); } catch (invalid) { list = null; syncSelection(); ui.specDraft = ui.limitsDraft = null; ui.orderDraft = ui.draft = ui.messageError = ""; ui.editingRow = null; drafts.delete(ui.agent); ui.rosterWarning = invalid.message + " Unsaved changes were discarded because the agent list was invalid."; render(); return; }
+    ui.rosterWarning = "";
     const changed = JSON.stringify(list) !== JSON.stringify(next);
     list = next;
     if (!ui.agent && !ui.invalidDestination) ui.agent = list.agents[0] ? list.agents[0].id : null;
@@ -1438,7 +1438,7 @@ function render(force = false) {
   renderedSelection = current;
   const missingPanels = ready() && view && ui.tab === "timeline" ? resolvePanels() : false;
   app.replaceChildren(...(!token ? [unlock()] :
-    [...header(), ui.error ? el("div", { class: "page" }, el("div", { class: "error", role: "alert", text: ui.error })) : null,
+    [...header(), ui.rosterWarning ? el("div", { class: "page" }, el("div", { class: "error", role: "alert", text: ui.rosterWarning })) : null, ui.error ? el("div", { class: "page" }, el("div", { class: "error", role: "alert", text: ui.error })) : null,
       ui.invalidDestination || missingPanels ? el("div", { class: "page" }, unavailableDestination()) : ui.tab === "capabilities" && ui.agent && selected() ? capabilities.mount(ui.agent, ui.capability) : !ready() || !view ? startupPanel() : ui.tab === "timeline" ? timelineTab() : settingsTab()].filter(Boolean)));
   updateStartupStatus();
   if (activeTag === "SELECT" && changed) document.querySelector('select[aria-label="Agent"]')?.focus({ preventScroll: true });

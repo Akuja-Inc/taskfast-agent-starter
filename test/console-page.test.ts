@@ -812,7 +812,7 @@ it("shows a roster error and no message box when an agent entry has no state or 
   expect(valid.app.textContent).not.toContain('Invalid agent');
 });
 
-it("disables sending while the agent list is invalid, keeps the draft and destination, and sends again once a valid list returns", async () => {
+it("disables sending while the agent list is invalid, discards the draft, keeps the destination, and sends again once a valid list returns", async () => {
   const good = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }, { id: 'other', role: 'poster', state: 'ready', generation: 0 }] };
   const bad = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'stopped', generation: 1, reason: 'held' }, { id: 'other', role: 'poster', state: 'ready' }] };
   let roster: unknown = good; const posts: string[] = [];
@@ -830,35 +830,54 @@ it("disables sending while the agent list is invalid, keeps the draft and destin
   expect(page.app.querySelector('.send')?.getAttribute('aria-disabled')).toBe('true');
   await page.submitMessage('steer');
   expect(posts).toEqual([]);
-  expect(page.ui.draft).toBe('Keep this draft'); expect(page.ui.agent).toBe('shop');
+  expect(page.app.textContent).toContain('Unsaved changes were discarded');
+  expect(page.ui.draft).toBe(''); expect(page.ui.agent).toBe('shop');
   roster = good; await page.refresh(); await settle();
   page.setView(demoView()); page.render();
   expect(page.app.querySelector('.send')?.getAttribute('aria-disabled')).toBe('false');
-  expect(page.ui.draft).toBe('Keep this draft'); expect(page.ui.agent).toBe('shop');
-  await page.submitMessage('followUp');
+  expect(page.ui.draft).toBe(''); expect(page.ui.agent).toBe('shop');
+  page.ui.draft = 'Fresh text'; await page.submitMessage('followUp');
   expect(posts).toEqual(['/api/agents/shop/messages']);
 });
 
-it("clears the invalid roster alert when a valid roster arrives, and keeps an unrelated action error", async () => {
+it("drops an open Instructions edit with a discard message when the agent list turns invalid, and shows the saved text on recovery", async () => {
   const good = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] };
   const bad = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready' }] };
   let roster: unknown = good;
-  const page = bootPage((path) => Promise.resolve(new Response(JSON.stringify(path === '/api/agents' ? roster : demoView()))), '/', { token: 'test' });
-  await page.refresh(); await settle();
-  page.setView(demoView()); page.render();
+  const savedView = { ...demoView(), spec: { ...demoView().spec, instructions: 'Saved instructions' } };
+  const page = bootPage((path) => Promise.resolve(new Response(JSON.stringify(path === '/api/agents' ? roster : savedView))));
+  const saved = () => page.setView(savedView);
+  saved(); page.ui.tab = 'settings'; page.render();
+  nodes(page.app).find((node) => node.getAttribute('id') === 'instructions-editor')!.value = 'Typed but never blurred';
   roster = bad; await page.refresh(); await settle();
   expect(page.app.textContent).toContain('Invalid agent generation.');
+  expect(page.app.textContent).toContain('Unsaved changes were discarded because the agent list was invalid.');
   roster = good; await page.refresh(); await settle();
-  page.setView(demoView()); page.render();
+  saved(); page.ui.tab = 'settings'; page.render();
   expect(page.app.textContent).not.toContain('Invalid agent');
-  expect(page.app.querySelector('.send')?.getAttribute('aria-disabled')).toBe('false');
-  page.ui.error = 'Limits changed in another tab or terminal UI.'; page.render();
-  await page.refresh(); await settle();
-  expect(page.ui.error).toBe('Limits changed in another tab or terminal UI.');
+  expect(page.app.textContent).not.toContain('Unsaved changes were discarded');
+  expect(nodes(page.app).find((node) => node.getAttribute('id') === 'instructions-editor')!.textContent).toBe('Saved instructions');
+  expect(page.ui.specDraft).toMatchObject({ instructions: 'Saved instructions' });
+});
+
+it("keeps a Settings error across an invalid and a valid agent list, and clears only the roster warning", async () => {
+  const good = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] };
+  const bad = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready' }] };
+  let roster: unknown = good;
+  const page = bootPage((path) => Promise.resolve(new Response(JSON.stringify(path === '/api/agents' ? roster : demoView()))));
+  page.setView(demoView()); page.ui.tab = 'settings'; page.render();
+  nodes(page.app).find((node) => node.getAttribute('id') === 'poll-interval')!.listeners.change[0]({ target: { value: '0' } });
+  nodes(page.app).find((node) => node.tagName === 'BUTTON' && node.textContent === 'Save & reopen')!.listeners.click[0]({});
+  const settingsError = page.ui.error;
+  expect(settingsError).toContain('Check-for-work interval');
   roster = bad; await page.refresh(); await settle();
-  page.ui.error = 'Limits changed in another tab or terminal UI.';
+  expect(page.app.textContent).toContain('Invalid agent generation.');
+  expect(page.ui.error).toBe(settingsError);
   roster = good; await page.refresh(); await settle();
-  expect(page.ui.error).toBe('Limits changed in another tab or terminal UI.');
+  page.setView(demoView()); page.ui.tab = 'settings'; page.render();
+  expect(page.app.textContent).not.toContain('Invalid agent');
+  expect(page.ui.error).toBe(settingsError);
+  expect(page.app.textContent).toContain(settingsError);
 });
 
 it("keeps failed promotions retryable without marking the draft send failed", async () => {

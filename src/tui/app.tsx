@@ -111,9 +111,6 @@ export function App(p: AppProps) {
   const [selectedId, setSelectedId] = createSignal<string>();
   const [startupBusy, setStartupBusy] = createSignal(new Set<string>());
   const drafts = new Map<string, Pick<Ui, "messageText" | "draft" | "draftLimits">>();
-  let typing: { field: Field; text: string } | undefined;
-  let held: { id: string; generation: number; ui: Ui; field?: Field } | undefined;
-  createEffect(() => { if (!ui().editing) typing = undefined; });
   onCleanup(() => { closed = true; gen++; stop(); clearInterval(rosterTimer); });
 
   async function api(method: string, path: string, body?: unknown): Promise<unknown> {
@@ -159,10 +156,9 @@ export function App(p: AppProps) {
       let listing: Listing;
       try { listing = session.parseRoster(body); } catch (invalid) {
         const open = agent();
-        if (open) drafts.set(open.id, { messageText: ui().messageText, draft: ui().draft, draftLimits: ui().draftLimits });
-        const field = FIELDS.find((name) => name === ui().editing), current = view();
-        const typed = field && current && typing?.field === field ? setField(ui(), current, field, typing.text) : ui();
-        if (open && !held) held = { id: open.id, generation: open.generation, ui: typed, field };
+        if (open) drafts.delete(open.id);
+        if (view()) setNotice("Unsaved changes were discarded because the agent list was invalid.");
+        setUi({ ...ui(), messageText: "", draft: undefined, draftLimits: undefined });
         setList(undefined);
         connect();
         throw invalid;
@@ -175,10 +171,6 @@ export function App(p: AppProps) {
       const index = Math.max(0, listing.agents.findIndex((entry) => entry.id === next?.id));
       setUi(before?.id !== next?.id ? { ...initialUi(index), ...drafts.get(next?.id ?? "") } : { ...ui(), agent: index });
       if (!session.sameAgent(before, next) || before?.state !== next?.state) connect();
-      if (held && next && session.sameAgent(held, next) && next.state === "ready") {
-        setUi({ ...held.ui, messageText: drafts.get(held.id)?.messageText ?? held.ui.messageText, agent: index, confirm: undefined, editing: held.field });
-      }
-      held = undefined;
       if (!next) setDown("the host shows no agents");
       else if (next.state !== "ready") setDown(undefined);
     } catch (error) { if (!closed) setDown(message(error)); }
@@ -515,7 +507,7 @@ export function App(p: AppProps) {
                         <Show when={ui().editing === field} fallback={
                           <text fg={view() && draft() && fieldValue(draft()!, field) !== fieldValue(view()!.spec, field) ? WARN : undefined}>{clean(draft() ? fieldValue(draft()!, field) || "none" : "")}</text>
                         }>
-                          <input focused flexGrow={1} value={draft() ? fieldValue(draft()!, field) : ""} onInput={(text: string) => { typing = { field, text }; }} onSubmit={(value: unknown) => { const current = view(); if (current) setUi(setField(ui(), current, field, String(value))); done(); }} />
+                          <input focused flexGrow={1} value={draft() ? fieldValue(draft()!, field) : ""} onSubmit={(value: unknown) => { const current = view(); if (current) setUi(setField(ui(), current, field, String(value))); done(); }} />
                         </Show>
                       </box>
                     )}</For>
