@@ -641,6 +641,54 @@ test("an invalid agent list stops actions and keeps the draft until a valid list
     expect(posts).toEqual(["/api/agents/shop/messages"]);
   } finally { setup.renderer.destroy(); server.stop(true); }
 }, 30_000);
+test("an invalid agent list keeps text typed in a Settings field and restores it for the same agent", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }, { id: "other", role: "worker", generation: 1, state: "ready" }] };
+  const bad = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }, { id: "other", role: "worker", state: "ready" }] };
+  const moved = { env: "local", agents: [{ id: "shop", role: "poster", generation: 2, state: "ready" }, { id: "other", role: "worker", generation: 1, state: "ready" }] };
+  let roster: unknown = good;
+  const writes: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") { writes.push(req.method + " " + path); return new Response(null, { status: 204 }); }
+    if (path === "/api/agents") return Response.json(roster);
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline") && frame.includes("A new bid arrived"));
+    keys.pressKey("2");
+    await until((frame) => frame.includes("Standing orders · a add"));
+    keys.pressTab();
+    keys.pressKey("j");
+    keys.pressEnter();
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    keys.pressKey("a", { ctrl: true });
+    keys.pressKey("k", { ctrl: true });
+    await keys.typeText("37");
+    await until((frame) => /Per job limit \(\$\)\s+37/.test(frame));
+    roster = bad;
+    await until((frame) => frame.includes("Invalid agent"));
+    roster = good;
+    await until((frame) => frame.includes("Settings") && !frame.includes("Invalid agent") && setup.renderer.currentFocusedEditor !== null);
+    expect(setup.captureCharFrame()).toContain("37");
+    expect(writes).toEqual([]);
+    keys.pressEnter();
+    await until((frame) => frame.includes("Unsaved changes") && frame.includes("37") && setup.renderer.currentFocusedEditor === null);
+    expect(writes).toEqual([]);
+    keys.pressKey("j");
+    keys.pressEnter();
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    await keys.typeText("9");
+    roster = bad;
+    await until((frame) => frame.includes("Invalid agent"));
+    roster = moved;
+    await until((frame) => !frame.includes("Invalid agent") && frame.includes("Timeline"));
+    expect(setup.renderer.currentFocusedEditor).toBeNull();
+    expect(writes).toEqual([]);
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
 test("a late reply for one agent leaves the notice of the agent now selected", async () => {
   const other = await startHost();
   const key = other.link.hash.slice("#token=".length);

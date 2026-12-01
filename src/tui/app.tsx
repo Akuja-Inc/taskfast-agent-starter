@@ -111,6 +111,10 @@ export function App(p: AppProps) {
   const [selectedId, setSelectedId] = createSignal<string>();
   const [startupBusy, setStartupBusy] = createSignal(new Set<string>());
   const drafts = new Map<string, Pick<Ui, "messageText" | "draft" | "draftLimits">>();
+  let typing: { field: Field; text: string } | undefined;
+  let held: { id: string; generation: number; ui: Ui; typing?: { field: Field; text: string } } | undefined;
+  const [restored, setRestored] = createSignal<string>();
+  createEffect(() => { if (!ui().editing) { typing = undefined; setRestored(undefined); } });
   onCleanup(() => { closed = true; gen++; stop(); clearInterval(rosterTimer); });
 
   async function api(method: string, path: string, body?: unknown): Promise<unknown> {
@@ -155,8 +159,9 @@ export function App(p: AppProps) {
       if (closed) return;
       let listing: Listing;
       try { listing = session.parseRoster(body); } catch (invalid) {
-        const held = agent();
-        if (held) drafts.set(held.id, { messageText: ui().messageText, draft: ui().draft, draftLimits: ui().draftLimits });
+        const open = agent();
+        if (open) drafts.set(open.id, { messageText: ui().messageText, draft: ui().draft, draftLimits: ui().draftLimits });
+        if (open && !held) held = { id: open.id, generation: open.generation, ui: ui(), typing };
         setList(undefined);
         connect();
         throw invalid;
@@ -169,6 +174,11 @@ export function App(p: AppProps) {
       const index = Math.max(0, listing.agents.findIndex((entry) => entry.id === next?.id));
       setUi(before?.id !== next?.id ? { ...initialUi(index), ...drafts.get(next?.id ?? "") } : { ...ui(), agent: index });
       if (!session.sameAgent(before, next) || before?.state !== next?.state) connect();
+      if (held && next && session.sameAgent(held, next) && next.state === "ready") {
+        setRestored(held.typing?.text);
+        setUi({ ...held.ui, agent: index, confirm: undefined, editing: held.typing?.field });
+      }
+      held = undefined;
       if (!next) setDown("the host shows no agents");
       else if (next.state !== "ready") setDown(undefined);
     } catch (error) { if (!closed) setDown(message(error)); }
@@ -505,7 +515,7 @@ export function App(p: AppProps) {
                         <Show when={ui().editing === field} fallback={
                           <text fg={view() && draft() && fieldValue(draft()!, field) !== fieldValue(view()!.spec, field) ? WARN : undefined}>{clean(draft() ? fieldValue(draft()!, field) || "none" : "")}</text>
                         }>
-                          <input focused flexGrow={1} value={draft() ? fieldValue(draft()!, field) : ""} onSubmit={(value: unknown) => { const current = view(); if (current) setUi(setField(ui(), current, field, String(value))); done(); }} />
+                          <input focused flexGrow={1} value={restored() ?? (draft() ? fieldValue(draft()!, field) : "")} onInput={(text: string) => { typing = { field, text }; }} onSubmit={(value: unknown) => { const current = view(); if (current) setUi(setField(ui(), current, field, String(value))); done(); }} />
                         </Show>
                       </box>
                     )}</For>

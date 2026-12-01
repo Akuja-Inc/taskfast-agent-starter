@@ -302,6 +302,42 @@ it.skipIf(!browserPath)("previews exact CLI bundles, reviews item and credential
   expect(await page.evaluate("document.querySelector('input[type=file]').getAttribute('aria-invalid')==='true' && document.querySelector('input[type=file]').getAttribute('aria-describedby')==='capability-field-error'")).toBe(true);
 }, 60_000);
 
+it.skipIf(!browserPath)("keeps an open Capabilities tab from offering changes while the roster is invalid, and restores its draft after a valid roster", async () => {
+  const view: CapabilityView = { ...initial("alpha"), pending: true };
+  const writes: string[] = [];
+  let valid = true;
+  const server = createServer(async (req, res) => {
+    res.setHeader("content-type", "application/json");
+    const pathname = new URL(req.url || "/", "http://console").pathname;
+    if (req.method === "GET" && (pathname === "/" || pathname === "/agents/alpha")) { res.setHeader("content-type", "text/html"); res.end(PAGE); return; }
+    if (req.url === "/api/agents") { res.end(JSON.stringify(valid ? roster({ id: "alpha", state: "ready", generation: 1 }) : { env: "local", agents: [{ id: "alpha", state: "ready" }] })); return; }
+    if (req.method === "GET" && req.url === "/api/agents/alpha/stream") { res.writeHead(200, { "content-type": "text/event-stream" }); return; }
+    const route = /^\/api\/agents\/alpha\/capabilities(?:\/([a-z-]+))?$/.exec(req.url || "");
+    if (!route) { res.writeHead(404); res.end("{}"); return; }
+    if (req.method === "POST") writes.push(route[1] ?? "");
+    res.end(JSON.stringify(view));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  cleanup.push(async () => { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
+  const address = server.address(); if (!address || typeof address === "string") throw new Error("No HTTP address");
+  const page = await browser("http://127.0.0.1:" + address.port + "/#token=" + "d".repeat(64));
+  const click = "window.click=text=>{const node=[...document.querySelectorAll('button,a')].find(node=>node.textContent===text);if(!node)throw Error('Missing: '+text);node.click();};";
+  await page.evaluate(click + "click('Capabilities');");
+  await page.until("document.body.innerText.includes('Discard pending changes')");
+  await page.evaluate("click('Add MCP server');");
+  await page.until("document.querySelector('input:not([type=checkbox])') !== null");
+  await page.evaluate("const input=document.querySelector('input:not([type=checkbox])'); input.value='draft-server'; input.dispatchEvent(new Event('input',{bubbles:true}));");
+  valid = false;
+  await page.until("document.body.innerText.includes('Invalid agent')");
+  expect(await page.evaluate("[...document.querySelectorAll('button')].some(node=>node.textContent==='Discard pending changes' || node.textContent==='Add and enable after apply')")).toBe(false);
+  expect(await page.evaluate("document.querySelector('#capabilities-root') === null")).toBe(true);
+  expect(writes).toEqual([]);
+  valid = true;
+  await page.until("document.querySelector('#capabilities-root') !== null");
+  expect(await page.evaluate("[...document.querySelectorAll('input')].some(node=>node.value==='draft-server')")).toBe(true);
+  expect(writes).toEqual([]);
+}, 40_000);
+
 it.skipIf(!browserPath)("keeps stopped-agent removals reviewable after reload and restores individual saved items without claiming activation", async () => {
   const savedSkill = { name: "research", description: "Read source material.", enabled: true, files: [{ path: "SKILL.md", text }] };
   const savedServer = { name: "archive", config: { url: "https://archive.invalid/mcp" }, enabled: true, credentials: [], approved: [{ name: "lookup", hash: "saved-lookup-hash" }] };

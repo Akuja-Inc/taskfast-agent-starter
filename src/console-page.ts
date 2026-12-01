@@ -1395,7 +1395,7 @@ function render(force = false) {
     }
   }
   const capRoot = document.querySelector("#capabilities-root");
-  if (!force && token && ui.tab === "capabilities" && capRoot && capRoot.getAttribute("data-agent") === ui.agent) {
+  if (!force && token && ui.tab === "capabilities" && selected() && capRoot && capRoot.getAttribute("data-agent") === ui.agent) {
     // Host pushes update the chrome, never the capability editor or its focused controls.
     const chrome = document.querySelector("header");
     if (chrome && !chrome.contains(document.activeElement)) {
