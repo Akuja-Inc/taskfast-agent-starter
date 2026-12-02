@@ -108,6 +108,15 @@ export function consoleSession(deps: SessionDeps) {
     return (order.find((row) => remaining.some((visible) => visible.requestId === row.requestId)) ?? remaining[0])?.requestId;
   }
 
+  function retire(agent: string, requestId: string) {
+    for (const [text, attempt] of unresolved[agent] ?? []) {
+      if (attempt.requestId !== requestId) continue;
+      if (sending[agent]?.has(text)) return true;
+      unresolved[agent].delete(text);
+    }
+    return false;
+  }
+
   function parseRoster(value: unknown): Listing {
     const root = value as { env?: unknown; agents?: unknown } | null;
     if (!root || typeof root !== "object" || (root.env !== "local" && root.env !== "staging" && root.env !== "prod") || !Array.isArray(root.agents)) throw new Error("Invalid agent roster.");
@@ -131,6 +140,7 @@ export function consoleSession(deps: SessionDeps) {
     sameAgent,
     startupAllowed,
     send,
+    retire,
     busy: (agent: string, text: string) => !!sending[agent]?.has(text.trim()),
     steer: (agent: string, requestId: string) => act(agent, requestId, "steer", "/steer/" + encodeURIComponent(requestId), "POST", "Could not steer this message. Try again. "),
     withdraw: (agent: string, requestId: string) => act(agent, requestId, "withdraw", "/messages/" + encodeURIComponent(requestId), "DELETE", "Could not withdraw this message. Try again. "),
