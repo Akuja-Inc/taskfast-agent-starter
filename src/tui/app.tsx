@@ -332,6 +332,16 @@ export function App(p: AppProps) {
     const target = ui().editing === "order" ? undefined : ui().panel === "orders" ? `order-${ui().order}` : ui().panel === "fields" ? `field-${FIELDS[ui().field]}` : undefined;
     if (ui().tab === "settings" && target && settingsScroll) settingsScroll.scrollChildIntoView(target);
   });
+  createEffect(() => {
+    if (ui().editing !== "order") return;
+    drawn()?.sidebar.orders.forEach(String);
+    const reveal = () => {
+      renderer.removePostProcessFn(reveal);
+      if (ui().editing === "order" && settingsScroll) settingsScroll.scrollChildIntoView("new-order");
+    };
+    renderer.addPostProcessFn(reveal);
+    renderer.requestRender();
+  });
   const startup = () => { const entry = agent(); return entry && startupScreen(entry); };
   const banner = () => { const listing = list(); return listing && environmentBanner(listing.env); };
   const draft = () => ui().draft ?? view()?.spec;
@@ -515,7 +525,7 @@ export function App(p: AppProps) {
                       </Show>}
                     </For>
                     <Show when={ui().editing === "order"}>
-                      <input id="new-order" focused onSizeChange={() => { if (ui().editing === "order" && settingsScroll) settingsScroll.scrollChildIntoView("new-order"); }} placeholder="New standing order; enter adds it" onInput={(text: string) => setOrderDraft(text)} onSubmit={(text: unknown) => { void sendOrder(String(text)); setOrderDraft(""); done(); }} />
+                      <input id="new-order" focused placeholder="New standing order; enter adds it" onInput={(text: string) => setOrderDraft(text)} onSubmit={(text: unknown) => { void sendOrder(String(text)); setOrderDraft(""); done(); }} />
                       <Show when={projection.mentionsMoney(orderDraft())}><text fg={WARN}>Orders guide the agent. Nothing enforces them. The cap that holds is the spending limits below.</text></Show>
                     </Show>
                   </box>
