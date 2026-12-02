@@ -231,6 +231,7 @@ export function App(p: AppProps) {
         setUi({ ...ui(), panel: next ? "queue" : "timeline", queuedRequestId: next });
       }
       if (shown) setView({ ...shown, queuedMessages: after });
+      withdrawn.add(withdrawId!);
       return setNotice("Message withdrawn.");
     }
     const actionKey = `${id}/${effect.method}/${effect.action}`;
@@ -257,6 +258,8 @@ export function App(p: AppProps) {
     } finally { pending.delete(actionKey); }
   }
   let picks = 0, sends = 0, shown: string[] = [];
+  // A send reply that arrives after its message was withdrawn must not replace "Message withdrawn.".
+  const withdrawn = new Set<string>();
   const showResult = (text: string) => { shown = (notice() === shown.join(" | ") ? shown : []).slice(-1).concat(text); setNotice(shown.join(" | ")); };
   async function sendMessage(text: string, mode: MessageMode) {
     const entry = agent(), pick = picks;
@@ -265,14 +268,15 @@ export function App(p: AppProps) {
     const label = `#${++sends} "${text.trim().slice(0, 12)}${text.trim().length > 12 ? "…" : ""}"`;
     const sent = await session.send(id, text, mode);
     if (sent.status === "skipped") return;
-    if (sent.status === "failed") { if (!closed && selectedId() === id && pick === picks) showResult(`${label}: ${sent.reason}`); return; }
+    const gone = withdrawn.delete(sent.attempt.requestId);
+    if (sent.status === "failed") { if (!gone && !closed && selectedId() === id && pick === picks) showResult(`${label}: ${sent.reason}`); return; }
     const { attempt } = sent;
     // Admission belongs to this agent even if selection changed while awaiting ACK.
     // Keep the Settings draft, other agents' drafts and any newer message text.
     const saved = drafts.get(id);
     if (saved?.messageText.trim() === attempt.text) drafts.set(id, { ...saved, messageText: "" });
     if (!closed && agentId() === id && ui().messageText.trim() === attempt.text) setUi({ ...ui(), editing: undefined, messageText: "" });
-    if (closed || selectedId() !== id || pick !== picks) return;
+    if (gone || closed || selectedId() !== id || pick !== picks) return;
     showResult(attempt.mode === "steer" ? `Steer queued for ${label}; read after the current tool round, or on resume.` : `Follow-up queued for ${label}; read on the next run, or on resume.`);
   }
   async function sendOrder(text: string) {
@@ -530,8 +534,8 @@ export function App(p: AppProps) {
                 </scrollbox>
               </box>
             </Show>
-            <Show when={lost()}><box height={1} paddingX={1}><text fg={WARN}>{lost()}</text></box></Show>
-            <Show when={notice()}><box paddingX={1}><text fg={WARN}>{notice()}</text></box></Show>
+            <Show when={lost()}><box flexShrink={0} paddingX={1}><text fg={WARN}>{lost()}</text></box></Show>
+            <Show when={notice()}><box flexShrink={0} paddingX={1}><text fg={WARN}>{notice()}</text></box></Show>
             <box height={1} paddingX={1}>
               <text fg={MUTED}>{(ui().tab === "settings"
                 ? "tab orders/fields · j/k move · a add · d delete · enter edit · ctrl+s save · esc discard · 1 timeline · ? help · q quit"
