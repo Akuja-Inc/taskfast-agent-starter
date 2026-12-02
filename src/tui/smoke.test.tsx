@@ -1012,11 +1012,12 @@ for (const status of [204, 500]) test(`a send reply (${status}) that arrives aft
   const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
   const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };
   let roster: unknown = good, queued: ConsoleView["queuedMessages"] = [];
+  const ids: string[] = [];
   let release = () => {};
   const held = new Promise<void>((resolve) => { release = resolve; });
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     const path = new URL(req.url).pathname;
-    if (req.method === "POST" && path.endsWith("/messages")) { const body = await req.json() as { requestId: string; text: string }; queued = [{ requestId: body.requestId, text: body.text, mode: "followUp" }]; await held; return new Response(status === 204 ? null : JSON.stringify({ error: "Could not queue." }), { status }); }
+    if (req.method === "POST" && path.endsWith("/messages")) { const body = await req.json() as { requestId: string; text: string }; ids.push(body.requestId); queued = [{ requestId: body.requestId, text: body.text, mode: "followUp" }]; await held; return new Response(status === 204 ? null : JSON.stringify({ error: "Could not queue." }), { status }); }
     if (req.method === "DELETE") { queued = []; return new Response(null, { status: 204 }); }
     if (req.method !== "GET") return new Response(null, { status: 204 });
     if (path === "/api/agents") return Response.json(roster);
@@ -1046,6 +1047,12 @@ for (const status of [204, 500]) test(`a send reply (${status}) that arrives aft
     expect(frame).not.toContain("Follow-up queued");
     expect(frame).not.toContain("Could not queue");
     expect(frame).toContain("Message withdrawn");
+    keys.pressKey("m");
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    await keys.typeText("Withdraw me");
+    keys.pressEnter();
+    await until(() => ids.length === 2);
+    expect(ids[1]).not.toBe(ids[0]);
   } finally { release(); setup.renderer.destroy(); server.stop(true); }
 }, 30_000);
 test("at 80x24, paused and frozen, the discard warning, the wrapped send result and the key hints use separate rows", async () => {
@@ -1154,6 +1161,12 @@ test("at 80x24, paused and frozen, Settings keeps its key hints and send result 
     expect(frame).toContain("Order five.");
     expect(frame.replace(/\s+/g, " ")).toContain("read after the current tool round, or on resume.");
     expect(frame).toContain("tab orders/fields");
+    keys.pressTab();
+    keys.pressKey("j");
+    keys.pressEnter();
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    await keys.typeText("7");
+    await until((frame) => /Per job limit \(\$\)\s+207/.test(frame));
   } finally { setup.renderer.destroy(); server.stop(true); }
 }, 30_000);
 test("on Settings at 80 columns a long notice wraps on its own row and the key hints stay", async () => {

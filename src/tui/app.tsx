@@ -321,11 +321,16 @@ export function App(p: AppProps) {
   const selected = () => items()[Math.max(0, Math.min(ui().reply, items().length - 1))];
   let scroll: ScrollBoxRenderable | undefined;
   let sidebarScroll: ScrollBoxRenderable | undefined;
+  let settingsScroll: ScrollBoxRenderable | undefined;
   createEffect(() => { const key = selected(); if (key && scroll) scroll.scrollChildIntoView(key); });
   createEffect(() => {
     const id = ui().queuedRequestId;
     const present = drawn()?.sidebar.queued.some((row) => row.requestId === id);
     if (ui().panel === "queue" && present && sidebarScroll) sidebarScroll.scrollChildIntoView(`queue-${id}`);
+  });
+  createEffect(() => {
+    const target = ui().panel === "orders" ? `order-${ui().order}` : ui().panel === "fields" ? `field-${FIELDS[ui().field]}` : undefined;
+    if (ui().tab === "settings" && target && settingsScroll) settingsScroll.scrollChildIntoView(target);
   });
   const startup = () => { const entry = agent(); return entry && startupScreen(entry); };
   const banner = () => { const listing = list(); return listing && environmentBanner(listing.env); };
@@ -501,10 +506,10 @@ export function App(p: AppProps) {
             </Show>
             <Show when={!ui().help && ui().tab === "settings"}>
               <box flexDirection={narrow() ? "column" : "row"} flexGrow={1}>
-                <scrollbox flexGrow={1} flexShrink={1} minHeight={0}>
+                <scrollbox ref={(box: ScrollBoxRenderable) => { settingsScroll = box; }} flexGrow={1} flexShrink={1} minHeight={0}>
                   <box flexDirection="column" border borderColor={ui().panel === "orders" ? ACCENT : MUTED} title=" Standing orders · a add · d delete " paddingX={1}>
                     <For each={s().sidebar.orders} fallback={<text fg={MUTED}>None yet. The agent reads these on every turn and can't remove them. Orders guide the agent. Nothing enforces them.</text>}>
-                      {(order, at) => <Show when={ui().editing === "orderEdit" && at() === ui().order} fallback={<text>{`${ui().panel === "orders" && at() === ui().order ? "▶ " : "  "}${at() + 1}. ${order}`}</text>}>
+                      {(order, at) => <Show when={ui().editing === "orderEdit" && at() === ui().order} fallback={<text id={`order-${at()}`}>{`${ui().panel === "orders" && at() === ui().order ? "▶ " : "  "}${at() + 1}. ${order}`}</text>}>
                         {/* Saving replaces the text in place; the server refuses it if the order moved. */}
                         <input focused value={order} onSubmit={(text: unknown) => { if (String(text).trim()) void run({ kind: "call", method: "PUT", action: `orders/${at()}`, body: { expect: order, text: String(text).trim(), revision: view()?.operator.orderRevision } }); done(); }} />
                       </Show>}
@@ -516,7 +521,7 @@ export function App(p: AppProps) {
                   </box>
                   <box flexDirection="column" border borderColor={ui().panel === "fields" ? ACCENT : MUTED} title=" agent.json · enter edit · ctrl+s save & reopen · esc discard " paddingX={1}>
                     <For each={[...FIELDS]}>{(field, at) => (
-                      <box flexDirection="row" height={1}>
+                      <box id={`field-${field}`} flexDirection="row" height={1}>
                         <text>{`${ui().panel === "fields" && at() === ui().field ? "▶ " : "  "}${LABEL[field].padEnd(20)}`}</text>
                         <Show when={ui().editing === field} fallback={
                           <text fg={view() && draft() && fieldValue(draft()!, field) !== fieldValue(view()!.spec, field) ? WARN : undefined}>{clean(draft() ? fieldValue(draft()!, field) || "none" : "")}</text>
