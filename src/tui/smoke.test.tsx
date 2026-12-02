@@ -1389,6 +1389,7 @@ async function ordersHost(rows: string[], revision = 5) {
       const gate = state.gate;
       state.gate = null;
       if (state.fail) return Response.json({ error: state.fail.error }, { status: state.fail.status });
+      if (body.revision !== undefined && body.revision !== state.revision) return Response.json({ error: "orders changed; refresh" }, { status: 409 });
       const at = Number(write[1]);
       if (req.method === "POST") state.rows.push(body.text!);
       else if (req.method === "PUT") state.rows[at] = body.text!;
@@ -1575,4 +1576,108 @@ test("a view older than the shown orders revision is ignored", async () => {
     await Bun.sleep(400);
     await until((frame) => frame.includes("2. N"));
   } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("a delete reply before its live list leaves the next delete on the revision of the rows shown", async () => {
+  const host = await ordersHost(["X", "X"]);
+  const { setup, until, keys } = await openOrders(host, "2. X");
+  try {
+    const release = host.hold();
+    keys.pressKey("d");
+    await until(() => host.writes.length === 1);
+    release();
+    await until((frame) => frame.includes("Order removed."));
+    keys.pressKey("g");
+    keys.pressKey("d");
+    await Bun.sleep(400);
+    expect(host.state.rows).toEqual(["X"]);
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("a live deletion of the saved row before the save reply moves the text typed meanwhile to the conflict box", async () => {
+  const host = await ordersHost(["A"]);
+  const { setup, until, keys } = await openOrders(host, "1. A");
+  try {
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("B");
+    const release = host.hold();
+    keys.pressEnter();
+    await until(() => host.writes.length === 1);
+    await keys.typeText("C");
+    host.state.rows = [];
+    host.state.revision = 7;
+    host.push();
+    await until((frame) => frame.includes("None yet"));
+    release();
+    const frame = await until((shown) => shown.includes("ABC") && shown.includes("e use on selected row") && !focused(setup));
+    expect(frame).toContain("esc discard");
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("a rejection of a request sent at an older revision records that revision, so the newer list already shown can be carried onto", async () => {
+  const host = await ordersHost(["A"]);
+  const { setup, until, keys } = await openOrders(host, "1. A");
+  try {
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("B");
+    host.state.rows = ["A", "N"];
+    host.state.revision = 6;
+    host.push();
+    await until((frame) => frame.includes("2. N") || focused(setup) && frame.includes("N"));
+    await Bun.sleep(200);
+    keys.pressEnter();
+    const frame = await until((shown) => shown.includes("Orders changed.") && shown.includes("AB"));
+    expect(frame).toContain("e use on selected row");
+    expect(frame).not.toContain("list refreshing");
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("a late refusal from the agent left behind does not block recovery on the agent now selected", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const streams: Record<string, ReadableStreamDefaultController<Uint8Array>> = {};
+  let release = () => {}, puts = 0;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const viewOf = (id: string, orders: string[], orderRevision: number) => ({ ...base, id, operator: { ...base.operator, orders, orderRevision } });
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", generation: 1, state: "ready" }, { id: "other", generation: 1, state: "ready" }] });
+    const match = /^\/api\/agents\/(shop|other)(\/stream|\/orders\/\d+)?$/.exec(path);
+    if (!match) return Response.json({ error: "not found" }, { status: 404 });
+    if (match[2] === "/stream") return new Response(new ReadableStream({ start(controller) { streams[match[1]] = controller; controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    if (match[2] && req.method === "PUT") { puts++; await req.json(); await gate; return Response.json({ error: "orders changed; refresh" }, { status: 409 }); }
+    return Response.json(match[1] === "shop" ? viewOf("shop", ["A"], 5) : viewOf("other", ["B1", "B2"], 2));
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline"));
+    await until(() => streams.shop !== undefined);
+    keys.pressKey("2");
+    await until((frame) => frame.includes("1. A"));
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("B");
+    keys.pressEnter();
+    await until(() => puts === 1);
+    keys.pressEscape();
+    await until(() => !focused(setup));
+    keys.pressKey(">");
+    await until(() => streams.other !== undefined);
+    keys.pressKey("2");
+    await until((frame) => frame.includes("2. B2"));
+    keys.pressKey("j");
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("x");
+    release();
+    await Bun.sleep(400);
+    streams.other.enqueue(new TextEncoder().encode(`event: view\ndata: ${JSON.stringify(viewOf("other", ["B1"], 3))}\n\n`));
+    const frame = await until((shown) => shown.includes("B2x") && !focused(setup));
+    expect(frame).toContain("e use on selected row");
+  } finally { setup.renderer.destroy(); server.stop(true); }
 }, 30_000);

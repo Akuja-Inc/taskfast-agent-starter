@@ -303,22 +303,21 @@ export function App(p: AppProps) {
     if (draftId && writing.get(id) === draftId) return;
     if (writing.has(id)) return setNotice("Wait for the last change to finish.");
     if (draftId) { const request = writes.submit(draftId); if (!request) return; ({ method, path: action, body } = request); }
-    const sentAt = view()!.operator.orderRevision;
+    const sentAt = (body as { revision?: number } | undefined)?.revision ?? view()!.operator.orderRevision;
     writing.set(id, draftId ?? "");
     let outcome: DraftOutcome = { ok: true };
     try { await api(method, `${agentPath(id)}/${action}`, body); }
     catch (error) { outcome = { ok: false, status: error instanceof ApiError ? error.status : undefined, message: message(error) }; }
     finally { writing.delete(id); }
+    if (!current(entry, epoch)) return;
     if (writes.conflict(outcome)) writes.rejected("orders", sentAt);
     if (draftId) writes.ack(draftId, outcome);
+    const shown = view();
+    if (shown) writes.viewed("orders", shown.operator.orders.length);
     touch();
-    if (!current(entry, epoch)) return;
-    if (!outcome.ok) {
-      return setNotice(writes.conflict(outcome) ? "Orders changed. The list now shows the current orders." : outcome.message);
-    }
+    if (!outcome.ok) return setNotice(writes.conflict(outcome) ? "Orders changed. The list now shows the current orders." : outcome.message);
     const removed = method === "DELETE" ? Number(action.split("/").pop()) : undefined;
-    const shown = view(), picked = ui().order;
-    if (shown && shown.operator.orderRevision === sentAt) setView({ ...shown, operator: { ...shown.operator, orderRevision: sentAt + 1 } });
+    const picked = ui().order;
     writes.bumped("orders", sentAt, removed);
     if (picked.revision === sentAt) setUi({ ...ui(), order: { index: picked.index, revision: removed !== undefined && removed <= picked.index ? -1 : sentAt + 1 } });
     touch();
