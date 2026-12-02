@@ -28,13 +28,15 @@ export interface Ui {
   editing?: "message" | "order" | "orderEdit" | Field;
   messageText: string;
   // Settings: selected order and field, and the agent file being edited.
-  order: number;
+  order: { index: number; revision: number };
   field: number;
   draft?: AgentSpec;
   draftLimits?: AgentSpec["limits"];
 }
 export type Effect =
   | { kind: "call"; method: "POST" | "PUT" | "DELETE"; action: string; body?: unknown }
+  | { kind: "draft"; row?: OrderRow }
+  | { kind: "carry"; index: number; expect: string; revision: number }
   | { kind: "notice"; text: string }
   | { kind: "message"; text: string; mode: MessageMode }
   | { kind: "open"; url: string }
@@ -42,7 +44,8 @@ export type Effect =
   | { kind: "startup"; intent: StartupAction }
   | { kind: "retry" }
   | { kind: "quit" };
-export const initialUi = (agent = 0): Ui => ({ agent, tab: "timeline", panel: "timeline", reply: 0, alert: 0, open: [], raw: [], help: false, sidebar: false, alerts: false, order: 0, field: 0, messageText: "" });
+export type OrderRow = { index: number; expect: string; revision: number };
+export const initialUi = (agent = 0): Ui => ({ agent, tab: "timeline", panel: "timeline", reply: 0, alert: 0, open: [], raw: [], help: false, sidebar: false, alerts: false, order: { index: 0, revision: -1 }, field: 0, messageText: "" });
 
 export type MessageMode = ConsoleView["queuedMessages"][number]["mode"];
 const ALREADY_PLACED = "The agent already has this message.";
@@ -78,6 +81,13 @@ export function setField(ui: Ui, view: ConsoleView, field: Field, value: string)
 const money = (n: number | undefined) => (n === undefined ? "none" : Number.isFinite(n) ? `$${n.toFixed(2)}` : "invalid");
 const toggle = (list: string[], key: string) => (list.includes(key) ? list.filter((item) => item !== key) : [...list, key]);
 const clamp = (n: number, count: number) => Math.max(0, Math.min(n, count - 1));
+// The row the owner selected, only while the list is the one the selection was made on.
+export function selectedOrder(ui: Ui, view: ConsoleView): OrderRow | undefined {
+  const { orders, orderRevision } = view.operator;
+  const index = ui.order.index;
+  if (ui.order.revision !== orderRevision || !Number.isInteger(index) || index < 0 || index >= orders.length) return undefined;
+  return { index, expect: orders[index], revision: orderRevision };
+}
 const PANELS: Ui["panel"][] = ["timeline", "attention", "queue"];
 
 export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents: number, lifecycle?: AgentRosterEntry, busy = false): { ui: Ui; effect?: Effect } {
@@ -122,20 +132,20 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
     return { ...ui, queuedRequestId: queue[clamp(from + by, queue.length)]?.requestId };
   };
   const move = (by: number) => (ui.tab === "settings"
-    ? (ui.panel === "orders" ? { ...ui, order: clamp(ui.order + by, view.operator.orders.length) } : { ...ui, field: clamp(ui.field + by, FIELDS.length) })
+    ? (ui.panel === "orders" ? { ...ui, order: { index: clamp(ui.order.index + by, view.operator.orders.length), revision: view.operator.orderRevision } } : { ...ui, field: clamp(ui.field + by, FIELDS.length) })
     : ui.panel === "queue" ? moveQueue(by)
     : ui.panel === "attention" ? { ...ui, alert: clamp(ui.alert + by, drawn.attention.length) } : { ...ui, reply: clamp(ui.reply + by, items.length) });
   switch (key) {
     case "q": return { ui, effect: { kind: "quit" } };
     case "?": return { ui: { ...ui, help: true } };
     case "1": return { ui: { ...ui, tab: "timeline", panel: "timeline" } };
-    case "2": return { ui: { ...ui, tab: "settings", panel: "orders" } };
+    case "2": return { ui: { ...ui, tab: "settings", panel: "orders", order: { ...ui.order, revision: view.operator.orderRevision } } };
     case "<": case ">": {
       const index = (ui.agent + (key === ">" ? 1 : -1) + agents) % agents;
       return { ui: initialUi(index), effect: { kind: "agent", index } };
     }
     case "tab": {
-      if (ui.tab === "settings") return { ui: { ...ui, panel: ui.panel === "orders" ? "fields" : "orders" } };
+      if (ui.tab === "settings") return { ui: ui.panel === "orders" ? { ...ui, panel: "fields" } : { ...ui, panel: "orders", order: { ...ui.order, revision: view.operator.orderRevision } } };
       const panel = PANELS[(PANELS.indexOf(ui.panel) + 1) % PANELS.length];
       return { ui: { ...ui, panel, ...(panel === "queue" ? { sidebar: true, queuedRequestId: ui.queuedRequestId ?? queue[0]?.requestId } : {}) } };
     }
@@ -149,15 +159,14 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
     case "escape": return { ui: { ...ui, editing: undefined, draft: ui.tab === "settings" ? undefined : ui.draft, draftLimits: ui.tab === "settings" ? undefined : ui.draftLimits } };
   }
   if (ui.tab === "settings") {
-    if (key === "a") return { ui: { ...ui, editing: "order" } };
-    if ((key === "d" || (key === "enter" && ui.panel === "orders")) && !view.operator.orders.length) return { ui, effect: { kind: "notice", text: "Select an order first." } };
-    if (key === "d" && view.operator.orders.length) {
-      const at = clamp(ui.order, view.operator.orders.length);
-      // The server removes only the order the TUI shows at that index.
-      return { ui, effect: call("DELETE", `orders/${at}`, { expect: view.operator.orders[at], revision: view.operator.orderRevision }) };
-    }
+    if (key === "a") return { ui: { ...ui, editing: "order" }, effect: { kind: "draft" } };
+    const row = selectedOrder(ui, view);
+    if ((key === "d" || (ui.panel === "orders" && (key === "enter" || key === "e"))) && !row) return { ui, effect: { kind: "notice", text: "Select an order first." } };
+    // The server removes only the order the TUI shows at that index.
+    if (key === "d" && row) return { ui, effect: call("DELETE", `orders/${row.index}`, { expect: row.expect, revision: row.revision }) };
+    if (key === "e" && ui.panel === "orders" && row) return { ui, effect: { kind: "carry", ...row } };
     if (key === "enter" && ui.panel === "fields") return { ui: { ...ui, editing: FIELDS[ui.field] } };
-    if (key === "enter" && ui.panel === "orders" && view.operator.orders.length) return { ui: { ...ui, editing: "orderEdit" } };
+    if (key === "enter" && ui.panel === "orders" && row) return { ui: { ...ui, editing: "orderEdit" }, effect: { kind: "draft", row } };
     if (key === "ctrl+s" && ui.draft) {
       const before = view.spec.limits ?? {};
       const after = ui.draft.limits ?? {};
