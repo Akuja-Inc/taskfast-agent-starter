@@ -2287,7 +2287,10 @@ it("a delete above an open edit conflicts it, and an older live view cannot brin
   page.acceptView(view({ orders: ['Remove me', 'X', 'X'], orderRevision: 7 }));
   expect(page.app.querySelector('#order-edit')).toBeNull();
   expect(page.app.querySelector('.conflict')!.textContent).toContain('Y');
-  expect(nodes(page.app).some((node) => (node.getAttribute('aria-label') ?? '').startsWith('Use my edit on'))).toBe(true);
+  expect(carryButtons(page)).toEqual([]);
+  page.document.activeElement = null;
+  page.acceptView(view({ orders: ['X', 'X'], orderRevision: 8 }));
+  expect(carryButtons(page).length).toBe(2);
   expect(calls.filter(([method]) => method === 'PUT')).toEqual([]);
 });
 
@@ -2471,6 +2474,42 @@ it("a conflict redraw restores Instructions and the work-check interval typed wi
   page.document.activeElement = field;
   page.acceptView(view({ orders: ['A'], orderRevision: 8 }));
   expect(page.app.querySelector('.conflict')!.textContent).toContain('B2');
+  expect(page.ui.specDraft).toMatchObject({ instructions: 'Typed instructions', pollIntervalMinutes: 30 });
+  page.document.activeElement = null;
+  page.render();
   expect(nodes(page.app).find((node) => node.getAttribute('id') === 'instructions-editor')!.textContent).toBe('Typed instructions');
   expect(nodes(page.app).find((node) => node.getAttribute('id') === 'poll-interval')!.getAttribute('value')).toBe('30');
+});
+
+// starter#217 round 3.
+it("hides Use my edit while the shown list was patched locally and no server list has confirmed it", async () => {
+  const answers: Record<string, () => Response | Promise<Response>> = { PUT: () => conflictReply('orders changed; refresh'), POST: () => new Response(null, { status: 204 }), GET: () => new Promise<Response>(() => {}) };
+  const { page, view, orderBlock, pencil, type, submit } = bothLists(['A', 'B'], [], (method) => answers[method]());
+  page.streamUp(false);
+  pencil(orderBlock, 1).listeners.click[0]({});
+  type('#order-edit', 'B2');
+  page.document.activeElement = null;
+  page.acceptView(view({ orders: ['A', 'B'], orderRevision: 8 }));
+  type('#order-input', 'C');
+  submit('#order-input');
+  await settle();
+  submit('#order-edit');
+  await settle();
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('B2');
+  expect(carryButtons(page)).toEqual([]);
+  page.document.activeElement = null;
+  page.acceptView(view({ orders: ['A', 'C'], orderRevision: 9 }));
+  expect(carryButtons(page).length).toBe(2);
+});
+
+it("a live update that conflicts an order draft leaves the focused Competence slider in place", () => {
+  const { page, view, orderBlock, pencil, type } = bothLists(['A', 'B'], [], () => new Response(null, { status: 204 }));
+  pencil(orderBlock, 1).listeners.click[0]({});
+  type('#order-edit', 'B2');
+  const slider = nodes(page.app).find((node) => node.getAttribute('type') === 'range')!;
+  page.document.activeElement = slider;
+  page.acceptView(view({ orders: ['A'], orderRevision: 8 }));
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('B2');
+  expect(nodes(page.app)).toContain(slider);
+  expect(page.document.activeElement).toBe(slider);
 });
