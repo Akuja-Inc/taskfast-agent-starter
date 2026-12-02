@@ -2440,3 +2440,37 @@ it("keeps the conflict box when a second live list fills the removed row's index
   await settle();
   expect(calls).toEqual([['PUT', '/api/agents/shop/orders/1', { expect: 'C', text: 'B2', revision: 9 }]]);
 });
+
+// starter#217 round 2.
+it("an add acknowledged while the page waits for a fresh list does not bring back carry buttons for old rows", async () => {
+  const answers: Record<string, () => Response | Promise<Response>> = { PUT: () => conflictReply('orders changed; refresh'), POST: () => new Response(null, { status: 204 }), GET: () => new Promise<Response>(() => {}) };
+  const { page, view, orderBlock, orderTexts, pencil, type, submit } = bothLists(['Old', 'Other'], [], (method) => answers[method]());
+  page.streamUp(false);
+  pencil(orderBlock, 0).listeners.click[0]({});
+  type('#order-edit', 'Mine');
+  submit('#order-edit');
+  await settle();
+  expect(carryButtons(page)).toEqual([]);
+  type('#order-input', 'New');
+  submit('#order-input');
+  await settle();
+  expect(orderTexts()).toEqual(['Old', 'Other']);
+  expect(carryButtons(page)).toEqual([]);
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('refreshing');
+  page.acceptView(view({ orders: ['Old', 'Other', 'New'], orderRevision: 9 }));
+  expect(carryButtons(page).length).toBe(3);
+});
+
+it("a conflict redraw restores Instructions and the work-check interval typed without leaving the field", () => {
+  const { page, view, orderBlock, pencil, type } = bothLists(['A', 'B'], [], () => new Response(null, { status: 204 }));
+  pencil(orderBlock, 1).listeners.click[0]({});
+  type('#order-edit', 'B2');
+  const field = nodes(page.app).find((node) => node.getAttribute('id') === 'instructions-editor')!;
+  field.listeners.input[0]({ target: { value: 'Typed instructions' } });
+  nodes(page.app).find((node) => node.getAttribute('id') === 'poll-interval')!.listeners.input[0]({ target: { value: '30' } });
+  page.document.activeElement = field;
+  page.acceptView(view({ orders: ['A'], orderRevision: 8 }));
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('B2');
+  expect(nodes(page.app).find((node) => node.getAttribute('id') === 'instructions-editor')!.textContent).toBe('Typed instructions');
+  expect(nodes(page.app).find((node) => node.getAttribute('id') === 'poll-interval')!.getAttribute('value')).toBe('30');
+});

@@ -427,9 +427,9 @@ async function changeList(kind, method, action, body, done, draftId) {
   const ack = draftId ? writes.ack(draftId, outcome) : null;
   if (outcome.ok) {
     if (ui.agent === sentTo && view) {
-      const applied = revisionOf(kind) === sentAt;
+      const fresh = writes.carryable(kind, sentAt), applied = fresh && revisionOf(kind) === sentAt;
       if (applied) { if (kind === "orders") view.operator.orderRevision += 1; else view.notesRevision += 1; }
-      writes.bumped(kind, sentAt, method === "DELETE" ? Number(action.split("/").pop()) : undefined);
+      if (fresh) writes.bumped(kind, sentAt, method === "DELETE" ? Number(action.split("/").pop()) : undefined);
       focus = done(applied, ack, { body });
     }
   }
@@ -1372,8 +1372,8 @@ function settingsTab() {
       el("section", { class: "section" },
         band("INSTRUCTIONS.md and agent.json", "saving reopens only this agent; the others keep running"),
         el("div", { class: "card" },
-        el("label", {}, "Instructions (INSTRUCTIONS.md): who the agent is, its business, goals and budget", el("textarea", { id: "instructions-editor", rows: 8, maxlength: ${MAX_INSTRUCTIONS}, onchange: (e) => set(["instructions"], e.target.value), text: draft.instructions })),
-        el("label", {}, "Check for work every (minutes)", el("input", { id: "poll-interval", type: "number", min: ${POLL_MINUTES.min}, max: ${POLL_MINUTES.max}, step: 1, required: true, "aria-describedby": "poll-interval-help", value: draft.pollIntervalMinutes ?? ${POLL_MINUTES.default}, onchange: (e) => set(["pollIntervalMinutes"], Number(e.target.value)) })),
+        el("label", {}, "Instructions (INSTRUCTIONS.md): who the agent is, its business, goals and budget", el("textarea", { id: "instructions-editor", rows: 8, maxlength: ${MAX_INSTRUCTIONS}, oninput: (e) => { draft.instructions = e.target.value; }, onchange: (e) => set(["instructions"], e.target.value), text: draft.instructions })),
+        el("label", {}, "Check for work every (minutes)", el("input", { id: "poll-interval", type: "number", min: ${POLL_MINUTES.min}, max: ${POLL_MINUTES.max}, step: 1, required: true, "aria-describedby": "poll-interval-help", value: draft.pollIntervalMinutes ?? ${POLL_MINUTES.default}, oninput: (e) => { draft.pollIntervalMinutes = Number(e.target.value); }, onchange: (e) => set(["pollIntervalMinutes"], Number(e.target.value)) })),
         el("div", { id: "poll-interval-help", class: "small" }, "Whole minutes from 1 to 1,440; default 15. The delay starts after each check. Shorter intervals may increase model usage. Marketplace events still arrive independently.",
           view.host?.pollIntervalMs !== undefined && view.host.pollIntervalMs !== (view.spec.pollIntervalMinutes ?? ${POLL_MINUTES.default}) * 60000
             ? el("div", { text: "Host override active: the current delay is " + view.host.pollIntervalMs / 1000 + " seconds. Saving does not change the override." }) : null),
