@@ -332,9 +332,9 @@ export function App(p: AppProps) {
     const target = ui().editing === "order" ? undefined : ui().panel === "orders" ? `order-${ui().order}` : ui().panel === "fields" ? `field-${FIELDS[ui().field]}` : undefined;
     if (ui().tab === "settings" && target && settingsScroll) settingsScroll.scrollChildIntoView(target);
   });
+  const editorLayout = createMemo(() => ui().editing === "order" ? `${dims().width}x${dims().height}\n${(drawn()?.sidebar.orders ?? []).join("\n")}` : undefined);
   createEffect(() => {
-    if (ui().editing !== "order") return;
-    drawn()?.sidebar.orders.forEach(String);
+    if (editorLayout() === undefined) return;
     const reveal = () => {
       renderer.removePostProcessFn(reveal);
       if (ui().editing === "order" && settingsScroll) settingsScroll.scrollChildIntoView("new-order");
