@@ -2273,6 +2273,7 @@ it("refuses a Remove drawn for an older list after a redraw was suppressed", asy
   await settle();
   expect(page.document.activeElement!.getAttribute('id')).toBe('order-input');
   page.acceptView(view({ orders: ['Edit', 'Marker', 'X'], orderRevision: 8 }));
+  page.acceptView(view({ orders: ['Edit', 'Marker', 'X'], orderRevision: 9 }));
   remove(orderBlock, 2).listeners.click[0]({});
   await settle();
   expect(calls.filter(([method]) => method === 'DELETE')).toEqual([]);
@@ -2373,4 +2374,42 @@ it.each([[false], [true]])("a delete above an open editor warns, and offers carr
   page.setDiscard(false);
   page.selectTab('timeline');
   expect(page.ui.tab).toBe(typed ? 'settings' : 'timeline');
+});
+
+// starter#211.
+it("offers no Use my edit with the stream up until a list newer than the rejected one arrives", async () => {
+  const { page, calls, view, orderBlock, pencil, type, submit } = bothLists(['Old', 'Other'], [], (method) => method === 'PUT' && calls.filter(([m]) => m === 'PUT').length === 1 ? conflictReply('orders changed; refresh') : new Response(null, { status: 204 }));
+  page.streamUp(true);
+  pencil(orderBlock, 0).listeners.click[0]({});
+  type('#order-edit', 'Mine');
+  submit('#order-edit');
+  await settle();
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('Mine');
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('refreshing');
+  expect(carryButtons(page)).toEqual([]);
+  page.document.activeElement = null;
+  page.acceptView(view({ orders: ['Fresh', 'Other', 'New'], orderRevision: 8 }));
+  expect(page.app.querySelector('.conflict')!.textContent).not.toContain('refreshing');
+  expect(carryButtons(page).length).toBe(3);
+  nodes(page.app).find((node) => node.getAttribute('aria-label') === 'Use my edit on order 3')!.listeners.click[0]({});
+  submit('#order-edit');
+  await settle();
+  expect(calls.at(-1)).toEqual(['PUT', '/api/agents/shop/orders/2', { expect: 'New', text: 'Mine', revision: 8 }]);
+});
+
+it("keeps the conflict box when a second live list fills the removed row's index", async () => {
+  const { page, calls, view, orderBlock, pencil, type, submit } = bothLists(['A', 'B'], [], () => new Response(null, { status: 204 }));
+  pencil(orderBlock, 1).listeners.click[0]({});
+  type('#order-edit', 'B2');
+  page.document.activeElement = null;
+  page.acceptView(view({ orders: ['A'], orderRevision: 8 }));
+  page.acceptView(view({ orders: ['A', 'C'], orderRevision: 9 }));
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('B2');
+  expect(page.app.querySelector('#order-edit')).toBeNull();
+  expect(carryButtons(page).length).toBe(2);
+  expect(calls).toEqual([]);
+  nodes(page.app).find((node) => node.getAttribute('aria-label') === 'Use my edit on order 2')!.listeners.click[0]({});
+  submit('#order-edit');
+  await settle();
+  expect(calls).toEqual([['PUT', '/api/agents/shop/orders/1', { expect: 'C', text: 'B2', revision: 9 }]]);
 });
