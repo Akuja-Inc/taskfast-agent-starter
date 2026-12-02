@@ -1,0 +1,88 @@
+export type DraftList = "orders" | "notes";
+export type DraftSlot = "edit" | "add:orders" | "add:notes";
+export type DraftState = "open" | "sending" | "conflicted";
+export type DraftTarget = { index: number; expect: string; revision: number };
+export type Draft = {
+  id: string;
+  list: DraftList;
+  kind: "add" | "edit";
+  target?: DraftTarget;
+  text: string;
+  inFlight: null | { text: string; revision?: number };
+  state: DraftState;
+};
+export type DraftInit = { list: DraftList; kind: "add" | "edit"; target?: DraftTarget; text: string };
+export type DraftRequest = { method: "POST" | "PUT"; path: string; body: { text: string; expect?: string; revision?: number } };
+export type DraftOutcome = { ok: true } | { ok: false; status?: number; message: string };
+export type DraftAck = { closed: boolean; conflicted: boolean; message: string };
+
+export function consoleDrafts(deps: { id(): string }) {
+  const slots: Record<string, Draft> = Object.create(null);
+  const all = () => Object.keys(slots).map((slot) => slots[slot]);
+  const slotOf = (id: string) => Object.keys(slots).find((slot) => slots[slot].id === id);
+  const dirtyDraft = (draft: Draft) => draft.state === "conflicted"
+    || (draft.inFlight ? draft.text.trim() !== draft.inFlight.text : draft.kind === "add" ? !!draft.text.trim() : draft.text !== draft.target!.expect);
+  const conflict = (outcome: DraftOutcome) => !outcome.ok && outcome.status === 409 && /^(orders|notes) changed; refresh$/.test(outcome.message);
+
+  return {
+    get: (slot: DraftSlot): Draft | undefined => slots[slot],
+    dirty: () => all().some(dirtyDraft),
+    clear() { for (const slot of Object.keys(slots)) delete slots[slot]; },
+    conflict,
+    open(slot: DraftSlot, init: DraftInit, confirm: () => boolean): Draft | null {
+      const held = slots[slot];
+      if (held && held.state !== "conflicted" && held.list === init.list && held.kind === init.kind && held.target?.index === init.target?.index) return held;
+      if (held && dirtyDraft(held) && !confirm()) return null;
+      return slots[slot] = { id: deps.id(), list: init.list, kind: init.kind, target: init.target && { ...init.target }, text: init.text, inFlight: null, state: "open" };
+    },
+    type(id: string, text: string) {
+      const slot = slotOf(id);
+      if (slot) slots[slot].text = text;
+    },
+    submit(id: string): DraftRequest | null {
+      const slot = slotOf(id);
+      const draft = slot && slots[slot];
+      const text = draft && draft.text.trim();
+      if (!draft || !text || draft.inFlight || draft.state === "conflicted") return null;
+      draft.inFlight = { text, revision: draft.target?.revision };
+      draft.state = "sending";
+      return draft.kind === "add"
+        ? { method: "POST", path: draft.list, body: { text } }
+        : { method: "PUT", path: draft.list + "/" + draft.target!.index, body: { expect: draft.target!.expect, text, revision: draft.target!.revision } };
+    },
+    ack(id: string, outcome: DraftOutcome): DraftAck | null {
+      const slot = slotOf(id);
+      const draft = slot && slots[slot];
+      if (!slot || !draft || !draft.inFlight) return null;
+      const sent = draft.inFlight;
+      draft.inFlight = null;
+      if (outcome.ok) {
+        if (draft.text.trim() === sent.text) {
+          delete slots[slot];
+          return { closed: true, conflicted: false, message: "" };
+        }
+        if (draft.target) { draft.target.expect = sent.text; draft.target.revision = sent.revision! + 1; }
+        draft.state = "open";
+        return { closed: false, conflicted: false, message: "" };
+      }
+      draft.state = conflict(outcome) ? "conflicted" : "open";
+      return { closed: false, conflicted: draft.state === "conflicted", message: outcome.message };
+    },
+    cancel(id: string) {
+      const slot = slotOf(id);
+      if (slot) delete slots[slot];
+    },
+    carry(id: string, row: DraftTarget): Draft | null {
+      const slot = slotOf(id);
+      const draft = slot && slots[slot];
+      if (!draft || draft.state !== "conflicted") return null;
+      draft.kind = "edit";
+      draft.target = { ...row };
+      draft.state = "open";
+      return draft;
+    },
+    bumped(list: DraftList, from: number) {
+      for (const draft of all()) if (draft.kind === "edit" && draft.list === list && draft.target!.revision === from) draft.target!.revision += 1;
+    },
+  };
+}
