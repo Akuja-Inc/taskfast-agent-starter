@@ -107,14 +107,14 @@ const bootPage = (fetch: (path?: unknown, init?: unknown) => Promise<unknown> = 
   const boot = new Function(
     "document", "Node", "sessionStorage", "localStorage", "location", "history",
     "addEventListener", "ResizeObserver", "fetch", "matchMedia", "setInterval", "confirm", "innerHeight", "scrollY", "scrollBy",
-    `${script}\nreturn { header, turnCard, replyBlock, lastSaid, timelineTab, showFrom, jumpTo, onScroll, render, refresh, selectAgent, selectTab, destination, navigate, capabilities, location, history, setDiscard(value) { confirm = () => value; }, acceptView(next) { takeView(next); }, startupAction, ui, document, app, unlock, submitMessage, promoteMessage, withdrawMessage, viaLabel, setRoster(entries) { token = 'test'; list = { env: 'local', agents: entries }; if (!ui.agent) ui.agent = entries[0]?.id; syncSelection(); render(); }, setView(next) { token = 'test'; ui.agent = 'shop'; list = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] }; view = next; following.key = 'test shop 0'; following.up = true; }, setEnv(env) { list = { ...list, env }; } };`,
+    `${script}\nreturn { header, turnCard, replyBlock, lastSaid, timelineTab, showFrom, jumpTo, onScroll, render, refresh, selectAgent, selectTab, destination, navigate, capabilities, location, history, setDiscard(value) { confirm = () => value; }, acceptView(next) { takeView(next); }, streamUp(up) { following.up = up; }, startupAction, ui, document, app, unlock, submitMessage, promoteMessage, withdrawMessage, viaLabel, setRoster(entries) { token = 'test'; list = { env: 'local', agents: entries }; if (!ui.agent) ui.agent = entries[0]?.id; syncSelection(); render(); }, setView(next) { token = 'test'; ui.agent = 'shop'; list = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] }; view = next; following.key = 'test shop 0'; following.up = true; }, setEnv(env) { list = { ...list, env }; } };`,
   );
   return Object.assign(boot(
     fakeDocument, FakeNode, storage, storage,
     location, history,
     (name: string, listener: (event: unknown) => void) => { events.set(name, listener); }, class { observe() {} disconnect() {} },
     fetch, () => ({ matches: false }), () => 0, () => discard, 800, 0, (_x: number, y: number) => { fakeDocument.scrollMoves.push(y); },
-  ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; refresh: () => Promise<void>; selectAgent: (id: string) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean; error: string }; viaLabel: (via: string | undefined) => string }, { events, values });
+  ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; streamUp: (up: boolean) => void; refresh: () => Promise<void>; selectAgent: (id: string) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean; error: string }; viaLabel: (via: string | undefined) => string }, { events, values });
 };
 
 it("reloads automatically on a valid token hashchange without installing it in the old document", () => {
@@ -2247,4 +2247,77 @@ it.each([['live view first', true], ['ack first', false]])("rebases an open edit
   submit('#order-edit');
   await settle();
   expect(calls.at(-1)).toEqual(['PUT', '/api/agents/shop/orders/0', { expect: 'A', text: 'A2', revision: 8 }]);
+});
+
+it("a delete above an open edit conflicts it, and an older live view cannot bring the form back", async () => {
+  const { page, calls, view, orderBlock, pencil, remove, type } = bothLists(['Remove me', 'X', 'X'], [], () => new Response(null, { status: 204 }));
+  pencil(orderBlock, 1).listeners.click[0]({});
+  type('#order-edit', 'Y');
+  page.document.activeElement = null;
+  remove(orderBlock, 0).listeners.click[0]({});
+  await settle();
+  page.document.activeElement = null;
+  page.acceptView(view({ orders: ['Remove me', 'X', 'X'], orderRevision: 7 }));
+  expect(page.app.querySelector('#order-edit')).toBeNull();
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('Y');
+  expect(nodes(page.app).some((node) => (node.getAttribute('aria-label') ?? '').startsWith('Use my edit on'))).toBe(true);
+  expect(calls.filter(([method]) => method === 'PUT')).toEqual([]);
+});
+
+it("refuses a Remove drawn for an older list after a redraw was suppressed", async () => {
+  const answers = [() => conflictReply('orders changed; refresh'), () => new Response(null, { status: 204 })];
+  const { page, calls, view, orderBlock, pencil, remove, type, submit, notice } = bothLists(['Edit', 'Before', 'X', 'Marker', 'X'], [], () => answers.shift()!());
+  pencil(orderBlock, 0).listeners.click[0]({});
+  type('#order-edit', 'Edit 2');
+  submit('#order-edit');
+  await settle();
+  expect(page.document.activeElement!.getAttribute('id')).toBe('order-input');
+  page.acceptView(view({ orders: ['Edit', 'Marker', 'X'], orderRevision: 8 }));
+  remove(orderBlock, 2).listeners.click[0]({});
+  await settle();
+  expect(calls.filter(([method]) => method === 'DELETE')).toEqual([]);
+  expect(notice().textContent).toBe('The list changed. Pick the row again.');
+});
+
+it("keeps a poll that is newer than the owner's own ack, though the ack landed while it was in flight", async () => {
+  let post: (response: Response) => void = () => {};
+  let poll: (response: Response) => void = () => {};
+  const held = (assign: (resolve: (response: Response) => void) => void) => new Promise<Response>((resolve) => assign(resolve));
+  const { page, calls, view, orderBlock, orderTexts, pencil, type, submit } = bothLists(['A'], [], (method, path) => method === 'POST' ? held((resolve) => { post = resolve; }) : method === 'GET' ? held((resolve) => { poll = resolve; }) : new Response(null, { status: 204 }));
+  page.streamUp(false);
+  type('#order-input', 'D');
+  submit('#order-input');
+  await page.refresh();
+  post(new Response(null, { status: 204 }));
+  await settle();
+  poll(new Response(JSON.stringify(view({ orders: ['A', 'D', 'E'], orderRevision: 9 }))));
+  await settle();
+  page.document.activeElement = null; page.render();
+  expect(orderTexts()).toEqual(['A', 'D', 'E']);
+  pencil(orderBlock, 0).listeners.click[0]({});
+  type('#order-edit', 'A2');
+  submit('#order-edit');
+  await settle();
+  expect(calls.filter(([method]) => method === 'PUT')).toEqual([['PUT', '/api/agents/shop/orders/0', { expect: 'A', text: 'A2', revision: 9 }]]);
+});
+
+it("refuses a second write to a list while one is pending, and the next save carries the right revision", async () => {
+  let post: (response: Response) => void = () => {};
+  const { page, calls, view, orderBlock, pencil, remove, type, submit, notice } = bothLists(['A', 'B', 'C'], [], (method) => method === 'POST' ? new Promise<Response>((resolve) => { post = resolve; }) : new Response(null, { status: 204 }));
+  pencil(orderBlock, 0).listeners.click[0]({});
+  type('#order-edit', 'A2');
+  type('#order-input', 'D');
+  submit('#order-input');
+  remove(orderBlock, 2).listeners.click[0]({});
+  expect(calls.filter(([method]) => method === 'DELETE')).toEqual([]);
+  expect(notice().textContent).toBe('Wait for the last change to finish.');
+  type('#order-edit', 'A3');
+  post(new Response(null, { status: 204 }));
+  await settle();
+  remove(orderBlock, 2).listeners.click[0]({});
+  await settle();
+  page.acceptView(view({ orders: ['A', 'B', 'D'], orderRevision: 9 }));
+  submit('#order-edit');
+  await settle();
+  expect(calls.at(-1)).toEqual(['PUT', '/api/agents/shop/orders/0', { expect: 'A', text: 'A3', revision: 9 }]);
 });

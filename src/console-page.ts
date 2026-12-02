@@ -405,23 +405,29 @@ const LISTS = {
   notes: { one: "note", One: "Note", changed: "Notes changed. The list now shows the current notes." },
 };
 const revisionOf = (kind) => kind === "orders" ? view.operator.orderRevision : view.notesRevision;
+// One write at a time per agent and list: a second one would be sent against a revision the first is about to move.
+const pending = new Set();
 async function changeList(kind, method, action, body, done, draftId) {
+  const held = ui.agent + " " + kind;
+  if (pending.has(held)) { ui.listNotice = { kind, text: "Wait for the last change to finish." }; render(true); return; }
+  if (draftId) { const request = writes.submit(draftId); if (!request) return; ({ method, path: action, body } = request); }
   let focus = null;
   // A note write waits until the agent is idle: say so in place, without a rebuild.
   const line = kind === "notes" && document.querySelector(".note-notice");
   if (line) line.textContent = "Saves when the agent finishes its current turn.";
   const sentTo = ui.agent, sentAt = view ? revisionOf(kind) : undefined;
   let outcome = { ok: true };
+  pending.add(held);
   try { await api(method, "/api/agents/" + encodeURIComponent(sentTo) + "/" + action, body); }
   catch (error) { outcome = { ok: false, status: error.status, message: error.message }; }
+  finally { pending.delete(held); }
   const ack = draftId ? writes.ack(draftId, outcome) : null;
   if (outcome.ok) {
     if (ui.agent === sentTo && view) {
       const applied = revisionOf(kind) === sentAt;
       if (applied) { if (kind === "orders") view.operator.orderRevision += 1; else view.notesRevision += 1; }
-      writes.bumped(kind, sentAt);
-      viewEpoch++;
-      focus = done(applied, ack);
+      writes.bumped(kind, sentAt, method === "DELETE" ? Number(action.split("/").pop()) : undefined);
+      focus = done(applied, ack, { body });
     }
   }
   // A 409 says the list was stale (another tab, the TUI or the agent changed it): show the current one.
@@ -534,8 +540,12 @@ const plain = (node) => node.text !== undefined ? node.text
 // The stream being followed: which agent with which token, whether it is delivering,
 // and how to stop it.
 let following = { key: null, up: false, stop: () => {} };
-let detailRequest = null, rosterRequest = null, viewEpoch = 0;
-function takeView(next) { view = next; viewEpoch++; render(); }
+let detailRequest = null, rosterRequest = null;
+// A list response older than the shown one (a poll that began before our write acked) is dropped.
+function takeView(next) {
+  if (view && (next.operator.orderRevision < view.operator.orderRevision || next.notesRevision < view.notesRevision)) return false;
+  view = next; render(); return true;
+}
 function syncSelection() {
   const key = selectionKey();
   ui.reopening = !!ui.agent && !selected();
@@ -551,17 +561,18 @@ function syncSelection() {
     (next) => { if (selectionKey() !== key || following.key !== key) return; following.up = true; takeView(next); },
     () => { if (selectionKey() !== key || following.key !== key) return; following.up = false; refreshDetail(); });
 }
-async function refreshDetail() {
+async function refreshDetail(again = true) {
   const key = selectionKey();
   if (!key || following.up || detailRequest) return;
-  const controller = new AbortController(), epoch = viewEpoch;
+  const controller = new AbortController();
+  let dropped = false;
   detailRequest = controller;
   try {
     const next = await api("GET", "/api/agents/" + encodeURIComponent(ui.agent), undefined, controller.signal);
-    if (!controller.signal.aborted && selectionKey() === key && following.key === key && !following.up && epoch === viewEpoch) takeView(next);
+    if (!controller.signal.aborted && selectionKey() === key && following.key === key && !following.up) dropped = !takeView(next);
   } catch (error) {
     if (!controller.signal.aborted && selectionKey() === key) { ui.error = error.message; render(); }
-  } finally { if (detailRequest === controller) detailRequest = null; }
+  } finally { if (detailRequest === controller) detailRequest = null; if (dropped && again) void refreshDetail(false); }
 }
 // Roster polling never awaits a view or MCP. Even a hung detail request cannot
 // hide another agent's startup outcome or keep a cancelled generation on screen.
@@ -1263,9 +1274,13 @@ function settingsTab() {
   };
   const row = (draft) => draft && draft.kind === "edit" && draft.state !== "conflicted" ? draft : null;
   // Opens a row for editing, or closes it and hands focus back to its pencil.
-  const editRow = (kind, index, item) => {
+  const bound = (kind, drawn, act) => () => {
+    if (revisionOf(kind) === drawn) return act();
+    ui.listNotice = { kind, text: "The list changed. Pick the row again." }; render(true);
+  };
+  const editRow = (kind, index, item, drawn) => {
     if (item === undefined) { const open = writes.get("edit"); if (open) writes.cancel(open.id); }
-    else if (!writes.open("edit", { list: kind, kind: "edit", target: { index, expect: item, revision: revisionOf(kind) }, text: item }, () => confirm("Discard the unsaved " + LISTS[writes.get("edit").list].one + " edit?"))) return;
+    else if (!writes.open("edit", { list: kind, kind: "edit", target: { index, expect: item, revision: drawn }, text: item }, () => confirm("Discard the unsaved " + LISTS[writes.get("edit").list].one + " edit?"))) return;
     render(true);
     document.querySelector(item !== undefined ? "#" + LISTS[kind].one + "-edit" : '[data-focus="' + LISTS[kind].one + '-edit:' + index + '"]')?.focus({ preventScroll: true });
   };
@@ -1276,8 +1291,7 @@ function settingsTab() {
     const editing = open && open.list === kind && open.target.index === index ? open : null;
     if (editing) return el("form", { class: "inline row-edit", onsubmit: (e) => {
       e.preventDefault();
-      const request = writes.submit(editing.id);
-      if (request) changeList(kind, request.method, request.path, request.body, (applied, ack) => {
+      changeList(kind, null, null, null, (applied, ack, request) => {
         if (applied) setItems(kind, items(kind).map((at, i) => i === index ? request.body.text : at));
         ui.listNotice = { kind, text: One + " saved. The agent reads it from its next turn." };
         return ack && ack.closed ? '[data-focus="' + one + '-edit:' + index + '"]' : "#" + one + "-edit";
@@ -1288,14 +1302,14 @@ function settingsTab() {
       el("button", { type: "button", onclick: () => editRow(kind, index), text: "Cancel" }));
     const kept = stranded(kind), drawn = revisionOf(kind);
     return [content(item), el("span", { class: "row-actions" },
-      kept ? el("button", { class: "sq", "aria-label": "Use my edit on " + one + " " + n, title: "Use my edit on " + one + " " + n, onclick: () => { if (revisionOf(kind) !== drawn) { ui.listNotice = { kind, text: "The list changed. Pick the row again." }; render(true); return; } writes.carry(kept.id, { index, expect: item, revision: drawn }); render(true); document.querySelector("#" + one + "-edit")?.focus({ preventScroll: true }); } }, pict("pencil", 13)) : null,
-      el("button", { class: "sq", "data-focus": one + "-edit:" + index, "aria-label": "Edit " + one + " " + n, title: "Edit " + one + " " + n, onclick: () => editRow(kind, index, item) }, pict("pencil", 13)),
+      kept ? el("button", { class: "sq", "aria-label": "Use my edit on " + one + " " + n, title: "Use my edit on " + one + " " + n, onclick: bound(kind, drawn, () => { writes.carry(kept.id, { index, expect: item, revision: drawn }); render(true); document.querySelector("#" + one + "-edit")?.focus({ preventScroll: true }); }) }, pict("pencil", 13)) : null,
+      el("button", { class: "sq", "data-focus": one + "-edit:" + index, "aria-label": "Edit " + one + " " + n, title: "Edit " + one + " " + n, onclick: bound(kind, drawn, () => editRow(kind, index, item, drawn)) }, pict("pencil", 13)),
       // Removal pins the exact text shown; the server refuses with a 409 when that index no longer holds it.
-      el("button", { class: "sq", "data-focus": one + "-x:" + index, "aria-label": "Remove " + one + " " + n, title: "Remove " + one + " " + n, onclick: () => changeList(kind, "DELETE", kind + "/" + index, { expect: item, revision: revisionOf(kind) }, (applied) => {
+      el("button", { class: "sq", "data-focus": one + "-x:" + index, "aria-label": "Remove " + one + " " + n, title: "Remove " + one + " " + n, onclick: bound(kind, drawn, () => changeList(kind, "DELETE", kind + "/" + index, { expect: item, revision: drawn }, (applied) => {
         if (applied) setItems(kind, items(kind).filter((_, at) => at !== index));
         ui.listNotice = { kind, text: One + " removed.", undo: item };
         return '[data-focus="' + one + '-x:' + index + '"]';
-      }) }, pict("x", 13)))];
+      })) }, pict("x", 13)))];
   }, empty);
   const conflict = (kind) => {
     const kept = stranded(kind);
@@ -1332,7 +1346,7 @@ function settingsTab() {
             editableRows("orders", (order) => el("span", {}, inlineMarkdown(order)), "None yet. Anything you add here is the last thing the agent reads before it acts."),
             op.orders.length ? null : el("div", { class: "samples" }, el("span", { class: "samples-label", text: "Try:" }),
               ORDER_SAMPLES[view.spec.role].map((sample) => el("button", { type: "button", class: "sample", onclick: () => draftOrder(sample, document.querySelector("#order-input")), text: sample }))),
-            el("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); const draft = orderDraft(), request = writes.submit(draft.id); if (request) changeList("orders", request.method, request.path, request.body, added("orders", request.body.text, "Order added. The agent reads it from its next turn."), draft.id); } },
+            el("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); changeList("orders", null, null, null, (applied, ack, request) => added("orders", request.body.text, "Order added. The agent reads it from its next turn.")(applied), orderDraft().id); } },
               // 4,000 characters, the server's limit for an order.
               el("label", {}, "Add at the end of what the agent reads", el("input", { id: "order-input", type: "text", maxlength: 4000, value: orderDraft().text, oninput: (e) => draftOrder(e.target.value) })),
               el("button", { type: "submit", class: "primary", text: "Add" })),

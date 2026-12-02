@@ -81,8 +81,12 @@ export function consoleDrafts(deps: { id(): string }) {
       draft.state = "open";
       return draft;
     },
-    bumped(list: DraftList, from: number) {
-      for (const draft of all()) if (draft.kind === "edit" && draft.list === list && draft.target!.revision === from) draft.target!.revision += 1;
+    // A write that left the list at from + 1. A delete at or above an open edit's row moves that row, so the edit is conflicted instead.
+    bumped(list: DraftList, from: number, removed?: number) {
+      for (const draft of all()) {
+        if (draft.kind !== "edit" || draft.list !== list || draft.target!.revision !== from) continue;
+        if (removed !== undefined && removed <= draft.target!.index) draft.state = "conflicted"; else draft.target!.revision += 1;
+      }
     },
   };
 }

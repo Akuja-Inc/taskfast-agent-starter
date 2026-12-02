@@ -154,4 +154,22 @@ describe("drafts", () => {
     expect(drafts.get("edit")!.target!.revision).toBe(8);
     expect(draft.target!.revision).toBe(8);
   });
+
+  it("conflicts an edit at or after a removed index, advances one before it and ignores other revisions", () => {
+    const drafts = build();
+    const at = edit(drafts, "Old", row(2));
+    drafts.bumped("orders", 7, 2);
+    expect(at.state).toBe("conflicted");
+    expect(at.target!.revision).toBe(7);
+    const after = edit(drafts, "Old", row(3));
+    drafts.bumped("orders", 7, 1);
+    expect(after.state).toBe("conflicted");
+    const before = edit(drafts, "Old", row(0));
+    drafts.bumped("orders", 7, 2);
+    expect(before.state).toBe("open");
+    expect(before.target!.revision).toBe(8);
+    drafts.bumped("orders", 7, 0);
+    expect(before.target!.revision).toBe(8);
+    expect(before.state).toBe("open");
+  });
 });
