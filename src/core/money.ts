@@ -120,7 +120,7 @@ async function findBid(input: Record<string, unknown>, read: (args: string[]) =>
 export async function moneyPreflight(source: AmountSource | undefined, input: Record<string, unknown>, read: (args: string[]) => Promise<CliResult>): Promise<{ amount: number; options: string[] } | string> {
   if (source === "bondStake") {
     const quote = await bondQuote(input, read);
-    return typeof quote === "string" ? quote : { amount: quote.usd, options: [`--amount=${quote.units}`, `--token=${quote.token}`] };
+    return typeof quote === "string" ? quote : { amount: quote.usd, options: quote.v4 ? [`--amount=${quote.units}`] : [`--amount=${quote.units}`, `--token=${quote.token}`] };
   }
   const amount = await serverAmount(source, input, read);
   return typeof amount === "string" ? amount : { amount, options: [] };
@@ -154,8 +154,8 @@ async function submissionFee(read: (args: string[]) => Promise<CliResult>): Prom
 // base units and in USD for the agent's limits. `taskfast bond post --dry-run` fetches
 // that quote and stops before any transaction, so `data.amount` is the required stake
 // in base units. The token's decimals come from a read-only `cast call`, so nothing is
-// assumed about the token. A string is the reason the amount could not be fixed.
-async function bondQuote(input: Record<string, unknown>, read: (args: string[]) => Promise<CliResult>): Promise<{ usd: number; units: number; token: string } | string> {
+// assumed about the token. The CLI's dry run carries `task_ref` on v1 and v4; only v1 adds a `salt`. A v4 bond's CLI refuses `--token`, so dispatch leaves it out. A string is the reason the amount could not be fixed.
+async function bondQuote(input: Record<string, unknown>, read: (args: string[]) => Promise<CliResult>): Promise<{ usd: number; units: number; token: string; v4: boolean } | string> {
   const r = await read(["bond", "post", "--dry-run", "--", String(input.task_id)]);
   if (r.outcome !== "ok") return `could not read the bond quote: ${r.error ?? r.outcome}`;
   const data = r.data as { action?: unknown; amount?: unknown; token?: unknown } | null;
@@ -166,7 +166,7 @@ async function bondQuote(input: Record<string, unknown>, read: (args: string[]) 
   if (typeof token !== "string" || !/^0x[0-9a-f]{40}$/i.test(token)) return `the bond quote has no usable token (${JSON.stringify(token)})`;
   const decimals = await tokenDecimals(token, read);
   if (typeof decimals === "string") return decimals;
-  return { usd: (raw as number) / 10 ** decimals, units: raw as number, token };
+  return { usd: (raw as number) / 10 ** decimals, units: raw as number, token, v4: typeof (data as { task_ref?: unknown }).task_ref === "string" && !("salt" in data) };
 }
 
 // The bond token's decimals, as the token itself reports them. A string is the reason.

@@ -232,6 +232,15 @@ describe("amountOf", () => {
     expect(await moneyPreflight(undefined, {}, bids)).toMatch(/no amount source/);
   });
 
+  const TASK_REF = "0x000000000000000000000000000000004b7e9c1a2f3d4e5f8a9b0c1d2e3f4a5b";
+  const SALT = "0x7a6e4f8072acb0dd86dcda0b814579518812cd1024d9f8fa3f356dddd96d0fe0";
+  // The CLI's dry run carries task_ref on v1 and v4 alike; only v1 adds a salt, and the v4 CLI refuses --token.
+  it("leaves --token out of a v4 bond (task_ref, no salt), keeps --amount, and still passes --token on v1 (salt)", async () => {
+    const quote = (extra: object): CliResult => ({ outcome: "ok", data: { ...(DRY.data as object), ...extra } });
+    expect(await moneyPreflight("bondStake", { task_id: T }, bondRead(quote({ task_ref: TASK_REF })).read)).toEqual({ amount: 2.5, options: ["--amount=2500000"] });
+    expect(await moneyPreflight("bondStake", { task_id: T }, bondRead(quote({ task_ref: TASK_REF, salt: SALT })).read)).toMatchObject({ options: ["--amount=2500000", "--token=0x20c0000000000000000000000000000000000000"] });
+  });
+
   it.each([
     ["the dry run fails", { outcome: "uncertain", error: "network: reset" } as CliResult, DECIMALS, /could not read the bond quote: network: reset/],
     ["the dry run did not quote a stake", { outcome: "ok", data: { amount: 2500000 } } as CliResult, DECIMALS, /did not quote a stake/],
