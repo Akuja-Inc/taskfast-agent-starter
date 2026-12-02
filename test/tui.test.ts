@@ -515,3 +515,13 @@ it("says no order is selected when d or enter is pressed on an empty orders list
   expect(k.run("d")).toEqual([{ kind: "notice", text: "Select an order first." }]);
   expect(k.run("enter")).toEqual([{ kind: "notice", text: "Select an order first." }]);
 });
+
+it("d, Enter and e after the selected order's revision moved say Select an order first and send nothing", () => {
+  const view = fixtureView();
+  const k = keys(view);
+  k.run("2", "j");
+  const moved = { ...view, operator: { ...view.operator, orderRevision: view.operator.orderRevision + 1 } };
+  const later = keys(moved, k.ui);
+  for (const key of ["d", "enter", "e"]) expect(later.run(key)).toEqual([{ kind: "notice", text: "Select an order first." }]);
+  expect(keys(moved, later.ui).run("j", "e")).toEqual([{ kind: "carry", index: 0, expect: "Keep every job under $15.", revision: moved.operator.orderRevision }]);
+});

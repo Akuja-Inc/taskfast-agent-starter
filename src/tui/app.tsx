@@ -3,12 +3,13 @@
 import type { KeyEvent } from "@opentui/core";
 import type { ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard, useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid";
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import type { ConsoleView } from "../console.js";
+import { consoleDrafts, type DraftOutcome } from "../console-drafts.js";
 import { follow } from "../console-live.js";
 import { markdown, type Block, type List, type Run } from "../console-markdown.js";
 import { consoleSession, type Listing } from "../console-session.js";
-import { FIELDS, fieldValue, initialUi, press, setField, specError, type Effect, type Field, type MessageMode, type Ui } from "./keys.js";
+import { FIELDS, fieldValue, initialUi, press, setField, specError, type Effect, type Field, type MessageMode, type OrderRow, type Ui } from "./keys.js";
 import { clean, environmentBanner, projection, screen, startupScreen, type Screen } from "./screen.js";
 
 const TONE = { development: "#1d4ed8", staging: "#b45309", production: "#b91c1c" };
@@ -27,7 +28,7 @@ export const HELP: [string, string][] = [
   ["tab", "next panel (Timeline / alerts / queued messages; opens narrow sidebar)"], ["< / >", "previous / next agent"], ["enter", "show tool calls (Settings: edit the field or order)"],
   ["r", "raw event"], ["o", "open the task"], ["m", "write a message: Enter follow-up / Ctrl+S steer after this tool round"], ["s", "steer the selected queued follow-up (Tab to focus the queue)"], ["w", "withdraw the selected queued follow-up or steer"], ["p", "pause / resume"],
   ["f", "freeze spending (asks y/n) / unfreeze"], ["c", "mark the alert checked"], ["R", "ready: run an abandoned event again; stopped: retry startup"], ["x", "starting: cancel startup (not a running agent)"],
-  ["a", "show alerts (Settings: add a standing order)"], ["d", "Settings: delete the standing order"],
+  ["a", "show alerts (Settings: add a standing order)"], ["d", "Settings: delete the standing order"], ["e", "Settings: use the kept order edit on the selected order"],
   ["ctrl+s", "Timeline composer: steer; Settings: save and reopen (asks y/n)"], ["esc", "discard the draft, close a line"],
   ["i", "show the sidebar"], ["?", "this help"], ["q", "quit the TUI; the agents keep running"],
 ];
@@ -112,6 +113,14 @@ export function App(p: AppProps) {
   const [selectedId, setSelectedId] = createSignal<string>();
   const [startupBusy, setStartupBusy] = createSignal(new Set<string>());
   const drafts = new Map<string, Pick<Ui, "messageText" | "draft" | "draftLimits">>();
+  // Standing-order writes, shared with the page: one draft per open line, one write per agent at a time.
+  const writes = consoleDrafts({ id: () => crypto.randomUUID() });
+  const [tick, setTick] = createSignal(0);
+  const touch = () => setTick(tick() + 1);
+  const writing = new Map<string, string>();
+  const orderDraft = () => { tick(); return writes.get("add:orders")?.text ?? ""; };
+  const editor = () => { tick(); const held = writes.get("edit"); return held?.state === "conflicted" ? undefined : held; };
+  const kept = () => { tick(); const held = writes.get("edit"); return held?.state === "conflicted" && writes.changed(held) ? held : undefined; };
   onCleanup(() => { closed = true; gen++; stop(); clearInterval(rosterTimer); });
 
   async function api(method: string, path: string, body?: unknown): Promise<unknown> {
@@ -134,10 +143,22 @@ export function App(p: AppProps) {
     stop();
     setView(undefined);
     setDown(undefined);
+    if (writes.dirty()) setLost("Unsaved order changes were discarded.");
+    writes.clear();
+    touch();
     setUi({ ...ui(), confirm: undefined, editing: undefined });
     const entry = agent();
     if (entry?.state !== "ready") return;
-    const accept = (next: unknown) => { if (current(entry, g)) { setView(next as ConsoleView); setDown(undefined); } };
+    const revisions = (shown: ConsoleView) => ({ orders: shown.operator.orderRevision, notes: shown.notesRevision });
+    const accept = (next: unknown) => {
+      if (!current(entry, g)) return;
+      const shown = view(), fresh = next as ConsoleView;
+      if (shown && !writes.newer(revisions(shown), revisions(fresh))) return;
+      writes.viewed("orders", fresh.operator.orders.length);
+      touch();
+      setView(fresh);
+      setDown(undefined);
+    };
     const fail = (error: unknown) => { if (current(entry, g)) { setView(undefined); setDown(message(error)); } };
     void api("GET", agentPath(entry.id)).then((next) => {
       if (!current(entry, g)) return;
@@ -157,7 +178,7 @@ export function App(p: AppProps) {
       let listing: Listing;
       try { listing = session.parseRoster(body); } catch (invalid) {
         const open = agent();
-        const unsaved = !!(ui().messageText || ui().draft || ui().draftLimits || (ui().editing && ui().editing !== "message"));
+        const unsaved = !!(ui().messageText || ui().draft || ui().draftLimits || (ui().editing && ui().editing !== "message") || writes.dirty());
         if (open) drafts.delete(open.id);
         setUi({ ...ui(), messageText: "", draft: undefined, draftLimits: undefined });
         setList(undefined);
@@ -185,6 +206,8 @@ export function App(p: AppProps) {
 
   async function run(effect: Effect) {
     if (effect.kind === "notice") return setNotice(effect.text);
+    if (effect.kind === "draft") return;
+    if (effect.kind === "carry") return carry(effect);
     if (effect.kind === "message") return sendMessage(effect.text, effect.mode);
     if (effect.kind === "quit") { stop(); renderer.destroy(); return p.quit(); }
     if (effect.kind === "open") return p.open(effect.url);
@@ -233,6 +256,7 @@ export function App(p: AppProps) {
       if (shown) setView({ ...shown, queuedMessages: after });
       return setNotice("Message withdrawn.");
     }
+    if (effect.action.startsWith("orders/")) return changeOrders(effect.method, effect.action, effect.body);
     const actionKey = `${id}/${effect.method}/${effect.action}`;
     if (pending.has(actionKey)) return;
     pending.add(actionKey);
@@ -250,8 +274,6 @@ export function App(p: AppProps) {
         }
       }
       if (!current(entry, epoch)) return;
-      if (effect.method === "DELETE" && effect.action.startsWith("orders/")) setNotice("Order removed.");
-      if (effect.method === "PUT" && effect.action.startsWith("orders/")) setNotice("Order saved.");
     } catch (error) {
       if (current(entry, epoch)) setNotice(effect.action === "spec" ? specError(error instanceof ApiError ? error.status : undefined, message(error)) : message(error));
     } finally { pending.delete(actionKey); }
@@ -275,17 +297,56 @@ export function App(p: AppProps) {
     if (closed || selectedId() !== id || pick !== picks) return;
     showResult(attempt.mode === "steer" ? `Steer queued for ${label}; read after the current tool round, or on resume.` : `Follow-up queued for ${label}; read on the next run, or on resume.`);
   }
-  async function sendOrder(text: string) {
+  async function changeOrders(method: string, action: string, body?: unknown, draftId?: string) {
+    const entry = agent(), epoch = gen, id = entry?.id;
+    if (!id || entry?.state !== "ready" || !view()) return setNotice("Not sent: the agent is not ready.");
+    if (draftId && writing.get(id) === draftId) return;
+    if (writing.has(id)) return setNotice("Wait for the last change to finish.");
+    if (draftId) { const request = writes.submit(draftId); if (!request) return; ({ method, path: action, body } = request); }
+    const sentAt = view()!.operator.orderRevision;
+    writing.set(id, draftId ?? "");
+    let outcome: DraftOutcome = { ok: true };
+    try { await api(method, `${agentPath(id)}/${action}`, body); }
+    catch (error) { outcome = { ok: false, status: error instanceof ApiError ? error.status : undefined, message: message(error) }; }
+    finally { writing.delete(id); }
+    if (writes.conflict(outcome)) writes.rejected("orders", sentAt);
+    if (draftId) writes.ack(draftId, outcome);
+    touch();
+    if (!current(entry, epoch)) return;
+    if (!outcome.ok) {
+      return setNotice(writes.conflict(outcome) ? "Orders changed. The list now shows the current orders." : outcome.message);
+    }
+    const removed = method === "DELETE" ? Number(action.split("/").pop()) : undefined;
+    const shown = view(), picked = ui().order;
+    if (shown && shown.operator.orderRevision === sentAt) setView({ ...shown, operator: { ...shown.operator, orderRevision: sentAt + 1 } });
+    writes.bumped("orders", sentAt, removed);
+    if (picked.revision === sentAt) setUi({ ...ui(), order: { index: picked.index, revision: removed !== undefined && removed <= picked.index ? -1 : sentAt + 1 } });
+    touch();
+    setNotice(method === "POST" ? "Order added." : method === "PUT" ? "Order saved." : "Order removed.");
+  }
+  function openDraft(row?: OrderRow) {
+    const held = writes.get("edit");
+    if (held?.state === "conflicted" && writes.changed(held)) { setNotice("Your edit is kept: e uses it on this row, esc discards it."); return false; }
+    writes.open(row ? "edit" : "add:orders", row ? { list: "orders", kind: "edit", target: row, text: row.expect } : { list: "orders", kind: "add", text: "" }, () => true);
+    touch();
+    return true;
+  }
+  function carry(row: OrderRow) {
+    const held = kept();
+    if (!held) return setNotice("There is no kept edit to use.");
+    if (!writes.carryable("orders", row.revision)) return setNotice("The list is refreshing. Press e again when it arrives.");
+    writes.carry(held.id, row);
+    touch();
     const entry = agent(), epoch = gen;
-    const id = entry?.id;
-    if (!id || entry?.state !== "ready" || !view() || !text.trim()) return;
-    try { await api("POST", `${agentPath(id)}/orders`, { text: text.trim() }); if (current(entry, epoch)) setNotice("Order added."); }
-    catch (error) { if (current(entry, epoch)) setNotice(message(error)); }
+    setTimeout(() => { if (current(entry, epoch)) setUi({ ...ui(), editing: "orderEdit" }); }, 0);
   }
   // Leaves the line after this key event, so its enter isn't also read as a command.
   const done = () => setTimeout(() => setUi({ ...ui(), editing: undefined }), 0);
-  // The new order's text as typed, for the money hint; cleared whenever the line closes.
-  const [orderDraft, setOrderDraft] = createSignal("");
+  createEffect(() => {
+    tick();
+    const editing = ui().editing;
+    if ((editing === "order" && !writes.get("add:orders")) || (editing === "orderEdit" && !editor())) setUi({ ...ui(), editing: undefined });
+  });
 
   useKeyboard((event) => {
     const key = keyName(event);
@@ -298,10 +359,18 @@ export function App(p: AppProps) {
         event.preventDefault();
         const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy());
         if (next.effect) void run(next.effect);
-      } else if (key === "escape") { event.preventDefault(); setOrderDraft(""); setUi({ ...ui(), editing: undefined }); }
+      } else if (key === "escape") {
+        event.preventDefault();
+        const held = ui().editing === "order" ? writes.get("add:orders") : ui().editing === "orderEdit" ? writes.get("edit") : undefined;
+        if (held) writes.cancel(held.id);
+        touch();
+        setUi({ ...ui(), editing: undefined });
+      }
       return;
     }
+    if (key === "escape" && ui().tab === "settings" && !ui().confirm && !ui().help && kept()) { writes.cancel(kept()!.id); touch(); return; }
     const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy());
+    if (next.effect?.kind === "draft" && !openDraft(next.effect.row)) return;
     // A line opened by this key gets the keyboard after it, so the key isn't typed into it.
     if (next.ui.editing) {
       const entry = agent(), epoch = gen;
@@ -496,20 +565,27 @@ export function App(p: AppProps) {
               </box>
             </Show>
             <Show when={!ui().help && ui().tab === "settings"}>
-              <box flexDirection={narrow() ? "column" : "row"} flexGrow={1}>
-                <box flexDirection="column" flexGrow={1}>
-                  <box flexDirection="column" border borderColor={ui().panel === "orders" ? ACCENT : MUTED} title=" Standing orders · a add · d delete " paddingX={1}>
+              <box flexDirection={narrow() ? "column" : "row"} flexGrow={1} minHeight={0}>
+                <box flexDirection="column" flexGrow={1} flexShrink={narrow() ? 0 : 1}>
+                  <box flexDirection="column" border borderColor={ui().panel === "orders" ? ACCENT : MUTED} title=" Standing orders · a add · d delete · e use kept edit " paddingX={1}>
                     <For each={s().sidebar.orders} fallback={<text fg={MUTED}>None yet. The agent reads these on every turn and can't remove them. Orders guide the agent. Nothing enforces them.</text>}>
-                      {(order, at) => <Show when={ui().editing === "orderEdit" && at() === ui().order} fallback={<text>{`${ui().panel === "orders" && at() === ui().order ? "▶ " : "  "}${at() + 1}. ${order}`}</text>}>
+                      {(order, at) => <Show when={ui().editing === "orderEdit" && editor()?.target?.index === at()} fallback={<text>{`${ui().panel === "orders" && at() === ui().order.index ? "▶ " : "  "}${at() + 1}. ${order}`}</text>}>
                         {/* Saving replaces the text in place; the server refuses it if the order moved. */}
-                        <input focused value={order} onSubmit={(text: unknown) => { if (String(text).trim()) void run({ kind: "call", method: "PUT", action: `orders/${at()}`, body: { expect: order, text: String(text).trim(), revision: view()?.operator.orderRevision } }); done(); }} />
+                        <input focused value={untrack(() => editor()!.text)} onInput={(text: string) => { const held = editor(); if (held) writes.type(held.id, text); }} onSubmit={(text: unknown) => { const held = editor(); if (!held) return; writes.type(held.id, String(text)); void changeOrders("PUT", `orders/${held.target!.index}`, undefined, held.id); }} />
                       </Show>}
                     </For>
                     <Show when={ui().editing === "order"}>
-                      <input focused placeholder="New standing order; enter adds it" onInput={(text: string) => setOrderDraft(text)} onSubmit={(text: unknown) => { void sendOrder(String(text)); setOrderDraft(""); done(); }} />
+                      <input focused placeholder="New standing order; enter adds it" onInput={(text: string) => { const held = writes.get("add:orders"); if (held) writes.type(held.id, text); touch(); }} onSubmit={(text: unknown) => { const held = writes.get("add:orders"); if (!held) return; writes.type(held.id, String(text)); void changeOrders("POST", "orders", undefined, held.id); }} />
                       <Show when={projection.mentionsMoney(orderDraft())}><text fg={WARN}>Orders guide the agent. Nothing enforces them. The cap that holds is the spending limits below.</text></Show>
                     </Show>
                   </box>
+                  <Show when={kept()}>
+                    {(held: () => NonNullable<ReturnType<typeof kept>>) => (
+                      <box flexDirection="column" flexShrink={0} border borderColor={WARN} title={(tick(), writes.carryable("orders", view()?.operator.orderRevision ?? -1)) ? " e use on selected row · esc discard " : " list refreshing · esc discard "} paddingX={1}>
+                        <text>{clean(held().text)}</text>
+                      </box>
+                    )}
+                  </Show>
                   <box flexDirection="column" border borderColor={ui().panel === "fields" ? ACCENT : MUTED} title=" agent.json · enter edit · ctrl+s save & reopen · esc discard " paddingX={1}>
                     <For each={[...FIELDS]}>{(field, at) => (
                       <box flexDirection="row" height={1}>
@@ -525,7 +601,7 @@ export function App(p: AppProps) {
                     <text fg={MUTED}>Checked against the strict agent schema first; nothing is written if it fails.</text>
                   </box>
                 </box>
-                <scrollbox border borderColor={MUTED} title=" What the agent reads every turn " width={narrow() ? "100%" : "45%"} flexGrow={narrow() ? 1 : 0}>
+                <scrollbox border borderColor={MUTED} title=" What the agent reads every turn " width={narrow() ? "100%" : "45%"} flexGrow={narrow() ? 1 : 0} minHeight={0}>
                   <text fg={MUTED}>{clean(view()?.prompt ?? "")}</text>
                 </scrollbox>
               </box>
@@ -534,7 +610,7 @@ export function App(p: AppProps) {
             <Show when={notice()}><box paddingX={1}><text fg={WARN}>{notice()}</text></box></Show>
             <box height={1} paddingX={1}>
               <text fg={MUTED}>{(ui().tab === "settings"
-                ? "tab orders/fields · j/k move · a add · d delete · enter edit · ctrl+s save · esc discard · 1 timeline · ? help · q quit"
+                ? "tab orders/fields · j/k move · a add · d delete · e use edit · enter edit · ctrl+s save · esc discard · 1 timeline · ? help · q quit"
                 : narrow()
                 ? `i sidebar · Tab queue · s steer · w withdraw · a alerts (${s().attention.length}) · m message · p pause · ? help · q quit`
                 : "j/k move · enter calls · r raw · o open · m message · Tab queue · s steer · w withdraw · p pause · f freeze · ? help · q quit")}</text>

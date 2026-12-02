@@ -1371,3 +1371,208 @@ test("clears the sent settings draft when the reopen arrives before the save is 
     expect(puts).toEqual([{ limits: { ...base.spec.limits, perJobUsd: 25 }, expectLimits: base.spec.limits ?? {} }]);
   } finally { setup.renderer.destroy(); server.stop(true); }
 }, 60_000);
+
+// A fake host serving one agent's orders from memory. The next write waits on hold() after it is applied; push() sends a live view.
+async function ordersHost(rows: string[], revision = 5) {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const state = { rows, revision, gate: null as Promise<void> | null, fail: null as { status: number; error: string } | null, writes: [] as { method: string; path: string; body: { text?: string; expect?: string; revision?: number } }[] };
+  let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", generation: 1, state: "ready" }] });
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { stream = controller; controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    if (path === "/api/agents/shop") return Response.json({ ...base, operator: { ...base.operator, orders: [...state.rows], orderRevision: state.revision } });
+    const write = /^\/api\/agents\/shop\/orders(?:\/(\d+))?$/.exec(path);
+    if (write && req.method !== "GET") {
+      const body = await req.json() as { text?: string; expect?: string; revision?: number };
+      state.writes.push({ method: req.method, path, body });
+      const gate = state.gate;
+      state.gate = null;
+      if (state.fail) return Response.json({ error: state.fail.error }, { status: state.fail.status });
+      const at = Number(write[1]);
+      if (req.method === "POST") state.rows.push(body.text!);
+      else if (req.method === "PUT") state.rows[at] = body.text!;
+      else state.rows.splice(at, 1);
+      state.revision += 1;
+      await gate;
+      return Response.json({});
+    }
+    return Response.json({ error: "not found" }, { status: 404 });
+  } });
+  return {
+    server, state,
+    writes: state.writes,
+    streaming: () => stream !== undefined,
+    hold() { let release = () => {}; state.gate = new Promise<void>((resolve) => { release = resolve; }); return release; },
+    push(shown = state.rows, shownRevision = state.revision) {
+      const view = { ...base, operator: { ...base.operator, orders: [...shown], orderRevision: shownRevision } };
+      stream!.enqueue(new TextEncoder().encode(`event: view\ndata: ${JSON.stringify(view)}\n\n`));
+    },
+  };
+}
+async function openOrders(host: Awaited<ReturnType<typeof ordersHost>>, rowText?: string) {
+  const drawn = await draw(130, 40, host.server.url.origin);
+  await drawn.until((frame) => frame.includes("Timeline"));
+  await drawn.until(() => host.streaming());
+  drawn.keys.pressKey("2");
+  if (rowText) await drawn.until((frame) => frame.includes(rowText));
+  return drawn;
+}
+const focused = (setup: Awaited<ReturnType<typeof draw>>["setup"]) => setup.renderer.currentFocusedEditor !== null;
+
+test("two Enter presses while the first order POST is held send one request and keep the line focused", async () => {
+  const host = await ordersHost([]);
+  const { setup, until, keys } = await openOrders(host);
+  try {
+    keys.pressKey("a");
+    await until(() => focused(setup));
+    await keys.typeText("Skip phone jobs");
+    const release = host.hold();
+    keys.pressEnter();
+    keys.pressEnter();
+    await until(() => host.writes.length >= 1);
+    await Bun.sleep(300);
+    expect(host.writes).toHaveLength(1);
+    expect(focused(setup)).toBe(true);
+    release();
+    await until((frame) => frame.includes("Order added.") && !focused(setup));
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("a rejected add keeps the typed text in the open line", async () => {
+  const host = await ordersHost([]);
+  host.state.fail = { status: 400, error: "order refused" };
+  const { setup, until, keys } = await openOrders(host);
+  try {
+    keys.pressKey("a");
+    await until(() => focused(setup));
+    await keys.typeText("Skip phone jobs");
+    keys.pressEnter();
+    const frame = await until((shown) => shown.includes("order refused"));
+    expect(frame).toContain("Skip phone jobs");
+    expect(focused(setup)).toBe(true);
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("a held PUT ack with more typing keeps the editor and the next save sends the rebased expect and revision", async () => {
+  const host = await ordersHost(["A"]);
+  const { setup, until, keys } = await openOrders(host, "1. A");
+  try {
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("B");
+    const release = host.hold();
+    keys.pressEnter();
+    await until(() => host.writes.length === 1);
+    await keys.typeText("C");
+    release();
+    await until((frame) => frame.includes("Order saved."));
+    host.push();
+    await Bun.sleep(200);
+    expect(focused(setup)).toBe(true);
+    keys.pressEnter();
+    await until(() => host.writes.length === 2);
+    expect(host.writes.map((write) => write.body)).toEqual([{ expect: "A", text: "AB", revision: 5 }, { expect: "AB", text: "ABC", revision: 6 }]);
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("the row editor stays open while its PUT is held and closes once on the ack, even after a live view with the save", async () => {
+  const host = await ordersHost(["A"]);
+  const { setup, until, keys } = await openOrders(host, "1. A");
+  try {
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("B");
+    const release = host.hold();
+    keys.pressEnter();
+    await until(() => host.writes.length === 1);
+    host.push();
+    await Bun.sleep(300);
+    expect(focused(setup)).toBe(true);
+    release();
+    await until((frame) => frame.includes("Order saved.") && !focused(setup) && frame.includes("1. AB"));
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("a held delete above an open edit moves the edit to the conflict box and sends no PUT", async () => {
+  const host = await ordersHost(["A", "B"]);
+  const { setup, until, keys } = await openOrders(host, "2. B");
+  try {
+    const release = host.hold();
+    keys.pressKey("d");
+    await until(() => host.writes.length === 1);
+    keys.pressKey("j");
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("x");
+    release();
+    const frame = await until((shown) => shown.includes("e use on selected row") && shown.includes("Bx") && !focused(setup));
+    expect(frame).toContain("Order removed.");
+    keys.pressEnter();
+    await Bun.sleep(300);
+    expect(host.writes).toHaveLength(1);
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("a 409 keeps the order draft in a conflict box, refuses e until a newer list arrives, then carries it with that list's revision", async () => {
+  const host = await ordersHost(["A"]);
+  const { setup, until, keys } = await openOrders(host, "1. A");
+  try {
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("B");
+    host.state.fail = { status: 409, error: "orders changed; refresh" };
+    keys.pressEnter();
+    await until((frame) => frame.includes("list refreshing") && frame.includes("AB") && !focused(setup));
+    keys.pressKey("e");
+    await Bun.sleep(300);
+    expect(host.writes).toHaveLength(1);
+    expect(focused(setup)).toBe(false);
+    host.state.fail = null;
+    host.state.rows = ["A2"];
+    host.state.revision = 6;
+    host.push();
+    await until((frame) => frame.includes("1. A2") && frame.includes("e use on selected row"));
+    keys.pressKey("j");
+    keys.pressKey("e");
+    await until(() => focused(setup));
+    keys.pressEnter();
+    await until(() => host.writes.length === 2);
+    expect(host.writes[1].body).toEqual({ expect: "A2", text: "AB", revision: 6 });
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("a second live list keeps the conflict box for an edit whose row was removed", async () => {
+  const host = await ordersHost(["A", "B"]);
+  const { setup, until, keys } = await openOrders(host, "2. B");
+  try {
+    keys.pressKey("j");
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("x");
+    host.push(["A"], 6);
+    await until((frame) => frame.includes("e use on selected row") && frame.includes("Bx"));
+    host.push(["A", "C"], 7);
+    await until((frame) => frame.includes("2. C"));
+    const frame = await until((shown) => shown.includes("Bx"));
+    expect(frame).toContain("e use on selected row");
+    expect(host.writes).toHaveLength(0);
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("a view older than the shown orders revision is ignored", async () => {
+  const host = await ordersHost(["A"]);
+  const { setup, until } = await openOrders(host, "1. A");
+  try {
+    host.push(["A", "N"], 7);
+    await until((frame) => frame.includes("2. N"));
+    host.push(["A"], 6);
+    await Bun.sleep(400);
+    await until((frame) => frame.includes("2. N"));
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);

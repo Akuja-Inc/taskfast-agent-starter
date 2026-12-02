@@ -172,4 +172,36 @@ describe("drafts", () => {
     expect(before.target!.revision).toBe(8);
     expect(before.state).toBe("open");
   });
+
+  it("viewed conflicts an edit whose row is gone, and a longer list keeps it conflicted", () => {
+    const drafts = build();
+    const draft = edit(drafts, "Old", row(1, "B", 4));
+    drafts.type(draft.id, "Mine");
+    drafts.viewed("orders", 2);
+    expect(draft.state).toBe("open");
+    drafts.viewed("orders", 1);
+    expect(draft.state).toBe("conflicted");
+    drafts.viewed("orders", 3);
+    expect(draft.state).toBe("conflicted");
+    drafts.viewed("notes", 0);
+    expect(drafts.get("edit")).toBe(draft);
+  });
+
+  it("carryable is false after a rejection until a newer revision is seen", () => {
+    const drafts = build();
+    expect(drafts.carryable("orders", 7)).toBe(true);
+    drafts.rejected("orders", 7);
+    expect(drafts.carryable("orders", 7)).toBe(false);
+    expect(drafts.carryable("notes", 7)).toBe(true);
+    expect(drafts.carryable("orders", 8)).toBe(true);
+  });
+
+  it("newer drops a view older on either list", () => {
+    const drafts = build();
+    const shown = { orders: 5, notes: 3 };
+    expect(drafts.newer(shown, { orders: 5, notes: 3 })).toBe(true);
+    expect(drafts.newer(shown, { orders: 6, notes: 3 })).toBe(true);
+    expect(drafts.newer(shown, { orders: 4, notes: 9 })).toBe(false);
+    expect(drafts.newer(shown, { orders: 9, notes: 2 })).toBe(false);
+  });
 });

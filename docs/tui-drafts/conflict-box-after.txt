@@ -1,0 +1,24 @@
+ DEVELOPMENT · local TaskFast server · no real money
+ ‹ shop () ›  1 Timeline [2 Settings]   ● running   spend $0.00 of $50.00   ?
+┌─ Standing orders · a add · d delete · e use kept edit ───────────────────────┐
+│ ▶ 1. Skip phone jobs                                                         │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌─ list refreshing · esc discard ──────────────────────────────────────────────┐
+│ Skip phone jobs today                                                        │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌─ agent.json · enter edit · ctrl+s save & reopen · esc discard ───────────────┐
+│   Temperament         brisk                                                  │
+│   Per job limit ($)   20                                                     │
+│   Daily limit ($)     50                                                     │
+│   Competence          0.7                                                    │
+│   Diligence           0.6                                                    │
+│   Price sensitivity   0.7                                                    │
+│ Checked against the strict agent schema first; nothing is written if it      │
+│ fails.                                                                       │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌─ What the agent reads every turn ────────────────────────────────────────────┐
+│You are Dana Okafor, who runs Fernhill Pantry, an online shop in Leeds sellin▀│
+│small-batch hot sauces, spice blends and gift boxes. New products go live     │
+│every Friday, and each one needs a product description and a cleaned-up photo │
+└──────────────────────────────────────────────────────────────────────────────┘
+ Ordersdchanged.dThe listmnow showsdthe currenteorders.e edit · enter edit ·

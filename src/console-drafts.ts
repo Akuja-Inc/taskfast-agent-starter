@@ -23,14 +23,22 @@ export function consoleDrafts(deps: { id(): string }) {
   // A conflicted draft is unsaved only when the owner typed something other than the row's text.
   const dirtyDraft = (draft: Draft) => draft.state === "conflicted" ? draft.text !== draft.target!.expect
     : (draft.inFlight ? draft.kind === "add" || draft.text.trim() !== draft.inFlight.text : draft.kind === "add" ? !!draft.text.trim() : draft.text !== draft.target!.expect);
+  const refused: Record<string, number> = Object.create(null);
   const conflict = (outcome: DraftOutcome) => !outcome.ok && outcome.status === 409 && /^(orders|notes) changed; refresh$/.test(outcome.message);
 
   return {
     get: (slot: DraftSlot): Draft | undefined => slots[slot],
     changed: dirtyDraft,
     dirty: () => all().some(dirtyDraft),
-    clear() { for (const slot of Object.keys(slots)) delete slots[slot]; },
+    clear() { for (const slot of Object.keys(slots)) delete slots[slot]; for (const list of Object.keys(refused)) delete refused[list]; },
     conflict,
+    newer: (prev: { orders: number; notes: number }, next: { orders: number; notes: number }) => next.orders >= prev.orders && next.notes >= prev.notes,
+    rejected(list: DraftList, revision: number) { refused[list] = revision; },
+    carryable: (list: DraftList, revision: number) => !(list in refused) || revision > refused[list],
+    // A list shorter than an open edit's row leaves that edit conflicted for good, even if a later list is long enough again.
+    viewed(list: DraftList, rows: number) {
+      for (const draft of all()) if (draft.kind === "edit" && draft.list === list && draft.state === "open" && draft.target!.index >= rows) draft.state = "conflicted";
+    },
     open(slot: DraftSlot, init: DraftInit, confirm: () => boolean): Draft | null {
       const held = slots[slot];
       if (held && held.state !== "conflicted" && held.list === init.list && held.kind === init.kind && held.target?.index === init.target?.index) return held;
