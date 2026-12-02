@@ -1389,7 +1389,7 @@ async function ordersHost(rows: string[], revision = 5) {
       const gate = state.gate;
       state.gate = null;
       if (state.fail) return Response.json({ error: state.fail.error }, { status: state.fail.status });
-      if (body.revision !== undefined && body.revision !== state.revision) return Response.json({ error: "orders changed; refresh" }, { status: 409 });
+      if ((body.revision !== undefined && body.revision !== state.revision) || (body.expect !== undefined && body.expect !== state.rows[Number(write[1])])) return Response.json({ error: "orders changed; refresh" }, { status: 409 });
       const at = Number(write[1]);
       if (req.method === "POST") state.rows.push(body.text!);
       else if (req.method === "PUT") state.rows[at] = body.text!;
@@ -1680,4 +1680,38 @@ test("a late refusal from the agent left behind does not block recovery on the a
     const frame = await until((shown) => shown.includes("B2x") && !focused(setup));
     expect(frame).toContain("e use on selected row");
   } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+
+test("an old save reply does not advance a newer draft of the same row, so its refusal can be carried onto the current list", async () => {
+  const host = await ordersHost(["A"]);
+  const { setup, until, keys } = await openOrders(host, "1. A");
+  try {
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("B");
+    const release = host.hold();
+    keys.pressEnter();
+    await until(() => host.writes.length === 1);
+    keys.pressEscape();
+    await until(() => !focused(setup));
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("C");
+    release();
+    await until((frame) => frame.includes("Order saved."));
+    host.push();
+    await Bun.sleep(300);
+    keys.pressEnter();
+    await until((frame) => frame.includes("Orders changed.") && frame.includes("AC"));
+    const frame = await until((shown) => shown.includes("e use on selected row"));
+    expect(frame).not.toContain("list refreshing");
+    keys.pressKey("j");
+    keys.pressKey("e");
+    await until(() => focused(setup));
+    keys.pressEnter();
+    await until(() => host.writes.length === 3);
+    expect(host.writes[2].body).toEqual({ expect: "AB", text: "AC", revision: 6 });
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
 }, 30_000);

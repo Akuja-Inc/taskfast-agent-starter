@@ -318,7 +318,7 @@ export function App(p: AppProps) {
     if (!outcome.ok) return setNotice(writes.conflict(outcome) ? "Orders changed. The list now shows the current orders." : outcome.message);
     const removed = method === "DELETE" ? Number(action.split("/").pop()) : undefined;
     const picked = ui().order;
-    writes.bumped("orders", sentAt, removed);
+    if (method !== "PUT") writes.bumped("orders", sentAt, removed);
     if (picked.revision === sentAt) setUi({ ...ui(), order: { index: picked.index, revision: removed !== undefined && removed <= picked.index ? -1 : sentAt + 1 } });
     touch();
     setNotice(method === "POST" ? "Order added." : method === "PUT" ? "Order saved." : "Order removed.");
