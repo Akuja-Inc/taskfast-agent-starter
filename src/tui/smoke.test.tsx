@@ -1086,6 +1086,75 @@ test("at 80x24, paused and frozen, the discard warning, the wrapped send result 
     expect(frame).toContain("i sidebar");
   } finally { setup.renderer.destroy(); server.stop(true); }
 }, 30_000);
+test("a later send of the same text shows its own error after the earlier message was withdrawn", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const roster = (generation: number) => ({ env: "local", agents: [{ id: "shop", role: "poster", generation, state: "ready" }] });
+  let generation = 1, queued: ConsoleView["queuedMessages"] = [];
+  const ids: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method === "POST" && path.endsWith("/messages")) {
+      const body = await req.json() as { requestId: string; text: string };
+      ids.push(body.requestId);
+      if (ids.length === 1) queued = [{ requestId: body.requestId, text: body.text, mode: "followUp" }];
+      return new Response(JSON.stringify({ error: ids.length === 1 ? "Reply lost." : "Still disconnected." }), { status: 500 });
+    }
+    if (req.method === "DELETE") { queued = []; return new Response(null, { status: 204 }); }
+    if (req.method !== "GET") return new Response(null, { status: 204 });
+    if (path === "/api/agents") return Response.json(roster(generation));
+    if (path.endsWith("/stream")) return stream();
+    return Response.json({ ...base, queuedMessages: queued });
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Same text");
+    keys.pressEnter();
+    await until((frame) => frame.includes("Reply lost."));
+    generation = 2;
+    await until((frame) => frame.includes("Queued messages · 1"));
+    for (let i = 0; i < 4 && !setup.captureCharFrame().includes("▶ Follow-up"); i++) { keys.pressTab(); await setup.renderOnce(); }
+    keys.pressKey("w");
+    await until((frame) => frame.includes("Message withdrawn"));
+    keys.pressKey("m");
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    keys.pressEnter();
+    await until(() => ids.length === 2);
+    await Bun.sleep(300);
+    await setup.renderOnce();
+    expect(ids[1]).not.toBe(ids[0]);
+    expect(setup.captureCharFrame()).toContain("Still disconnected.");
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("at 80x24, paused and frozen, Settings keeps its field rows whole under a send result", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const view = { ...base, operator: { ...base.operator, paused: true, frozen: true } };
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") return new Response(null, { status: 204 });
+    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
+    if (path.endsWith("/stream")) return stream();
+    return Response.json(view);
+  } });
+  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  try {
+    await until((frame) => frame.includes("SPENDING FROZEN"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Check the bids please");
+    keys.pressKey("s", { ctrl: true });
+    await until((frame) => frame.includes("Steer queued"));
+    keys.pressKey("2");
+    await until((frame) => frame.includes("agent.json"));
+    await Bun.sleep(300);
+    await setup.renderOnce();
+    const frame = setup.captureCharFrame();
+    // The send result takes no body rows here (it shares the hints row), so the field rows the pane has room for stay whole.
+    expect(frame).toMatch(/Per job limit \(\$\)\s+20/);
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
 test("pressing Enter twice while a message is pending makes one request and still shows its result", async () => {
   const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
   let release = () => {};

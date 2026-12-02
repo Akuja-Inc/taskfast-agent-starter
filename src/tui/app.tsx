@@ -534,11 +534,11 @@ export function App(p: AppProps) {
                 </scrollbox>
               </box>
             </Show>
-            <Show when={lost()}><box flexShrink={0} paddingX={1}><text fg={WARN}>{lost()}</text></box></Show>
-            <Show when={notice()}><box flexShrink={0} paddingX={1}><text fg={WARN}>{notice()}</text></box></Show>
+            <Show when={lost()}><box height={ui().tab === "timeline" ? undefined : 1} flexShrink={ui().tab === "timeline" ? 0 : undefined} paddingX={1}><text fg={WARN}>{lost()}</text></box></Show>
+            <Show when={notice() && ui().tab === "timeline"}><box flexShrink={0} paddingX={1}><text fg={WARN}>{notice()}</text></box></Show>
             <box height={1} paddingX={1}>
-              <text fg={MUTED}>{(ui().tab === "settings"
-                ? "tab orders/fields · j/k move · a add · d delete · enter edit · ctrl+s save · esc discard · 1 timeline · ? help · q quit"
+              <text fg={ui().tab === "settings" && notice() ? WARN : MUTED}>{(ui().tab === "settings"
+                ? notice() || "tab orders/fields · j/k move · a add · d delete · enter edit · ctrl+s save · esc discard · 1 timeline · ? help · q quit"
                 : narrow()
                 ? `i sidebar · Tab queue · s steer · w withdraw · a alerts (${s().attention.length}) · m message · p pause · ? help · q quit`
                 : "j/k move · enter calls · r raw · o open · m message · Tab queue · s steer · w withdraw · p pause · f freeze · ? help · q quit")}</text>

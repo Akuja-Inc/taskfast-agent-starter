@@ -73,6 +73,8 @@ export function consoleSession(deps: SessionDeps) {
     try {
       await deps.request(method, base(agent) + path);
       row.done = true;
+      // The host dropped the message, so its send attempt is over: the next send of the same text is new.
+      if (op === "withdraw") for (const [text, attempt] of unresolved[agent] ?? []) if (attempt.requestId === requestId) { unresolved[agent].delete(text); if (composer[agent]?.attempt === attempt) delete composer[agent].attempt; }
       return { status: "done" as const };
     } catch (error) {
       if (late(error)) { row.done = true; return { status: "late" as const }; }
