@@ -2513,3 +2513,37 @@ it("a live update that conflicts an order draft leaves the focused Competence sl
   expect(nodes(page.app)).toContain(slider);
   expect(page.document.activeElement).toBe(slider);
 });
+
+// starter#217 round 4.
+it("keeps the highest refused version, so a later refusal of an older save does not bring back rows the server refused", async () => {
+  const answers: Record<string, () => Response | Promise<Response>> = { PUT: () => conflictReply('orders changed; refresh'), DELETE: () => conflictReply('orders changed; refresh'), GET: () => new Promise<Response>(() => {}) };
+  const { page, view, orderBlock, pencil, remove, type, submit } = bothLists(['A', 'B'], [], (method) => answers[method]());
+  page.streamUp(false);
+  pencil(orderBlock, 1).listeners.click[0]({});
+  type('#order-edit', 'B2');
+  page.document.activeElement = null;
+  page.acceptView(view({ orders: ['A', 'B'], orderRevision: 8 }));
+  remove(orderBlock, 0).listeners.click[0]({});
+  await settle();
+  submit('#order-edit');
+  await settle();
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('B2');
+  expect(carryButtons(page)).toEqual([]);
+  page.document.activeElement = null;
+  page.acceptView(view({ orders: ['A', 'B'], orderRevision: 9 }));
+  expect(carryButtons(page).length).toBe(2);
+});
+
+it("a note draft entering the conflict box leaves the Add order input as the same element with its text and cursor", () => {
+  const { page, view, noteBlock, pencil, type } = bothLists(['A'], ['n1', 'n2'], () => new Response(null, { status: 204 }));
+  pencil(noteBlock, 1).listeners.click[0]({});
+  type('#note-edit', 'n2 edited');
+  type('#order-input', 'half typed');
+  const input = page.app.querySelector('#order-input')!;
+  input.value = 'half typed'; input.selectionStart = 4; input.selectionEnd = 4;
+  page.document.activeElement = input;
+  page.acceptView(view({ notes: ['n1'] }));
+  expect(page.app.querySelectorAll('.conflict').length).toBe(1);
+  expect(page.app.querySelector('#order-input')).toBe(input);
+  expect([input.value, input.selectionStart, input.selectionEnd, page.document.activeElement]).toEqual(['half typed', 4, 4, input]);
+});

@@ -549,11 +549,13 @@ let following = { key: null, up: false, stop: () => {} };
 let detailRequest = null, rosterRequest = null;
 // A list response older than the shown one (a poll that began before our write acked) is dropped.
 // A response only clears the stale mark if no write was rejected after its request began.
-function patchLists() {
+function patchLists(list) {
   if (ui.tab !== "settings" || !token || !ready() || ui.reopening) return false;
   const live = document.querySelectorAll(".reads-block"), fresh = settingsTab().querySelectorAll(".reads-block");
   if (!live.length || live.length !== fresh.length) return false;
-  [1, 2].forEach((at) => live[at].replaceChildren(...fresh[at].children));
+  const at = list === "notes" ? 1 : 2, body = (block) => block.querySelector(".reads-body");
+  const keep = body(live[at]).children.find((child) => child.querySelector("#order-input"));
+  body(live[at]).replaceChildren(...body(fresh[at]).children.map((child) => keep && child.querySelector("#order-input") ? keep : child));
   return true;
 }
 function takeView(next) {
@@ -566,7 +568,7 @@ function takeView(next) {
   writes.viewed("notes", rowsOf("notes"));
   // The conflict box must gain its carry buttons even while an editor is focused, so the redraw is forced and focus restored.
   const refreshed = held() !== before, focused = refreshed && document.activeElement?.id;
-  if (refreshed && patchLists()) render(); else render(refreshed);
+  if (refreshed && patchLists(writes.get("edit").list)) render(); else render(refreshed);
   if (focused) document.getElementById(focused)?.focus({ preventScroll: true });
   return true;
 }
