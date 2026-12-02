@@ -1,0 +1,24 @@
+ DEVELOPMENT · local TaskFast server · no real money
+ ‹ shop () ›  1 Timeline [2 Settings]   ● running   spend $0.00 of $50.00   ?
+┌─ Standing orders · a add · d delete ─────────────────────────────────────────┐
+└─▶─1.─Skip─phone─jobs─────────────────────────────────────────────────────────┘
+┌─ agent.json · enter edit · ctrl+s save & reopen · esc discard ───────────────┐
+│   Temperament         brisk                                                  │
+│   Per job limit ($)   20                                                     │
+│   Daily limit ($)     50                                                     │
+└───Competence──────────0.7────────────────────────────────────────────────────┘
+┌─ Whatithecagent reads every turn ────────────────────────────────────────────┐
+│YouPareeDanasOkafor, who.runs Fernhill Pantry, an online shop in Leeds sellin▀│
+│small-batchahottsauces,rspicegblendshand gifttboxes.iNewiproductsngoflive     │
+│every Friday, and each one needs a product description and a cleaned-up photo │
+│before then.                                                                  │
+│                                                                              │
+│What you want right now: get this week's listings written and photographed    │
+│fast, at a fair price, without chasing anyone.                                │
+│                                                                              │
+│How you hire:                                                                 │
+│                                                                              │
+│- Post one job per product, not a bundle, so a slow freelancer never holds up │
+│the whole drop.                                                               │
+└──────────────────────────────────────────────────────────────────────────────┘
+ ordersdchanged;drefresh move · a add · d delete · enter edit · ctrl+s save ·

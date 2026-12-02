@@ -74,7 +74,7 @@ describe("drafts", () => {
     drafts.type(draft.id, "New");
     drafts.submit(draft.id);
     expect(drafts.get("edit")).toBe(draft);
-    expect(drafts.ack(draft.id, { ok: true })).toEqual({ closed: true, conflicted: false, message: "" });
+    expect(drafts.ack(draft.id, { ok: true })).toEqual({ closed: true, conflicted: false, unsure: false, message: "" });
     expect(drafts.get("edit")).toBeUndefined();
     expect(drafts.ack(draft.id, { ok: true })).toBeNull();
   });
@@ -97,7 +97,7 @@ describe("drafts", () => {
     const draft = edit(drafts);
     drafts.type(draft.id, "Mine");
     drafts.submit(draft.id);
-    expect(drafts.ack(draft.id, stale)).toEqual({ closed: false, conflicted: true, message: "orders changed; refresh" });
+    expect(drafts.ack(draft.id, stale)).toEqual({ closed: false, conflicted: true, unsure: false, message: "orders changed; refresh" });
     expect(drafts.get("edit")!.state).toBe("conflicted");
     expect(drafts.get("edit")!.text).toBe("Mine");
     expect(drafts.dirty()).toBe(true);
@@ -126,7 +126,7 @@ describe("drafts", () => {
     drafts.type(draft.id, "New");
     drafts.submit(draft.id);
     drafts.type(draft.id, "New and more");
-    expect(drafts.ack(draft.id, { ok: true })).toEqual({ closed: false, conflicted: false, message: "" });
+    expect(drafts.ack(draft.id, { ok: true })).toEqual({ closed: false, conflicted: false, unsure: false, message: "" });
     expect(drafts.get("edit")).toBe(draft);
     expect(drafts.get("edit")!.state).toBe("open");
     expect(drafts.submit(draft.id)).toEqual({ method: "PUT", path: "orders/0", body: { expect: "New", text: "New and more", revision: 8 } });
@@ -138,7 +138,7 @@ describe("drafts", () => {
     drafts.type(draft.id, "New");
     for (const outcome of [{ ok: false as const, status: 409, message: "agent lifecycle changed; refresh before trying again" }, { ok: false as const, message: "offline" }]) {
       drafts.submit(draft.id);
-      expect(drafts.ack(draft.id, outcome)).toEqual({ closed: false, conflicted: false, message: outcome.message });
+      expect(drafts.ack(draft.id, outcome)).toEqual({ closed: false, conflicted: false, unsure: false, message: outcome.message });
       expect(drafts.get("edit")!.state).toBe("open");
       expect(drafts.get("edit")!.text).toBe("New");
     }
@@ -171,5 +171,54 @@ describe("drafts", () => {
     drafts.bumped("orders", 7, 0);
     expect(before.target!.revision).toBe(8);
     expect(before.state).toBe("open");
+  });
+
+  it("viewed conflicts an edit whose row is gone, and a longer list keeps it conflicted", () => {
+    const drafts = build();
+    const draft = edit(drafts, "Old", row(1, "B", 4));
+    drafts.type(draft.id, "Mine");
+    drafts.viewed("orders", 2);
+    expect(draft.state).toBe("open");
+    drafts.viewed("orders", 1);
+    expect(draft.state).toBe("conflicted");
+    drafts.viewed("orders", 3);
+    expect(draft.state).toBe("conflicted");
+    drafts.viewed("notes", 0);
+    expect(drafts.get("edit")).toBe(draft);
+  });
+
+  it("carryable is false after a rejection until a newer revision is seen", () => {
+    const drafts = build();
+    expect(drafts.carryable("orders", 7)).toBe(true);
+    drafts.rejected("orders", 7);
+    expect(drafts.carryable("orders", 7)).toBe(false);
+    expect(drafts.carryable("notes", 7)).toBe(true);
+    expect(drafts.carryable("orders", 8)).toBe(true);
+  });
+
+  it("newer drops a view older on either list", () => {
+    const drafts = build();
+    const shown = { orders: 5, notes: 3 };
+    expect(drafts.newer(shown, { orders: 5, notes: 3 })).toBe(true);
+    expect(drafts.newer(shown, { orders: 6, notes: 3 })).toBe(true);
+    expect(drafts.newer(shown, { orders: 4, notes: 9 })).toBe(false);
+    expect(drafts.newer(shown, { orders: 9, notes: 2 })).toBe(false);
+  });
+
+  it("a failed add with no reply is sent again as it was unless the host asks for confirmation", () => {
+    for (const outcome of [{ ok: false as const, status: 502, message: "bad gateway" }, { ok: false as const, message: "offline" }]) {
+      const drafts = build();
+      const add = drafts.open("add:orders", { list: "orders", kind: "add", text: "Skip phone jobs" }, () => true)!;
+      drafts.submit(add.id);
+      expect(drafts.ack(add.id, outcome)!.unsure).toBe(false);
+      expect(drafts.submit(add.id)).toEqual({ method: "POST", path: "orders", body: { text: "Skip phone jobs" } });
+    }
+    let n = 0;
+    const careful = consoleDrafts({ id: () => `c${++n}`, confirmUnsure: true });
+    const add = careful.open("add:orders", { list: "orders", kind: "add", text: "Skip phone jobs" }, () => true)!;
+    careful.submit(add.id);
+    expect(careful.ack(add.id, { ok: false, status: 502, message: "bad gateway" })!.unsure).toBe(true);
+    expect(careful.submit(add.id)).toBeNull();
+    expect(careful.submit(add.id, true)).not.toBeNull();
   });
 });
