@@ -231,7 +231,7 @@ export function App(p: AppProps) {
         setUi({ ...ui(), panel: next ? "queue" : "timeline", queuedRequestId: next });
       }
       if (shown) setView({ ...shown, queuedMessages: after });
-      withdrawn.add(withdrawId!);
+      if (session.retire(id, withdrawId!)) withdrawn.add(withdrawId!);
       return setNotice("Message withdrawn.");
     }
     const actionKey = `${id}/${effect.method}/${effect.action}`;
@@ -269,6 +269,7 @@ export function App(p: AppProps) {
     const sent = await session.send(id, text, mode);
     if (sent.status === "skipped") return;
     const gone = withdrawn.delete(sent.attempt.requestId);
+    if (gone) session.retire(id, sent.attempt.requestId);
     if (sent.status === "failed") { if (!gone && !closed && selectedId() === id && pick === picks) showResult(`${label}: ${sent.reason}`); return; }
     const { attempt } = sent;
     // Admission belongs to this agent even if selection changed while awaiting ACK.
@@ -501,7 +502,7 @@ export function App(p: AppProps) {
             </Show>
             <Show when={!ui().help && ui().tab === "settings"}>
               <box flexDirection={narrow() ? "column" : "row"} flexGrow={1}>
-                <box flexDirection="column" flexGrow={1}>
+                <box flexDirection="column" flexGrow={1} flexShrink={narrow() ? 0 : 1}>
                   <box flexDirection="column" border borderColor={ui().panel === "orders" ? ACCENT : MUTED} title=" Standing orders · a add · d delete " paddingX={1}>
                     <For each={s().sidebar.orders} fallback={<text fg={MUTED}>None yet. The agent reads these on every turn and can't remove them. Orders guide the agent. Nothing enforces them.</text>}>
                       {(order, at) => <Show when={ui().editing === "orderEdit" && at() === ui().order} fallback={<text>{`${ui().panel === "orders" && at() === ui().order ? "▶ " : "  "}${at() + 1}. ${order}`}</text>}>
@@ -534,11 +535,11 @@ export function App(p: AppProps) {
                 </scrollbox>
               </box>
             </Show>
-            <Show when={lost()}><box height={ui().tab === "timeline" ? undefined : 1} flexShrink={ui().tab === "timeline" ? 0 : undefined} paddingX={1}><text fg={WARN}>{lost()}</text></box></Show>
-            <Show when={notice() && ui().tab === "timeline"}><box flexShrink={0} paddingX={1}><text fg={WARN}>{notice()}</text></box></Show>
+            <Show when={lost()}><box flexShrink={0} paddingX={1}><text fg={WARN}>{lost()}</text></box></Show>
+            <Show when={notice()}><box flexShrink={0} paddingX={1}><text fg={WARN}>{notice()}</text></box></Show>
             <box height={1} paddingX={1}>
-              <text fg={ui().tab === "settings" && notice() ? WARN : MUTED}>{(ui().tab === "settings"
-                ? notice() || "tab orders/fields · j/k move · a add · d delete · enter edit · ctrl+s save · esc discard · 1 timeline · ? help · q quit"
+              <text fg={MUTED}>{(ui().tab === "settings"
+                ? "tab orders/fields · j/k move · a add · d delete · enter edit · ctrl+s save · esc discard · 1 timeline · ? help · q quit"
                 : narrow()
                 ? `i sidebar · Tab queue · s steer · w withdraw · a alerts (${s().attention.length}) · m message · p pause · ? help · q quit`
                 : "j/k move · enter calls · r raw · o open · m message · Tab queue · s steer · w withdraw · p pause · f freeze · ? help · q quit")}</text>

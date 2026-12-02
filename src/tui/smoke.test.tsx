@@ -1155,6 +1155,38 @@ test("at 80x24, paused and frozen, Settings keeps its field rows whole under a s
     expect(frame).toMatch(/Per job limit \(\$\)\s+20/);
   } finally { setup.renderer.destroy(); server.stop(true); }
 }, 30_000);
+test("on Settings at 80 columns a long notice wraps on its own row and the key hints stay", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method === "PUT") return Response.json({ error: "Temperament must be one of: brisk, careful, relaxed, thorough, anxious, bold, patient, curious." }, { status: 400 });
+    if (req.method !== "GET") return new Response(null, { status: 204 });
+    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
+    if (path.endsWith("/stream")) return stream();
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline"));
+    keys.pressKey("2");
+    keys.pressTab();
+    await until((frame) => frame.includes("agent.json"));
+    keys.pressEnter();
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    await keys.typeText("zzz");
+    keys.pressEnter();
+    await until((frame) => frame.includes("briskzzz") && setup.renderer.currentFocusedEditor === null);
+    keys.pressKey("s", { ctrl: true });
+    await until((frame) => frame.includes("Confirm"));
+    keys.pressKey("y");
+    await until((frame) => frame.includes("must be one of"));
+    await Bun.sleep(300);
+    await setup.renderOnce();
+    const frame = setup.captureCharFrame();
+    expect(frame.replace(/\s+/g, " ")).toContain("careful, relaxed, thorough, anxious, bold, patient, curious.");
+    expect(frame).toContain("tab orders/fields");
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
 test("pressing Enter twice while a message is pending makes one request and still shows its result", async () => {
   const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
   let release = () => {};
