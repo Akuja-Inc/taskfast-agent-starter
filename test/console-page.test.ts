@@ -7,7 +7,8 @@ import { roster as rosterOf } from "./roster.js";
 class FakeNode {
   tagName: string;
   attributes: Record<string, string> = {};
-  children: unknown[] = [];
+  kids: unknown[] = [];
+  get children() { const list = this.kids; return Object.assign({ length: list.length, [Symbol.iterator]: () => list[Symbol.iterator]() }, list); }
   listeners: Record<string, ((event: unknown) => void)[]> = {};
   parentElement: FakeNode | null = null;
   disabled = false;
@@ -41,11 +42,11 @@ class FakeNode {
   get hidden() { return this.hasAttribute('hidden'); }
   set hidden(value: boolean) { if (value) this.attributes.hidden = ''; else delete this.attributes.hidden; }
   addEventListener(type: string, fn: (event: unknown) => void) { (this.listeners[type] ??= []).push(fn); }
-  append(...kids: unknown[]) { for (const kid of kids) { if (kid instanceof FakeNode) { kid.remove(); kid.parentElement = this; } this.children.push(kid); } }
-  replaceChildren(...kids: unknown[]) { for (const kid of [...this.children]) if (kid instanceof FakeNode) kid.remove(); this.children = []; this.append(...kids); }
-  remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter((child) => child !== this); this.parentElement = null; }
-  insertBefore(node: FakeNode, before: unknown) { node.remove(); node.parentElement = this; const index = this.children.indexOf(before); this.children.splice(index < 0 ? this.children.length : index, 0, node); }
-  contains(node: unknown): boolean { return node === this || this.children.some((child) => child instanceof FakeNode && child.contains(node)); }
+  append(...kids: unknown[]) { for (const kid of kids) { if (kid instanceof FakeNode) { kid.remove(); kid.parentElement = this; } this.kids.push(kid); } }
+  replaceChildren(...kids: unknown[]) { for (const kid of [...this.kids]) if (kid instanceof FakeNode) kid.remove(); this.kids = []; this.append(...kids); }
+  remove() { if (this.parentElement) this.parentElement.kids = this.parentElement.kids.filter((child) => child !== this); this.parentElement = null; }
+  insertBefore(node: FakeNode, before: unknown) { node.remove(); node.parentElement = this; const index = this.kids.indexOf(before); this.kids.splice(index < 0 ? this.kids.length : index, 0, node); }
+  contains(node: unknown): boolean { return node === this || this.kids.some((child) => child instanceof FakeNode && child.contains(node)); }
   matches(selector: string): boolean {
     const attrs = [...selector.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)];
     const base = selector.replace(/\[[^\]]*\]/g, '');
@@ -57,7 +58,7 @@ class FakeNode {
   querySelectorAll(selector: string): FakeNode[] {
     if (selector.includes(', ')) return selector.split(', ').flatMap((part) => this.querySelectorAll(part));
     const parts = selector.match(/(?:\[[^\]]*\]|[^\s])+/g) || [], last = parts.pop()!;
-    return this.children.flatMap((child) => child instanceof FakeNode ? nodes(child) : []).filter((node) => node.matches(last) && (!parts.length || !!node.parentElement?.closest(parts.join(' '))));
+    return this.kids.flatMap((child) => child instanceof FakeNode ? nodes(child) : []).filter((node) => node.matches(last) && (!parts.length || !!node.parentElement?.closest(parts.join(' '))));
   }
   querySelector(selector: string): FakeNode | null { return this.querySelectorAll(selector)[0] || null; }
   closest(selector: string): FakeNode | null { return this.matches(selector) ? this : this.parentElement?.closest(selector) || null; }
@@ -69,11 +70,11 @@ class FakeNode {
   cloneNode() {
     const copy = new FakeNode(this.tagName);
     copy.attributes = { ...this.attributes };
-    copy.children = this.children.map((kid) => (kid instanceof FakeNode ? kid.cloneNode() : kid));
+    copy.kids = this.kids.map((kid) => (kid instanceof FakeNode ? kid.cloneNode() : kid));
     return copy;
   }
-  set textContent(value: string) { this.children = [value]; }
-  get textContent(): string { return this.children.map((child) => child instanceof FakeNode ? child.textContent : String(child)).join(''); }
+  set textContent(value: string) { this.kids = [value]; }
+  get textContent(): string { return this.kids.map((child) => child instanceof FakeNode ? child.textContent : String(child)).join(''); }
 }
 
 // Boot the page's inline script against the fake DOM and hand back its render functions.
@@ -173,7 +174,7 @@ it("accepts a startup token, strips its fragment and authenticates the roster re
   expect(page.location.reload).not.toHaveBeenCalled();
 });
 
-const nodes = (root: FakeNode): FakeNode[] => [root, ...root.children.flatMap((child) => child instanceof FakeNode ? nodes(child) : [])];
+const nodes = (root: FakeNode): FakeNode[] => [root, ...Array.from(root.children).flatMap((child) => child instanceof FakeNode ? nodes(child) : [])];
 const demoView = () => ({
   operator: { paused: true, frozen: false, messages: [], orders: [] }, queuedMessages: [],
   events: {}, attention: [], timeline: [], actions: {}, spend: {}, notes: [],
@@ -730,7 +731,7 @@ it("shows the oldest-first mixed queue outside the sticky composer, with Steer o
     expect(withdraw.getAttribute('aria-describedby')).toBe(row.querySelector('.queue-text')!.getAttribute('id'));
     expect(withdraw.getAttribute('aria-disabled')).toBe('false');
   }
-  expect(nodes(queue!).filter((node) => node.getAttribute('class') === 'queue-text').map((node) => node.children)).toEqual([
+  expect(nodes(queue!).filter((node) => node.getAttribute('class') === 'queue-text').map((node) => Array.from(node.children))).toEqual([
     ['<img src=x onerror=alert(1)>'], ['Go next'],
   ]);
   expect(nodes(all.find((node) => node.tagName === 'FORM')!).includes(queue!)).toBe(false);
@@ -1620,7 +1621,7 @@ it("names each dark-chrome colour exactly once", () => {
 // Elements print as tags and text is escaped, so a <script> element and the words
 // "<script>" can never look alike.
 const html = (node: unknown): string => node instanceof FakeNode
-  ? `<${node.tagName.toLowerCase()}${Object.entries(node.attributes).map(([k, v]) => ` ${k}="${v}"`).join("")}>${node.children.map(html).join("")}</${node.tagName.toLowerCase()}>`
+  ? `<${node.tagName.toLowerCase()}${Object.entries(node.attributes).map(([k, v]) => ` ${k}="${v}"`).join("")}>${Array.from(node.children).map(html).join("")}</${node.tagName.toLowerCase()}>`
   : String(node).replace(/</g, "&lt;");
 // A reply's rendered markdown, without its div.md wrapper.
 const mdOf = ({ replyBlock }: ReturnType<typeof bootPage>) => (text: string) => html(replyBlock({ text, calls: [], tasks: [] }, "k", false).querySelector("div.md")).replace(/^<div class="md">|<\/div>$/g, "");

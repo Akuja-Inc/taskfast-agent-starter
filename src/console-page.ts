@@ -554,8 +554,8 @@ function patchLists(list) {
   const live = document.querySelectorAll(".reads-block"), fresh = settingsTab().querySelectorAll(".reads-block");
   if (!live.length || live.length !== fresh.length) return false;
   const at = list === "notes" ? 1 : 2, body = (block) => block.querySelector(".reads-body");
-  const keep = body(live[at]).children.find((child) => child.querySelector("#order-input"));
-  body(live[at]).replaceChildren(...body(fresh[at]).children.map((child) => keep && child.querySelector("#order-input") ? keep : child));
+  const keep = Array.from(body(live[at]).children).find((child) => child.querySelector("#order-input"));
+  body(live[at]).replaceChildren(...Array.from(body(fresh[at]).children).map((child) => keep && child.querySelector("#order-input") ? keep : child));
   return true;
 }
 function takeView(next) {
