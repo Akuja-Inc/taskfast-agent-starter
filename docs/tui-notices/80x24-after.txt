@@ -1,0 +1,27 @@
+80x24, same steps. This change reserves both notice boxes at their wrapped height and the timeline shrinks.
+The whole result shows, and the key hints keep their own row.
+
+ DEVELOPMENT · local TaskFast server · no real money                            
+ ‹ shop (poster) › [1 Timeline] 2 Settings    ● paused · 0 waiting   spend $0.  
+ SPENDING FROZEN  Posting, escrow funding, bond posting and submission-fee      
+ retries are refused before anything is reserved · f unfreezes                  
+ Paused: events are still received and stored. 0 waiting; steers run before     
+┌─ Timeline ───────────────────────────────────────────────────────────────────┐
+│ ▶ shop — (tool calls only)                                                   │
+│     [▸ 4 tool calls · 1 failed · 1 uncertain]                               █│
+│     TASK_CLAIM  Edit 12 product photos  in_progress · budget $18.00 · worker█│
+│ assigned  http://localhost:4000/tasks/11111111-1111-4111-8111-111111111111  ▀│
+│                                                                              │
+│     MESSAGE_SEND  Write 5 product descriptions  open · budget $20.00  http:/ │
+│ /localhost:4000/tasks/22222222-2222-4222-8222-222222222222                   │
+│   shop — Claimed the photo edit. The message was refused and the bid         │
+│ acceptance timed out, so it is uncertain: please check it before I do        │
+│ anything else on that task.                                                  │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌─ Message · Enter follow-up · Ctrl+S steer ───────────────────────────────────┐
+│ m to write to shop; Enter next run / Ctrl+S after tool round                 │
+└──────────────────────────────────────────────────────────────────────────────┘
+ Unsaved changes were discarded because the agent list was invalid.             
+ Steer queued for #1 "Check the bi…"; read after the current tool round, or on  
+ resume.                                                                        
+ i sidebar · Tab queue · s steer · w withdraw · a alerts (2) · m message · p    

@@ -1007,6 +1007,200 @@ test("at 80 columns the discard warning and a full send result are both readable
     expect(frame).toContain("read on the next run, or on resume.");
   } finally { setup.renderer.destroy(); server.stop(true); }
 }, 30_000);
+const stream = () => new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+for (const status of [204, 500]) test(`a send reply (${status}) that arrives after its message was withdrawn leaves Message withdrawn`, async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };
+  let roster: unknown = good, queued: ConsoleView["queuedMessages"] = [];
+  const ids: string[] = [];
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method === "POST" && path.endsWith("/messages")) { const body = await req.json() as { requestId: string; text: string }; ids.push(body.requestId); queued = [{ requestId: body.requestId, text: body.text, mode: "followUp" }]; await held; return new Response(status === 204 ? null : JSON.stringify({ error: "Could not queue." }), { status }); }
+    if (req.method === "DELETE") { queued = []; return new Response(null, { status: 204 }); }
+    if (req.method !== "GET") return new Response(null, { status: 204 });
+    if (path === "/api/agents") return Response.json(roster);
+    if (path.endsWith("/stream")) return stream();
+    return Response.json({ ...base, queuedMessages: queued });
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Withdraw me");
+    keys.pressEnter();
+    await until(() => queued.length === 1);
+    keys.pressEscape();
+    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    await until((frame) => frame.includes("Invalid agent"));
+    roster = good;
+    await until((frame) => !frame.includes("Invalid agent") && frame.includes("Withdraw me"));
+    for (let i = 0; i < 4 && !setup.captureCharFrame().includes("▶ Follow-up"); i++) { keys.pressTab(); await setup.renderOnce(); }
+    keys.pressKey("w");
+    await until((frame) => frame.includes("Message withdrawn"));
+    release();
+    await Bun.sleep(300);
+    await setup.renderOnce();
+    const frame = setup.captureCharFrame();
+    expect(frame).not.toContain("Follow-up queued");
+    expect(frame).not.toContain("Could not queue");
+    expect(frame).toContain("Message withdrawn");
+    keys.pressKey("m");
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    await keys.typeText("Withdraw me");
+    keys.pressEnter();
+    await until(() => ids.length === 2);
+    expect(ids[1]).not.toBe(ids[0]);
+  } finally { release(); setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("at 80x24, paused and frozen, the discard warning, the wrapped send result and the key hints use separate rows", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const view = { ...base, operator: { ...base.operator, paused: true, frozen: true } };
+  const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };
+  let roster: unknown = good;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") return new Response(null, { status: 204 });
+    if (path === "/api/agents") return Response.json(roster);
+    if (path.endsWith("/stream")) return stream();
+    return Response.json(view);
+  } });
+  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline") && frame.includes("SPENDING FROZEN"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Keep this draft.");
+    keys.pressEscape();
+    await until(() => setup.renderer.currentFocusedEditor === null);
+    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    await until((frame) => frame.includes("Invalid agent"));
+    roster = good;
+    await until((frame) => !frame.includes("Invalid agent") && frame.includes("Timeline"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Check the bids please");
+    keys.pressKey("s", { ctrl: true });
+    await until((frame) => frame.includes("Steer queued"));
+    await Bun.sleep(300);
+    await setup.renderOnce();
+    const raw = setup.captureCharFrame();
+    const frame = raw.replace(/\s+/g, " ");
+    expect(frame).toContain("Unsaved changes were discarded");
+    expect(frame).toContain("Steer queued for #1 \"Check the bi…\"; read after the current tool round, or on resume.");
+    expect(frame).toContain("i sidebar");
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("a later send of the same text shows its own error after the earlier message was withdrawn", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const roster = (generation: number) => ({ env: "local", agents: [{ id: "shop", role: "poster", generation, state: "ready" }] });
+  let generation = 1, queued: ConsoleView["queuedMessages"] = [];
+  const ids: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method === "POST" && path.endsWith("/messages")) {
+      const body = await req.json() as { requestId: string; text: string };
+      ids.push(body.requestId);
+      if (ids.length === 1) queued = [{ requestId: body.requestId, text: body.text, mode: "followUp" }];
+      return new Response(JSON.stringify({ error: ids.length === 1 ? "Reply lost." : "Still disconnected." }), { status: 500 });
+    }
+    if (req.method === "DELETE") { queued = []; return new Response(null, { status: 204 }); }
+    if (req.method !== "GET") return new Response(null, { status: 204 });
+    if (path === "/api/agents") return Response.json(roster(generation));
+    if (path.endsWith("/stream")) return stream();
+    return Response.json({ ...base, queuedMessages: queued });
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Same text");
+    keys.pressEnter();
+    await until((frame) => frame.includes("Reply lost."));
+    generation = 2;
+    await until((frame) => frame.includes("Queued messages · 1"));
+    for (let i = 0; i < 4 && !setup.captureCharFrame().includes("▶ Follow-up"); i++) { keys.pressTab(); await setup.renderOnce(); }
+    keys.pressKey("w");
+    await until((frame) => frame.includes("Message withdrawn"));
+    keys.pressKey("m");
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    keys.pressEnter();
+    await until(() => ids.length === 2);
+    await Bun.sleep(300);
+    await setup.renderOnce();
+    expect(ids[1]).not.toBe(ids[0]);
+    expect(setup.captureCharFrame()).toContain("Still disconnected.");
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("at 80x24, paused and frozen, Settings keeps its key hints and send result with five orders", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const view = { ...base, operator: { ...base.operator, paused: true, frozen: true, orders: ["Order one.", "Order two.", "Order three.", "Order four.", "Order five."] } };
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") return new Response(null, { status: 204 });
+    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
+    if (path.endsWith("/stream")) return stream();
+    return Response.json(view);
+  } });
+  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  try {
+    await until((frame) => frame.includes("SPENDING FROZEN"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Check the bids please");
+    keys.pressKey("s", { ctrl: true });
+    await until((frame) => frame.includes("Steer queued"));
+    keys.pressKey("2");
+    await until((frame) => frame.includes("Standing orders"));
+    await Bun.sleep(300);
+    await setup.renderOnce();
+    const frame = setup.captureCharFrame();
+    expect(frame).toContain("Order five.");
+    expect(frame.replace(/\s+/g, " ")).toContain("read after the current tool round, or on resume.");
+    expect(frame).toContain("tab orders/fields");
+    keys.pressTab();
+    keys.pressKey("j");
+    keys.pressEnter();
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    await keys.typeText("7");
+    await until((frame) => /Per job limit \(\$\)\s+207/.test(frame));
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("on Settings at 80 columns a long notice wraps on its own row and the key hints stay", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method === "PUT") return Response.json({ error: "Temperament must be one of: brisk, careful, relaxed, thorough, anxious, bold, patient, curious." }, { status: 400 });
+    if (req.method !== "GET") return new Response(null, { status: 204 });
+    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
+    if (path.endsWith("/stream")) return stream();
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline"));
+    keys.pressKey("2");
+    keys.pressTab();
+    await until((frame) => frame.includes("agent.json"));
+    keys.pressEnter();
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    await keys.typeText("zzz");
+    keys.pressEnter();
+    await until((frame) => frame.includes("briskzzz") && setup.renderer.currentFocusedEditor === null);
+    keys.pressKey("s", { ctrl: true });
+    await until((frame) => frame.includes("Confirm"));
+    keys.pressKey("y");
+    await until((frame) => frame.includes("must be one of"));
+    await Bun.sleep(300);
+    await setup.renderOnce();
+    const frame = setup.captureCharFrame();
+    expect(frame.replace(/\s+/g, " ")).toContain("careful, relaxed, thorough, anxious, bold, patient, curious.");
+    expect(frame).toContain("tab orders/fields");
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
 test("pressing Enter twice while a message is pending makes one request and still shows its result", async () => {
   const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
   let release = () => {};
@@ -1375,7 +1569,7 @@ test("clears the sent settings draft when the reopen arrives before the save is 
 // A fake host serving one agent's orders from memory. The next write waits on hold() after it is applied; push() sends a live view.
 async function ordersHost(rows: string[], revision = 5) {
   const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const state = { rows, revision, gate: null as Promise<void> | null, fail: null as { status: number; error: string } | null, writes: [] as { method: string; path: string; body: { text?: string; expect?: string; revision?: number } }[] };
+  const state = { rows, revision, gate: null as Promise<void> | null, fail: null as { status: number; error: string } | null, lose: false, writes: [] as { method: string; path: string; body: { text?: string; expect?: string; revision?: number } }[] };
   let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     const path = new URL(req.url).pathname;
@@ -1396,6 +1590,7 @@ async function ordersHost(rows: string[], revision = 5) {
       else state.rows.splice(at, 1);
       state.revision += 1;
       await gate;
+      if (state.lose) return new Response("bad gateway", { status: 502 });
       return Response.json({});
     }
     return Response.json({ error: "not found" }, { status: 404 });
@@ -1510,7 +1705,9 @@ test("a held delete above an open edit moves the edit to the conflict box and se
     keys.pressKey("e", { ctrl: true });
     await keys.typeText("x");
     release();
-    const frame = await until((shown) => shown.includes("e use on selected row") && shown.includes("Bx") && !focused(setup));
+    await until((shown) => shown.includes("Order removed.") && shown.includes("Bx") && !focused(setup));
+    host.push();
+    const frame = await until((shown) => shown.includes("e use on selected row"));
     expect(frame).toContain("Order removed.");
     keys.pressEnter();
     await Bun.sleep(300);
@@ -1713,5 +1910,95 @@ test("an old save reply does not advance a newer draft of the same row, so its r
     keys.pressEnter();
     await until(() => host.writes.length === 3);
     expect(host.writes[2].body).toEqual({ expect: "AB", text: "AC", revision: 6 });
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("an out-of-range selection is no selection: no marker, and e, enter and d refuse instead of using the last row", async () => {
+  const host = await ordersHost(["A", "B", "C"]);
+  const { setup, until, keys } = await openOrders(host, "3. C");
+  try {
+    keys.pressKey("j");
+    keys.pressKey("j");
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("x");
+    host.state.rows = ["A", "B"];
+    host.state.revision = 6;
+    host.push();
+    await until((frame) => frame.includes("e use on selected row") && frame.includes("Cx") && !focused(setup));
+    keys.pressKey("2");
+    keys.pressKey("e");
+    const frame = await until((shown) => shown.includes("Select an order first."));
+    expect(frame).not.toContain("▶");
+    await Bun.sleep(300);
+    expect(focused(setup)).toBe(false);
+    keys.pressKey("d");
+    await Bun.sleep(300);
+    expect(host.writes).toHaveLength(0);
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("a lost add reply keeps the text, says it may have been saved and needs ctrl+r before the add is sent again", async () => {
+  const host = await ordersHost([]);
+  host.state.lose = true;
+  const { setup, until, keys } = await openOrders(host);
+  try {
+    keys.pressKey("a");
+    await until(() => focused(setup));
+    await keys.typeText("Skip phone jobs");
+    keys.pressEnter();
+    const frame = await until((shown) => shown.includes("may have been saved, check the list"));
+    expect(frame).toContain("Skip phone jobs");
+    host.state.lose = false;
+    keys.pressEnter();
+    await Bun.sleep(400);
+    expect(host.writes).toHaveLength(1);
+    keys.pressKey("r", { ctrl: true });
+    await until(() => host.writes.length === 2);
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("a live deletion of the saving row keeps the pending input visible and focused and keeps keystrokes typed after it", async () => {
+  const host = await ordersHost(["A"]);
+  const { setup, until, keys } = await openOrders(host, "1. A");
+  try {
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("B");
+    const release = host.hold();
+    keys.pressEnter();
+    await until(() => host.writes.length === 1);
+    host.state.rows = [];
+    host.state.revision = 7;
+    host.push();
+    const shown = await until((frame) => frame.includes("None yet"));
+    expect(shown).toContain("AB");
+    expect(focused(setup)).toBe(true);
+    await keys.typeText("C");
+    release();
+    await until((frame) => frame.includes("ABC") && frame.includes("e use on selected row") && !focused(setup));
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("a delete reply that displaced an edit offers e only after a list newer than that reply arrives", async () => {
+  const host = await ordersHost(["A", "B"]);
+  const { setup, until, keys } = await openOrders(host, "2. B");
+  try {
+    const release = host.hold();
+    keys.pressKey("d");
+    await until(() => host.writes.length === 1);
+    keys.pressKey("j");
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("x");
+    release();
+    const frame = await until((shown) => shown.includes("Order removed.") && shown.includes("Bx") && !focused(setup));
+    expect(frame).toContain("list refreshing");
+    expect(frame).not.toContain("e use on selected row");
+    host.push();
+    await until((shown) => shown.includes("e use on selected row"));
   } finally { setup.renderer.destroy(); host.server.stop(true); }
 }, 30_000);

@@ -117,6 +117,33 @@ const bootPage = (fetch: (path?: unknown, init?: unknown) => Promise<unknown> = 
   ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; streamUp: (up: boolean) => void; refresh: () => Promise<void>; selectAgent: (id: string) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean; error: string }; viaLabel: (via: string | undefined) => string }, { events, values });
 };
 
+async function withdrawDuringSend(reply: () => Promise<Response>) {
+  const sends: { requestId: string; steer?: true }[] = [];
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const page = bootPage((_path, init) => {
+    const request = init as RequestInit;
+    if (request.method === 'POST') { sends.push(JSON.parse(String(request.body))); return held.then(reply); }
+    if (request.method === 'DELETE') return Promise.resolve(new Response(null, { status: 204 }));
+    return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
+  });
+  page.setView(demoView()); page.render();
+  const textarea = page.app.querySelector('form.composer textarea')!; page.document.activeElement = textarea;
+  textarea.value = page.ui.draft = 'Held message';
+  const sending = page.submitMessage('steer');
+  await Promise.resolve();
+  expect(sends).toHaveLength(1);
+  page.setView({ ...demoView(), queuedMessages: [{ requestId: sends[0].requestId, text: 'Held message', mode: 'steer' }] }); page.render();
+  return { page, sends, sending, release, withdraw: () => page.withdrawMessage(sends[0].requestId, 'shop') };
+}
+
+it("withdraws a message whose send reply is still in flight without throwing", async () => {
+  const { release, sending, withdraw } = await withdrawDuringSend(() => Promise.resolve(new Response(null, { status: 204 })));
+  await withdraw();
+  release();
+  await sending;
+});
+
 it("reloads automatically on a valid token hashchange without installing it in the old document", () => {
   const page = bootPage();
   expect(page.events.has('hashchange')).toBe(true);
