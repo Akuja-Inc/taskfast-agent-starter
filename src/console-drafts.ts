@@ -20,12 +20,14 @@ export function consoleDrafts(deps: { id(): string }) {
   const slots: Record<string, Draft> = Object.create(null);
   const all = () => Object.keys(slots).map((slot) => slots[slot]);
   const slotOf = (id: string) => Object.keys(slots).find((slot) => slots[slot].id === id);
-  const dirtyDraft = (draft: Draft) => draft.state === "conflicted"
-    || (draft.inFlight ? draft.kind === "add" || draft.text.trim() !== draft.inFlight.text : draft.kind === "add" ? !!draft.text.trim() : draft.text !== draft.target!.expect);
+  // A conflicted draft is unsaved only when the owner typed something other than the row's text.
+  const dirtyDraft = (draft: Draft) => draft.state === "conflicted" ? draft.text !== draft.target!.expect
+    : (draft.inFlight ? draft.kind === "add" || draft.text.trim() !== draft.inFlight.text : draft.kind === "add" ? !!draft.text.trim() : draft.text !== draft.target!.expect);
   const conflict = (outcome: DraftOutcome) => !outcome.ok && outcome.status === 409 && /^(orders|notes) changed; refresh$/.test(outcome.message);
 
   return {
     get: (slot: DraftSlot): Draft | undefined => slots[slot],
+    changed: dirtyDraft,
     dirty: () => all().some(dirtyDraft),
     clear() { for (const slot of Object.keys(slots)) delete slots[slot]; },
     conflict,

@@ -2321,3 +2321,56 @@ it("refuses a second write to a list while one is pending, and the next save car
   await settle();
   expect(calls.at(-1)).toEqual(['PUT', '/api/agents/shop/orders/0', { expect: 'A', text: 'A3', revision: 9 }]);
 });
+
+// starter#210 round 4.
+const carryButtons = (page: { app: FakeNode }) => nodes(page.app).filter((node) => (node.getAttribute('aria-label') ?? '').startsWith('Use my edit on'));
+
+it("offers no Use my edit until a fresh list arrives after a rejected save with the stream down", async () => {
+  const polls: ((response: Response) => void)[] = [];
+  const { page, calls, view, orderBlock, pencil, type, submit } = bothLists(['Old', 'Other'], [], (method) => method === 'PUT' ? conflictReply('orders changed; refresh') : method === 'GET' ? new Promise<Response>((resolve) => { polls.push(resolve); }) : new Response(null, { status: 204 }));
+  page.streamUp(false);
+  await page.refresh();
+  pencil(orderBlock, 0).listeners.click[0]({});
+  type('#order-edit', 'Mine');
+  submit('#order-edit');
+  await settle();
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('Mine');
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('refreshing');
+  expect(carryButtons(page)).toEqual([]);
+  // The poll that began before the rejection is not a fresh list.
+  polls[0](new Response(JSON.stringify(view())));
+  await settle();
+  expect(carryButtons(page)).toEqual([]);
+  polls.at(-1)!(new Response(JSON.stringify(view({ orders: ['Fresh', 'Other'], orderRevision: 8 }))));
+  await settle();
+  expect(page.app.querySelector('.conflict')!.textContent).not.toContain('refreshing');
+  expect(carryButtons(page).length).toBe(2);
+  expect(calls.filter(([method]) => method === 'PUT').length).toBe(1);
+});
+
+it("returns without a redraw on a repeat submit, so focus stays in the pending add input", async () => {
+  const { page, type, submit } = bothLists([], [], () => new Promise<Response>(() => {}));
+  const input = page.app.querySelector('#order-input')!;
+  type('#order-input', 'Skip phone jobs');
+  input.focus();
+  submit('#order-input');
+  submit('#order-input');
+  expect(page.app.querySelector('#order-input')).toBe(input);
+  expect(page.document.activeElement).toBe(input);
+  type('#order-input', 'Skip phone jobs now');
+  expect(input.listeners.input.length).toBeGreaterThan(0);
+});
+
+it.each([[false], [true]])("a delete above an open editor warns, and offers carry and the leave confirm only when typed (typed=%s)", async (typed) => {
+  const { page, view, orderBlock, pencil, remove, type } = bothLists(['First', 'Second'], [], () => new Response(null, { status: 204 }));
+  pencil(orderBlock, 1).listeners.click[0]({});
+  if (typed) type('#order-edit', 'Second, edited');
+  remove(orderBlock, 0).listeners.click[0]({});
+  await settle();
+  page.acceptView(view({ orders: ['Second'], orderRevision: 8 }));
+  expect(page.app.querySelector('.conflict')).not.toBeNull();
+  expect(carryButtons(page).length).toBe(typed ? 1 : 0);
+  page.setDiscard(false);
+  page.selectTab('timeline');
+  expect(page.ui.tab).toBe(typed ? 'settings' : 'timeline');
+});

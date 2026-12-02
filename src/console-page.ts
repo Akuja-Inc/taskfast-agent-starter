@@ -406,9 +406,14 @@ const LISTS = {
 };
 const revisionOf = (kind) => kind === "orders" ? view.operator.orderRevision : view.notesRevision;
 // One write at a time per agent and list: a second one would be sent against a revision the first is about to move.
-const pending = new Set();
+const pending = new Map();
+// Lists whose last write was rejected as stale and whose fresh copy has not arrived yet: rows drawn now are the ones the server refused.
+const stale = new Set();
+let rejected = 0;
 async function changeList(kind, method, action, body, done, draftId) {
   const held = ui.agent + " " + kind;
+  // A repeat submit of the draft already in flight changes nothing, so it must not redraw its input.
+  if (draftId && pending.get(held) === draftId) return;
   if (pending.has(held)) { ui.listNotice = { kind, text: "Wait for the last change to finish." }; render(true); return; }
   if (draftId) { const request = writes.submit(draftId); if (!request) return; ({ method, path: action, body } = request); }
   let focus = null;
@@ -417,7 +422,7 @@ async function changeList(kind, method, action, body, done, draftId) {
   if (line) line.textContent = "Saves when the agent finishes its current turn.";
   const sentTo = ui.agent, sentAt = view ? revisionOf(kind) : undefined;
   let outcome = { ok: true };
-  pending.add(held);
+  pending.set(held, draftId);
   try { await api(method, "/api/agents/" + encodeURIComponent(sentTo) + "/" + action, body); }
   catch (error) { outcome = { ok: false, status: error.status, message: error.message }; }
   finally { pending.delete(held); }
@@ -431,7 +436,7 @@ async function changeList(kind, method, action, body, done, draftId) {
     }
   }
   // A 409 says the list was stale (another tab, the TUI or the agent changed it): show the current one.
-  else ui.listNotice = { kind, text: writes.conflict(outcome) ? LISTS[kind].changed : outcome.message };
+  else { if (writes.conflict(outcome) && !following.up) { stale.add(ui.agent + " " + kind); rejected++; } ui.listNotice = { kind, text: writes.conflict(outcome) ? LISTS[kind].changed : outcome.message }; }
   render(true);
   void refresh();
   // With no row left to take it, focus goes to the add input, or to the last note.
@@ -542,9 +547,15 @@ const plain = (node) => node.text !== undefined ? node.text
 let following = { key: null, up: false, stop: () => {} };
 let detailRequest = null, rosterRequest = null;
 // A list response older than the shown one (a poll that began before our write acked) is dropped.
-function takeView(next) {
+// A response only clears the stale mark if no write was rejected after its request began.
+function takeView(next, seq = rejected) {
   if (view && (next.operator.orderRevision < view.operator.orderRevision || next.notesRevision < view.notesRevision)) return false;
-  view = next; render(); return true;
+  view = next;
+  // The conflict box must gain its carry buttons even while an editor is focused, so the redraw is forced and focus restored.
+  const refreshed = seq === rejected && stale.size > 0, focused = refreshed && document.activeElement?.id;
+  if (refreshed) stale.clear();
+  render(refreshed); if (focused) document.getElementById(focused)?.focus({ preventScroll: true });
+  return true;
 }
 function syncSelection() {
   const key = selectionKey();
@@ -566,10 +577,11 @@ async function refreshDetail(again = true) {
   if (!key || following.up || detailRequest) return;
   const controller = new AbortController();
   let dropped = false;
+  const seq = rejected;
   detailRequest = controller;
   try {
     const next = await api("GET", "/api/agents/" + encodeURIComponent(ui.agent), undefined, controller.signal);
-    if (!controller.signal.aborted && selectionKey() === key && following.key === key && !following.up) dropped = !takeView(next);
+    if (!controller.signal.aborted && selectionKey() === key && following.key === key && !following.up) dropped = !takeView(next, seq) || seq !== rejected;
   } catch (error) {
     if (!controller.signal.aborted && selectionKey() === key) { ui.error = error.message; render(); }
   } finally { if (detailRequest === controller) detailRequest = null; if (dropped && again) void refreshDetail(false); }
@@ -1302,7 +1314,7 @@ function settingsTab() {
       el("button", { type: "button", onclick: () => editRow(kind, index), text: "Cancel" }));
     const kept = stranded(kind), drawn = revisionOf(kind);
     return [content(item), el("span", { class: "row-actions" },
-      kept ? el("button", { class: "sq", "aria-label": "Use my edit on " + one + " " + n, title: "Use my edit on " + one + " " + n, onclick: bound(kind, drawn, () => { writes.carry(kept.id, { index, expect: item, revision: drawn }); render(true); document.querySelector("#" + one + "-edit")?.focus({ preventScroll: true }); }) }, pict("pencil", 13)) : null,
+      kept && writes.changed(kept) && !stale.has(ui.agent + " " + kind) ? el("button", { class: "sq", "aria-label": "Use my edit on " + one + " " + n, title: "Use my edit on " + one + " " + n, onclick: bound(kind, drawn, () => { writes.carry(kept.id, { index, expect: item, revision: drawn }); render(true); document.querySelector("#" + one + "-edit")?.focus({ preventScroll: true }); }) }, pict("pencil", 13)) : null,
       el("button", { class: "sq", "data-focus": one + "-edit:" + index, "aria-label": "Edit " + one + " " + n, title: "Edit " + one + " " + n, onclick: bound(kind, drawn, () => editRow(kind, index, item, drawn)) }, pict("pencil", 13)),
       // Removal pins the exact text shown; the server refuses with a 409 when that index no longer holds it.
       el("button", { class: "sq", "data-focus": one + "-x:" + index, "aria-label": "Remove " + one + " " + n, title: "Remove " + one + " " + n, onclick: bound(kind, drawn, () => changeList(kind, "DELETE", kind + "/" + index, { expect: item, revision: drawn }, (applied) => {
@@ -1316,6 +1328,7 @@ function settingsTab() {
     return kept ? el("div", { class: "conflict small", role: "group", "aria-label": "Unsaved " + LISTS[kind].one + " edit" },
       el("div", { text: "Not saved: the " + LISTS[kind].one + "s changed first. Your text:" }),
       el("pre", { text: kept.text }),
+      stale.has(ui.agent + " " + kind) ? el("div", { text: "The list is refreshing. You can use this edit on a row when it arrives." }) : null,
       el("button", { type: "button", onclick: () => { writes.cancel(kept.id); render(true); }, text: "Discard my edit" })) : null;
   };
   // Each list's polite status line, with Undo after a removal.
