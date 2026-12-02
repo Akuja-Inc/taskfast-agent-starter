@@ -114,7 +114,7 @@ export function App(p: AppProps) {
   const [startupBusy, setStartupBusy] = createSignal(new Set<string>());
   const drafts = new Map<string, Pick<Ui, "messageText" | "draft" | "draftLimits">>();
   // Standing-order writes, shared with the page: one draft per open line, one write per agent at a time.
-  const writes = consoleDrafts({ id: () => crypto.randomUUID() });
+  const writes = consoleDrafts({ id: () => crypto.randomUUID(), confirmUnsure: true });
   const [tick, setTick] = createSignal(0);
   const touch = () => setTick(tick() + 1);
   const writing = new Map<string, string>();

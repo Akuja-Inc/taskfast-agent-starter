@@ -204,4 +204,21 @@ describe("drafts", () => {
     expect(drafts.newer(shown, { orders: 4, notes: 9 })).toBe(false);
     expect(drafts.newer(shown, { orders: 9, notes: 2 })).toBe(false);
   });
+
+  it("a failed add with no reply is sent again as it was unless the host asks for confirmation", () => {
+    for (const outcome of [{ ok: false as const, status: 502, message: "bad gateway" }, { ok: false as const, message: "offline" }]) {
+      const drafts = build();
+      const add = drafts.open("add:orders", { list: "orders", kind: "add", text: "Skip phone jobs" }, () => true)!;
+      drafts.submit(add.id);
+      expect(drafts.ack(add.id, outcome)!.unsure).toBe(false);
+      expect(drafts.submit(add.id)).toEqual({ method: "POST", path: "orders", body: { text: "Skip phone jobs" } });
+    }
+    let n = 0;
+    const careful = consoleDrafts({ id: () => `c${++n}`, confirmUnsure: true });
+    const add = careful.open("add:orders", { list: "orders", kind: "add", text: "Skip phone jobs" }, () => true)!;
+    careful.submit(add.id);
+    expect(careful.ack(add.id, { ok: false, status: 502, message: "bad gateway" })!.unsure).toBe(true);
+    expect(careful.submit(add.id)).toBeNull();
+    expect(careful.submit(add.id, true)).not.toBeNull();
+  });
 });

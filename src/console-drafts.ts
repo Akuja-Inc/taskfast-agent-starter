@@ -17,7 +17,7 @@ export type DraftRequest = { method: "POST" | "PUT"; path: string; body: { text:
 export type DraftOutcome = { ok: true } | { ok: false; status?: number; message: string };
 export type DraftAck = { closed: boolean; conflicted: boolean; unsure: boolean; message: string };
 
-export function consoleDrafts(deps: { id(): string }) {
+export function consoleDrafts(deps: { id(): string; confirmUnsure?: boolean }) {
   const slots: Record<string, Draft> = Object.create(null);
   const all = () => Object.keys(slots).map((slot) => slots[slot]);
   const slotOf = (id: string) => Object.keys(slots).find((slot) => slots[slot].id === id);
@@ -79,7 +79,7 @@ export function consoleDrafts(deps: { id(): string }) {
         return { closed: false, conflicted: false, unsure: false, message: "" };
       }
       draft.state = conflict(outcome) ? "conflicted" : "open";
-      const unsure = draft.kind === "add" && (outcome.status === undefined || outcome.status >= 500);
+      const unsure = !!deps.confirmUnsure && draft.kind === "add" && (outcome.status === undefined || outcome.status >= 500);
       if (unsure) draft.unsure = sent.text;
       return { closed: false, conflicted: draft.state === "conflicted", unsure, message: outcome.message };
     },
