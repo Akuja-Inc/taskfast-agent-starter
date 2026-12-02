@@ -678,6 +678,394 @@ test("a message confirmed while the agent list is invalid does not return as a d
     expect(setup.captureCharFrame()).not.toContain("Already queued text");
   } finally { release(); setup.renderer.destroy(); server.stop(true); }
 }, 30_000);
+test("a draft dropped while the agent starts gets a discard notice", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const entry = { id: "shop", role: "poster", generation: 1, state: "ready" };
+  let roster: unknown = { env: "local", agents: [entry] };
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") return new Response(null, { status: 204 });
+    if (path === "/api/agents") return Response.json(roster);
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Keep this draft.");
+    keys.pressEscape();
+    await until(() => setup.renderer.currentFocusedEditor === null);
+    roster = { env: "local", agents: [{ ...entry, generation: 2, state: "starting", phase: "opening" }] };
+    await until((frame) => frame.includes("Agent starting"));
+    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    await until((frame) => frame.includes("Unsaved changes were discarded"));
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test.each([[204, "Follow-up queued"], [400, "Reason from the host."]])("a message answered %i after the list turned invalid still shows its result", async (status, shown) => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  let roster: unknown = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] }, release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const posts: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") { posts.push(path); await held; return status === 204 ? new Response(null, { status }) : Response.json({ error: "Reason from the host." }, { status }); }
+    if (path === "/api/agents") return Response.json(roster);
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline") && frame.includes("A new bid arrived"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Already queued text");
+    keys.pressEnter();
+    await until(() => posts.length === 1);
+    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    await until((frame) => frame.includes("Invalid agent"));
+    release();
+    await until((frame) => frame.includes(shown));
+  } finally { release(); setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("an invalid list at first launch does not claim a draft was discarded", async () => {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] }); } });
+  const { setup, until } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Invalid agent"));
+    await Bun.sleep(300);
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).not.toContain("Unsaved changes were discarded");
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("the discard notice survives the next valid list", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };
+  let roster: unknown = good;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") return new Response(null, { status: 204 });
+    if (path === "/api/agents") return Response.json(roster);
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline") && frame.includes("A new bid arrived"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Keep this draft.");
+    keys.pressEscape();
+    await until(() => setup.renderer.currentFocusedEditor === null);
+    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    await until((frame) => frame.includes("Invalid agent"));
+    roster = good;
+    await until((frame) => !frame.includes("Invalid agent") && frame.includes("A new bid arrived"));
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("Unsaved changes were discarded");
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("a refusal of an earlier message shows with its own label while a newer one is pending", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const gates: (() => void)[] = [];
+  const posts: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") {
+      const index = posts.push(path) - 1;
+      await new Promise<void>((resolve) => { gates[index] = resolve; });
+      return index === 0 ? Response.json({ error: "Old refusal." }, { status: 400 }) : new Response(null, { status: 204 });
+    }
+    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline") && frame.includes("A new bid arrived"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Alpha text");
+    keys.pressEnter();
+    await until(() => posts.length === 1);
+    keys.pressKey("a", { ctrl: true });
+    keys.pressKey("k", { ctrl: true });
+    await keys.typeText("Bravo text");
+    keys.pressEnter();
+    await until(() => posts.length === 2);
+    gates[0]();
+    await until((frame) => frame.includes("Old refusal."));
+    expect(setup.captureCharFrame()).toContain("Alpha text");
+    gates[1]();
+    await until((frame) => frame.includes("Follow-up queued") && frame.includes("Bravo text"));
+  } finally { gates.forEach((gate) => gate()); setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("a refusal that arrives after switching away and back does not replace a newer confirmation", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const gates: (() => void)[] = [];
+  const posts: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") {
+      const index = posts.push(path) - 1;
+      await new Promise<void>((resolve) => { gates[index] = resolve; });
+      return index === 0 ? Response.json({ error: "Old refusal." }, { status: 400 }) : new Response(null, { status: 204 });
+    }
+    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }, { id: "other", role: "poster", generation: 1, state: "ready" }] });
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline") && frame.includes("A new bid arrived"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Same prefix one");
+    keys.pressEnter();
+    await until(() => posts.length === 1);
+    keys.pressEscape();
+    await until(() => setup.renderer.currentFocusedEditor === null);
+    keys.pressKey(">");
+    await until((frame) => frame.includes("other (poster)"));
+    keys.pressKey("<");
+    await until((frame) => frame.includes("shop (poster)") && frame.includes("A new bid arrived"));
+    keys.pressKey("m");
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    keys.pressKey("a", { ctrl: true });
+    keys.pressKey("k", { ctrl: true });
+    await keys.typeText("Same prefix two");
+    keys.pressEnter();
+    await until(() => posts.length === 2);
+    gates[1]();
+    await until((frame) => frame.includes("Follow-up queued"));
+    gates[0]();
+    await Bun.sleep(500);
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("Follow-up queued");
+    expect(setup.captureCharFrame()).not.toContain("Old refusal.");
+  } finally { gates.forEach((gate) => gate()); setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("a refusal of an earlier send stays visible and distinct beside a newer confirmation with the same prefix", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };
+  let roster: unknown = good;
+  const gates: (() => void)[] = [];
+  const posts: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") {
+      const index = posts.push(path) - 1;
+      await new Promise<void>((resolve) => { gates[index] = resolve; });
+      return index === 0 ? Response.json({ error: "Old refusal." }, { status: 400 }) : new Response(null, { status: 204 });
+    }
+    if (path === "/api/agents") return Response.json(roster);
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Use version A only");
+    keys.pressEnter();
+    await until(() => posts.length === 1);
+    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    await until((frame) => frame.includes("Invalid agent"));
+    roster = good;
+    await until((frame) => !frame.includes("Invalid agent") && frame.includes("Timeline") && frame.includes("running"));
+    keys.pressKey("m");
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    await keys.typeText("Use version B only");
+    keys.pressEnter();
+    await until(() => posts.length === 2);
+    gates[1]();
+    await until((frame) => frame.includes("Follow-up queued"));
+    gates[0]();
+    await until((frame) => frame.includes("Old refusal."));
+    const frame = setup.captureCharFrame().replace(/\s+/g, " ");
+    expect(frame).toContain("Follow-up queued for #2 \"Use version …\"");
+    expect(frame).toContain("#1 \"Use version …\": Old refusal.");
+  } finally { gates.forEach((gate) => gate()); setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("a send result that arrived while the list was invalid does not appear under another agent after recovery", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  let roster: unknown = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] }, release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const posts: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") { posts.push(path); await held; return new Response(null, { status: 204 }); }
+    if (path === "/api/agents") return Response.json(roster);
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("For shop only");
+    keys.pressEnter();
+    await until(() => posts.length === 1);
+    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    await until((frame) => frame.includes("Invalid agent"));
+    release();
+    await until((frame) => frame.includes("Follow-up queued"));
+    roster = { env: "local", agents: [{ id: "other", role: "poster", generation: 1, state: "ready" }] };
+    await until((frame) => !frame.includes("Invalid agent") && frame.includes("other (poster)"));
+    await Bun.sleep(300);
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).not.toContain("Follow-up queued");
+  } finally { release(); setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("an empty focused composer is not reported as discarded work", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };
+  let roster: unknown = good;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") return new Response(null, { status: 204 });
+    if (path === "/api/agents") return Response.json(roster);
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    await until((frame) => frame.includes("Invalid agent"));
+    roster = good;
+    await until((frame) => !frame.includes("Invalid agent") && frame.includes("Timeline") && frame.includes("running"));
+    keys.pressKey("m");
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    await keys.typeText("Fresh");
+    keys.pressEnter();
+    await until((frame) => frame.includes("Follow-up queued"));
+    expect(setup.captureCharFrame()).not.toContain("Unsaved changes were discarded");
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("at 80 columns a steer result with a full preview shows its whole outcome", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") return new Response(null, { status: 204 });
+    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(80, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Check the bids please");
+    keys.pressKey("s", { ctrl: true });
+    await until((frame) => frame.includes("Steer queued"));
+    await Bun.sleep(300);
+    await setup.renderOnce();
+    const frame = setup.captureCharFrame().replace(/\s+/g, " ");
+    expect(frame).toContain("Steer queued for #1 \"Check the bi…\"; read after the current tool round, or on resume.");
+    expect(frame).toContain("i sidebar");
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("at 80 columns the discard warning and a full send result are both readable", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };
+  let roster: unknown = good;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") return new Response(null, { status: 204 });
+    if (path === "/api/agents") return Response.json(roster);
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(80, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Keep this draft.");
+    keys.pressEscape();
+    await until(() => setup.renderer.currentFocusedEditor === null);
+    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    await until((frame) => frame.includes("Invalid agent"));
+    roster = good;
+    await until((frame) => !frame.includes("Invalid agent") && frame.includes("Timeline"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Fresh");
+    keys.pressEnter();
+    await until((frame) => frame.includes("Follow-up"));
+    await Bun.sleep(300);
+    await setup.renderOnce();
+    const frame = setup.captureCharFrame();
+    expect(frame).toContain("Unsaved changes were discarded");
+    expect(frame).toContain("read on the next run, or on resume.");
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("pressing Enter twice while a message is pending makes one request and still shows its result", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const posts: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") { posts.push(path); await held; return new Response(null, { status: 204 }); }
+    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline") && frame.includes("A new bid arrived"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Only once");
+    keys.pressEnter();
+    await until(() => posts.length === 1);
+    keys.pressEnter();
+    await Bun.sleep(300);
+    release();
+    await until((frame) => frame.includes("Follow-up queued"));
+    expect(posts).toEqual(["/api/agents/shop/messages"]);
+  } finally { release(); setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("a message result does not erase the warning that a later draft was discarded", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };
+  let roster: unknown = good, release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const posts: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") { posts.push(path); await held; return new Response(null, { status: 204 }); }
+    if (path === "/api/agents") return Response.json(roster);
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    return Response.json(base);
+  } });
+  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline") && frame.includes("A new bid arrived"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("First text");
+    keys.pressEnter();
+    await until(() => posts.length === 1);
+    await keys.typeText(" and a different draft");
+    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    await until((frame) => frame.includes("Invalid agent") && frame.includes("Unsaved changes were discarded"));
+    release();
+    await until((frame) => frame.includes("Follow-up queued"));
+    expect(setup.captureCharFrame()).toContain("Unsaved changes were discarded");
+    roster = good;
+    await until((frame) => !frame.includes("Invalid agent") && frame.includes("A new bid arrived"));
+    expect(setup.captureCharFrame()).toContain("Unsaved changes were discarded");
+  } finally { release(); setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
 test("an invalid agent list closes a limit edit and discards it, so a later save keeps the saved cap", async () => {
   const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
   const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };
