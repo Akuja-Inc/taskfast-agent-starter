@@ -2199,22 +2199,41 @@ it("keeps an edit whose row a live view removed reachable in the conflict box, a
   expect(calls).toEqual([['PUT', '/api/agents/shop/orders/0', { expect: 'A', text: 'B2', revision: 8 }]]);
 });
 
-it("leaves the add input without a discard prompt while its POST is held", async () => {
+it("asks before leaving Settings while an add is pending, and a rejected add keeps its text", async () => {
   let release: (response: Response) => void = () => {};
   const held = new Promise<Response>((resolve) => { release = resolve; });
-  const { page, orderTexts, type, submit } = bothLists([], [], () => held as never);
+  const { page, type, submit } = bothLists([], [], () => held as never);
   type('#order-input', 'Skip phone jobs');
   submit('#order-input');
   page.setDiscard(false);
   page.selectTab('timeline');
-  expect(page.ui.tab).toBe('timeline');
-  release(new Response(null, { status: 204 }));
+  expect(page.ui.tab).toBe('settings');
+  release(new Response(JSON.stringify({ error: 'text must be 1-4000 characters' }), { status: 400, headers: { 'content-type': 'application/json' } }));
   await settle();
-  page.selectTab('settings');
-  expect(orderTexts()).toEqual(['Skip phone jobs']);
+  expect(page.app.querySelector('#order-input')!.getAttribute('value')).toBe('Skip phone jobs');
+  expect(page.app.querySelector('.order-notice')!.textContent).toBe('text must be 1-4000 characters');
 });
 
-it("keeps an open edit's revision current when a live view shows the owner's own add before its ack", async () => {
+it("refuses a carry button drawn for an older list revision and asks the owner to pick again", async () => {
+  const answers = [() => conflictReply('orders changed; refresh'), () => new Response(null, { status: 204 })];
+  const { page, calls, view, orderBlock, pencil, type, submit, notice } = bothLists(['A', 'X', 'X'], [], () => answers.shift()!());
+  pencil(orderBlock, 0).listeners.click[0]({});
+  type('#order-edit', 'Mine');
+  submit('#order-edit');
+  page.document.activeElement = null;
+  page.acceptView(view({ orders: ['A', 'X', 'X'], orderRevision: 8 }));
+  await settle();
+  const stale = nodes(page.app).find((node) => node.getAttribute('aria-label') === 'Use my edit on order 2')!;
+  page.acceptView(view({ orders: ['X', 'X'], orderRevision: 9 }));
+  stale.listeners.click[0]({});
+  await settle();
+  expect(calls).toHaveLength(1);
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('Mine');
+  expect(notice().textContent).toBe('The list changed. Pick the row again.');
+  expect(page.app.querySelector('#order-edit')).toBeNull();
+});
+
+it.each([['live view first', true], ['ack first', false]])("rebases an open edit when the owner's own add is acknowledged (%s)", async (_name, liveFirst) => {
   let release: (response: Response) => void = () => {};
   const held = new Promise<Response>((resolve) => { release = resolve; });
   const answers = [() => held, () => Promise.resolve(new Response(null, { status: 204 }))];
@@ -2222,9 +2241,8 @@ it("keeps an open edit's revision current when a live view shows the owner's own
   pencil(orderBlock, 0).listeners.click[0]({});
   type('#order-input', 'B');
   submit('#order-input');
-  page.acceptView(view({ orders: ['A', 'B'], orderRevision: 8 }));
-  release(new Response(null, { status: 204 }));
-  await settle();
+  if (liveFirst) { page.acceptView(view({ orders: ['A', 'B'], orderRevision: 8 })); release(new Response(null, { status: 204 })); await settle(); }
+  else { release(new Response(null, { status: 204 })); await settle(); page.acceptView(view({ orders: ['A', 'B'], orderRevision: 8 })); }
   type('#order-edit', 'A2');
   submit('#order-edit');
   await settle();

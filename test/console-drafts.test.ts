@@ -31,7 +31,7 @@ describe("drafts", () => {
     expect(drafts.open("edit", { list: "orders", kind: "edit", target: row(2, "Third"), text: "Third" }, () => { throw new Error("asked"); })).not.toBe(first);
   });
 
-  it("counts only unsent typed text as dirty", () => {
+  it("counts typed text and a pending add as dirty, and a sent edit as clean", () => {
     const drafts = build();
     expect(drafts.dirty()).toBe(false);
     const add = drafts.open("add:orders", { list: "orders", kind: "add", text: "" }, () => true)!;
@@ -39,8 +39,14 @@ describe("drafts", () => {
     drafts.type(add.id, "Skip phone jobs");
     expect(drafts.dirty()).toBe(true);
     drafts.submit(add.id);
+    expect(drafts.dirty()).toBe(true);
+    drafts.ack(add.id, { ok: true });
     expect(drafts.dirty()).toBe(false);
-    drafts.type(add.id, "Skip phone jobs and more");
+    const edited = edit(drafts);
+    drafts.type(edited.id, "New");
+    drafts.submit(edited.id);
+    expect(drafts.dirty()).toBe(false);
+    drafts.type(edited.id, "Newer");
     expect(drafts.dirty()).toBe(true);
     drafts.clear();
     expect(drafts.dirty()).toBe(false);

@@ -21,7 +21,7 @@ export function consoleDrafts(deps: { id(): string }) {
   const all = () => Object.keys(slots).map((slot) => slots[slot]);
   const slotOf = (id: string) => Object.keys(slots).find((slot) => slots[slot].id === id);
   const dirtyDraft = (draft: Draft) => draft.state === "conflicted"
-    || (draft.inFlight ? draft.text.trim() !== draft.inFlight.text : draft.kind === "add" ? !!draft.text.trim() : draft.text !== draft.target!.expect);
+    || (draft.inFlight ? draft.kind === "add" || draft.text.trim() !== draft.inFlight.text : draft.kind === "add" ? !!draft.text.trim() : draft.text !== draft.target!.expect);
   const conflict = (outcome: DraftOutcome) => !outcome.ok && outcome.status === 409 && /^(orders|notes) changed; refresh$/.test(outcome.message);
 
   return {

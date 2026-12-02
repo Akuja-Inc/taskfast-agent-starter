@@ -1286,9 +1286,9 @@ function settingsTab() {
       el("input", { id: one + "-edit", type: "text", maxlength: 4000, "aria-label": One + " " + n, value: editing.text, oninput: (e) => writes.type(editing.id, e.target.value), onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); editRow(kind, index); } } }),
       el("button", { type: "submit", class: "primary", text: "Save" }),
       el("button", { type: "button", onclick: () => editRow(kind, index), text: "Cancel" }));
-    const kept = stranded(kind);
+    const kept = stranded(kind), drawn = revisionOf(kind);
     return [content(item), el("span", { class: "row-actions" },
-      kept ? el("button", { class: "sq", "aria-label": "Use my edit on " + one + " " + n, title: "Use my edit on " + one + " " + n, onclick: () => { writes.carry(kept.id, { index, expect: item, revision: revisionOf(kind) }); render(true); document.querySelector("#" + one + "-edit")?.focus({ preventScroll: true }); } }, pict("pencil", 13)) : null,
+      kept ? el("button", { class: "sq", "aria-label": "Use my edit on " + one + " " + n, title: "Use my edit on " + one + " " + n, onclick: () => { if (revisionOf(kind) !== drawn) { ui.listNotice = { kind, text: "The list changed. Pick the row again." }; render(true); return; } writes.carry(kept.id, { index, expect: item, revision: drawn }); render(true); document.querySelector("#" + one + "-edit")?.focus({ preventScroll: true }); } }, pict("pencil", 13)) : null,
       el("button", { class: "sq", "data-focus": one + "-edit:" + index, "aria-label": "Edit " + one + " " + n, title: "Edit " + one + " " + n, onclick: () => editRow(kind, index, item) }, pict("pencil", 13)),
       // Removal pins the exact text shown; the server refuses with a 409 when that index no longer holds it.
       el("button", { class: "sq", "data-focus": one + "-x:" + index, "aria-label": "Remove " + one + " " + n, title: "Remove " + one + " " + n, onclick: () => changeList(kind, "DELETE", kind + "/" + index, { expect: item, revision: revisionOf(kind) }, (applied) => {
