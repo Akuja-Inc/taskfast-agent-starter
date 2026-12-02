@@ -1169,6 +1169,31 @@ test("at 80x24, paused and frozen, Settings keeps its key hints and send result 
     await until((frame) => /Per job limit \(\$\)\s+207/.test(frame));
   } finally { setup.renderer.destroy(); server.stop(true); }
 }, 30_000);
+test("at 80x24 with ten orders, the new-order editor and its typed text stay on screen across a roster refresh", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const orders = Array.from({ length: 10 }, (_, at) => `Order ${at + 1}.`);
+  const view = { ...base, operator: { ...base.operator, paused: true, frozen: true, orders } };
+  let listings = 0;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") return new Response(null, { status: 204 });
+    if (path === "/api/agents") { listings++; return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] }); }
+    if (path.endsWith("/stream")) return stream();
+    return Response.json(view);
+  } });
+  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  try {
+    await until((frame) => frame.includes("SPENDING FROZEN"));
+    keys.pressKey("2");
+    await until((frame) => frame.includes("Standing orders"));
+    keys.pressKey("a");
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    await keys.typeText("Visible words");
+    const seen = listings;
+    await until(() => listings >= seen + 2);
+    await until((frame) => frame.includes("Visible words"));
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
 test("on Settings at 80 columns a long notice wraps on its own row and the key hints stay", async () => {
   const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
