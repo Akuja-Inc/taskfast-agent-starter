@@ -568,13 +568,26 @@ function restoreFocus(saved) {
   if (saved.text && node.setSelectionRange) node.setSelectionRange(saved.start, saved.end, saved.direction);
   node.scrollTop = saved.top; node.scrollLeft = saved.left;
 }
+function syncChrome() {
+  const chrome = document.querySelector("header");
+  if (!chrome) return;
+  const next = header(), top = next.find((node) => node && node.tagName === "HEADER"), banner = next.find((node) => node && node.getAttribute("id") === "frozen-banner"), held = document.querySelector("#frozen-banner");
+  if (top && !chrome.contains(document.activeElement)) chrome.replaceChildren(...top.children);
+  if (held && banner) held.replaceChildren(...banner.children);
+  else if (held) held.remove();
+  else if (banner) { const siblings = Array.from(chrome.parentElement.children); chrome.parentElement.insertBefore(banner, siblings[siblings.indexOf(chrome) + 1] || null); }
+  const prompt = document.querySelector(".reads-raw pre");
+  if (prompt) prompt.textContent = view.prompt;
+}
 function redrawLists(kinds) {
   if (ui.tab !== "settings" || !token || !ready() || ui.reopening) return false;
   const live = document.querySelectorAll(".reads-block"), fresh = settingsTab().querySelectorAll(".reads-block");
   if (live.length !== 3 || fresh.length !== 3) return false;
-  const saved = captureFocus();
-  for (const kind of kinds) live[kind === "notes" ? 1 : 2].replaceChildren(...fresh[kind === "notes" ? 1 : 2].children);
-  restoreFocus(saved);
+  const saved = captureFocus(), blocks = kinds.map((kind) => live[kind === "notes" ? 1 : 2]);
+  const home = blocks.find((block) => block.contains(document.activeElement)), destructive = !!saved && !!home && /-x:/.test(saved.key);
+  blocks.forEach((block, at) => block.replaceChildren(...fresh[kinds[at] === "notes" ? 1 : 2].children));
+  if (destructive) { home.setAttribute("tabindex", "-1"); home.focus({ preventScroll: true }); } else restoreFocus(saved);
+  syncChrome();
   return true;
 }
 function takeView(next) {
@@ -740,7 +753,7 @@ function header() {
           render();
         } }, icon(dark ? GLYPH.sun : GLYPH.moon, 18)),
         op ? el("button", { "aria-pressed": String(op.paused), onclick: () => act("POST", "paused", { value: !op.paused }), text: op.paused ? "Resume" : "Pause" }) : null))),
-    op && op.frozen ? el("div", { class: "frozen", role: "alert" }, el("strong", { text: "Spending is frozen. " }), projection.frozen.banner) : null,
+    op && op.frozen ? el("div", { id: "frozen-banner", class: "frozen", role: "alert" }, el("strong", { text: "Spending is frozen. " }), projection.frozen.banner) : null,
   ];
 }
 

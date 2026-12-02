@@ -2604,3 +2604,39 @@ it("keeps keyboard focus on a surviving row's Edit button when another row's dra
   expect(page.document.activeElement).toBe(survivor);
   expect(page.app.contains(page.document.activeElement)).toBe(true);
 });
+
+// starter#217 round 7.
+it("never moves focus onto another row's Remove when a refused removal's list redraws", async () => {
+  const { page, calls, view, noteBlock, remove } = bothLists([], ['A', 'B'], (method) => method === 'DELETE' ? conflictReply('notes changed; refresh') : method === 'GET' ? new Response(JSON.stringify({ ...view({ notes: ['B', 'C'] }), notesRevision: 5 })) : new Response(null, { status: 204 }));
+  page.streamUp(false);
+  const gone = remove(noteBlock, 1);
+  page.document.activeElement = gone;
+  gone.listeners.click[0]({});
+  await settle();
+  await settle();
+  expect(noteBlock().querySelectorAll('li').map((li) => li.textContent)).toEqual(['B', 'C']);
+  const focused = page.document.activeElement;
+  expect(focused).not.toBe(page.document.body);
+  expect(page.app.contains(focused)).toBe(true);
+  expect(focused!.getAttribute('aria-label') ?? '').not.toMatch(/^Remove/);
+  expect(calls.filter(([method]) => method === 'DELETE')).toHaveLength(1);
+});
+
+it("refreshes the header, spending banner and exact prompt with a list redraw and leaves the Add order input alone", () => {
+  const { page, view, noteBlock, pencil, type } = bothLists([], ['n1', 'n2'], () => new Response(null, { status: 204 }));
+  const frozen = { ...view(), operator: { ...view().operator, frozen: true }, prompt: 'old prompt n1 n2' };
+  page.setView(frozen); page.render();
+  expect(page.app.textContent).toContain('Spending is frozen.');
+  pencil(noteBlock, 1).listeners.click[0]({});
+  type('#note-edit', 'n2 edited');
+  type('#order-input', 'half typed');
+  const input = page.app.querySelector('#order-input')!;
+  input.value = 'half typed'; input.setSelectionRange(2, 6);
+  page.document.activeElement = input;
+  page.acceptView({ ...view({ notes: ['n1'] }), operator: { ...frozen.operator, frozen: false }, prompt: 'new prompt n1' });
+  expect(page.app.querySelectorAll('.conflict').length).toBe(1);
+  expect(page.app.textContent).not.toContain('Spending is frozen.');
+  expect(page.app.querySelector('.reads-raw pre')!.textContent).toBe('new prompt n1');
+  expect(page.app.querySelector('#order-input')).toBe(input);
+  expect([input.value, input.selectionStart, input.selectionEnd, page.document.activeElement]).toEqual(['half typed', 2, 6, input]);
+});
