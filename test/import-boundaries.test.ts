@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const TUI = join(ROOT, "src", "tui");
-const TUI_MAY_RUN = ["console-live", "console-markdown", "console-projection", "console-session"].map((name) => join(ROOT, "src", `${name}.ts`));
+const TUI_MAY_RUN = ["console-live", "console-markdown", "console-projection", "console-session", "console-drafts"].map((name) => join(ROOT, "src", `${name}.ts`));
 
 const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
   const path = join(dir, entry.name);
