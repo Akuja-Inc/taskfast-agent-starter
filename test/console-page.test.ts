@@ -15,6 +15,12 @@ class FakeNode {
   value = '';
   selectionStart = 0;
   selectionEnd = 0;
+  selectionDirection = 'none';
+  scrollTop = 0;
+  scrollLeft = 0;
+  setSelectionRange(start: number, end: number, direction = 'none') { this.selectionStart = start; this.selectionEnd = end; this.selectionDirection = direction; }
+  static onDetach: (node: FakeNode) => void = () => {};
+  get id() { return this.attributes.id ?? ''; }
   style: Record<string, string> = {};
   dataset: Record<string, string> = {};
   classList = {
@@ -44,7 +50,13 @@ class FakeNode {
   addEventListener(type: string, fn: (event: unknown) => void) { (this.listeners[type] ??= []).push(fn); }
   append(...kids: unknown[]) { for (const kid of kids) { if (kid instanceof FakeNode) { kid.remove(); kid.parentElement = this; } this.kids.push(kid); } }
   replaceChildren(...kids: unknown[]) { for (const kid of [...this.kids]) if (kid instanceof FakeNode) kid.remove(); this.kids = []; this.append(...kids); }
-  remove() { if (this.parentElement) this.parentElement.kids = this.parentElement.kids.filter((child) => child !== this); this.parentElement = null; }
+  remove() {
+    if (!this.parentElement) return;
+    this.parentElement.kids = this.parentElement.kids.filter((child) => child !== this);
+    this.parentElement = null;
+    FakeNode.onDetach(this);
+    for (const node of nodes(this)) if (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA') { node.selectionStart = node.selectionEnd = node.value.length; node.selectionDirection = 'none'; }
+  }
   insertBefore(node: FakeNode, before: unknown) { node.remove(); node.parentElement = this; const index = this.kids.indexOf(before); this.kids.splice(index < 0 ? this.kids.length : index, 0, node); }
   contains(node: unknown): boolean { return node === this || this.kids.some((child) => child instanceof FakeNode && child.contains(node)); }
   matches(selector: string): boolean {
@@ -95,7 +107,7 @@ const bootPage = (fetch: (path?: unknown, init?: unknown) => Promise<unknown> = 
   };
   let discard = true;
   const fakeDocument = {
-    getElementById: () => app,
+    getElementById: (id: string) => id === 'app' ? app : app.querySelector('#' + id),
     createElement: (tag: string) => { const node = new FakeNode(tag); node.onFocus = () => { fakeDocument.activeElement = node; }; return node; },
     createElementNS: () => new FakeNode("svg"),
     activeElement: null as FakeNode | null,
@@ -105,6 +117,7 @@ const bootPage = (fetch: (path?: unknown, init?: unknown) => Promise<unknown> = 
     querySelector: (selector: string) => app.querySelector(selector),
     querySelectorAll: (selector: string) => app.querySelectorAll(selector),
   };
+  FakeNode.onDetach = (node) => { if (fakeDocument.activeElement && node.contains(fakeDocument.activeElement)) fakeDocument.activeElement = fakeDocument.body; };
   const boot = new Function(
     "document", "Node", "sessionStorage", "localStorage", "location", "history",
     "addEventListener", "ResizeObserver", "fetch", "matchMedia", "setInterval", "confirm", "innerHeight", "scrollY", "scrollBy",
@@ -2541,10 +2554,53 @@ it("a note draft entering the conflict box leaves the Add order input as the sam
   type('#note-edit', 'n2 edited');
   type('#order-input', 'half typed');
   const input = page.app.querySelector('#order-input')!;
-  input.value = 'half typed'; input.selectionStart = 4; input.selectionEnd = 4;
+  input.value = 'half typed'; input.setSelectionRange(2, 6);
   page.document.activeElement = input;
   page.acceptView(view({ notes: ['n1'] }));
   expect(page.app.querySelectorAll('.conflict').length).toBe(1);
   expect(page.app.querySelector('#order-input')).toBe(input);
-  expect([input.value, input.selectionStart, input.selectionEnd, page.document.activeElement]).toEqual(['half typed', 4, 4, input]);
+  expect([input.value, input.selectionStart, input.selectionEnd, page.document.activeElement]).toEqual(['half typed', 2, 6, input]);
+});
+
+// starter#217 round 6.
+it("redraws a refused removal's list when the newer list arrives while Add order has focus", async () => {
+  const gets = [() => view7(), () => view8()];
+  let view7: () => Response = () => new Response(), view8: () => Response = () => new Response();
+  const { page, view, orderBlock, orderTexts, remove } = bothLists(['A', 'B'], [], (method) => method === 'DELETE' ? conflictReply('orders changed; refresh') : method === 'GET' ? gets.shift()!() : new Response(null, { status: 204 }));
+  view7 = () => new Response(JSON.stringify(view()));
+  view8 = () => new Response(JSON.stringify(view({ orders: ['B'], orderRevision: 8 })));
+  page.streamUp(false);
+  remove(orderBlock, 1).listeners.click[0]({});
+  await settle();
+  await settle();
+  expect(orderTexts()).toEqual(['B']);
+  expect(page.document.activeElement).toBe(page.app.querySelector('#order-input'));
+});
+
+it("keeps Add order's text, selection, direction and scroll when a removed row's draft conflicts", () => {
+  const { page, view, orderBlock, pencil, type } = bothLists(['A', 'B'], [], () => new Response(null, { status: 204 }));
+  pencil(orderBlock, 1).listeners.click[0]({});
+  type('#order-edit', 'B2');
+  const before = page.app.querySelector('#order-input')!;
+  before.value = 'Skip phone jobs';
+  before.setSelectionRange(5, 10, 'backward');
+  before.scrollLeft = 18;
+  page.document.activeElement = before;
+  page.acceptView(view({ orders: ['A'], orderRevision: 8 }));
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('B2');
+  expect('find' in page.app.children || 'map' in page.app.children).toBe(false);
+  const next = page.app.querySelector('#order-input')!;
+  expect([page.document.activeElement, next.value, next.selectionStart, next.selectionEnd, next.selectionDirection, next.scrollLeft]).toEqual([next, 'Skip phone jobs', 5, 10, 'backward', 18]);
+});
+
+it("keeps keyboard focus on a surviving row's Edit button when another row's draft conflicts", () => {
+  const { page, view, orderBlock, pencil, type } = bothLists(['A', 'B'], [], () => new Response(null, { status: 204 }));
+  pencil(orderBlock, 1).listeners.click[0]({});
+  type('#order-edit', 'B2');
+  page.document.activeElement = pencil(orderBlock, 0);
+  page.acceptView(view({ orders: ['A'], orderRevision: 8 }));
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('B2');
+  const survivor = page.app.querySelector('[data-focus="order-edit:0"]')!;
+  expect(page.document.activeElement).toBe(survivor);
+  expect(page.app.contains(page.document.activeElement)).toBe(true);
 });

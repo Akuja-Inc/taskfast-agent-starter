@@ -549,27 +549,43 @@ let following = { key: null, up: false, stop: () => {} };
 let detailRequest = null, rosterRequest = null;
 // A list response older than the shown one (a poll that began before our write acked) is dropped.
 // A response only clears the stale mark if no write was rejected after its request began.
-function patchLists(list) {
+const listState = (kind) => {
+  const kept = writes.get("edit"), mine = !!kept && kept.list === kind && kept.state === "conflicted";
+  return [writes.carryable(kind, revisionOf(kind)), mine, mine && unconfirmed.has(ui.agent + " " + kind)].join();
+};
+const focusKey = (node) => node && (node.getAttribute("data-focus") ? "[data-focus=" + JSON.stringify(node.getAttribute("data-focus")) + "]" : node.id ? "#" + node.id : null);
+function captureFocus() {
+  const node = document.activeElement, key = focusKey(node);
+  if (!key) return null;
+  const text = typeof node.selectionStart === "number" && typeof node.selectionEnd === "number";
+  return { key, value: "value" in node && node.tagName !== "BUTTON" ? node.value : undefined, text, start: node.selectionStart, end: node.selectionEnd, direction: node.selectionDirection || "none", top: node.scrollTop, left: node.scrollLeft };
+}
+function restoreFocus(saved) {
+  const node = saved && document.querySelector(saved.key);
+  if (!node) return;
+  if (saved.value !== undefined && node.value !== saved.value) node.value = saved.value;
+  node.focus({ preventScroll: true });
+  if (saved.text && node.setSelectionRange) node.setSelectionRange(saved.start, saved.end, saved.direction);
+  node.scrollTop = saved.top; node.scrollLeft = saved.left;
+}
+function redrawLists(kinds) {
   if (ui.tab !== "settings" || !token || !ready() || ui.reopening) return false;
   const live = document.querySelectorAll(".reads-block"), fresh = settingsTab().querySelectorAll(".reads-block");
-  if (!live.length || live.length !== fresh.length) return false;
-  const at = list === "notes" ? 1 : 2, body = (block) => block.querySelector(".reads-body");
-  const keep = Array.from(body(live[at]).children).find((child) => child.querySelector("#order-input"));
-  body(live[at]).replaceChildren(...Array.from(body(fresh[at]).children).map((child) => keep && child.querySelector("#order-input") ? keep : child));
+  if (live.length !== 3 || fresh.length !== 3) return false;
+  const saved = captureFocus();
+  for (const kind of kinds) live[kind === "notes" ? 1 : 2].replaceChildren(...fresh[kind === "notes" ? 1 : 2].children);
+  restoreFocus(saved);
   return true;
 }
 function takeView(next) {
   if (view && (next.operator.orderRevision < view.operator.orderRevision || next.notesRevision < view.notesRevision)) return false;
-  const held = () => { const kept = writes.get("edit"); return kept ? kept.state + writes.carryable(kept.list, revisionOf(kept.list)) + unconfirmed.has(ui.agent + " " + kept.list) : ""; };
-  const before = view ? held() : "";
+  const before = view && { notes: listState("notes"), orders: listState("orders") };
   view = next;
   unconfirmed.clear();
   writes.viewed("orders", rowsOf("orders"));
   writes.viewed("notes", rowsOf("notes"));
-  // The conflict box must gain its carry buttons even while an editor is focused, so the redraw is forced and focus restored.
-  const refreshed = held() !== before, focused = refreshed && document.activeElement?.id;
-  if (refreshed && patchLists(writes.get("edit").list)) render(); else render(refreshed);
-  if (focused) document.getElementById(focused)?.focus({ preventScroll: true });
+  const kinds = before ? ["notes", "orders"].filter((kind) => listState(kind) !== before[kind]) : [];
+  if (!kinds.length || !redrawLists(kinds)) render(kinds.length > 0);
   return true;
 }
 function syncSelection() {
@@ -587,7 +603,7 @@ function syncSelection() {
     (next) => { if (selectionKey() !== key || following.key !== key) return; following.up = true; takeView(next); },
     () => { if (selectionKey() !== key || following.key !== key) return; following.up = false; refreshDetail(); });
 }
-const waiting = () => { const kept = writes.get("edit"); return !!kept && kept.state === "conflicted" && !writes.carryable(kept.list, revisionOf(kept.list)); };
+const waiting = () => !writes.carryable("orders", revisionOf("orders")) || !writes.carryable("notes", revisionOf("notes"));
 async function refreshDetail(again = true) {
   const key = selectionKey();
   if (!key || following.up || detailRequest) return;
@@ -1329,7 +1345,7 @@ function settingsTab() {
       el("button", { type: "button", onclick: () => editRow(kind, index), text: "Cancel" }));
     const kept = stranded(kind), drawn = revisionOf(kind);
     return [content(item), el("span", { class: "row-actions" },
-      kept && writes.changed(kept) && writes.carryable(kind, drawn) && !unconfirmed.has(ui.agent + " " + kind) ? el("button", { class: "sq", "aria-label": "Use my edit on " + one + " " + n, title: "Use my edit on " + one + " " + n, onclick: bound(kind, drawn, () => { writes.carry(kept.id, { index, expect: item, revision: drawn }); render(true); document.querySelector("#" + one + "-edit")?.focus({ preventScroll: true }); }) }, pict("pencil", 13)) : null,
+      kept && writes.changed(kept) && writes.carryable(kind, drawn) && !unconfirmed.has(ui.agent + " " + kind) ? el("button", { class: "sq", "data-focus": one + "-carry:" + index, "aria-label": "Use my edit on " + one + " " + n, title: "Use my edit on " + one + " " + n, onclick: bound(kind, drawn, () => { writes.carry(kept.id, { index, expect: item, revision: drawn }); render(true); document.querySelector("#" + one + "-edit")?.focus({ preventScroll: true }); }) }, pict("pencil", 13)) : null,
       el("button", { class: "sq", "data-focus": one + "-edit:" + index, "aria-label": "Edit " + one + " " + n, title: "Edit " + one + " " + n, onclick: bound(kind, drawn, () => editRow(kind, index, item, drawn)) }, pict("pencil", 13)),
       // Removal pins the exact text shown; the server refuses with a 409 when that index no longer holds it.
       el("button", { class: "sq", "data-focus": one + "-x:" + index, "aria-label": "Remove " + one + " " + n, title: "Remove " + one + " " + n, onclick: bound(kind, drawn, () => changeList(kind, "DELETE", kind + "/" + index, { expect: item, revision: drawn }, (applied) => {
@@ -1344,14 +1360,14 @@ function settingsTab() {
       el("div", { text: "Not saved: the " + LISTS[kind].one + "s changed first. Your text:" }),
       el("pre", { text: kept.text }),
       !writes.carryable(kind, revisionOf(kind)) || unconfirmed.has(ui.agent + " " + kind) ? el("div", { text: "The list is refreshing. You can use this edit on a row when it arrives." }) : null,
-      el("button", { type: "button", onclick: () => { writes.cancel(kept.id); render(true); }, text: "Discard my edit" })) : null;
+      el("button", { type: "button", "data-focus": LISTS[kind].one + "-discard", onclick: () => { writes.cancel(kept.id); render(true); }, text: "Discard my edit" })) : null;
   };
   // Each list's polite status line, with Undo after a removal.
   const notice = (kind) => {
     const shown = ui.listNotice && ui.listNotice.kind === kind ? ui.listNotice : null;
     return el("div", { class: "small list-notice " + LISTS[kind].one + "-notice", role: "status", "aria-live": "polite" }, shown && shown.text,
       shown && shown.undo !== undefined ? [" Undo adds it back at the end of the list. ",
-        el("button", { type: "button", onclick: () => addItem(kind, shown.undo, LISTS[kind].One + " added back at the end of the list.") }, "Undo")] : null);
+        el("button", { type: "button", "data-focus": LISTS[kind].one + "-undo", onclick: () => addItem(kind, shown.undo, LISTS[kind].One + " added back at the end of the list.") }, "Undo")] : null);
   };
   // A sample or a typed draft: the hint follows the draft without rebuilding the focused input.
   const orderDraft = () => writes.get("add:orders") || writes.open("add:orders", { list: "orders", kind: "add", text: "" }, () => true);
