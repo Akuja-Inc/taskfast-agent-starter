@@ -84,8 +84,8 @@ const clamp = (n: number, count: number) => Math.max(0, Math.min(n, count - 1));
 // The row the owner selected, only while the list is the one the selection was made on.
 export function selectedOrder(ui: Ui, view: ConsoleView): OrderRow | undefined {
   const { orders, orderRevision } = view.operator;
-  if (!orders.length || ui.order.revision !== orderRevision) return undefined;
-  const index = clamp(ui.order.index, orders.length);
+  const index = ui.order.index;
+  if (ui.order.revision !== orderRevision || !Number.isInteger(index) || index < 0 || index >= orders.length) return undefined;
   return { index, expect: orders[index], revision: orderRevision };
 }
 const PANELS: Ui["panel"][] = ["timeline", "attention", "queue"];

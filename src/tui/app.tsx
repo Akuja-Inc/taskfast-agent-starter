@@ -9,7 +9,7 @@ import { consoleDrafts, type DraftOutcome } from "../console-drafts.js";
 import { follow } from "../console-live.js";
 import { markdown, type Block, type List, type Run } from "../console-markdown.js";
 import { consoleSession, type Listing } from "../console-session.js";
-import { FIELDS, fieldValue, initialUi, press, setField, specError, type Effect, type Field, type MessageMode, type OrderRow, type Ui } from "./keys.js";
+import { FIELDS, fieldValue, initialUi, press, selectedOrder, setField, specError, type Effect, type Field, type MessageMode, type OrderRow, type Ui } from "./keys.js";
 import { clean, environmentBanner, projection, screen, startupScreen, type Screen } from "./screen.js";
 
 const TONE = { development: "#1d4ed8", staging: "#b45309", production: "#b91c1c" };
@@ -118,14 +118,17 @@ export function App(p: AppProps) {
   const [tick, setTick] = createSignal(0);
   const touch = () => setTick(tick() + 1);
   const writing = new Map<string, string>();
+  const UNSURE = "The order may have been saved, check the list. ctrl+r adds it again.";
   const orderDraft = () => { tick(); return writes.get("add:orders")?.text ?? ""; };
   const editor = () => { tick(); const held = writes.get("edit"); return held?.state === "conflicted" ? undefined : held; };
+  const pickedRow = () => { const shown = view(); return shown && ui().panel === "orders" ? selectedOrder(ui(), shown)?.index : undefined; };
+  const rowInput = () => <input focused value={untrack(() => editor()!.text)} onInput={(text: string) => { const held = editor(); if (held) writes.type(held.id, text); }} onSubmit={(text: unknown) => { const held = editor(); if (!held) return; writes.type(held.id, String(text)); void changeOrders("PUT", `orders/${held.target!.index}`, undefined, held.id); }} />;
   const kept = () => { tick(); const held = writes.get("edit"); return held?.state === "conflicted" && writes.changed(held) ? held : undefined; };
   onCleanup(() => { closed = true; gen++; stop(); clearInterval(rosterTimer); });
 
   async function api(method: string, path: string, body?: unknown): Promise<unknown> {
     const res = await fetch(p.origin + path, { method, headers: { authorization: `Bearer ${p.token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
-    if (res.status === 401) throw new Error("the console refused the token. A restarted host prints a new link.");
+    if (res.status === 401) throw new ApiError(401, "the console refused the token. A restarted host prints a new link.");
     if (!res.ok) {
       let reason = res.statusText;
       try { reason = ((await res.json()) as { error?: string }).error ?? reason; } catch {}
@@ -301,12 +304,12 @@ export function App(p: AppProps) {
     if (gone || closed || selectedId() !== id || pick !== picks) return;
     showResult(attempt.mode === "steer" ? `Steer queued for ${label}; read after the current tool round, or on resume.` : `Follow-up queued for ${label}; read on the next run, or on resume.`);
   }
-  async function changeOrders(method: string, action: string, body?: unknown, draftId?: string) {
+  async function changeOrders(method: string, action: string, body?: unknown, draftId?: string, confirmed = false) {
     const entry = agent(), epoch = gen, id = entry?.id;
     if (!id || entry?.state !== "ready" || !view()) return setNotice("Not sent: the agent is not ready.");
     if (draftId && writing.get(id) === draftId) return;
     if (writing.has(id)) return setNotice("Wait for the last change to finish.");
-    if (draftId) { const request = writes.submit(draftId); if (!request) return; ({ method, path: action, body } = request); }
+    if (draftId) { const request = writes.submit(draftId, confirmed); if (!request) return; ({ method, path: action, body } = request); }
     const sentAt = (body as { revision?: number } | undefined)?.revision ?? view()!.operator.orderRevision;
     writing.set(id, draftId ?? "");
     let outcome: DraftOutcome = { ok: true };
@@ -315,14 +318,14 @@ export function App(p: AppProps) {
     finally { writing.delete(id); }
     if (!current(entry, epoch)) return;
     if (writes.conflict(outcome)) writes.rejected("orders", sentAt);
-    if (draftId) writes.ack(draftId, outcome);
+    const ack = draftId ? writes.ack(draftId, outcome) : null;
     const shown = view();
     if (shown) writes.viewed("orders", shown.operator.orders.length);
     touch();
-    if (!outcome.ok) return setNotice(writes.conflict(outcome) ? "Orders changed. The list now shows the current orders." : outcome.message);
+    if (!outcome.ok) return setNotice(ack?.unsure ? UNSURE : writes.conflict(outcome) ? "Orders changed. The list now shows the current orders." : outcome.message);
     const removed = method === "DELETE" ? Number(action.split("/").pop()) : undefined;
     const picked = ui().order;
-    if (method !== "PUT") writes.bumped("orders", sentAt, removed);
+    if (method !== "PUT" && writes.bumped("orders", sentAt, removed)) writes.rejected("orders", sentAt);
     if (picked.revision === sentAt) setUi({ ...ui(), order: { index: picked.index, revision: removed !== undefined && removed <= picked.index ? -1 : sentAt + 1 } });
     touch();
     setNotice(method === "POST" ? "Order added." : method === "PUT" ? "Order saved." : "Order removed.");
@@ -362,6 +365,10 @@ export function App(p: AppProps) {
         event.preventDefault();
         const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy());
         if (next.effect) void run(next.effect);
+      } else if (key === "ctrl+r" && ui().editing === "order") {
+        event.preventDefault();
+        const held = writes.get("add:orders");
+        if (held?.unsure !== undefined) void changeOrders("POST", "orders", undefined, held.id, true);
       } else if (key === "escape") {
         event.preventDefault();
         const held = ui().editing === "order" ? writes.get("add:orders") : ui().editing === "orderEdit" ? writes.get("edit") : undefined;
@@ -577,13 +584,13 @@ export function App(p: AppProps) {
                 <scrollbox ref={(box: ScrollBoxRenderable) => { settingsScroll = box; }} flexGrow={1} flexShrink={1} minHeight={0}>
                   <box flexDirection="column" border borderColor={ui().panel === "orders" ? ACCENT : MUTED} title=" Standing orders · a add · d delete · e use kept edit " paddingX={1}>
                     <For each={s().sidebar.orders} fallback={<text fg={MUTED}>None yet. The agent reads these on every turn and can't remove them. Orders guide the agent. Nothing enforces them.</text>}>
-                      {(order, at) => <Show when={ui().editing === "orderEdit" && editor()?.target?.index === at()} fallback={<text id={`order-${at()}`}>{`${ui().panel === "orders" && at() === ui().order.index ? "▶ " : "  "}${at() + 1}. ${order}`}</text>}>
-                        {/* Saving replaces the text in place; the server refuses it if the order moved. */}
-                        <input focused value={untrack(() => editor()!.text)} onInput={(text: string) => { const held = editor(); if (held) writes.type(held.id, text); }} onSubmit={(text: unknown) => { const held = editor(); if (!held) return; writes.type(held.id, String(text)); void changeOrders("PUT", `orders/${held.target!.index}`, undefined, held.id); }} />
+                      {(order, at) => <Show when={ui().editing === "orderEdit" && editor()?.target?.index === at()} fallback={<text id={`order-${at()}`}>{`${pickedRow() === at() ? "▶ " : "  "}${at() + 1}. ${order}`}</text>}>
+                        {rowInput()}
                       </Show>}
                     </For>
+                    <Show when={ui().editing === "orderEdit" && editor() && editor()!.target!.index >= s().sidebar.orders.length}>{rowInput()}</Show>
                     <Show when={ui().editing === "order"}>
-                      <input focused placeholder="New standing order; enter adds it" onInput={(text: string) => { const held = writes.get("add:orders"); if (held) writes.type(held.id, text); touch(); }} onSubmit={(text: unknown) => { const held = writes.get("add:orders"); if (!held) return; writes.type(held.id, String(text)); void changeOrders("POST", "orders", undefined, held.id); }} />
+                      <input focused placeholder="New standing order; enter adds it" onInput={(text: string) => { const held = writes.get("add:orders"); if (held) writes.type(held.id, text); touch(); }} onSubmit={(text: unknown) => { const held = writes.get("add:orders"); if (!held) return; writes.type(held.id, String(text)); if (held.unsure === String(text).trim()) return setNotice(UNSURE); void changeOrders("POST", "orders", undefined, held.id); }} />
                       <Show when={projection.mentionsMoney(orderDraft())}><text fg={WARN}>Orders guide the agent. Nothing enforces them. The cap that holds is the spending limits below.</text></Show>
                     </Show>
                   </box>

@@ -1569,7 +1569,7 @@ test("clears the sent settings draft when the reopen arrives before the save is 
 // A fake host serving one agent's orders from memory. The next write waits on hold() after it is applied; push() sends a live view.
 async function ordersHost(rows: string[], revision = 5) {
   const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const state = { rows, revision, gate: null as Promise<void> | null, fail: null as { status: number; error: string } | null, writes: [] as { method: string; path: string; body: { text?: string; expect?: string; revision?: number } }[] };
+  const state = { rows, revision, gate: null as Promise<void> | null, fail: null as { status: number; error: string } | null, lose: false, writes: [] as { method: string; path: string; body: { text?: string; expect?: string; revision?: number } }[] };
   let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     const path = new URL(req.url).pathname;
@@ -1590,6 +1590,7 @@ async function ordersHost(rows: string[], revision = 5) {
       else state.rows.splice(at, 1);
       state.revision += 1;
       await gate;
+      if (state.lose) return new Response("bad gateway", { status: 502 });
       return Response.json({});
     }
     return Response.json({ error: "not found" }, { status: 404 });
@@ -1704,7 +1705,9 @@ test("a held delete above an open edit moves the edit to the conflict box and se
     keys.pressKey("e", { ctrl: true });
     await keys.typeText("x");
     release();
-    const frame = await until((shown) => shown.includes("e use on selected row") && shown.includes("Bx") && !focused(setup));
+    await until((shown) => shown.includes("Order removed.") && shown.includes("Bx") && !focused(setup));
+    host.push();
+    const frame = await until((shown) => shown.includes("e use on selected row"));
     expect(frame).toContain("Order removed.");
     keys.pressEnter();
     await Bun.sleep(300);
@@ -1907,5 +1910,95 @@ test("an old save reply does not advance a newer draft of the same row, so its r
     keys.pressEnter();
     await until(() => host.writes.length === 3);
     expect(host.writes[2].body).toEqual({ expect: "AB", text: "AC", revision: 6 });
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("an out-of-range selection is no selection: no marker, and e, enter and d refuse instead of using the last row", async () => {
+  const host = await ordersHost(["A", "B", "C"]);
+  const { setup, until, keys } = await openOrders(host, "3. C");
+  try {
+    keys.pressKey("j");
+    keys.pressKey("j");
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("x");
+    host.state.rows = ["A", "B"];
+    host.state.revision = 6;
+    host.push();
+    await until((frame) => frame.includes("e use on selected row") && frame.includes("Cx") && !focused(setup));
+    keys.pressKey("2");
+    keys.pressKey("e");
+    const frame = await until((shown) => shown.includes("Select an order first."));
+    expect(frame).not.toContain("▶");
+    await Bun.sleep(300);
+    expect(focused(setup)).toBe(false);
+    keys.pressKey("d");
+    await Bun.sleep(300);
+    expect(host.writes).toHaveLength(0);
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("a lost add reply keeps the text, says it may have been saved and needs ctrl+r before the add is sent again", async () => {
+  const host = await ordersHost([]);
+  host.state.lose = true;
+  const { setup, until, keys } = await openOrders(host);
+  try {
+    keys.pressKey("a");
+    await until(() => focused(setup));
+    await keys.typeText("Skip phone jobs");
+    keys.pressEnter();
+    const frame = await until((shown) => shown.includes("may have been saved, check the list"));
+    expect(frame).toContain("Skip phone jobs");
+    host.state.lose = false;
+    keys.pressEnter();
+    await Bun.sleep(400);
+    expect(host.writes).toHaveLength(1);
+    keys.pressKey("r", { ctrl: true });
+    await until(() => host.writes.length === 2);
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("a live deletion of the saving row keeps the pending input visible and focused and keeps keystrokes typed after it", async () => {
+  const host = await ordersHost(["A"]);
+  const { setup, until, keys } = await openOrders(host, "1. A");
+  try {
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("B");
+    const release = host.hold();
+    keys.pressEnter();
+    await until(() => host.writes.length === 1);
+    host.state.rows = [];
+    host.state.revision = 7;
+    host.push();
+    const shown = await until((frame) => frame.includes("None yet"));
+    expect(shown).toContain("AB");
+    expect(focused(setup)).toBe(true);
+    await keys.typeText("C");
+    release();
+    await until((frame) => frame.includes("ABC") && frame.includes("e use on selected row") && !focused(setup));
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("a delete reply that displaced an edit offers e only after a list newer than that reply arrives", async () => {
+  const host = await ordersHost(["A", "B"]);
+  const { setup, until, keys } = await openOrders(host, "2. B");
+  try {
+    const release = host.hold();
+    keys.pressKey("d");
+    await until(() => host.writes.length === 1);
+    keys.pressKey("j");
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("x");
+    release();
+    const frame = await until((shown) => shown.includes("Order removed.") && shown.includes("Bx") && !focused(setup));
+    expect(frame).toContain("list refreshing");
+    expect(frame).not.toContain("e use on selected row");
+    host.push();
+    await until((shown) => shown.includes("e use on selected row"));
   } finally { setup.renderer.destroy(); host.server.stop(true); }
 }, 30_000);
