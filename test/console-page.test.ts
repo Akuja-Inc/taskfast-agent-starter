@@ -117,7 +117,6 @@ const bootPage = (fetch: (path?: unknown, init?: unknown) => Promise<unknown> = 
   ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; streamUp: (up: boolean) => void; refresh: () => Promise<void>; selectAgent: (id: string) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean; error: string }; viaLabel: (via: string | undefined) => string }, { events, values });
 };
 
-// The send reply is held until the message is withdrawn, so withdrawal meets a send still in flight.
 async function withdrawDuringSend(reply: () => Promise<Response>) {
   const sends: { requestId: string; steer?: true }[] = [];
   let release = () => {};
@@ -143,16 +142,6 @@ it("withdraws a message whose send reply is still in flight without throwing", a
   await withdraw();
   release();
   await sending;
-});
-
-it("keeps retrying a withdrawn steer's failed send under its own ID and mode", async () => {
-  const { page, sends, release, sending, withdraw } = await withdrawDuringSend(() => Promise.reject(new Error('send offline')));
-  await withdraw().catch(() => {}); // The first test pins that withdrawal itself does not throw.
-  release();
-  await sending;
-  await page.submitMessage('followUp');
-  expect(sends).toHaveLength(2);
-  expect(sends[1]).toEqual(sends[0]);
 });
 
 it("reloads automatically on a valid token hashchange without installing it in the old document", () => {

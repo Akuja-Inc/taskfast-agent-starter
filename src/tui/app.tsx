@@ -258,7 +258,6 @@ export function App(p: AppProps) {
     } finally { pending.delete(actionKey); }
   }
   let picks = 0, sends = 0, shown: string[] = [];
-  // A send reply that arrives after its message was withdrawn must not replace "Message withdrawn.".
   const withdrawn = new Set<string>();
   const showResult = (text: string) => { shown = (notice() === shown.join(" | ") ? shown : []).slice(-1).concat(text); setNotice(shown.join(" | ")); };
   async function sendMessage(text: string, mode: MessageMode) {
@@ -502,7 +501,7 @@ export function App(p: AppProps) {
             </Show>
             <Show when={!ui().help && ui().tab === "settings"}>
               <box flexDirection={narrow() ? "column" : "row"} flexGrow={1}>
-                <box flexDirection="column" flexGrow={1} flexShrink={narrow() ? 0 : 1}>
+                <scrollbox flexGrow={1} flexShrink={1} minHeight={0}>
                   <box flexDirection="column" border borderColor={ui().panel === "orders" ? ACCENT : MUTED} title=" Standing orders · a add · d delete " paddingX={1}>
                     <For each={s().sidebar.orders} fallback={<text fg={MUTED}>None yet. The agent reads these on every turn and can't remove them. Orders guide the agent. Nothing enforces them.</text>}>
                       {(order, at) => <Show when={ui().editing === "orderEdit" && at() === ui().order} fallback={<text>{`${ui().panel === "orders" && at() === ui().order ? "▶ " : "  "}${at() + 1}. ${order}`}</text>}>
@@ -529,7 +528,7 @@ export function App(p: AppProps) {
                     <Show when={ui().draft}><text fg={WARN}>Unsaved changes · ctrl+s saves and reopens only this agent · esc discards</text></Show>
                     <text fg={MUTED}>Checked against the strict agent schema first; nothing is written if it fails.</text>
                   </box>
-                </box>
+                </scrollbox>
                 <scrollbox border borderColor={MUTED} title=" What the agent reads every turn " width={narrow() ? "100%" : "45%"} flexGrow={narrow() ? 1 : 0}>
                   <text fg={MUTED}>{clean(view()?.prompt ?? "")}</text>
                 </scrollbox>

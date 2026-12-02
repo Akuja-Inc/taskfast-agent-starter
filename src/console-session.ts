@@ -108,8 +108,6 @@ export function consoleSession(deps: SessionDeps) {
     return (order.find((row) => remaining.some((visible) => visible.requestId === row.requestId)) ?? remaining[0])?.requestId;
   }
 
-  // The host dropped this message, so its send attempt is over and the same text sends anew.
-  // Returns true when that send is still in flight: its reply retires it instead.
   function retire(agent: string, requestId: string) {
     for (const [text, attempt] of unresolved[agent] ?? []) {
       if (attempt.requestId !== requestId) continue;

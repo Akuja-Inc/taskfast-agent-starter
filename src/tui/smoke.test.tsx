@@ -1128,9 +1128,9 @@ test("a later send of the same text shows its own error after the earlier messag
     expect(setup.captureCharFrame()).toContain("Still disconnected.");
   } finally { setup.renderer.destroy(); server.stop(true); }
 }, 30_000);
-test("at 80x24, paused and frozen, Settings keeps its field rows whole under a send result", async () => {
+test("at 80x24, paused and frozen, Settings keeps its key hints and send result with five orders", async () => {
   const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const view = { ...base, operator: { ...base.operator, paused: true, frozen: true } };
+  const view = { ...base, operator: { ...base.operator, paused: true, frozen: true, orders: ["Order one.", "Order two.", "Order three.", "Order four.", "Order five."] } };
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     const path = new URL(req.url).pathname;
     if (req.method !== "GET") return new Response(null, { status: 204 });
@@ -1147,12 +1147,13 @@ test("at 80x24, paused and frozen, Settings keeps its field rows whole under a s
     keys.pressKey("s", { ctrl: true });
     await until((frame) => frame.includes("Steer queued"));
     keys.pressKey("2");
-    await until((frame) => frame.includes("agent.json"));
+    await until((frame) => frame.includes("Standing orders"));
     await Bun.sleep(300);
     await setup.renderOnce();
     const frame = setup.captureCharFrame();
-    // The send result takes no body rows here (it shares the hints row), so the field rows the pane has room for stay whole.
-    expect(frame).toMatch(/Per job limit \(\$\)\s+20/);
+    expect(frame).toContain("Order five.");
+    expect(frame.replace(/\s+/g, " ")).toContain("read after the current tool round, or on resume.");
+    expect(frame).toContain("tab orders/fields");
   } finally { setup.renderer.destroy(); server.stop(true); }
 }, 30_000);
 test("on Settings at 80 columns a long notice wraps on its own row and the key hints stay", async () => {
