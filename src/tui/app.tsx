@@ -329,7 +329,7 @@ export function App(p: AppProps) {
     if (ui().panel === "queue" && present && sidebarScroll) sidebarScroll.scrollChildIntoView(`queue-${id}`);
   });
   createEffect(() => {
-    const target = ui().editing === "order" ? "new-order" : ui().panel === "orders" ? `order-${ui().order}` : ui().panel === "fields" ? `field-${FIELDS[ui().field]}` : undefined;
+    const target = ui().editing === "order" ? undefined : ui().panel === "orders" ? `order-${ui().order}` : ui().panel === "fields" ? `field-${FIELDS[ui().field]}` : undefined;
     if (ui().tab === "settings" && target && settingsScroll) settingsScroll.scrollChildIntoView(target);
   });
   const startup = () => { const entry = agent(); return entry && startupScreen(entry); };
@@ -515,7 +515,7 @@ export function App(p: AppProps) {
                       </Show>}
                     </For>
                     <Show when={ui().editing === "order"}>
-                      <input id="new-order" focused placeholder="New standing order; enter adds it" onInput={(text: string) => setOrderDraft(text)} onSubmit={(text: unknown) => { void sendOrder(String(text)); setOrderDraft(""); done(); }} />
+                      <input id="new-order" focused onSizeChange={() => { if (ui().editing === "order" && settingsScroll) settingsScroll.scrollChildIntoView("new-order"); }} placeholder="New standing order; enter adds it" onInput={(text: string) => setOrderDraft(text)} onSubmit={(text: unknown) => { void sendOrder(String(text)); setOrderDraft(""); done(); }} />
                       <Show when={projection.mentionsMoney(orderDraft())}><text fg={WARN}>Orders guide the agent. Nothing enforces them. The cap that holds is the spending limits below.</text></Show>
                     </Show>
                   </box>
