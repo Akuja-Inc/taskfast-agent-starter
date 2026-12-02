@@ -418,12 +418,13 @@ async function changeList(kind, method, action, body, done, draftId) {
   if (outcome.ok) {
     if (ui.agent === sentTo && view) {
       const applied = revisionOf(kind) === sentAt;
-      if (applied) { if (kind === "orders") view.operator.orderRevision += 1; else view.notesRevision += 1; writes.bumped(kind, sentAt); }
+      if (applied) { if (kind === "orders") view.operator.orderRevision += 1; else view.notesRevision += 1; }
+      writes.bumped(kind, sentAt);
       viewEpoch++;
       focus = done(applied, ack);
     }
   }
-  // A list conflict says the list was stale (another tab, the TUI or the agent changed it): show the current one.
+  // A 409 says the list was stale (another tab, the TUI or the agent changed it): show the current one.
   else ui.listNotice = { kind, text: writes.conflict(outcome) ? LISTS[kind].changed : outcome.message };
   render(true);
   void refresh();
@@ -1256,6 +1257,10 @@ function settingsTab() {
     ui.listNotice = { kind, text: notice };
   };
   const addItem = (kind, text, notice) => changeList(kind, "POST", kind, { text }, added(kind, text, notice));
+  const stranded = (kind) => {
+    const kept = writes.get("edit");
+    return kept && kept.list === kind && kept.state !== "sending" && (kept.state === "conflicted" || kept.target.index >= items(kind).length) ? kept : null;
+  };
   const row = (draft) => draft && draft.kind === "edit" && draft.state !== "conflicted" ? draft : null;
   // Opens a row for editing, or closes it and hands focus back to its pencil.
   const editRow = (kind, index, item) => {
@@ -1281,9 +1286,9 @@ function settingsTab() {
       el("input", { id: one + "-edit", type: "text", maxlength: 4000, "aria-label": One + " " + n, value: editing.text, oninput: (e) => writes.type(editing.id, e.target.value), onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); editRow(kind, index); } } }),
       el("button", { type: "submit", class: "primary", text: "Save" }),
       el("button", { type: "button", onclick: () => editRow(kind, index), text: "Cancel" }));
-    const kept = writes.get("edit");
+    const kept = stranded(kind);
     return [content(item), el("span", { class: "row-actions" },
-      kept && kept.state === "conflicted" && kept.list === kind ? el("button", { class: "sq", "aria-label": "Use my edit on " + one + " " + n, title: "Use my edit on " + one + " " + n, onclick: () => { writes.carry(kept.id, { index, expect: item, revision: revisionOf(kind) }); render(true); document.querySelector("#" + one + "-edit")?.focus({ preventScroll: true }); } }, pict("pencil", 13)) : null,
+      kept ? el("button", { class: "sq", "aria-label": "Use my edit on " + one + " " + n, title: "Use my edit on " + one + " " + n, onclick: () => { writes.carry(kept.id, { index, expect: item, revision: revisionOf(kind) }); render(true); document.querySelector("#" + one + "-edit")?.focus({ preventScroll: true }); } }, pict("pencil", 13)) : null,
       el("button", { class: "sq", "data-focus": one + "-edit:" + index, "aria-label": "Edit " + one + " " + n, title: "Edit " + one + " " + n, onclick: () => editRow(kind, index, item) }, pict("pencil", 13)),
       // Removal pins the exact text shown; the server refuses with a 409 when that index no longer holds it.
       el("button", { class: "sq", "data-focus": one + "-x:" + index, "aria-label": "Remove " + one + " " + n, title: "Remove " + one + " " + n, onclick: () => changeList(kind, "DELETE", kind + "/" + index, { expect: item, revision: revisionOf(kind) }, (applied) => {
@@ -1293,8 +1298,8 @@ function settingsTab() {
       }) }, pict("x", 13)))];
   }, empty);
   const conflict = (kind) => {
-    const kept = writes.get("edit");
-    return kept && kept.state === "conflicted" && kept.list === kind ? el("div", { class: "conflict small", role: "group", "aria-label": "Unsaved " + LISTS[kind].one + " edit" },
+    const kept = stranded(kind);
+    return kept ? el("div", { class: "conflict small", role: "group", "aria-label": "Unsaved " + LISTS[kind].one + " edit" },
       el("div", { text: "Not saved: the " + LISTS[kind].one + "s changed first. Your text:" }),
       el("pre", { text: kept.text }),
       el("button", { type: "button", onclick: () => { writes.cancel(kept.id); render(true); }, text: "Discard my edit" })) : null;

@@ -2040,7 +2040,6 @@ it("removes the composer on the first invalid poll and erases nothing typed on t
   expect(page.app.querySelector('textarea')).toBeNull();
 });
 
-// gh#186: one owner-write draft model for the order and note editors.
 const conflictReply = (error: string) => new Response(JSON.stringify({ error }), { status: 409, headers: { 'content-type': 'application/json' } });
 const bothLists = (orders: string[], notes: string[], answer: (method: string, path: string, body: unknown) => Response | Promise<Response>, roster: () => Promise<Response> | Response = () => new Response(JSON.stringify(rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 })))) => {
   const calls: [string, string, unknown][] = [];
@@ -2184,4 +2183,50 @@ it("keeps the add draft and shows the lifecycle reason when a 409 is not a list 
   await settle();
   expect(notice().textContent).toBe('agent lifecycle changed; refresh before trying again');
   expect(page.app.querySelector('#order-input')!.getAttribute('value')).toBe('Skip phone jobs');
+});
+
+it("keeps an edit whose row a live view removed reachable in the conflict box, and carry moves it to a row", async () => {
+  const { page, view, calls, orderBlock, pencil, type, submit } = bothLists(['A', 'B'], [], () => new Response(null, { status: 204 }));
+  pencil(orderBlock, 1).listeners.click[0]({});
+  type('#order-edit', 'B2');
+  page.document.activeElement = null;
+  page.acceptView(view({ orders: ['A'], orderRevision: 8 }));
+  expect(page.app.querySelector('#order-edit')).toBeNull();
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('B2');
+  nodes(page.app).find((node) => node.getAttribute('aria-label') === 'Use my edit on order 1')!.listeners.click[0]({});
+  submit('#order-edit');
+  await settle();
+  expect(calls).toEqual([['PUT', '/api/agents/shop/orders/0', { expect: 'A', text: 'B2', revision: 8 }]]);
+});
+
+it("leaves the add input without a discard prompt while its POST is held", async () => {
+  let release: (response: Response) => void = () => {};
+  const held = new Promise<Response>((resolve) => { release = resolve; });
+  const { page, orderTexts, type, submit } = bothLists([], [], () => held as never);
+  type('#order-input', 'Skip phone jobs');
+  submit('#order-input');
+  page.setDiscard(false);
+  page.selectTab('timeline');
+  expect(page.ui.tab).toBe('timeline');
+  release(new Response(null, { status: 204 }));
+  await settle();
+  page.selectTab('settings');
+  expect(orderTexts()).toEqual(['Skip phone jobs']);
+});
+
+it("keeps an open edit's revision current when a live view shows the owner's own add before its ack", async () => {
+  let release: (response: Response) => void = () => {};
+  const held = new Promise<Response>((resolve) => { release = resolve; });
+  const answers = [() => held, () => Promise.resolve(new Response(null, { status: 204 }))];
+  const { page, calls, view, orderBlock, pencil, type, submit } = bothLists(['A'], [], () => answers.shift()!() as never);
+  pencil(orderBlock, 0).listeners.click[0]({});
+  type('#order-input', 'B');
+  submit('#order-input');
+  page.acceptView(view({ orders: ['A', 'B'], orderRevision: 8 }));
+  release(new Response(null, { status: 204 }));
+  await settle();
+  type('#order-edit', 'A2');
+  submit('#order-edit');
+  await settle();
+  expect(calls.at(-1)).toEqual(['PUT', '/api/agents/shop/orders/0', { expect: 'A', text: 'A2', revision: 8 }]);
 });

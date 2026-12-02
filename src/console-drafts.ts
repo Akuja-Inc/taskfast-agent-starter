@@ -75,7 +75,7 @@ export function consoleDrafts(deps: { id(): string }) {
     carry(id: string, row: DraftTarget): Draft | null {
       const slot = slotOf(id);
       const draft = slot && slots[slot];
-      if (!draft || draft.state !== "conflicted") return null;
+      if (!draft || draft.state === "sending") return null;
       draft.kind = "edit";
       draft.target = { ...row };
       draft.state = "open";
