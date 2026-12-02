@@ -231,6 +231,7 @@ export function App(p: AppProps) {
         setUi({ ...ui(), panel: next ? "queue" : "timeline", queuedRequestId: next });
       }
       if (shown) setView({ ...shown, queuedMessages: after });
+      if (session.retire(id, withdrawId!)) withdrawn.add(withdrawId!);
       return setNotice("Message withdrawn.");
     }
     const actionKey = `${id}/${effect.method}/${effect.action}`;
@@ -257,6 +258,7 @@ export function App(p: AppProps) {
     } finally { pending.delete(actionKey); }
   }
   let picks = 0, sends = 0, shown: string[] = [];
+  const withdrawn = new Set<string>();
   const showResult = (text: string) => { shown = (notice() === shown.join(" | ") ? shown : []).slice(-1).concat(text); setNotice(shown.join(" | ")); };
   async function sendMessage(text: string, mode: MessageMode) {
     const entry = agent(), pick = picks;
@@ -265,14 +267,16 @@ export function App(p: AppProps) {
     const label = `#${++sends} "${text.trim().slice(0, 12)}${text.trim().length > 12 ? "…" : ""}"`;
     const sent = await session.send(id, text, mode);
     if (sent.status === "skipped") return;
-    if (sent.status === "failed") { if (!closed && selectedId() === id && pick === picks) showResult(`${label}: ${sent.reason}`); return; }
+    const gone = withdrawn.delete(sent.attempt.requestId);
+    if (gone) session.retire(id, sent.attempt.requestId);
+    if (sent.status === "failed") { if (!gone && !closed && selectedId() === id && pick === picks) showResult(`${label}: ${sent.reason}`); return; }
     const { attempt } = sent;
     // Admission belongs to this agent even if selection changed while awaiting ACK.
     // Keep the Settings draft, other agents' drafts and any newer message text.
     const saved = drafts.get(id);
     if (saved?.messageText.trim() === attempt.text) drafts.set(id, { ...saved, messageText: "" });
     if (!closed && agentId() === id && ui().messageText.trim() === attempt.text) setUi({ ...ui(), editing: undefined, messageText: "" });
-    if (closed || selectedId() !== id || pick !== picks) return;
+    if (gone || closed || selectedId() !== id || pick !== picks) return;
     showResult(attempt.mode === "steer" ? `Steer queued for ${label}; read after the current tool round, or on resume.` : `Follow-up queued for ${label}; read on the next run, or on resume.`);
   }
   async function sendOrder(text: string) {
@@ -317,11 +321,16 @@ export function App(p: AppProps) {
   const selected = () => items()[Math.max(0, Math.min(ui().reply, items().length - 1))];
   let scroll: ScrollBoxRenderable | undefined;
   let sidebarScroll: ScrollBoxRenderable | undefined;
+  let settingsScroll: ScrollBoxRenderable | undefined;
   createEffect(() => { const key = selected(); if (key && scroll) scroll.scrollChildIntoView(key); });
   createEffect(() => {
     const id = ui().queuedRequestId;
     const present = drawn()?.sidebar.queued.some((row) => row.requestId === id);
     if (ui().panel === "queue" && present && sidebarScroll) sidebarScroll.scrollChildIntoView(`queue-${id}`);
+  });
+  createEffect(() => {
+    const target = ui().panel === "orders" ? `order-${ui().order}` : ui().panel === "fields" ? `field-${FIELDS[ui().field]}` : undefined;
+    if (ui().tab === "settings" && target && settingsScroll) settingsScroll.scrollChildIntoView(target);
   });
   const startup = () => { const entry = agent(); return entry && startupScreen(entry); };
   const banner = () => { const listing = list(); return listing && environmentBanner(listing.env); };
@@ -497,10 +506,10 @@ export function App(p: AppProps) {
             </Show>
             <Show when={!ui().help && ui().tab === "settings"}>
               <box flexDirection={narrow() ? "column" : "row"} flexGrow={1}>
-                <box flexDirection="column" flexGrow={1}>
+                <scrollbox ref={(box: ScrollBoxRenderable) => { settingsScroll = box; }} flexGrow={1} flexShrink={1} minHeight={0}>
                   <box flexDirection="column" border borderColor={ui().panel === "orders" ? ACCENT : MUTED} title=" Standing orders · a add · d delete " paddingX={1}>
                     <For each={s().sidebar.orders} fallback={<text fg={MUTED}>None yet. The agent reads these on every turn and can't remove them. Orders guide the agent. Nothing enforces them.</text>}>
-                      {(order, at) => <Show when={ui().editing === "orderEdit" && at() === ui().order} fallback={<text>{`${ui().panel === "orders" && at() === ui().order ? "▶ " : "  "}${at() + 1}. ${order}`}</text>}>
+                      {(order, at) => <Show when={ui().editing === "orderEdit" && at() === ui().order} fallback={<text id={`order-${at()}`}>{`${ui().panel === "orders" && at() === ui().order ? "▶ " : "  "}${at() + 1}. ${order}`}</text>}>
                         {/* Saving replaces the text in place; the server refuses it if the order moved. */}
                         <input focused value={order} onSubmit={(text: unknown) => { if (String(text).trim()) void run({ kind: "call", method: "PUT", action: `orders/${at()}`, body: { expect: order, text: String(text).trim(), revision: view()?.operator.orderRevision } }); done(); }} />
                       </Show>}
@@ -512,7 +521,7 @@ export function App(p: AppProps) {
                   </box>
                   <box flexDirection="column" border borderColor={ui().panel === "fields" ? ACCENT : MUTED} title=" agent.json · enter edit · ctrl+s save & reopen · esc discard " paddingX={1}>
                     <For each={[...FIELDS]}>{(field, at) => (
-                      <box flexDirection="row" height={1}>
+                      <box id={`field-${field}`} flexDirection="row" height={1}>
                         <text>{`${ui().panel === "fields" && at() === ui().field ? "▶ " : "  "}${LABEL[field].padEnd(20)}`}</text>
                         <Show when={ui().editing === field} fallback={
                           <text fg={view() && draft() && fieldValue(draft()!, field) !== fieldValue(view()!.spec, field) ? WARN : undefined}>{clean(draft() ? fieldValue(draft()!, field) || "none" : "")}</text>
@@ -524,14 +533,14 @@ export function App(p: AppProps) {
                     <Show when={ui().draft}><text fg={WARN}>Unsaved changes · ctrl+s saves and reopens only this agent · esc discards</text></Show>
                     <text fg={MUTED}>Checked against the strict agent schema first; nothing is written if it fails.</text>
                   </box>
-                </box>
+                </scrollbox>
                 <scrollbox border borderColor={MUTED} title=" What the agent reads every turn " width={narrow() ? "100%" : "45%"} flexGrow={narrow() ? 1 : 0}>
                   <text fg={MUTED}>{clean(view()?.prompt ?? "")}</text>
                 </scrollbox>
               </box>
             </Show>
-            <Show when={lost()}><box height={1} paddingX={1}><text fg={WARN}>{lost()}</text></box></Show>
-            <Show when={notice()}><box paddingX={1}><text fg={WARN}>{notice()}</text></box></Show>
+            <Show when={lost()}><box flexShrink={0} paddingX={1}><text fg={WARN}>{lost()}</text></box></Show>
+            <Show when={notice()}><box flexShrink={0} paddingX={1}><text fg={WARN}>{notice()}</text></box></Show>
             <box height={1} paddingX={1}>
               <text fg={MUTED}>{(ui().tab === "settings"
                 ? "tab orders/fields · j/k move · a add · d delete · enter edit · ctrl+s save · esc discard · 1 timeline · ? help · q quit"
