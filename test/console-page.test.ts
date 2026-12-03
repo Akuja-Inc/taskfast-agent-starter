@@ -2563,27 +2563,6 @@ it("a second refusal at an older revision keeps the higher refused revision, so 
   expect(carryButtons(page).length).toBe(3);
 });
 
-it("a newer list that arrives while Add order has focus redraws the conflict controls when the owner leaves the input", async () => {
-  const { page, view, orderBlock, pencil, type, submit } = bothLists(['Old', 'Other'], [], (method) => method === 'PUT' ? conflictReply('orders changed; refresh') : new Promise<Response>(() => {}));
-  page.streamUp(false);
-  pencil(orderBlock, 0).listeners.click[0]({});
-  type('#order-edit', 'Mine');
-  submit('#order-edit');
-  await settle();
-  expect(conflictBox(page)!.textContent).toContain('refreshing');
-  const input = page.app.querySelector('#order-input')!;
-  type('#order-input', 'Typing');
-  input.focus();
-  page.acceptView(view({ orders: ['Fresh', 'Other'], orderRevision: 8 }));
-  expect(conflictBox(page)!.textContent).toContain('refreshing');
-  page.document.activeElement = null;
-  page.events.get('focusout')!({});
-  await settle();
-  expect(conflictBox(page)!.textContent).not.toContain('refreshing');
-  expect(carryButtons(page).length).toBe(2);
-  expect(page.app.querySelector('#order-input')!.getAttribute('value')).toBe('Typing');
-});
-
 // starter#211 round 3
 it("an Add that succeeds locally is not a newer list: no Use my edit until the host sends one", async () => {
   const { page, view, orderBlock, pencil, type, submit } = bothLists(['Old', 'Other'], [], (method) => method === 'PUT' ? conflictReply('orders changed; refresh') : method === 'POST' ? new Response(null, { status: 204 }) : new Promise<Response>(() => {}));
@@ -2597,14 +2576,13 @@ it("an Add that succeeds locally is not a newer list: no Use my edit until the h
   submit('#order-input');
   await settle();
   expect(carryButtons(page)).toEqual([]);
-  page.acceptView(view({ orders: ['Fresh', 'Other', 'New job'], orderRevision: 9 }));
+  expect(conflictBox(page)!.textContent).toContain('refreshing');
   page.document.activeElement = null;
-  page.events.get('focusout')!({});
-  await settle();
+  page.acceptView(view({ orders: ['Fresh', 'Other', 'New job'], orderRevision: 9 }));
   expect(carryButtons(page).length).toBe(3);
 });
 
-it("an owed render waits for the pointer press to end, so the Add click still submits", async () => {
+it("typing in Add order, a live update, then Tab and Enter on Add still sends the order", async () => {
   const { page, calls, view, orderBlock, pencil, type, submit } = bothLists(['Old', 'Other'], [], (method) => method === 'PUT' ? conflictReply('orders changed; refresh') : method === 'POST' ? new Response(null, { status: 204 }) : new Promise<Response>(() => {}));
   page.streamUp(false);
   pencil(orderBlock, 0).listeners.click[0]({});
@@ -2616,16 +2594,11 @@ it("an owed render waits for the pointer press to end, so the Add click still su
   input.focus();
   page.acceptView(view({ orders: ['Fresh', 'Other'], orderRevision: 8 }));
   const add = input.closest('form')!;
-  page.events.get('pointerdown')!({});
   page.document.activeElement = null;
-  page.events.get('focusout')!({});
+  page.events.get('focusout')?.({});
   await settle();
-  expect(input.closest('form')).toBe(add);
   expect(page.app.querySelector('#order-input')).toBe(input);
   add.listeners.submit[0]({ preventDefault() {} });
   await settle();
   expect(calls.filter(([method]) => method === 'POST').length).toBe(1);
-  page.events.get('pointerup')!({});
-  await settle();
-  expect(conflictBox(page)!.textContent).not.toContain('refreshing');
 });

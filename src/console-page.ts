@@ -1325,7 +1325,7 @@ function settingsTab() {
     return kept ? el("div", { class: "conflict small", role: "group", tabindex: "-1", "data-focus": LISTS[kind].one + "-conflict", "aria-label": "Unsaved " + LISTS[kind].one + " edit" },
       el("div", { text: "Not saved: the " + LISTS[kind].one + "s changed first. Your text:" }),
       el("pre", { text: kept.text }),
-      !writes.carryable(kind, revisionOf(kind)) ? el("div", { text: "The list is refreshing. You can use this edit on a row when it arrives." }) : null,
+      !writes.carryable(kind, revisionOf(kind) - lag[kind]) ? el("div", { text: "The list is refreshing. You can use this edit on a row when it arrives." }) : null,
       el("button", { type: "button", onclick: () => { writes.cancel(kept.id); render(true); }, text: "Discard my edit" })) : null;
   };
   // Each list's polite status line, with Undo after a removal.
@@ -1419,12 +1419,7 @@ function unlock() {
     el("p", { class: "small", text: "Requests without this token, or from a page not served here, are refused. That stops other websites open in your browser from steering the agent or spending money. A new token is issued each time the host starts." }));
 }
 
-let renderedSelection = null, timelineLength = 0, renderOwed = false, pointerDown = false;
-// An owed render runs once focus settles, never between a press and its click.
-const owedRender = () => setTimeout(() => { if (renderOwed && !pointerDown) render(); }, 0);
-addEventListener("focusout", owedRender);
-addEventListener("pointerdown", () => { pointerDown = true; });
-for (const end of ["pointerup", "pointercancel"]) addEventListener(end, () => { pointerDown = false; owedRender(); });
+let renderedSelection = null, timelineLength = 0;
 function render(force = false) {
   if (view) session.observe(ui.agent, view.queuedMessages);
   const entry = selected();
@@ -1462,8 +1457,7 @@ function render(force = false) {
   const timeline = token && ready() && view && !ui.reopening && ui.tab === "timeline";
   if (!changed && timeline && queue && queue.contains(document.activeElement)) return;
   // Settings fields and inputs keep the old protection: never rebuild under them.
-  if (!changed && ((activeTag === "INPUT" || activeTag === "SELECT") || (activeTag === "TEXTAREA" && ui.tab === "settings"))) { renderOwed = true; return; }
-  renderOwed = false;
+  if (!changed && ((activeTag === "INPUT" || activeTag === "SELECT") || (activeTag === "TEXTAREA" && ui.tab === "settings"))) return;
   // Queue and admission feedback update above without rebuilding a typed draft.
   // An empty composer keeps the existing full live refresh and gets focus back.
   const taHadFocus = activeTag === "TEXTAREA";
