@@ -2174,6 +2174,29 @@ test("a kept add draft survives a dropped stream and a failed poll", async () =>
   } finally { setup.renderer.destroy(); host.server.stop(true); }
 }, 30_000);
 
+test("at 80x24 with ten orders, a kept add draft is on screen after a dropped stream and a failed poll", async () => {
+  const host = await ordersHost(tenOrders, 5, { paused: true, frozen: true });
+  const { setup, until, keys } = await draw(80, 24, host.server.url.origin);
+  try {
+    await until((frame) => frame.includes("SPENDING FROZEN"));
+    await until(() => host.streaming());
+    keys.pressKey("2");
+    await until((frame) => frame.includes("Standing orders"));
+    keys.pressKey("a");
+    await until(() => focused(setup));
+    await keys.typeText("Visible words");
+    await until((frame) => frame.includes("Visible words"));
+    host.state.down = true;
+    host.drop();
+    await until((frame) => frame.includes("Can't reach the console"));
+    host.state.down = false;
+    await until((frame) => !frame.includes("Can't reach the console") && focused(setup));
+    await Bun.sleep(400);
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("Visible words");
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
 test("a live update during a pending edit keeps the cursor and the typed text", async () => {
   const host = await ordersHost(["ABCDE"]);
   const { setup, until, keys } = await openOrders(host, "1. ABCDE");

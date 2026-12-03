@@ -411,7 +411,8 @@ export function App(p: AppProps) {
   // The editor scrolls into view when it opens and whenever its place in the content or the viewport height changes; a live edit that keeps an order's height leaves the operator's scroll alone.
   let editorSeen: string | undefined;
   createEffect(() => {
-    if (editorLayout() === undefined) { editorSeen = undefined; return; }
+    // Settings is torn down while the console is out of reach and rebuilt at the top, so the place seen before no longer holds.
+    if (editorLayout() === undefined || !drawn()) { editorSeen = undefined; return; }
     const reveal = () => {
       renderer.removePostProcessFn(reveal);
       const editor = settingsScroll?.content.findDescendantById("new-order");
