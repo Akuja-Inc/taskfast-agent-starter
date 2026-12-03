@@ -1204,6 +1204,7 @@ test("at 80x24 a live update that wraps the first order keeps the new-order draf
     await until(() => setup.renderer.currentFocusedEditor !== null);
     await keys.typeText("Visible words");
     await until((frame) => frame.includes("Visible words"));
+    await until(() => host.streaming());
     host.push(["Long words ".repeat(12), ...tenOrders.slice(1, 9), "Marker ten."]);
     await until((frame) => frame.includes("Marker ten.") && frame.includes("Visible words"));
   } finally { release(); setup.renderer.destroy(); host.server.stop(true); }
@@ -1241,6 +1242,7 @@ test("at 80x24 a live update that edits the first order without wrapping leaves 
     await until((frame) => frame.includes("Visible words"));
     for (let tries = 0; tries < 20; tries++) await setup.mockMouse.scroll(10, 12, "up");
     await until((frame) => frame.includes("1. Order 1."));
+    await until(() => host.streaming());
     host.push(["Edited 1.", ...tenOrders.slice(1)]);
     await until((frame) => frame.includes("1. Edited 1."));
     await Bun.sleep(400);
@@ -1266,6 +1268,7 @@ test("at 80x24 a freeze banner that appears under an open new-order editor keeps
     await until(() => setup.renderer.currentFocusedEditor !== null);
     await keys.typeText("Visible words");
     await until((frame) => frame.includes("Visible words"));
+    await until(() => host.streaming());
     host.push(tenOrders, 5, { paused: true, frozen: true });
     await until((frame) => frame.includes("SPENDING FROZEN"));
     await Bun.sleep(300);
@@ -1305,6 +1308,7 @@ test("at 80x24 an unchanged live view leaves a mouse scroll up to the first orde
     await until((frame) => frame.includes("Visible words"));
     for (let tries = 0; tries < 20; tries++) await setup.mockMouse.scroll(10, 12, "up");
     await until((frame) => frame.includes("1. Order 1."));
+    await until(() => host.streaming());
     host.push();
     await Bun.sleep(400);
     await setup.renderOnce();
