@@ -388,6 +388,7 @@ export function App(p: AppProps) {
     // A line opened by this key gets the keyboard after it, so the key isn't typed into it.
     if (next.ui.editing) {
       const entry = agent(), epoch = gen;
+      clearTimeout(opening);
       opening = setTimeout(() => { if (current(entry, epoch)) setUi(next.ui); }, 0);
     }
     else setUi(next.ui);

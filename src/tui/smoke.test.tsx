@@ -2323,6 +2323,7 @@ test("enter on a field, tab and e in one burst leave the kept order edit open an
     keys.pressTab();
     await until((frame) => frame.includes("▶ Temperament"));
     keys.pressEnter();
+    keys.pressEnter();
     keys.pressTab();
     keys.pressKey("e");
     await until(() => focused(setup));
