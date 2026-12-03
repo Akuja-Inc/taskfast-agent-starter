@@ -1727,12 +1727,13 @@ test("clears the sent settings draft when the reopen arrives before the save is 
 // A fake host serving one agent's orders from memory. The next write waits on hold() after it is applied; push() sends a live view.
 async function ordersHost(rows: string[], revision = 5) {
   const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const state = { rows, revision, gate: null as Promise<void> | null, fail: null as { status: number; error: string } | null, lose: false, writes: [] as { method: string; path: string; body: { text?: string; expect?: string; revision?: number } }[] };
+  const state = { rows, revision, gate: null as Promise<void> | null, fail: null as { status: number; error: string } | null, lose: false, down: false, writes: [] as { method: string; path: string; body: { text?: string; expect?: string; revision?: number } }[] };
   let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     const path = new URL(req.url).pathname;
     if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", generation: 1, state: "ready" }] });
     if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { stream = controller; controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    if (path === "/api/agents/shop" && state.down) return Response.json({ error: "host down" }, { status: 503 });
     if (path === "/api/agents/shop") return Response.json({ ...base, operator: { ...base.operator, orders: [...state.rows], orderRevision: state.revision } });
     const write = /^\/api\/agents\/shop\/orders(?:\/(\d+))?$/.exec(path);
     if (write && req.method !== "GET") {
@@ -1757,6 +1758,7 @@ async function ordersHost(rows: string[], revision = 5) {
     server, state,
     writes: state.writes,
     streaming: () => stream !== undefined,
+    drop() { stream!.close(); stream = undefined; },
     hold() { let release = () => {}; state.gate = new Promise<void>((resolve) => { release = resolve; }); return release; },
     push(shown = state.rows, shownRevision = state.revision) {
       const view = { ...base, operator: { ...base.operator, orders: [...shown], orderRevision: shownRevision } };
@@ -2158,5 +2160,46 @@ test("a delete reply that displaced an edit offers e only after a list newer tha
     expect(frame).not.toContain("e use on selected row");
     host.push();
     await until((shown) => shown.includes("e use on selected row"));
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("a kept add draft survives a dropped stream and a failed poll", async () => {
+  const host = await ordersHost([]);
+  const { setup, until, keys } = await openOrders(host);
+  try {
+    keys.pressKey("a");
+    await until(() => focused(setup));
+    await keys.typeText("Skip phone jobs");
+    host.state.down = true;
+    host.drop();
+    await until((frame) => frame.includes("Can't reach the console"));
+    host.state.down = false;
+    const frame = await until((shown) => shown.includes("Standing orders") && focused(setup));
+    expect(frame).toContain("Skip phone jobs");
+    await keys.typeText(" today");
+    await until((shown) => shown.includes("Skip phone jobs today"));
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("a live update during a pending edit keeps the cursor and the typed text", async () => {
+  const host = await ordersHost(["ABCDE"]);
+  const { setup, until, keys } = await openOrders(host, "1. ABCDE");
+  try {
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("x");
+    const release = host.hold();
+    keys.pressEnter();
+    await until(() => host.writes.length === 1);
+    keys.pressKey("a", { ctrl: true });
+    host.push();
+    await until((frame) => frame.includes("ABCDEx") && focused(setup));
+    await keys.typeText("Z");
+    release();
+    await until((frame) => frame.includes("Order saved."));
+    expect(host.writes.at(-1)!.body.text).toBe("ABCDEx");
+    await until((frame) => frame.includes("ZABCDEx") || frame.includes("e use on selected row"));
+    expect(setup.captureCharFrame()).toContain("ZABCDEx");
   } finally { setup.renderer.destroy(); host.server.stop(true); }
 }, 30_000);

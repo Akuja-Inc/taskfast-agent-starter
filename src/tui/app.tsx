@@ -3,7 +3,7 @@
 import type { KeyEvent } from "@opentui/core";
 import type { ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard, useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid";
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Index, onCleanup, Show, untrack } from "solid-js";
 import type { ConsoleView } from "../console.js";
 import { consoleDrafts, type DraftOutcome } from "../console-drafts.js";
 import { follow } from "../console-live.js";
@@ -593,14 +593,14 @@ export function App(p: AppProps) {
               <box flexDirection={narrow() ? "column" : "row"} flexGrow={1} minHeight={0}>
                 <scrollbox ref={(box: ScrollBoxRenderable) => { settingsScroll = box; }} flexGrow={1} flexShrink={1} minHeight={0}>
                   <box flexDirection="column" border borderColor={ui().panel === "orders" ? ACCENT : MUTED} title=" Standing orders · a add · d delete · e use kept edit " paddingX={1}>
-                    <For each={s().sidebar.orders} fallback={<text fg={MUTED}>None yet. The agent reads these on every turn and can't remove them. Orders guide the agent. Nothing enforces them.</text>}>
-                      {(order, at) => <Show when={ui().editing === "orderEdit" && editor()?.target?.index === at()} fallback={<text id={`order-${at()}`}>{`${pickedRow() === at() ? "▶ " : "  "}${at() + 1}. ${order}`}</text>}>
+                    <Index each={s().sidebar.orders} fallback={<text fg={MUTED}>None yet. The agent reads these on every turn and can't remove them. Orders guide the agent. Nothing enforces them.</text>}>
+                      {(order, at) => <Show when={ui().editing === "orderEdit" && editor()?.target?.index === at} fallback={<text id={`order-${at}`}>{`${pickedRow() === at ? "▶ " : "  "}${at + 1}. ${order()}`}</text>}>
                         {rowInput()}
                       </Show>}
-                    </For>
+                    </Index>
                     <Show when={ui().editing === "orderEdit" && editor() && editor()!.target!.index >= s().sidebar.orders.length}>{rowInput()}</Show>
                     <Show when={ui().editing === "order"}>
-                      <input id="new-order" focused placeholder="New standing order; enter adds it" onInput={(text: string) => { const held = writes.get("add:orders"); if (held) writes.type(held.id, text); touch(); }} onSubmit={(text: unknown) => { const held = writes.get("add:orders"); if (!held) return; writes.type(held.id, String(text)); if (held.unsure === String(text).trim()) return setNotice(UNSURE); void changeOrders("POST", "orders", undefined, held.id); }} />
+                      <input id="new-order" focused value={untrack(orderDraft)} placeholder="New standing order; enter adds it" onInput={(text: string) => { const held = writes.get("add:orders"); if (held) writes.type(held.id, text); touch(); }} onSubmit={(text: unknown) => { const held = writes.get("add:orders"); if (!held) return; writes.type(held.id, String(text)); if (held.unsure === String(text).trim()) return setNotice(UNSURE); void changeOrders("POST", "orders", undefined, held.id); }} />
                       <Show when={projection.mentionsMoney(orderDraft())}><text fg={WARN}>Orders guide the agent. Nothing enforces them. The cap that holds is the spending limits below.</text></Show>
                     </Show>
                   </box>
