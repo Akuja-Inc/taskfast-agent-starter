@@ -2675,3 +2675,51 @@ it("the poll tick render rebuilds the whole page, never only the list", async ()
   expect(page.app.querySelector('header')).not.toBe(header);
   expect(page.app.querySelectorAll('.reads-block')[2]).not.toBe(orders);
 });
+
+// starter#223 R1: a poll tick never redraws under a pointer press in progress.
+it("a poll tick between mousedown and mouseup on Add, with focus on no control, keeps Add and sends exactly one request", async () => {
+  const { page, calls, add } = await refusedWithFocusedAdd();
+  const button = add.querySelector('button')!;
+  page.document.activeElement = null;
+  page.events.get('pointerdown')?.({});
+  page.tick();
+  await settle();
+  expect(page.app.contains(button)).toBe(true);
+  page.events.get('pointerup')?.({});
+  add.listeners.submit[0]({ preventDefault() {} });
+  await settle();
+  expect(calls.filter(([method]) => method === 'POST').length).toBe(1);
+  page.tick();
+  await settle();
+  expect(carryButtons(page).length).toBeGreaterThan(0);
+});
+
+it("a poll tick during a press on the poll interval label keeps the field, which takes focus after release", async () => {
+  const { page } = await refusedWithFocusedAdd();
+  const label = page.app.querySelector('#poll-interval')!.parentElement!;
+  const field = label.querySelector('#poll-interval')!;
+  page.document.activeElement = null;
+  page.events.get('pointerdown')?.({});
+  page.tick();
+  await settle();
+  expect(page.app.querySelector('#poll-interval')).toBe(field);
+  page.events.get('pointerup')?.({});
+  field.focus();
+  expect(page.document.activeElement).toBe(field);
+  page.tick();
+  await settle();
+  expect(page.app.querySelector('#poll-interval')).toBe(field);
+});
+
+it("a cancelled press releases the deferral, so the next tick draws Use my edit", async () => {
+  const { page } = await refusedWithFocusedAdd();
+  page.document.activeElement = null;
+  page.events.get('pointerdown')?.({});
+  page.tick();
+  await settle();
+  expect(carryButtons(page)).toEqual([]);
+  page.events.get('pointercancel')?.({});
+  page.tick();
+  await settle();
+  expect(carryButtons(page).length).toBe(2);
+});
