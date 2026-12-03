@@ -430,7 +430,7 @@ async function changeList(kind, method, action, body, done, draftId) {
   if (outcome.ok) {
     if (ui.agent === sentTo && view) {
       const applied = revisionOf(kind) === sentAt;
-      if (applied) { if (kind === "orders") view.operator.orderRevision += 1; else view.notesRevision += 1; }
+      if (applied) { lag[kind] += 1; if (kind === "orders") view.operator.orderRevision += 1; else view.notesRevision += 1; }
       writes.bumped(kind, sentAt, method === "DELETE" ? Number(action.split("/").pop()) : undefined);
       focus = done(applied, ack, { body });
       writes.viewed(kind, items(kind).length);
@@ -548,9 +548,10 @@ const plain = (node) => node.text !== undefined ? node.text
 let following = { key: null, up: false, stop: () => {} };
 let detailRequest = null, rosterRequest = null;
 // A list response older than the shown one (a poll that began before our write acked) is dropped.
+const lag = { orders: 0, notes: 0 }; // local bumps after our own writes; only a host list counts as newer
 function takeView(next) {
   if (view && (next.operator.orderRevision < view.operator.orderRevision || next.notesRevision < view.notesRevision)) return false;
-  view = next;
+  view = next; lag.orders = lag.notes = 0;
   writes.viewed("orders", items("orders").length); writes.viewed("notes", items("notes").length);
   render();
   return true;
@@ -1310,7 +1311,7 @@ function settingsTab() {
       el("button", { type: "button", onclick: () => editRow(kind, index), text: "Cancel" }));
     const kept = stranded(kind), drawn = revisionOf(kind);
     return [content(item), el("span", { class: "row-actions" },
-      kept && writes.changed(kept) && writes.carryable(kind, drawn) ? el("button", { class: "sq", "aria-label": "Use my edit on " + one + " " + n, title: "Use my edit on " + one + " " + n, onclick: bound(kind, drawn, () => { writes.carry(kept.id, { index, expect: item, revision: drawn }); render(true); document.querySelector("#" + one + "-edit")?.focus({ preventScroll: true }); }) }, pict("pencil", 13)) : null,
+      kept && writes.changed(kept) && writes.carryable(kind, drawn - lag[kind]) ? el("button", { class: "sq", "aria-label": "Use my edit on " + one + " " + n, title: "Use my edit on " + one + " " + n, onclick: bound(kind, drawn, () => { writes.carry(kept.id, { index, expect: item, revision: drawn }); render(true); document.querySelector("#" + one + "-edit")?.focus({ preventScroll: true }); }) }, pict("pencil", 13)) : null,
       el("button", { class: "sq", "data-focus": one + "-edit:" + index, "aria-label": "Edit " + one + " " + n, title: "Edit " + one + " " + n, onclick: bound(kind, drawn, () => editRow(kind, index, item, drawn)) }, pict("pencil", 13)),
       // Removal pins the exact text shown; the server refuses with a 409 when that index no longer holds it.
       el("button", { class: "sq", "data-focus": one + "-x:" + index, "aria-label": "Remove " + one + " " + n, title: "Remove " + one + " " + n, onclick: bound(kind, drawn, () => changeList(kind, "DELETE", kind + "/" + index, { expect: item, revision: drawn }, (applied) => {
@@ -1418,9 +1419,12 @@ function unlock() {
     el("p", { class: "small", text: "Requests without this token, or from a page not served here, are refused. That stops other websites open in your browser from steering the agent or spending money. A new token is issued each time the host starts." }));
 }
 
-let renderedSelection = null, timelineLength = 0, renderOwed = false;
-// A render skipped under a focused input runs once focus has settled elsewhere.
-addEventListener("focusout", () => setTimeout(() => { if (renderOwed) render(); }, 0));
+let renderedSelection = null, timelineLength = 0, renderOwed = false, pointerDown = false;
+// An owed render runs once focus settles, never between a press and its click.
+const owedRender = () => setTimeout(() => { if (renderOwed && !pointerDown) render(); }, 0);
+addEventListener("focusout", owedRender);
+addEventListener("pointerdown", () => { pointerDown = true; });
+for (const end of ["pointerup", "pointercancel"]) addEventListener(end, () => { pointerDown = false; owedRender(); });
 function render(force = false) {
   if (view) session.observe(ui.agent, view.queuedMessages);
   const entry = selected();

@@ -2583,3 +2583,49 @@ it("a newer list that arrives while Add order has focus redraws the conflict con
   expect(carryButtons(page).length).toBe(2);
   expect(page.app.querySelector('#order-input')!.getAttribute('value')).toBe('Typing');
 });
+
+// starter#211 round 3
+it("an Add that succeeds locally is not a newer list: no Use my edit until the host sends one", async () => {
+  const { page, view, orderBlock, pencil, type, submit } = bothLists(['Old', 'Other'], [], (method) => method === 'PUT' ? conflictReply('orders changed; refresh') : method === 'POST' ? new Response(null, { status: 204 }) : new Promise<Response>(() => {}));
+  page.streamUp(false);
+  pencil(orderBlock, 0).listeners.click[0]({});
+  type('#order-edit', 'Mine');
+  submit('#order-edit');
+  await settle();
+  expect(carryButtons(page)).toEqual([]);
+  type('#order-input', 'New job');
+  submit('#order-input');
+  await settle();
+  expect(carryButtons(page)).toEqual([]);
+  page.acceptView(view({ orders: ['Fresh', 'Other', 'New job'], orderRevision: 9 }));
+  page.document.activeElement = null;
+  page.events.get('focusout')!({});
+  await settle();
+  expect(carryButtons(page).length).toBe(3);
+});
+
+it("an owed render waits for the pointer press to end, so the Add click still submits", async () => {
+  const { page, calls, view, orderBlock, pencil, type, submit } = bothLists(['Old', 'Other'], [], (method) => method === 'PUT' ? conflictReply('orders changed; refresh') : method === 'POST' ? new Response(null, { status: 204 }) : new Promise<Response>(() => {}));
+  page.streamUp(false);
+  pencil(orderBlock, 0).listeners.click[0]({});
+  type('#order-edit', 'Mine');
+  submit('#order-edit');
+  await settle();
+  const input = page.app.querySelector('#order-input')!;
+  type('#order-input', 'Typing');
+  input.focus();
+  page.acceptView(view({ orders: ['Fresh', 'Other'], orderRevision: 8 }));
+  const add = input.closest('form')!;
+  page.events.get('pointerdown')!({});
+  page.document.activeElement = null;
+  page.events.get('focusout')!({});
+  await settle();
+  expect(input.closest('form')).toBe(add);
+  expect(page.app.querySelector('#order-input')).toBe(input);
+  add.listeners.submit[0]({ preventDefault() {} });
+  await settle();
+  expect(calls.filter(([method]) => method === 'POST').length).toBe(1);
+  page.events.get('pointerup')!({});
+  await settle();
+  expect(conflictBox(page)!.textContent).not.toContain('refreshing');
+});
