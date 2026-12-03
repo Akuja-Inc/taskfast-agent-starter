@@ -404,8 +404,18 @@ export function App(p: AppProps) {
     if (ui().panel === "queue" && present && sidebarScroll) sidebarScroll.scrollChildIntoView(`queue-${id}`);
   });
   createEffect(() => {
-    const target = ui().panel === "orders" ? `order-${ui().order.index}` : ui().panel === "fields" ? `field-${FIELDS[ui().field]}` : undefined;
+    const target = ui().editing === "order" ? undefined : ui().panel === "orders" ? `order-${ui().order.index}` : ui().panel === "fields" ? `field-${FIELDS[ui().field]}` : undefined;
     if (ui().tab === "settings" && target && settingsScroll) settingsScroll.scrollChildIntoView(target);
+  });
+  const editorLayout = createMemo(() => ui().editing === "order" ? `${dims().width}x${dims().height}|${drawn()?.frozen}|${view()?.operator.paused}|${lost()}|${notice()}\n${(drawn()?.sidebar.orders ?? []).join("\n")}` : undefined);
+  createEffect(() => {
+    if (editorLayout() === undefined) return;
+    const reveal = () => {
+      renderer.removePostProcessFn(reveal);
+      if (ui().editing === "order" && settingsScroll) settingsScroll.scrollChildIntoView("new-order");
+    };
+    renderer.addPostProcessFn(reveal);
+    renderer.requestRender();
   });
   const startup = () => { const entry = agent(); return entry && startupScreen(entry); };
   const banner = () => { const listing = list(); return listing && environmentBanner(listing.env); };
@@ -590,7 +600,7 @@ export function App(p: AppProps) {
                     </For>
                     <Show when={ui().editing === "orderEdit" && editor() && editor()!.target!.index >= s().sidebar.orders.length}>{rowInput()}</Show>
                     <Show when={ui().editing === "order"}>
-                      <input focused placeholder="New standing order; enter adds it" onInput={(text: string) => { const held = writes.get("add:orders"); if (held) writes.type(held.id, text); touch(); }} onSubmit={(text: unknown) => { const held = writes.get("add:orders"); if (!held) return; writes.type(held.id, String(text)); if (held.unsure === String(text).trim()) return setNotice(UNSURE); void changeOrders("POST", "orders", undefined, held.id); }} />
+                      <input id="new-order" focused placeholder="New standing order; enter adds it" onInput={(text: string) => { const held = writes.get("add:orders"); if (held) writes.type(held.id, text); touch(); }} onSubmit={(text: unknown) => { const held = writes.get("add:orders"); if (!held) return; writes.type(held.id, String(text)); if (held.unsure === String(text).trim()) return setNotice(UNSURE); void changeOrders("POST", "orders", undefined, held.id); }} />
                       <Show when={projection.mentionsMoney(orderDraft())}><text fg={WARN}>Orders guide the agent. Nothing enforces them. The cap that holds is the spending limits below.</text></Show>
                     </Show>
                   </box>
