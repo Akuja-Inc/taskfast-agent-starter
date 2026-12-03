@@ -2298,7 +2298,8 @@ it("refuses a Remove drawn for an older list after a redraw was suppressed", asy
   type('#order-edit', 'Edit 2');
   submit('#order-edit');
   await settle();
-  expect(page.document.activeElement!.getAttribute('id')).toBe('order-input');
+  expect(page.document.activeElement!.getAttribute('data-focus')).toBe('order-conflict');
+  page.app.querySelector('#order-input')!.focus();
   page.acceptView(view({ orders: ['Edit', 'Marker', 'X'], orderRevision: 8 }));
   remove(orderBlock, 2).listeners.click[0]({});
   await settle();
@@ -2400,4 +2401,204 @@ it.each([[false], [true]])("a delete above an open editor warns, and offers carr
   page.setDiscard(false);
   page.selectTab('timeline');
   expect(page.ui.tab).toBe(typed ? 'settings' : 'timeline');
+});
+
+// starter#211: a refused save is recorded by the shared draft rules, and a newer list reaches the page through the normal render.
+const conflictBox = (page: { app: FakeNode }, one = 'order') => page.app.querySelector('.conflict[data-focus="' + one + '-conflict"]');
+const focusIsDrawn = (page: { app: FakeNode; document: { activeElement: FakeNode | null } }) => nodes(page.app).includes(page.document.activeElement!);
+const carryTo = (page: { app: FakeNode }, row: number) => carryButtons(page).find((node) => node.getAttribute('aria-label') === 'Use my edit on order ' + row)!;
+
+it("with the stream up, a refused save offers no carry until a newer list arrives, then carries onto the new row", async () => {
+  const answers = [() => conflictReply('orders changed; refresh'), () => new Response(null, { status: 204 })];
+  const { page, calls, view, orderBlock, pencil, type, submit } = bothLists(['Old', 'Other'], [], () => answers.shift()!());
+  pencil(orderBlock, 0).listeners.click[0]({});
+  type('#order-edit', 'Mine');
+  submit('#order-edit');
+  await settle();
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('refreshing');
+  expect(carryButtons(page)).toEqual([]);
+  page.acceptView(view({ orders: ['Fresh', 'Other', 'New'], orderRevision: 8 }));
+  expect(page.app.querySelector('.conflict')!.textContent).not.toContain('refreshing');
+  expect(carryButtons(page).length).toBe(3);
+  carryTo(page, 3).listeners.click[0]({});
+  submit('#order-edit');
+  await settle();
+  expect(calls.at(-1)).toEqual(['PUT', '/api/agents/shop/orders/2', { expect: 'New', text: 'Mine', revision: 8 }]);
+});
+
+it("offers carry at once when the shown list is already newer than the refused request", async () => {
+  const { page, view, orderBlock, pencil, type, submit } = bothLists(['A', 'B'], [], () => conflictReply('orders changed; refresh'));
+  pencil(orderBlock, 0).listeners.click[0]({});
+  page.acceptView(view({ orders: ['A', 'B'], orderRevision: 8 }));
+  type('#order-edit', 'Mine');
+  submit('#order-edit');
+  await settle();
+  expect(page.app.querySelector('.conflict')!.textContent).not.toContain('refreshing');
+  expect(carryButtons(page).length).toBe(2);
+});
+
+it("a second live list keeps a row-gone edit in the conflict box instead of showing it on another order", async () => {
+  const { page, calls, view, orderBlock, pencil, type, submit } = bothLists(['A', 'B'], [], () => new Response(null, { status: 204 }));
+  pencil(orderBlock, 1).listeners.click[0]({});
+  type('#order-edit', 'B2');
+  page.document.activeElement = null;
+  page.acceptView(view({ orders: ['A'], orderRevision: 8 }));
+  page.document.activeElement = null;
+  page.acceptView(view({ orders: ['A', 'C'], orderRevision: 9 }));
+  expect(page.app.querySelector('#order-edit')).toBeNull();
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('B2');
+  expect(carryButtons(page).length).toBe(2);
+  expect(calls).toEqual([]);
+  carryTo(page, 2).listeners.click[0]({});
+  submit('#order-edit');
+  await settle();
+  expect(calls).toEqual([['PUT', '/api/agents/shop/orders/1', { expect: 'C', text: 'B2', revision: 9 }]]);
+});
+
+it("Enter in an editor that a live list left conflicted sends nothing and moves focus to the conflict box", async () => {
+  const { page, calls, view, orderBlock, pencil, type, submit } = bothLists(['A', 'B'], [], () => new Response(null, { status: 204 }));
+  pencil(orderBlock, 1).listeners.click[0]({});
+  type('#order-edit', 'B2');
+  page.acceptView(view({ orders: ['A'], orderRevision: 8 }));
+  page.acceptView(view({ orders: ['A', 'C'], orderRevision: 9 }));
+  submit('#order-edit');
+  await settle();
+  expect(calls.filter(([method]) => method === 'PUT')).toEqual([]);
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('B2');
+  expect(page.document.activeElement).toBe(conflictBox(page));
+  expect(focusIsDrawn(page)).toBe(true);
+});
+
+it.each([['order', 'orders', 'orders changed; refresh'], ['note', 'notes', 'notes changed; refresh']])("focus after a refused %s edit goes to the conflict box, not to a row control", async (one, _list, error) => {
+  const { page, noteBlock, orderBlock, pencil, type, submit } = bothLists(['O1', 'O2'], ['N1', 'N2'], () => conflictReply(error));
+  pencil(one === 'order' ? orderBlock : noteBlock, 0).listeners.click[0]({});
+  type('#' + one + '-edit', 'Mine');
+  submit('#' + one + '-edit');
+  await settle();
+  expect(page.document.activeElement).toBe(conflictBox(page, one));
+  expect(focusIsDrawn(page)).toBe(true);
+});
+
+it("a Use my edit button drawn for [A, B] is not focused after a live list [B, C], and its stale click writes nothing", async () => {
+  const { page, calls, view, orderBlock, pencil, type, submit, notice } = bothLists(['A', 'B'], [], () => conflictReply('orders changed; refresh'));
+  pencil(orderBlock, 0).listeners.click[0]({});
+  type('#order-edit', 'Mine');
+  submit('#order-edit');
+  await settle();
+  page.acceptView(view({ orders: ['A', 'B'], orderRevision: 8 }));
+  const old = carryTo(page, 2);
+  old.focus();
+  page.acceptView(view({ orders: ['B', 'C'], orderRevision: 9 }));
+  expect(focusIsDrawn(page)).toBe(false);
+  old.listeners.click[0]({});
+  await settle();
+  expect(calls.filter(([method]) => method === 'PUT')).toHaveLength(1);
+  expect(notice().textContent).toBe('The list changed. Pick the row again.');
+});
+
+it("a live view redraws the header, notes and conflict box under a focused Resume button", async () => {
+  const { page, view, orderBlock, noteBlock, pencil, type, submit } = bothLists(['A', 'B'], ['Old note'], () => conflictReply('orders changed; refresh'));
+  pencil(orderBlock, 1).listeners.click[0]({});
+  type('#order-edit', 'B2');
+  submit('#order-edit');
+  await settle();
+  nodes(page.app).find((node) => node.tagName === 'BUTTON' && node.textContent === 'Resume')!.focus();
+  const next = view({ orders: ['A'], orderRevision: 9, notes: ['New note'] });
+  next.operator.paused = false;
+  page.acceptView(next);
+  expect(nodes(page.app).some((node) => node.tagName === 'BUTTON' && node.textContent === 'Pause')).toBe(true);
+  expect(nodes(page.app).some((node) => node.tagName === 'BUTTON' && node.textContent === 'Resume')).toBe(false);
+  expect(noteBlock().textContent).toContain('New note');
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('B2');
+});
+
+it.each([['stream up', true], ['stream down', false]])("a newer order list keeps the Timeline composer element, text and selection (%s)", async (_name, up) => {
+  const { page, view, orderBlock, remove } = bothLists(['A', 'B'], [], (method) => method === 'DELETE' ? conflictReply('orders changed; refresh') : method === 'GET' ? new Promise<Response>(() => {}) : new Response(null, { status: 204 }));
+  page.streamUp(up);
+  remove(orderBlock, 0).listeners.click[0]({});
+  await settle();
+  page.selectTab('timeline');
+  const textarea = page.app.querySelector('form.composer textarea')!;
+  page.document.activeElement = textarea;
+  textarea.value = page.ui.draft = 'Typing a message';
+  textarea.selectionStart = 2; textarea.selectionEnd = 6;
+  page.acceptView(view({ orders: ['B'], orderRevision: 8 }));
+  expect(page.app.querySelector('form.composer textarea')).toBe(textarea);
+  expect([textarea.value, textarea.selectionStart, textarea.selectionEnd]).toEqual(['Typing a message', 2, 6]);
+});
+
+// starter#211 round 2.
+it.each([
+  ['a server error', () => new Response(JSON.stringify({ error: 'boom' }), { status: 500 })],
+  ['a network error', () => Promise.reject(new TypeError('network down'))],
+])("a failed save (%s) after a live update removed its row shows the draft in the conflict box", async (_name, fail) => {
+  let release: (r: Promise<Response> | Response) => void = () => {};
+  const { page, view, orderBlock, pencil, type, submit } = bothLists(['A', 'B'], [], (method) => method === 'PUT' ? new Promise<Response>((resolve) => { release = resolve; }) : new Response(null, { status: 204 }));
+  pencil(orderBlock, 1).listeners.click[0]({});
+  type('#order-edit', 'B mine');
+  submit('#order-edit');
+  page.acceptView(view({ orders: ['A'], orderRevision: 8 }));
+  release(fail());
+  await settle();
+  expect(conflictBox(page)!.textContent).toContain('B mine');
+});
+
+it("a second refusal at an older revision keeps the higher refused revision, so no carry until a newer list", async () => {
+  const polls: ((response: Response) => void)[] = [];
+  const { page, calls, view, orderBlock, pencil, remove, type, submit } = bothLists(['A', 'B', 'C'], [], (method) => method === 'GET' ? new Promise<Response>((resolve) => { polls.push(resolve); }) : conflictReply('orders changed; refresh'));
+  page.streamUp(false);
+  pencil(orderBlock, 0).listeners.click[0]({});
+  type('#order-edit', 'Mine');
+  page.acceptView(view({ orders: ['A', 'B', 'C'], orderRevision: 8 }));
+  page.document.activeElement = null;
+  page.render();
+  remove(orderBlock, 2).listeners.click[0]({});
+  await settle();
+  submit('#order-edit');
+  await settle();
+  expect(carryButtons(page)).toEqual([]);
+  page.acceptView(view({ orders: ['A', 'B', 'C'], orderRevision: 8 }));
+  expect(carryButtons(page)).toEqual([]);
+  page.acceptView(view({ orders: ['A', 'B', 'C'], orderRevision: 9 }));
+  expect(carryButtons(page).length).toBe(3);
+});
+
+// starter#211 round 3
+it("an Add that succeeds locally is not a newer list: no Use my edit until the host sends one", async () => {
+  const { page, view, orderBlock, pencil, type, submit } = bothLists(['Old', 'Other'], [], (method) => method === 'PUT' ? conflictReply('orders changed; refresh') : method === 'POST' ? new Response(null, { status: 204 }) : new Promise<Response>(() => {}));
+  page.streamUp(false);
+  pencil(orderBlock, 0).listeners.click[0]({});
+  type('#order-edit', 'Mine');
+  submit('#order-edit');
+  await settle();
+  expect(carryButtons(page)).toEqual([]);
+  type('#order-input', 'New job');
+  submit('#order-input');
+  await settle();
+  expect(carryButtons(page)).toEqual([]);
+  expect(conflictBox(page)!.textContent).toContain('refreshing');
+  page.document.activeElement = null;
+  page.acceptView(view({ orders: ['Fresh', 'Other', 'New job'], orderRevision: 9 }));
+  expect(carryButtons(page).length).toBe(3);
+});
+
+it("typing in Add order, a live update, then Tab and Enter on Add still sends the order", async () => {
+  const { page, calls, view, orderBlock, pencil, type, submit } = bothLists(['Old', 'Other'], [], (method) => method === 'PUT' ? conflictReply('orders changed; refresh') : method === 'POST' ? new Response(null, { status: 204 }) : new Promise<Response>(() => {}));
+  page.streamUp(false);
+  pencil(orderBlock, 0).listeners.click[0]({});
+  type('#order-edit', 'Mine');
+  submit('#order-edit');
+  await settle();
+  const input = page.app.querySelector('#order-input')!;
+  type('#order-input', 'Typing');
+  input.focus();
+  page.acceptView(view({ orders: ['Fresh', 'Other'], orderRevision: 8 }));
+  const add = input.closest('form')!;
+  page.document.activeElement = null;
+  page.events.get('focusout')?.({});
+  await settle();
+  expect(page.app.querySelector('#order-input')).toBe(input);
+  add.listeners.submit[0]({ preventDefault() {} });
+  await settle();
+  expect(calls.filter(([method]) => method === 'POST').length).toBe(1);
 });

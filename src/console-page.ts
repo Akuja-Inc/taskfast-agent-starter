@@ -405,17 +405,17 @@ const LISTS = {
   notes: { one: "note", One: "Note", changed: "Notes changed. The list now shows the current notes." },
 };
 const revisionOf = (kind) => kind === "orders" ? view.operator.orderRevision : view.notesRevision;
+const items = (kind) => kind === "orders" ? view.operator.orders : view.notes;
+const conflictBox = (kind) => document.querySelector('[data-focus="' + LISTS[kind].one + '-conflict"]');
 // One write at a time per agent and list: a second one would be sent against a revision the first is about to move.
 const pending = new Map();
-// Lists whose last write was rejected as stale and whose fresh copy has not arrived yet: rows drawn now are the ones the server refused.
-const stale = new Set();
-let rejected = 0;
 async function changeList(kind, method, action, body, done, draftId) {
   const held = ui.agent + " " + kind;
   // A repeat submit of the draft already in flight changes nothing, so it must not redraw its input.
   if (draftId && pending.get(held) === draftId) return;
   if (pending.has(held)) { ui.listNotice = { kind, text: "Wait for the last change to finish." }; render(true); return; }
-  if (draftId) { const request = writes.submit(draftId); if (!request) return; ({ method, path: action, body } = request); }
+  // A conflicted editor has nothing to send: point the owner at the conflict box.
+  if (draftId) { const request = writes.submit(draftId); if (!request) { if (writes.get("edit")?.id === draftId && writes.get("edit").state === "conflicted") { render(true); conflictBox(kind)?.focus({ preventScroll: true }); } return; } ({ method, path: action, body } = request); }
   let focus = null;
   // A note write waits until the agent is idle: say so in place, without a rebuild.
   const line = kind === "notes" && document.querySelector(".note-notice");
@@ -430,17 +430,18 @@ async function changeList(kind, method, action, body, done, draftId) {
   if (outcome.ok) {
     if (ui.agent === sentTo && view) {
       const applied = revisionOf(kind) === sentAt;
-      if (applied) { if (kind === "orders") view.operator.orderRevision += 1; else view.notesRevision += 1; }
+      if (applied) { lag[kind] += 1; if (kind === "orders") view.operator.orderRevision += 1; else view.notesRevision += 1; }
       writes.bumped(kind, sentAt, method === "DELETE" ? Number(action.split("/").pop()) : undefined);
       focus = done(applied, ack, { body });
+      writes.viewed(kind, items(kind).length);
     }
   }
   // A 409 says the list was stale (another tab, the TUI or the agent changed it): show the current one.
-  else { if (writes.conflict(outcome) && !following.up) { stale.add(ui.agent + " " + kind); rejected++; } ui.listNotice = { kind, text: writes.conflict(outcome) ? LISTS[kind].changed : outcome.message }; }
+  else { if (ui.agent === sentTo && view) { if (writes.conflict(outcome)) writes.rejected(kind, body?.revision ?? sentAt); writes.viewed(kind, items(kind).length); } ui.listNotice = { kind, text: writes.conflict(outcome) ? LISTS[kind].changed : outcome.message }; }
   render(true);
   void refresh();
   // With no row left to take it, focus goes to the add input, or to the last note.
-  (focus && document.querySelector(focus) || document.querySelector(kind === "orders" ? "#order-input" : '[data-focus="note-x:' + ((view?.notes.length ?? 0) - 1) + '"]'))?.focus({ preventScroll: true });
+  (ack?.conflicted && conflictBox(kind) || focus && document.querySelector(focus) || document.querySelector(kind === "orders" ? "#order-input" : '[data-focus="note-x:' + ((view?.notes.length ?? 0) - 1) + '"]'))?.focus({ preventScroll: true });
 }
 ${LIVE}
 ${MARKDOWN}
@@ -547,14 +548,12 @@ const plain = (node) => node.text !== undefined ? node.text
 let following = { key: null, up: false, stop: () => {} };
 let detailRequest = null, rosterRequest = null;
 // A list response older than the shown one (a poll that began before our write acked) is dropped.
-// A response only clears the stale mark if no write was rejected after its request began.
-function takeView(next, seq = rejected) {
+const lag = { orders: 0, notes: 0 }; // local bumps after our own writes; only a host list counts as newer
+function takeView(next) {
   if (view && (next.operator.orderRevision < view.operator.orderRevision || next.notesRevision < view.notesRevision)) return false;
-  view = next;
-  // The conflict box must gain its carry buttons even while an editor is focused, so the redraw is forced and focus restored.
-  const refreshed = seq === rejected && stale.size > 0, focused = refreshed && document.activeElement?.id;
-  if (refreshed) stale.clear();
-  render(refreshed); if (focused) document.getElementById(focused)?.focus({ preventScroll: true });
+  view = next; lag.orders = lag.notes = 0;
+  writes.viewed("orders", items("orders").length); writes.viewed("notes", items("notes").length);
+  render();
   return true;
 }
 function syncSelection() {
@@ -577,11 +576,10 @@ async function refreshDetail(again = true) {
   if (!key || following.up || detailRequest) return;
   const controller = new AbortController();
   let dropped = false;
-  const seq = rejected;
   detailRequest = controller;
   try {
     const next = await api("GET", "/api/agents/" + encodeURIComponent(ui.agent), undefined, controller.signal);
-    if (!controller.signal.aborted && selectionKey() === key && following.key === key && !following.up) dropped = !takeView(next, seq) || seq !== rejected;
+    if (!controller.signal.aborted && selectionKey() === key && following.key === key && !following.up) dropped = !takeView(next) || !writes.carryable("orders", revisionOf("orders")) || !writes.carryable("notes", revisionOf("notes"));
   } catch (error) {
     if (!controller.signal.aborted && selectionKey() === key) { ui.error = error.message; render(); }
   } finally { if (detailRequest === controller) detailRequest = null; if (dropped && again) void refreshDetail(false); }
@@ -1273,7 +1271,6 @@ function settingsTab() {
       el("span", { class: "reads-title", text: title }), el("span", { class: "small", text: when })),
     el("div", { class: "reads-body" }, body));
   const rows = (items, row, empty = "None yet.") => items.length ? el("ol", { class: "reads-list" }, items.map((item, index) => el("li", {}, el("div", { class: "reads-row" }, row(item, index))))) : el("div", { class: "small", text: empty });
-  const items = (kind) => kind === "orders" ? view.operator.orders : view.notes;
   const setItems = (kind, next) => { if (kind === "orders") view.operator.orders = next; else view.notes = next; };
   const added = (kind, text, notice) => (applied) => {
     if (applied) setItems(kind, [...items(kind), text]);
@@ -1282,7 +1279,7 @@ function settingsTab() {
   const addItem = (kind, text, notice) => changeList(kind, "POST", kind, { text }, added(kind, text, notice));
   const stranded = (kind) => {
     const kept = writes.get("edit");
-    return kept && kept.list === kind && kept.state !== "sending" && (kept.state === "conflicted" || kept.target.index >= items(kind).length) ? kept : null;
+    return kept && kept.list === kind && kept.state === "conflicted" ? kept : null;
   };
   const row = (draft) => draft && draft.kind === "edit" && draft.state !== "conflicted" ? draft : null;
   // Opens a row for editing, or closes it and hands focus back to its pencil.
@@ -1314,7 +1311,7 @@ function settingsTab() {
       el("button", { type: "button", onclick: () => editRow(kind, index), text: "Cancel" }));
     const kept = stranded(kind), drawn = revisionOf(kind);
     return [content(item), el("span", { class: "row-actions" },
-      kept && writes.changed(kept) && !stale.has(ui.agent + " " + kind) ? el("button", { class: "sq", "aria-label": "Use my edit on " + one + " " + n, title: "Use my edit on " + one + " " + n, onclick: bound(kind, drawn, () => { writes.carry(kept.id, { index, expect: item, revision: drawn }); render(true); document.querySelector("#" + one + "-edit")?.focus({ preventScroll: true }); }) }, pict("pencil", 13)) : null,
+      kept && writes.changed(kept) && writes.carryable(kind, drawn - lag[kind]) ? el("button", { class: "sq", "aria-label": "Use my edit on " + one + " " + n, title: "Use my edit on " + one + " " + n, onclick: bound(kind, drawn, () => { writes.carry(kept.id, { index, expect: item, revision: drawn }); render(true); document.querySelector("#" + one + "-edit")?.focus({ preventScroll: true }); }) }, pict("pencil", 13)) : null,
       el("button", { class: "sq", "data-focus": one + "-edit:" + index, "aria-label": "Edit " + one + " " + n, title: "Edit " + one + " " + n, onclick: bound(kind, drawn, () => editRow(kind, index, item, drawn)) }, pict("pencil", 13)),
       // Removal pins the exact text shown; the server refuses with a 409 when that index no longer holds it.
       el("button", { class: "sq", "data-focus": one + "-x:" + index, "aria-label": "Remove " + one + " " + n, title: "Remove " + one + " " + n, onclick: bound(kind, drawn, () => changeList(kind, "DELETE", kind + "/" + index, { expect: item, revision: drawn }, (applied) => {
@@ -1325,10 +1322,10 @@ function settingsTab() {
   }, empty);
   const conflict = (kind) => {
     const kept = stranded(kind);
-    return kept ? el("div", { class: "conflict small", role: "group", "aria-label": "Unsaved " + LISTS[kind].one + " edit" },
+    return kept ? el("div", { class: "conflict small", role: "group", tabindex: "-1", "data-focus": LISTS[kind].one + "-conflict", "aria-label": "Unsaved " + LISTS[kind].one + " edit" },
       el("div", { text: "Not saved: the " + LISTS[kind].one + "s changed first. Your text:" }),
       el("pre", { text: kept.text }),
-      stale.has(ui.agent + " " + kind) ? el("div", { text: "The list is refreshing. You can use this edit on a row when it arrives." }) : null,
+      !writes.carryable(kind, revisionOf(kind) - lag[kind]) ? el("div", { text: "The list is refreshing. You can use this edit on a row when it arrives." }) : null,
       el("button", { type: "button", onclick: () => { writes.cancel(kept.id); render(true); }, text: "Discard my edit" })) : null;
   };
   // Each list's polite status line, with Undo after a removal.

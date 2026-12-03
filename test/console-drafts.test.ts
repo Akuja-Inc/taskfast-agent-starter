@@ -196,6 +196,14 @@ describe("drafts", () => {
     expect(drafts.carryable("orders", 8)).toBe(true);
   });
 
+  it("a second refusal at an older revision keeps the higher refused one", () => {
+    const drafts = build();
+    drafts.rejected("orders", 8);
+    drafts.rejected("orders", 7);
+    expect(drafts.carryable("orders", 8)).toBe(false);
+    expect(drafts.carryable("orders", 9)).toBe(true);
+  });
+
   it("newer drops a view older on either list", () => {
     const drafts = build();
     const shown = { orders: 5, notes: 3 };
