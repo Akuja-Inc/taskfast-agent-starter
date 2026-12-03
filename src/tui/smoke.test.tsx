@@ -1169,76 +1169,48 @@ test("at 80x24, paused and frozen, Settings keeps its key hints and send result 
     await until((frame) => /Per job limit \(\$\)\s+207/.test(frame));
   } finally { setup.renderer.destroy(); server.stop(true); }
 }, 30_000);
+const tenOrders = Array.from({ length: 10 }, (_, at) => `Order ${at + 1}.`);
 test("at 80x24 with ten orders, the new-order editor and its typed text are on screen at once and after a roster refresh", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const orders = Array.from({ length: 10 }, (_, at) => `Order ${at + 1}.`);
-  const view = { ...base, operator: { ...base.operator, paused: true, frozen: true, orders } };
-  let listings = 0, hold: Promise<void> | undefined;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method !== "GET") return new Response(null, { status: 204 });
-    if (path === "/api/agents") { listings++; await hold; return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] }); }
-    if (path.endsWith("/stream")) return stream();
-    return Response.json(view);
-  } });
-  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  const host = await ordersHost(tenOrders, 5, { paused: true, frozen: true });
+  const { setup, until, keys } = await draw(80, 24, host.server.url.origin);
   let release = () => {};
   try {
     await until((frame) => frame.includes("SPENDING FROZEN"));
     keys.pressKey("2");
     await until((frame) => frame.includes("Standing orders"));
-    hold = new Promise<void>((resolve) => { release = resolve; });
+    release = host.holdRoster();
     await Bun.sleep(1200);
     keys.pressKey("a");
     await until(() => setup.renderer.currentFocusedEditor !== null);
     await keys.typeText("Visible words");
     await until((frame) => frame.includes("Visible words"));
     release();
-    const seen = listings;
-    await until(() => listings >= seen + 2);
+    const seen = host.listings();
+    await until(() => host.listings() >= seen + 2);
     await until((frame) => frame.includes("Visible words"));
-  } finally { release(); setup.renderer.destroy(); server.stop(true); }
+  } finally { release(); setup.renderer.destroy(); host.server.stop(true); }
 }, 30_000);
 test("at 80x24 a live update that wraps the first order keeps the new-order draft on screen", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const orders = Array.from({ length: 10 }, (_, at) => `Order ${at + 1}.`);
-  const view = { ...base, operator: { ...base.operator, paused: true, frozen: true, orders } };
-  let push = (_: unknown) => {}, release = () => {}, hold: Promise<void> | undefined;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method !== "GET") return new Response(null, { status: 204 });
-    if (path === "/api/agents") { await hold; return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] }); }
-    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { push = (next) => controller.enqueue(new TextEncoder().encode(`event: view\ndata: ${JSON.stringify(next)}\n\n`)); controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
-    return Response.json(view);
-  } });
-  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  const host = await ordersHost(tenOrders, 5, { paused: true, frozen: true });
+  const { setup, until, keys } = await draw(80, 24, host.server.url.origin);
+  let release = () => {};
   try {
     await until((frame) => frame.includes("SPENDING FROZEN"));
     keys.pressKey("2");
     await until((frame) => frame.includes("Standing orders"));
-    hold = new Promise<void>((resolve) => { release = resolve; });
+    release = host.holdRoster();
     await Bun.sleep(1200);
     keys.pressKey("a");
     await until(() => setup.renderer.currentFocusedEditor !== null);
     await keys.typeText("Visible words");
     await until((frame) => frame.includes("Visible words"));
-    push({ ...view, operator: { ...view.operator, orders: ["Long words ".repeat(12), ...orders.slice(1, 9), "Marker ten."] } });
+    host.push(["Long words ".repeat(12), ...tenOrders.slice(1, 9), "Marker ten."]);
     await until((frame) => frame.includes("Marker ten.") && frame.includes("Visible words"));
-  } finally { release(); setup.renderer.destroy(); server.stop(true); }
+  } finally { release(); setup.renderer.destroy(); host.server.stop(true); }
 }, 30_000);
 test("at 80x24 an unchanged roster refresh leaves a mouse scroll up to the first order alone", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const orders = Array.from({ length: 10 }, (_, at) => `Order ${at + 1}.`);
-  const view = { ...base, operator: { ...base.operator, paused: true, frozen: true, orders } };
-  let listings = 0;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method !== "GET") return new Response(null, { status: 204 });
-    if (path === "/api/agents") { listings++; return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] }); }
-    if (path.endsWith("/stream")) return stream();
-    return Response.json(view);
-  } });
-  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  const host = await ordersHost(tenOrders, 5, { paused: true, frozen: true });
+  const { setup, until, keys } = await draw(80, 24, host.server.url.origin);
   try {
     await until((frame) => frame.includes("SPENDING FROZEN"));
     keys.pressKey("2");
@@ -1249,32 +1221,43 @@ test("at 80x24 an unchanged roster refresh leaves a mouse scroll up to the first
     await until((frame) => frame.includes("Visible words"));
     for (let tries = 0; tries < 20; tries++) await setup.mockMouse.scroll(10, 12, "up");
     await until((frame) => frame.includes("1. Order 1."));
-    const seen = listings;
-    await until(() => listings >= seen + 2);
+    const seen = host.listings();
+    await until(() => host.listings() >= seen + 2);
     await Bun.sleep(300);
     await setup.renderOnce();
     expect(setup.captureCharFrame()).toContain("1. Order 1.");
-  } finally { setup.renderer.destroy(); server.stop(true); }
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
 }, 30_000);
-const tenOrders = Array.from({ length: 10 }, (_, at) => `Order ${at + 1}.`);
-async function editorServer(tight: boolean, extra: (req: Request, path: string) => Response | undefined = () => undefined) {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const view = { ...base, operator: { ...base.operator, paused: tight, frozen: tight, orders: tenOrders } };
-  let push = (_: unknown) => {}, listings = 0;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    const own = extra(req, path);
-    if (own) return own;
-    if (req.method !== "GET") return new Response(null, { status: 204 });
-    if (path === "/api/agents") { listings++; return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] }); }
-    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { push = (next) => controller.enqueue(new TextEncoder().encode(`event: view\ndata: ${JSON.stringify(next)}\n\n`)); controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
-    return Response.json(view);
-  } });
-  return { server, view, push: (next: unknown) => push(next), listings: () => listings };
-}
+test("at 80x24 a live update that edits the first order without wrapping leaves a mouse scroll up to it alone, and a reopened editor still scrolls into view", async () => {
+  const host = await ordersHost(tenOrders, 5, { paused: true, frozen: true });
+  const { setup, until, keys } = await draw(80, 24, host.server.url.origin);
+  try {
+    await until((frame) => frame.includes("SPENDING FROZEN"));
+    keys.pressKey("2");
+    await until((frame) => frame.includes("Standing orders"));
+    keys.pressKey("a");
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    await keys.typeText("Visible words");
+    await until((frame) => frame.includes("Visible words"));
+    for (let tries = 0; tries < 20; tries++) await setup.mockMouse.scroll(10, 12, "up");
+    await until((frame) => frame.includes("1. Order 1."));
+    host.push(["Edited 1.", ...tenOrders.slice(1)]);
+    await until((frame) => frame.includes("1. Edited 1."));
+    await Bun.sleep(400);
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("1. Edited 1.");
+    keys.pressEscape();
+    await until(() => setup.renderer.currentFocusedEditor === null);
+    keys.pressKey("a");
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    await Bun.sleep(400);
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("New standing order; enter adds it");
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
 test("at 80x24 a freeze banner that appears under an open new-order editor keeps the draft on screen", async () => {
-  const { server, view, push } = await editorServer(false);
-  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  const host = await ordersHost(tenOrders);
+  const { setup, until, keys } = await draw(80, 24, host.server.url.origin);
   try {
     await until((frame) => frame.includes("Timeline"));
     keys.pressKey("2");
@@ -1283,16 +1266,16 @@ test("at 80x24 a freeze banner that appears under an open new-order editor keeps
     await until(() => setup.renderer.currentFocusedEditor !== null);
     await keys.typeText("Visible words");
     await until((frame) => frame.includes("Visible words"));
-    push({ ...view, operator: { ...view.operator, paused: true, frozen: true } });
+    host.push(tenOrders, 5, { paused: true, frozen: true });
     await until((frame) => frame.includes("SPENDING FROZEN"));
     await Bun.sleep(300);
     await setup.renderOnce();
     expect(setup.captureCharFrame()).toContain("Visible words");
-  } finally { setup.renderer.destroy(); server.stop(true); }
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
 }, 30_000);
 test("at 80x24 a notice that appears under an open new-order editor keeps the draft on screen", async () => {
-  const { server } = await editorServer(true, (req) => req.method === "POST" && new URL(req.url).pathname.endsWith("/orders") ? Response.json({ error: "The order is too long for the agent to carry out, so it was not added. Shorten it to one clear instruction, then press enter to add it again." }, { status: 400 }) : undefined);
-  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  const host = await ordersHost(tenOrders, 5, { paused: true, frozen: true });
+  const { setup, until, keys } = await draw(80, 24, host.server.url.origin);
   try {
     await until((frame) => frame.includes("SPENDING FROZEN"));
     keys.pressKey("2");
@@ -1301,16 +1284,17 @@ test("at 80x24 a notice that appears under an open new-order editor keeps the dr
     await until(() => setup.renderer.currentFocusedEditor !== null);
     await keys.typeText("Visible words");
     await until((frame) => frame.includes("Visible words"));
+    host.state.fail = { status: 400, error: "The order is too long for the agent to carry out, so it was not added. Shorten it to one clear instruction, then press enter to add it again." };
     keys.pressEnter();
     await until((frame) => frame.includes("press enter to add it again"));
     await Bun.sleep(300);
     await setup.renderOnce();
     expect(setup.captureCharFrame()).toContain("Visible words");
-  } finally { setup.renderer.destroy(); server.stop(true); }
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
 }, 30_000);
 test("at 80x24 an unchanged live view leaves a mouse scroll up to the first order alone", async () => {
-  const { server, view, push } = await editorServer(true);
-  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  const host = await ordersHost(tenOrders, 5, { paused: true, frozen: true });
+  const { setup, until, keys } = await draw(80, 24, host.server.url.origin);
   try {
     await until((frame) => frame.includes("SPENDING FROZEN"));
     keys.pressKey("2");
@@ -1321,11 +1305,11 @@ test("at 80x24 an unchanged live view leaves a mouse scroll up to the first orde
     await until((frame) => frame.includes("Visible words"));
     for (let tries = 0; tries < 20; tries++) await setup.mockMouse.scroll(10, 12, "up");
     await until((frame) => frame.includes("1. Order 1."));
-    push({ ...view });
+    host.push();
     await Bun.sleep(400);
     await setup.renderOnce();
     expect(setup.captureCharFrame()).toContain("1. Order 1.");
-  } finally { setup.renderer.destroy(); server.stop(true); }
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
 }, 30_000);
 test("on Settings at 80 columns a long notice wraps on its own row and the key hints stay", async () => {
   const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
@@ -1726,17 +1710,18 @@ test("clears the sent settings draft when the reopen arrives before the save is 
   } finally { setup.renderer.destroy(); server.stop(true); }
 }, 60_000);
 
-// A fake host serving one agent's orders from memory. The next write waits on hold() after it is applied; push() sends a live view.
-async function ordersHost(rows: string[], revision = 5) {
+// A fake host serving one agent's orders from memory. The next write waits on hold() after it is applied, the next roster
+// poll waits on holdRoster(), and push() sends a live view.
+async function ordersHost(rows: string[], revision = 5, operator: Partial<ConsoleView["operator"]> = {}) {
   const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const state = { rows, revision, gate: null as Promise<void> | null, fail: null as { status: number; error: string } | null, lose: false, down: false, writes: [] as { method: string; path: string; body: { text?: string; expect?: string; revision?: number } }[] };
+  const state = { rows, revision, operator, gate: null as Promise<void> | null, rosterGate: null as Promise<void> | null, listings: 0, fail: null as { status: number; error: string } | null, lose: false, down: false, writes: [] as { method: string; path: string; body: { text?: string; expect?: string; revision?: number } }[] };
   let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     const path = new URL(req.url).pathname;
-    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", generation: 1, state: "ready" }] });
+    if (path === "/api/agents") { state.listings++; const gate = state.rosterGate; state.rosterGate = null; await gate; return Response.json({ env: "local", agents: [{ id: "shop", generation: 1, state: "ready" }] }); }
     if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { stream = controller; controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
     if (path === "/api/agents/shop" && state.down) return Response.json({ error: "host down" }, { status: 503 });
-    if (path === "/api/agents/shop") return Response.json({ ...base, operator: { ...base.operator, orders: [...state.rows], orderRevision: state.revision } });
+    if (path === "/api/agents/shop") return Response.json({ ...base, operator: { ...base.operator, ...state.operator, orders: [...state.rows], orderRevision: state.revision } });
     const write = /^\/api\/agents\/shop\/orders(?:\/(\d+))?$/.exec(path);
     if (write && req.method !== "GET") {
       const body = await req.json() as { text?: string; expect?: string; revision?: number };
@@ -1760,10 +1745,12 @@ async function ordersHost(rows: string[], revision = 5) {
     server, state,
     writes: state.writes,
     streaming: () => stream !== undefined,
+    listings: () => state.listings,
     drop() { stream!.close(); stream = undefined; },
     hold() { let release = () => {}; state.gate = new Promise<void>((resolve) => { release = resolve; }); return release; },
-    push(shown = state.rows, shownRevision = state.revision) {
-      const view = { ...base, operator: { ...base.operator, orders: [...shown], orderRevision: shownRevision } };
+    holdRoster() { let release = () => {}; state.rosterGate = new Promise<void>((resolve) => { release = resolve; }); return release; },
+    push(shown = state.rows, shownRevision = state.revision, nextOperator: Partial<ConsoleView["operator"]> = {}) {
+      const view = { ...base, operator: { ...base.operator, ...state.operator, ...nextOperator, orders: [...shown], orderRevision: shownRevision } };
       stream!.enqueue(new TextEncoder().encode(`event: view\ndata: ${JSON.stringify(view)}\n\n`));
     },
   };
