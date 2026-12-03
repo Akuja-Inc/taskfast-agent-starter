@@ -2276,33 +2276,40 @@ test("the kept edit box shows on an 80x24 screen with 18 orders", async () => {
   } finally { setup.renderer.destroy(); host.server.stop(true); }
 }, 30_000);
 
-test("a long kept edit shows one preview line and leaves the selected row and prompt panel intact at 80x24", async () => {
-  const host = await ordersHost(["A", "B"]);
-  const { setup, until, keys } = await draw(80, 24, host.server.url.origin);
-  try {
-    await until((frame) => frame.includes("Timeline"));
-    await until(() => host.streaming());
-    keys.pressKey("2");
-    await until((frame) => frame.includes("1. A"));
-    keys.pressEnter();
-    await until(() => focused(setup));
-    keys.pressKey("e", { ctrl: true });
-    await keys.typeText("x".repeat(1000));
-    host.state.rows = ["A2", "B"];
-    host.state.revision = 6;
-    keys.pressEnter();
-    await until(() => host.writes.length === 1 && !focused(setup));
-    host.push();
-    await until((frame) => frame.includes("e use on selected row"));
-    keys.pressKey("j");
-    const frame = await until((shown) => shown.includes("▶ 2. B"));
-    expect(frame).toContain("...");
-    expect(frame).not.toContain("x".repeat(80));
-    const lines = frame.split("\n");
-    const prompt = lines.findIndex((line) => line.includes("What the agent reads every turn"));
-    expect(lines.slice(prompt + 1).join("\n")).not.toContain("xxxxxxxx");
-  } finally { setup.renderer.destroy(); host.server.stop(true); }
-}, 30_000);
+for (const [label, typed, overflow, leak] of [
+  ["a long kept edit shows one preview line and leaves the selected row and prompt panel intact at 80x24", "x".repeat(1000), "x".repeat(80), "xxxxxxxx"],
+  ["a kept edit of double-width characters stays on one preview line at 80x24", "界".repeat(60), "界".repeat(60), "界"],
+] as const) {
+  test(label, async () => {
+    const host = await ordersHost(["A", "B"]);
+    const { setup, until, keys } = await draw(80, 24, host.server.url.origin);
+    try {
+      await until((frame) => frame.includes("Timeline"));
+      await until(() => host.streaming());
+      keys.pressKey("2");
+      await until((frame) => frame.includes("1. A"));
+      keys.pressEnter();
+      await until(() => focused(setup));
+      keys.pressKey("e", { ctrl: true });
+      await keys.typeText(typed);
+      host.state.rows = ["A2", "B"];
+      host.state.revision = 6;
+      keys.pressEnter();
+      await until(() => host.writes.length === 1 && !focused(setup));
+      host.push();
+      await until((frame) => frame.includes("e use on selected row"));
+      keys.pressKey("j");
+      const frame = await until((shown) => shown.includes("▶ 2. B"));
+      expect(frame).toContain("...");
+      expect(frame).not.toContain(overflow);
+      const lines = frame.split("\n");
+      const top = lines.findIndex((line) => line.includes("e use on selected row"));
+      expect(lines[top + 2]).toMatch(/^└/);
+      const prompt = lines.findIndex((line) => line.includes("What the agent reads every turn"));
+      expect(lines.slice(prompt + 1).join("\n")).not.toContain(leak);
+    } finally { setup.renderer.destroy(); host.server.stop(true); }
+  }, 30_000);
+}
 
 test("enter on a field, tab and e in one burst leave the kept order edit open and focused", async () => {
   const host = await ordersHost(["A", "B"]);
@@ -2336,32 +2343,70 @@ test("enter on a field, tab and e in one burst leave the kept order edit open an
   } finally { setup.renderer.destroy(); host.server.stop(true); }
 }, 30_000);
 
-test("a kept edit of double-width characters stays on one preview line at 80x24", async () => {
+test("enter on an order followed immediately by d types d instead of deleting the order", async () => {
   const host = await ordersHost(["A", "B"]);
-  const { setup, until, keys } = await draw(80, 24, host.server.url.origin);
+  const { setup, until, keys } = await openOrders(host, "1. A");
   try {
-    await until((frame) => frame.includes("Timeline"));
-    await until(() => host.streaming());
-    keys.pressKey("2");
-    await until((frame) => frame.includes("1. A"));
+    keys.pressEnter();
+    keys.pressKey("d");
+    await Bun.sleep(100);
+    await setup.renderOnce();
+    expect(host.writes).toHaveLength(0);
+    expect(focused(setup)).toBe(true);
+    keys.pressEnter();
+    await until(() => host.writes.length === 1);
+    expect(host.writes[0].method).toBe("PUT");
+    expect(host.writes[0].path).toBe("/api/agents/shop/orders/0");
+    expect(host.writes[0].body.text).toBe("Ad");
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("enter, enter, tab and e with no kept edit leave no field editor open", async () => {
+  const host = await ordersHost(["A", "B"]);
+  const { setup, until, keys } = await openOrders(host, "1. A");
+  try {
+    keys.pressTab();
+    await until((frame) => frame.includes("▶ Temperament"));
+    keys.pressEnter();
+    keys.pressEnter();
+    keys.pressTab();
+    keys.pressKey("e");
+    await until((frame) => frame.includes("There is no kept edit to use."));
+    await Bun.sleep(150);
+    await setup.renderOnce();
+    expect(focused(setup)).toBe(false);
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("finishing a focused settings field with enter, tab and e keeps the kept order edit open and saveable", async () => {
+  const host = await ordersHost(["A", "B"]);
+  const { setup, until, keys } = await openOrders(host, "1. A");
+  try {
     keys.pressEnter();
     await until(() => focused(setup));
     keys.pressKey("e", { ctrl: true });
-    await keys.typeText("界".repeat(60));
+    await keys.typeText("x");
     host.state.rows = ["A2", "B"];
     host.state.revision = 6;
     keys.pressEnter();
-    await until(() => host.writes.length === 1 && !focused(setup));
+    await until((frame) => frame.includes("Orders changed.") && !focused(setup));
     host.push();
-    await until((frame) => frame.includes("e use on selected row"));
+    await until((frame) => frame.includes("e use on selected row") && frame.includes("Ax"));
     keys.pressKey("j");
-    const frame = await until((shown) => shown.includes("▶ 2. B"));
-    expect(frame).toContain("...");
-    expect(frame).not.toContain("界".repeat(60));
-    const top = frame.split("\n").findIndex((line) => line.includes("e use on selected row"));
-    expect(frame.split("\n")[top + 2]).toMatch(/^└/);
-    const lines = frame.split("\n");
-    const prompt = lines.findIndex((line) => line.includes("What the agent reads every turn"));
-    expect(lines.slice(prompt + 1).join("\n")).not.toContain("界");
+    keys.pressKey("k");
+    keys.pressTab();
+    await until((frame) => frame.includes("▶ Temperament"));
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressEnter();
+    keys.pressTab();
+    keys.pressKey("e");
+    await until(() => focused(setup));
+    await Bun.sleep(300);
+    await keys.typeText("z");
+    keys.pressEnter();
+    await until(() => host.writes.length === 2);
+    expect(host.writes[1].path).toBe("/api/agents/shop/orders/0");
+    expect(host.writes[1].body.text).toBe("Axz");
   } finally { setup.renderer.destroy(); host.server.stop(true); }
 }, 30_000);

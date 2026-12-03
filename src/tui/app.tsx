@@ -344,15 +344,12 @@ export function App(p: AppProps) {
     touch();
     return true;
   }
-  // Leaves the line after this key event, so its enter isn't also read as a command.
-  const done = () => setTimeout(() => setUi({ ...ui(), editing: undefined }), 0);
   createEffect(() => {
     tick();
     const editing = ui().editing;
     if ((editing === "order" && !writes.get("add:orders")) || (editing === "orderEdit" && !editor())) setUi({ ...ui(), editing: undefined });
   });
 
-  let opening: ReturnType<typeof setTimeout> | undefined;
   useKeyboard((event) => {
     const key = keyName(event);
     const id = agentId();
@@ -382,16 +379,12 @@ export function App(p: AppProps) {
     if (next.effect?.kind === "draft" && !openDraft(next.effect.row)) return;
     if (next.effect?.kind === "carry") {
       event.preventDefault();
-      if (carry(next.effect)) { clearTimeout(opening); setUi({ ...next.ui, editing: "orderEdit" }); }
+      if (carry(next.effect)) setUi({ ...next.ui, editing: "orderEdit" });
       return;
     }
-    // A line opened by this key gets the keyboard after it, so the key isn't typed into it.
-    if (next.ui.editing) {
-      const entry = agent(), epoch = gen;
-      clearTimeout(opening);
-      opening = setTimeout(() => { if (current(entry, epoch)) setUi(next.ui); }, 0);
-    }
-    else setUi(next.ui);
+    // Global listeners run before focused inputs; consume the key so it isn't typed into the new line.
+    if (next.ui.editing) event.preventDefault();
+    setUi(next.ui);
     if (next.effect) void run(next.effect);
   });
 
@@ -624,7 +617,7 @@ export function App(p: AppProps) {
                         <Show when={ui().editing === field} fallback={
                           <text fg={view() && draft() && fieldValue(draft()!, field) !== fieldValue(view()!.spec, field) ? WARN : undefined}>{clean(draft() ? fieldValue(draft()!, field) || "none" : "")}</text>
                         }>
-                          <input focused flexGrow={1} value={draft() ? fieldValue(draft()!, field) : ""} onSubmit={(value: unknown) => { const current = view(); if (current) setUi(setField(ui(), current, field, String(value))); done(); }} />
+                          <input focused flexGrow={1} value={draft() ? fieldValue(draft()!, field) : ""} onSubmit={(value: unknown) => { const current = view(); setUi({ ...(current ? setField(ui(), current, field, String(value)) : ui()), editing: undefined }); }} />
                         </Show>
                       </box>
                     )}</For>
