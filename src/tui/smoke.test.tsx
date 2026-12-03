@@ -2275,3 +2275,31 @@ test("the kept edit box shows on an 80x24 screen with 18 orders", async () => {
     expect(frame).toContain("o1x");
   } finally { setup.renderer.destroy(); host.server.stop(true); }
 }, 30_000);
+
+test("a long kept edit shows one preview line and leaves the selected row and prompt panel intact at 80x24", async () => {
+  const host = await ordersHost(["A", "B"]);
+  const { setup, until, keys } = await draw(80, 24, host.server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline"));
+    await until(() => host.streaming());
+    keys.pressKey("2");
+    await until((frame) => frame.includes("1. A"));
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("x".repeat(1000));
+    host.state.rows = ["A2", "B"];
+    host.state.revision = 6;
+    keys.pressEnter();
+    await until(() => host.writes.length === 1 && !focused(setup));
+    host.push();
+    await until((frame) => frame.includes("e use on selected row"));
+    keys.pressKey("j");
+    const frame = await until((shown) => shown.includes("▶ 2. B"));
+    expect(frame).toContain("…");
+    expect(frame).not.toContain("x".repeat(70));
+    const lines = frame.split("\n");
+    const prompt = lines.findIndex((line) => line.includes("What the agent reads every turn"));
+    expect(lines.slice(prompt + 1).join("\n")).not.toContain("xxxxxxxx");
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);

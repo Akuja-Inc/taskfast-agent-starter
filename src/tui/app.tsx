@@ -598,7 +598,7 @@ export function App(p: AppProps) {
                 <Show when={kept()}>
                   {(held: () => NonNullable<ReturnType<typeof kept>>) => (
                     <box flexDirection="column" flexShrink={0} border borderColor={WARN} title={(tick(), writes.carryable("orders", view()?.operator.orderRevision ?? -1)) ? " e use on selected row · esc discard " : " list refreshing · esc discard "} paddingX={1}>
-                      <text>{clean(held().text)}</text>
+                      <text>{clean(held().text).length > 60 ? `${clean(held().text).slice(0, 60)}…` : clean(held().text)}</text>
                     </box>
                   )}
                 </Show>
