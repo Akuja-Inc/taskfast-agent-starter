@@ -352,6 +352,7 @@ export function App(p: AppProps) {
     if ((editing === "order" && !writes.get("add:orders")) || (editing === "orderEdit" && !editor())) setUi({ ...ui(), editing: undefined });
   });
 
+  let opening: ReturnType<typeof setTimeout> | undefined;
   useKeyboard((event) => {
     const key = keyName(event);
     const id = agentId();
@@ -381,13 +382,13 @@ export function App(p: AppProps) {
     if (next.effect?.kind === "draft" && !openDraft(next.effect.row)) return;
     if (next.effect?.kind === "carry") {
       event.preventDefault();
-      if (carry(next.effect)) setUi({ ...next.ui, editing: "orderEdit" });
+      if (carry(next.effect)) { clearTimeout(opening); setUi({ ...next.ui, editing: "orderEdit" }); }
       return;
     }
     // A line opened by this key gets the keyboard after it, so the key isn't typed into it.
     if (next.ui.editing) {
       const entry = agent(), epoch = gen;
-      setTimeout(() => { if (current(entry, epoch)) setUi(next.ui); }, 0);
+      opening = setTimeout(() => { if (current(entry, epoch)) setUi(next.ui); }, 0);
     }
     else setUi(next.ui);
     if (next.effect) void run(next.effect);
@@ -598,7 +599,7 @@ export function App(p: AppProps) {
                 <Show when={kept()}>
                   {(held: () => NonNullable<ReturnType<typeof kept>>) => (
                     <box flexDirection="column" flexShrink={0} border borderColor={WARN} title={(tick(), writes.carryable("orders", view()?.operator.orderRevision ?? -1)) ? " e use on selected row · esc discard " : " list refreshing · esc discard "} paddingX={1}>
-                      <text>{clean(held().text).length > 60 ? `${clean(held().text).slice(0, 60)}…` : clean(held().text)}</text>
+                      <text wrapMode="none" truncate>{clean(held().text)}</text>
                     </box>
                   )}
                 </Show>
