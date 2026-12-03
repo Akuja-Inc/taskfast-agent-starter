@@ -1521,11 +1521,13 @@ render();
 refresh();
 const pressed = new Set();
 addEventListener("pointerdown", (e) => { pressed.add(e.pointerId); }, true);
-addEventListener("pointerup", (e) => { pressed.delete(e.pointerId); }, true);
+let tapUntil = 0;
+addEventListener("pointerup", (e) => { pressed.delete(e.pointerId); if (e.pointerType === "touch") tapUntil = Date.now() + 500; }, true);
+addEventListener("click", () => { tapUntil = 0; }, true);
 addEventListener("pointercancel", (e) => { pressed.delete(e.pointerId); }, true);
 addEventListener("pointermove", (e) => { if (!e.buttons) pressed.delete(e.pointerId); }, true);
 const selecting = () => { const picked = document.getSelection(); return !!picked && !picked.isCollapsed && app.contains(picked.anchorNode); };
-setInterval(() => { if (ui.renderSkipped && !pressed.size && !selecting() && !app.contains(document.activeElement)) render(); void refresh(); if (token && ui.tab === "capabilities") void capabilities.poll(); }, 1000);
+setInterval(() => { if (ui.renderSkipped && !pressed.size && Date.now() >= tapUntil && !selecting() && !app.contains(document.activeElement)) render(); void refresh(); if (token && ui.tab === "capabilities") void capabilities.poll(); }, 1000);
 </script>
 </body>
 </html>

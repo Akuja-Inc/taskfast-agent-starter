@@ -2764,3 +2764,41 @@ it("a press whose release was missed stops holding the redraw once a pointermove
   await settle();
   expect(carryButtons(page).length).toBe(2);
 });
+
+// starter#223 R4: a touch release holds the redraw until its click arrives, or 500 ms pass.
+it("a poll tick between a touch release and its click on Add keeps Add and sends exactly one request", async () => {
+  const { page, calls, add } = await refusedWithFocusedAdd();
+  const button = add.querySelector('button')!;
+  page.document.activeElement = null;
+  page.events.get('pointerdown')?.({ pointerId: 1, pointerType: 'touch' });
+  page.events.get('pointerup')?.({ pointerId: 1, pointerType: 'touch' });
+  page.tick();
+  await settle();
+  expect(page.app.contains(button)).toBe(true);
+  page.events.get('click')?.({});
+  add.listeners.submit[0]({ preventDefault() {} });
+  await settle();
+  expect(calls.filter(([method]) => method === 'POST').length).toBe(1);
+  page.tick();
+  await settle();
+  expect(carryButtons(page).length).toBeGreaterThan(0);
+});
+
+it("a touch release with no click stops holding the redraw after the timeout", async () => {
+  const { page } = await refusedWithFocusedAdd();
+  const now = vi.spyOn(Date, 'now');
+  const start = Date.now();
+  now.mockReturnValue(start);
+  page.document.activeElement = null;
+  page.events.get('pointerdown')?.({ pointerId: 1, pointerType: 'touch' });
+  page.events.get('pointerup')?.({ pointerId: 1, pointerType: 'touch' });
+  now.mockReturnValue(start + 499);
+  page.tick();
+  await settle();
+  expect(carryButtons(page)).toEqual([]);
+  now.mockReturnValue(start + 600);
+  page.tick();
+  await settle();
+  expect(carryButtons(page).length).toBe(2);
+  now.mockRestore();
+});
