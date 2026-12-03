@@ -1,0 +1,24 @@
+ DEVELOPMENT · local TaskFast server · no real money                            
+ ‹ shop () ›  1 Timeline [2 Settings]   ● running   spend $0.00 of $50.00   ?   
+┌─ list refreshing · esc discard ──────────────────────────────────────────────┐
+│ o1x                                                                          │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌─ Standing orders · a add · d delete · e use kept edit ──────────────────────┐█
+│ ▶ 1. o1                                                                     │█
+│   2. o2                                                                     │ 
+│   3. o3                                                                     │ 
+│   4. o4                                                                     │ 
+│   5. o5                                                                     │ 
+│   6. o6                                                                     │ 
+│   7. o7                                                                     │ 
+┌─ What the agent reads every turn ────────────────────────────────────────────┐
+│You are Dana Okafor, who runs Fernhill Pantry, an online shop in Leeds sellin█│
+│small-batch hot sauces, spice blends and gift boxes. New products go live    ▀│
+│every Friday, and each one needs a product description and a cleaned-up photo │
+│before then.                                                                  │
+│                                                                              │
+│What you want right now: get this week's listings written and photographed    │
+│fast, at a fair price, without chasing anyone.                                │
+└──────────────────────────────────────────────────────────────────────────────┘
+ Orders changed. The list now shows the current orders.                         
+ tab orders/fields · j/k move · a add · d delete · e use edit · enter edit ·    

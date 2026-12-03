@@ -209,8 +209,7 @@ export function App(p: AppProps) {
 
   async function run(effect: Effect) {
     if (effect.kind === "notice") return setNotice(effect.text);
-    if (effect.kind === "draft") return;
-    if (effect.kind === "carry") return carry(effect);
+    if (effect.kind === "draft" || effect.kind === "carry") return;
     if (effect.kind === "message") return sendMessage(effect.text, effect.mode);
     if (effect.kind === "quit") { stop(); renderer.destroy(); return p.quit(); }
     if (effect.kind === "open") return p.open(effect.url);
@@ -325,8 +324,8 @@ export function App(p: AppProps) {
     if (!outcome.ok) return setNotice(ack?.unsure ? UNSURE : writes.conflict(outcome) ? "Orders changed. The list now shows the current orders." : outcome.message);
     const removed = method === "DELETE" ? Number(action.split("/").pop()) : undefined;
     const picked = ui().order;
-    if (method !== "PUT" && writes.bumped("orders", sentAt, removed)) writes.rejected("orders", sentAt);
-    if (picked.revision === sentAt) setUi({ ...ui(), order: { index: picked.index, revision: removed !== undefined && removed <= picked.index ? -1 : sentAt + 1 } });
+    if (method === "DELETE" && writes.bumped("orders", sentAt, removed)) writes.rejected("orders", sentAt);
+    if (method !== "POST" && picked.revision === sentAt) setUi({ ...ui(), order: { index: picked.index, revision: removed !== undefined && removed <= picked.index ? -1 : sentAt + 1 } });
     touch();
     setNotice(method === "POST" ? "Order added." : method === "PUT" ? "Order saved." : "Order removed.");
   }
@@ -339,15 +338,12 @@ export function App(p: AppProps) {
   }
   function carry(row: OrderRow) {
     const held = kept();
-    if (!held) return setNotice("There is no kept edit to use.");
-    if (!writes.carryable("orders", row.revision)) return setNotice("The list is refreshing. Press e again when it arrives.");
+    if (!held) return void setNotice("There is no kept edit to use.");
+    if (!writes.carryable("orders", row.revision)) return void setNotice("The list is refreshing. Press e again when it arrives.");
     writes.carry(held.id, row);
     touch();
-    const entry = agent(), epoch = gen;
-    setTimeout(() => { if (current(entry, epoch)) setUi({ ...ui(), editing: "orderEdit" }); }, 0);
+    return true;
   }
-  // Leaves the line after this key event, so its enter isn't also read as a command.
-  const done = () => setTimeout(() => setUi({ ...ui(), editing: undefined }), 0);
   createEffect(() => {
     tick();
     const editing = ui().editing;
@@ -381,12 +377,14 @@ export function App(p: AppProps) {
     if (key === "escape" && ui().tab === "settings" && !ui().confirm && !ui().help && kept()) { writes.cancel(kept()!.id); touch(); return; }
     const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy());
     if (next.effect?.kind === "draft" && !openDraft(next.effect.row)) return;
-    // A line opened by this key gets the keyboard after it, so the key isn't typed into it.
-    if (next.ui.editing) {
-      const entry = agent(), epoch = gen;
-      setTimeout(() => { if (current(entry, epoch)) setUi(next.ui); }, 0);
+    if (next.effect?.kind === "carry") {
+      event.preventDefault();
+      if (carry(next.effect)) setUi({ ...next.ui, editing: "orderEdit" });
+      return;
     }
-    else setUi(next.ui);
+    // Global listeners run before focused inputs; consume the key so it isn't typed into the new line.
+    if (next.ui.editing) event.preventDefault();
+    setUi(next.ui);
     if (next.effect) void run(next.effect);
   });
 
@@ -591,6 +589,14 @@ export function App(p: AppProps) {
             </Show>
             <Show when={!ui().help && ui().tab === "settings"}>
               <box flexDirection={narrow() ? "column" : "row"} flexGrow={1} minHeight={0}>
+                <box flexDirection="column" flexGrow={1} flexShrink={1} minHeight={0}>
+                <Show when={kept()}>
+                  {(held: () => NonNullable<ReturnType<typeof kept>>) => (
+                    <box flexDirection="column" flexShrink={0} border borderColor={WARN} title={(tick(), writes.carryable("orders", view()?.operator.orderRevision ?? -1)) ? " e use on selected row · esc discard " : " list refreshing · esc discard "} paddingX={1}>
+                      <text wrapMode="none" truncate>{clean(held().text)}</text>
+                    </box>
+                  )}
+                </Show>
                 <scrollbox ref={(box: ScrollBoxRenderable) => { settingsScroll = box; }} flexGrow={1} flexShrink={1} minHeight={0}>
                   <box flexDirection="column" border borderColor={ui().panel === "orders" ? ACCENT : MUTED} title=" Standing orders · a add · d delete · e use kept edit " paddingX={1}>
                     <Index each={s().sidebar.orders} fallback={<text fg={MUTED}>None yet. The agent reads these on every turn and can't remove them. Orders guide the agent. Nothing enforces them.</text>}>
@@ -604,13 +610,6 @@ export function App(p: AppProps) {
                       <Show when={projection.mentionsMoney(orderDraft())}><text fg={WARN}>Orders guide the agent. Nothing enforces them. The cap that holds is the spending limits below.</text></Show>
                     </Show>
                   </box>
-                  <Show when={kept()}>
-                    {(held: () => NonNullable<ReturnType<typeof kept>>) => (
-                      <box flexDirection="column" flexShrink={0} border borderColor={WARN} title={(tick(), writes.carryable("orders", view()?.operator.orderRevision ?? -1)) ? " e use on selected row · esc discard " : " list refreshing · esc discard "} paddingX={1}>
-                        <text>{clean(held().text)}</text>
-                      </box>
-                    )}
-                  </Show>
                   <box flexDirection="column" border borderColor={ui().panel === "fields" ? ACCENT : MUTED} title=" agent.json · enter edit · ctrl+s save & reopen · esc discard " paddingX={1}>
                     <For each={[...FIELDS]}>{(field, at) => (
                       <box id={`field-${field}`} flexDirection="row" height={1}>
@@ -618,7 +617,7 @@ export function App(p: AppProps) {
                         <Show when={ui().editing === field} fallback={
                           <text fg={view() && draft() && fieldValue(draft()!, field) !== fieldValue(view()!.spec, field) ? WARN : undefined}>{clean(draft() ? fieldValue(draft()!, field) || "none" : "")}</text>
                         }>
-                          <input focused flexGrow={1} value={draft() ? fieldValue(draft()!, field) : ""} onSubmit={(value: unknown) => { const current = view(); if (current) setUi(setField(ui(), current, field, String(value))); done(); }} />
+                          <input focused flexGrow={1} value={draft() ? fieldValue(draft()!, field) : ""} onSubmit={(value: unknown) => { const current = view(); setUi({ ...(current ? setField(ui(), current, field, String(value)) : ui()), editing: undefined }); }} />
                         </Show>
                       </box>
                     )}</For>
@@ -626,6 +625,7 @@ export function App(p: AppProps) {
                     <text fg={MUTED}>Checked against the strict agent schema first; nothing is written if it fails.</text>
                   </box>
                 </scrollbox>
+                </box>
                 <scrollbox border borderColor={MUTED} title=" What the agent reads every turn " width={narrow() ? "100%" : "45%"} flexGrow={narrow() ? 1 : 0} minHeight={0}>
                   <text fg={MUTED}>{clean(view()?.prompt ?? "")}</text>
                 </scrollbox>
