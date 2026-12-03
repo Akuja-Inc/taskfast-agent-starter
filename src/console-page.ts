@@ -1457,7 +1457,7 @@ function render(force = false) {
   const timeline = token && ready() && view && !ui.reopening && ui.tab === "timeline";
   if (!changed && timeline && queue && queue.contains(document.activeElement)) return;
   // Settings fields and inputs keep the old protection: never rebuild under them.
-  if (!changed && ((activeTag === "INPUT" || activeTag === "SELECT") || (activeTag === "TEXTAREA" && ui.tab === "settings"))) return;
+  if (!changed && ((activeTag === "INPUT" || activeTag === "SELECT") || (activeTag === "TEXTAREA" && ui.tab === "settings"))) { ui.renderSkipped = true; return; }
   // Queue and admission feedback update above without rebuilding a typed draft.
   // An empty composer keeps the existing full live refresh and gets focus back.
   const taHadFocus = activeTag === "TEXTAREA";
@@ -1481,6 +1481,7 @@ function render(force = false) {
   if (!changed && timeline) ui.windowN += Math.max(0, view.timeline.length - timelineLength);
   timelineLength = timeline ? view.timeline.length : 0;
   renderedSelection = current;
+  ui.renderSkipped = false;
   const missingPanels = ready() && view && ui.tab === "timeline" ? resolvePanels() : false;
   app.replaceChildren(...(!token ? [unlock()] :
     [...header(), ui.rosterWarning ? el("div", { class: "page" }, el("div", { class: "error", role: "alert", text: ui.rosterWarning })) : null, ui.error ? el("div", { class: "page" }, el("div", { class: "error action-error", role: "alert", text: ui.error })) : null,
@@ -1518,7 +1519,15 @@ addEventListener("keydown", (e) => {
 });
 render();
 refresh();
-setInterval(() => { void refresh(); if (token && ui.tab === "capabilities") void capabilities.poll(); }, 1000);
+const pressed = new Set();
+addEventListener("pointerdown", (e) => { pressed.add(e.pointerId); }, true);
+let tapUntil = 0;
+addEventListener("pointerup", (e) => { pressed.delete(e.pointerId); if (e.pointerType === "touch") tapUntil = Date.now() + 500; }, true);
+addEventListener("click", () => { tapUntil = 0; }, true);
+addEventListener("pointercancel", (e) => { pressed.delete(e.pointerId); }, true);
+addEventListener("pointermove", (e) => { if (!e.buttons) pressed.delete(e.pointerId); }, true);
+const selecting = () => { const picked = document.getSelection(); return !!picked && !picked.isCollapsed && app.contains(picked.anchorNode); };
+setInterval(() => { if (ui.renderSkipped && !pressed.size && Date.now() >= tapUntil && !selecting() && !app.contains(document.activeElement)) render(); void refresh(); if (token && ui.tab === "capabilities") void capabilities.poll(); }, 1000);
 </script>
 </body>
 </html>

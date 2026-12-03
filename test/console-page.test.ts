@@ -84,6 +84,7 @@ const bootPage = (fetch: (path?: unknown, init?: unknown) => Promise<unknown> = 
   const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: (key: string) => { values.delete(key); } };
   const location = Object.assign(new URL(url, "http://127.0.0.1"), { reload: vi.fn() });
   const events = new Map<string, (event: unknown) => void>();
+  const polls: (() => void)[] = [];
   const entries: { url: string; state: unknown }[] = [{ url: location.href, state: null }];
   let position = 0;
   const history = {
@@ -98,6 +99,8 @@ const bootPage = (fetch: (path?: unknown, init?: unknown) => Promise<unknown> = 
     createElement: (tag: string) => { const node = new FakeNode(tag); node.onFocus = () => { fakeDocument.activeElement = node; }; return node; },
     createElementNS: () => new FakeNode("svg"),
     activeElement: null as FakeNode | null,
+    selected: null as FakeNode | null,
+    getSelection() { return { isCollapsed: fakeDocument.selected === null, anchorNode: fakeDocument.selected }; },
     scrollMoves: [] as number[],
     body: new FakeNode("body"),
     documentElement: { dataset: {} as Record<string, string>, style: { setProperty() {} }, scrollHeight: 0 },
@@ -113,8 +116,8 @@ const bootPage = (fetch: (path?: unknown, init?: unknown) => Promise<unknown> = 
     fakeDocument, FakeNode, storage, storage,
     location, history,
     (name: string, listener: (event: unknown) => void) => { events.set(name, listener); }, class { observe() {} disconnect() {} },
-    fetch, () => ({ matches: false }), () => 0, () => discard, 800, 0, (_x: number, y: number) => { fakeDocument.scrollMoves.push(y); },
-  ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; streamUp: (up: boolean) => void; refresh: () => Promise<void>; selectAgent: (id: string) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean; error: string }; viaLabel: (via: string | undefined) => string }, { events, values });
+    fetch, () => ({ matches: false }), (tick: () => void) => polls.push(tick), () => discard, 800, 0, (_x: number, y: number) => { fakeDocument.scrollMoves.push(y); },
+  ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; streamUp: (up: boolean) => void; refresh: () => Promise<void>; selectAgent: (id: string) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean; error: string }; viaLabel: (via: string | undefined) => string }, { events, values, tick: () => polls[0]() });
 };
 
 async function withdrawDuringSend(reply: () => Promise<Response>) {
@@ -2601,4 +2604,201 @@ it("typing in Add order, a live update, then Tab and Enter on Add still sends th
   add.listeners.submit[0]({ preventDefault() {} });
   await settle();
   expect(calls.filter(([method]) => method === 'POST').length).toBe(1);
+});
+
+// starter#219: a render skipped under a focused Settings input runs on the next poll tick once focus has left every control.
+const refusedWithFocusedAdd = async () => {
+  const set = bothLists(['Old', 'Other'], [], (method) => method === 'PUT' ? conflictReply('orders changed; refresh') : method === 'POST' ? new Response(null, { status: 204 }) : new Promise<Response>(() => {}));
+  const { page, view, orderBlock, pencil, type, submit } = set;
+  page.streamUp(false);
+  pencil(orderBlock, 0).listeners.click[0]({});
+  type('#order-edit', 'Mine');
+  submit('#order-edit');
+  await settle();
+  const input = page.app.querySelector('#order-input')!;
+  type('#order-input', 'Typing');
+  input.focus();
+  page.acceptView(view({ orders: ['Fresh', 'Other'], orderRevision: 8 }));
+  return { ...set, input, add: input.closest('form')! };
+};
+
+it("shows Use my edit on the next poll tick after focus leaves Add order, with no second live update", async () => {
+  const { page, input } = await refusedWithFocusedAdd();
+  expect(carryButtons(page)).toEqual([]);
+  expect(conflictBox(page)!.textContent).toContain('refreshing');
+  page.tick();
+  await settle();
+  expect(page.app.querySelector('#order-input')).toBe(input);
+  expect(carryButtons(page)).toEqual([]);
+  page.document.activeElement = null;
+  page.tick();
+  await settle();
+  expect(carryButtons(page).length).toBe(2);
+  expect(conflictBox(page)!.textContent).not.toContain('refreshing');
+});
+
+it("a poll tick after Tab onto Add keeps that button, and Enter on it still sends the order", async () => {
+  const { page, calls, input, add } = await refusedWithFocusedAdd();
+  const button = add.querySelector('button')!;
+  button.focus();
+  page.tick();
+  await settle();
+  expect(page.app.querySelector('#order-input')).toBe(input);
+  expect(add.querySelector('button')).toBe(button);
+  expect(page.document.activeElement).toBe(button);
+  add.listeners.submit[0]({ preventDefault() {} });
+  await settle();
+  expect(calls.filter(([method]) => method === 'POST').length).toBe(1);
+});
+
+it("the poll tick render rebuilds the whole page, never only the list", async () => {
+  const { page } = await refusedWithFocusedAdd();
+  const header = page.app.querySelector('header');
+  const orders = page.app.querySelectorAll('.reads-block')[2];
+  page.tick();
+  await settle();
+  expect(page.app.querySelector('header')).toBe(header);
+  page.document.activeElement = null;
+  page.tick();
+  await settle();
+  expect(page.app.querySelector('header')).not.toBe(header);
+  expect(page.app.querySelectorAll('.reads-block')[2]).not.toBe(orders);
+});
+
+// starter#223 R1: a poll tick never redraws under a pointer press in progress.
+it("a poll tick between mousedown and mouseup on Add, with focus on no control, keeps Add and sends exactly one request", async () => {
+  const { page, calls, add } = await refusedWithFocusedAdd();
+  const button = add.querySelector('button')!;
+  page.document.activeElement = null;
+  page.events.get('pointerdown')?.({});
+  page.tick();
+  await settle();
+  expect(page.app.contains(button)).toBe(true);
+  page.events.get('pointerup')?.({});
+  add.listeners.submit[0]({ preventDefault() {} });
+  await settle();
+  expect(calls.filter(([method]) => method === 'POST').length).toBe(1);
+  page.tick();
+  await settle();
+  expect(carryButtons(page).length).toBeGreaterThan(0);
+});
+
+it("a poll tick during a press on the poll interval label keeps the field, which takes focus after release", async () => {
+  const { page } = await refusedWithFocusedAdd();
+  const label = page.app.querySelector('#poll-interval')!.parentElement!;
+  const field = label.querySelector('#poll-interval')!;
+  page.document.activeElement = null;
+  page.events.get('pointerdown')?.({});
+  page.tick();
+  await settle();
+  expect(page.app.querySelector('#poll-interval')).toBe(field);
+  page.events.get('pointerup')?.({});
+  field.focus();
+  expect(page.document.activeElement).toBe(field);
+  page.tick();
+  await settle();
+  expect(page.app.querySelector('#poll-interval')).toBe(field);
+});
+
+it("a cancelled press releases the deferral, so the next tick draws Use my edit", async () => {
+  const { page } = await refusedWithFocusedAdd();
+  page.document.activeElement = null;
+  page.events.get('pointerdown')?.({});
+  page.tick();
+  await settle();
+  expect(carryButtons(page)).toEqual([]);
+  page.events.get('pointercancel')?.({});
+  page.tick();
+  await settle();
+  expect(carryButtons(page).length).toBe(2);
+});
+
+// starter#223 R2: pressed pointers are tracked by id, and a text selection holds the redraw.
+it("a second pointer's tap does not release a held press on the poll interval label", async () => {
+  const { page } = await refusedWithFocusedAdd();
+  const field = page.app.querySelector('#poll-interval')!;
+  page.document.activeElement = null;
+  page.events.get('pointerdown')?.({ pointerId: 1 });
+  page.events.get('pointerdown')?.({ pointerId: 2 });
+  page.events.get('pointerup')?.({ pointerId: 2 });
+  page.tick();
+  await settle();
+  expect(page.app.querySelector('#poll-interval')).toBe(field);
+  page.events.get('pointerup')?.({ pointerId: 1 });
+  field.focus();
+  expect(page.document.activeElement).toBe(field);
+  page.tick();
+  await settle();
+  expect(page.app.querySelector('#poll-interval')).toBe(field);
+});
+
+it("a text selection inside the page holds the deferred redraw until it clears", async () => {
+  const { page, orderBlock } = await refusedWithFocusedAdd();
+  const row = orderBlock().querySelectorAll('li')[0];
+  page.document.activeElement = null;
+  page.document.selected = row;
+  page.tick();
+  await settle();
+  expect(carryButtons(page)).toEqual([]);
+  expect(page.app.contains(row)).toBe(true);
+  page.document.selected = null;
+  page.tick();
+  await settle();
+  expect(carryButtons(page).length).toBe(2);
+});
+
+// starter#223 R3: a release the page never saw is cleared by the next pointermove with no buttons down.
+it("a press whose release was missed stops holding the redraw once a pointermove reports no buttons", async () => {
+  const { page } = await refusedWithFocusedAdd();
+  page.document.activeElement = null;
+  page.events.get('pointerdown')?.({ pointerId: 1 });
+  page.tick();
+  await settle();
+  expect(carryButtons(page)).toEqual([]);
+  page.events.get('pointermove')?.({ pointerId: 1, buttons: 1 });
+  page.tick();
+  await settle();
+  expect(carryButtons(page)).toEqual([]);
+  page.events.get('pointermove')?.({ pointerId: 1, buttons: 0 });
+  page.tick();
+  await settle();
+  expect(carryButtons(page).length).toBe(2);
+});
+
+// starter#223 R4: a touch release holds the redraw until its click arrives, or 500 ms pass.
+it("a poll tick between a touch release and its click on Add keeps Add and sends exactly one request", async () => {
+  const { page, calls, add } = await refusedWithFocusedAdd();
+  const button = add.querySelector('button')!;
+  page.document.activeElement = null;
+  page.events.get('pointerdown')?.({ pointerId: 1, pointerType: 'touch' });
+  page.events.get('pointerup')?.({ pointerId: 1, pointerType: 'touch' });
+  page.tick();
+  await settle();
+  expect(page.app.contains(button)).toBe(true);
+  page.events.get('click')?.({});
+  add.listeners.submit[0]({ preventDefault() {} });
+  await settle();
+  expect(calls.filter(([method]) => method === 'POST').length).toBe(1);
+  page.tick();
+  await settle();
+  expect(carryButtons(page).length).toBeGreaterThan(0);
+});
+
+it("a touch release with no click stops holding the redraw after the timeout", async () => {
+  const { page } = await refusedWithFocusedAdd();
+  const now = vi.spyOn(Date, 'now');
+  const start = Date.now();
+  now.mockReturnValue(start);
+  page.document.activeElement = null;
+  page.events.get('pointerdown')?.({ pointerId: 1, pointerType: 'touch' });
+  page.events.get('pointerup')?.({ pointerId: 1, pointerType: 'touch' });
+  now.mockReturnValue(start + 499);
+  page.tick();
+  await settle();
+  expect(carryButtons(page)).toEqual([]);
+  now.mockReturnValue(start + 600);
+  page.tick();
+  await settle();
+  expect(carryButtons(page).length).toBe(2);
+  now.mockRestore();
 });
