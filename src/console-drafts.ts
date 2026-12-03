@@ -34,7 +34,7 @@ export function consoleDrafts(deps: { id(): string; confirmUnsure?: boolean }) {
     clear() { for (const slot of Object.keys(slots)) delete slots[slot]; for (const list of Object.keys(refused)) delete refused[list]; },
     conflict,
     newer: (prev: { orders: number; notes: number }, next: { orders: number; notes: number }) => next.orders >= prev.orders && next.notes >= prev.notes,
-    rejected(list: DraftList, revision: number) { refused[list] = revision; },
+    rejected(list: DraftList, revision: number) { refused[list] = Math.max(refused[list] ?? revision, revision); },
     carryable: (list: DraftList, revision: number) => !(list in refused) || revision > refused[list],
     // A list shorter than an open edit's row leaves that edit conflicted for good, even if a later list is long enough again.
     viewed(list: DraftList, rows: number) {

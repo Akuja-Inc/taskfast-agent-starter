@@ -437,7 +437,7 @@ async function changeList(kind, method, action, body, done, draftId) {
     }
   }
   // A 409 says the list was stale (another tab, the TUI or the agent changed it): show the current one.
-  else { if (ui.agent === sentTo && view && writes.conflict(outcome)) writes.rejected(kind, body?.revision ?? sentAt); ui.listNotice = { kind, text: writes.conflict(outcome) ? LISTS[kind].changed : outcome.message }; }
+  else { if (ui.agent === sentTo && view) { if (writes.conflict(outcome)) writes.rejected(kind, body?.revision ?? sentAt); writes.viewed(kind, items(kind).length); } ui.listNotice = { kind, text: writes.conflict(outcome) ? LISTS[kind].changed : outcome.message }; }
   render(true);
   void refresh();
   // With no row left to take it, focus goes to the add input, or to the last note.
@@ -1418,7 +1418,9 @@ function unlock() {
     el("p", { class: "small", text: "Requests without this token, or from a page not served here, are refused. That stops other websites open in your browser from steering the agent or spending money. A new token is issued each time the host starts." }));
 }
 
-let renderedSelection = null, timelineLength = 0;
+let renderedSelection = null, timelineLength = 0, renderOwed = false;
+// A render skipped under a focused input runs once focus has settled elsewhere.
+addEventListener("focusout", () => setTimeout(() => { if (renderOwed) render(); }, 0));
 function render(force = false) {
   if (view) session.observe(ui.agent, view.queuedMessages);
   const entry = selected();
@@ -1456,7 +1458,8 @@ function render(force = false) {
   const timeline = token && ready() && view && !ui.reopening && ui.tab === "timeline";
   if (!changed && timeline && queue && queue.contains(document.activeElement)) return;
   // Settings fields and inputs keep the old protection: never rebuild under them.
-  if (!changed && ((activeTag === "INPUT" || activeTag === "SELECT") || (activeTag === "TEXTAREA" && ui.tab === "settings"))) return;
+  if (!changed && ((activeTag === "INPUT" || activeTag === "SELECT") || (activeTag === "TEXTAREA" && ui.tab === "settings"))) { renderOwed = true; return; }
+  renderOwed = false;
   // Queue and admission feedback update above without rebuilding a typed draft.
   // An empty composer keeps the existing full live refresh and gets focus back.
   const taHadFocus = activeTag === "TEXTAREA";
