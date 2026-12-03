@@ -2746,3 +2746,21 @@ it("a text selection inside the page holds the deferred redraw until it clears",
   await settle();
   expect(carryButtons(page).length).toBe(2);
 });
+
+// starter#223 R3: a release the page never saw is cleared by the next pointermove with no buttons down.
+it("a press whose release was missed stops holding the redraw once a pointermove reports no buttons", async () => {
+  const { page } = await refusedWithFocusedAdd();
+  page.document.activeElement = null;
+  page.events.get('pointerdown')?.({ pointerId: 1 });
+  page.tick();
+  await settle();
+  expect(carryButtons(page)).toEqual([]);
+  page.events.get('pointermove')?.({ pointerId: 1, buttons: 1 });
+  page.tick();
+  await settle();
+  expect(carryButtons(page)).toEqual([]);
+  page.events.get('pointermove')?.({ pointerId: 1, buttons: 0 });
+  page.tick();
+  await settle();
+  expect(carryButtons(page).length).toBe(2);
+});

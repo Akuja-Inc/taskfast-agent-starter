@@ -1523,6 +1523,7 @@ const pressed = new Set();
 addEventListener("pointerdown", (e) => { pressed.add(e.pointerId); }, true);
 addEventListener("pointerup", (e) => { pressed.delete(e.pointerId); }, true);
 addEventListener("pointercancel", (e) => { pressed.delete(e.pointerId); }, true);
+addEventListener("pointermove", (e) => { if (!e.buttons) pressed.delete(e.pointerId); }, true);
 const selecting = () => { const picked = document.getSelection(); return !!picked && !picked.isCollapsed && app.contains(picked.anchorNode); };
 setInterval(() => { if (ui.renderSkipped && !pressed.size && !selecting() && !app.contains(document.activeElement)) render(); void refresh(); if (token && ui.tab === "capabilities") void capabilities.poll(); }, 1000);
 </script>
