@@ -1256,6 +1256,77 @@ test("at 80x24 an unchanged roster refresh leaves a mouse scroll up to the first
     expect(setup.captureCharFrame()).toContain("1. Order 1.");
   } finally { setup.renderer.destroy(); server.stop(true); }
 }, 30_000);
+const tenOrders = Array.from({ length: 10 }, (_, at) => `Order ${at + 1}.`);
+async function editorServer(tight: boolean, extra: (req: Request, path: string) => Response | undefined = () => undefined) {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const view = { ...base, operator: { ...base.operator, paused: tight, frozen: tight, orders: tenOrders } };
+  let push = (_: unknown) => {}, listings = 0;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    const own = extra(req, path);
+    if (own) return own;
+    if (req.method !== "GET") return new Response(null, { status: 204 });
+    if (path === "/api/agents") { listings++; return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] }); }
+    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { push = (next) => controller.enqueue(new TextEncoder().encode(`event: view\ndata: ${JSON.stringify(next)}\n\n`)); controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    return Response.json(view);
+  } });
+  return { server, view, push: (next: unknown) => push(next), listings: () => listings };
+}
+test("at 80x24 a freeze banner that appears under an open new-order editor keeps the draft on screen", async () => {
+  const { server, view, push } = await editorServer(false);
+  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline"));
+    keys.pressKey("2");
+    await until((frame) => frame.includes("Standing orders"));
+    keys.pressKey("a");
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    await keys.typeText("Visible words");
+    await until((frame) => frame.includes("Visible words"));
+    push({ ...view, operator: { ...view.operator, paused: true, frozen: true } });
+    await until((frame) => frame.includes("SPENDING FROZEN"));
+    await Bun.sleep(300);
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("Visible words");
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("at 80x24 a notice that appears under an open new-order editor keeps the draft on screen", async () => {
+  const { server } = await editorServer(true, (req) => req.method === "POST" && new URL(req.url).pathname.endsWith("/orders") ? Response.json({ error: "The order is too long for the agent to carry out, so it was not added. Shorten it to one clear instruction, then press enter to add it again." }, { status: 400 }) : undefined);
+  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  try {
+    await until((frame) => frame.includes("SPENDING FROZEN"));
+    keys.pressKey("2");
+    await until((frame) => frame.includes("Standing orders"));
+    keys.pressKey("a");
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    await keys.typeText("Visible words");
+    await until((frame) => frame.includes("Visible words"));
+    keys.pressEnter();
+    await until((frame) => frame.includes("press enter to add it again"));
+    await Bun.sleep(300);
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("Visible words");
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("at 80x24 an unchanged live view leaves a mouse scroll up to the first order alone", async () => {
+  const { server, view, push } = await editorServer(true);
+  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  try {
+    await until((frame) => frame.includes("SPENDING FROZEN"));
+    keys.pressKey("2");
+    await until((frame) => frame.includes("Standing orders"));
+    keys.pressKey("a");
+    await until(() => setup.renderer.currentFocusedEditor !== null);
+    await keys.typeText("Visible words");
+    await until((frame) => frame.includes("Visible words"));
+    for (let tries = 0; tries < 20; tries++) await setup.mockMouse.scroll(10, 12, "up");
+    await until((frame) => frame.includes("1. Order 1."));
+    push({ ...view });
+    await Bun.sleep(400);
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("1. Order 1.");
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
 test("on Settings at 80 columns a long notice wraps on its own row and the key hints stay", async () => {
   const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {

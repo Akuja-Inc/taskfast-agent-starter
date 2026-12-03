@@ -407,7 +407,7 @@ export function App(p: AppProps) {
     const target = ui().editing === "order" ? undefined : ui().panel === "orders" ? `order-${ui().order.index}` : ui().panel === "fields" ? `field-${FIELDS[ui().field]}` : undefined;
     if (ui().tab === "settings" && target && settingsScroll) settingsScroll.scrollChildIntoView(target);
   });
-  const editorLayout = createMemo(() => ui().editing === "order" ? `${dims().width}x${dims().height}\n${(drawn()?.sidebar.orders ?? []).join("\n")}` : undefined);
+  const editorLayout = createMemo(() => ui().editing === "order" ? `${dims().width}x${dims().height}|${drawn()?.frozen}|${view()?.operator.paused}|${lost()}|${notice()}\n${(drawn()?.sidebar.orders ?? []).join("\n")}` : undefined);
   createEffect(() => {
     if (editorLayout() === undefined) return;
     const reveal = () => {
