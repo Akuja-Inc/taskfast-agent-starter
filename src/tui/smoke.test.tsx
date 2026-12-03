@@ -1597,6 +1597,8 @@ test("reports an added and a removed order on the notice line", async () => {
     await keys.typeText("Skip phone jobs");
     keys.pressEnter();
     await until((frame) => frame.includes("Order added.") && frame.includes("1. Skip phone jobs"));
+    keys.pressKey("j");
+    await until((frame) => frame.includes("▶ 1. Skip phone jobs"));
     // gh#123: enter edits the selected order in place.
     keys.pressEnter();
     await until(() => setup.renderer.currentFocusedEditor !== null);
@@ -2193,13 +2195,83 @@ test("a live update during a pending edit keeps the cursor and the typed text", 
     keys.pressEnter();
     await until(() => host.writes.length === 1);
     keys.pressKey("a", { ctrl: true });
-    host.push();
-    await until((frame) => frame.includes("ABCDEx") && focused(setup));
+    host.push([...host.state.rows, "second"]);
+    await until((frame) => frame.includes("2. second") && frame.includes("ABCDEx") && focused(setup));
     await keys.typeText("Z");
     release();
     await until((frame) => frame.includes("Order saved."));
     expect(host.writes.at(-1)!.body.text).toBe("ABCDEx");
     await until((frame) => frame.includes("ZABCDEx") || frame.includes("e use on selected row"));
     expect(setup.captureCharFrame()).toContain("ZABCDEx");
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("e, j and Enter sent together open the kept edit and leave its draft alone", async () => {
+  const host = await ordersHost(["A", "B"]);
+  const { setup, until, keys } = await openOrders(host, "1. A");
+  try {
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("x");
+    host.state.rows = ["A2", "B"];
+    host.state.revision = 6;
+    keys.pressEnter();
+    await until((frame) => frame.includes("Orders changed.") && !focused(setup));
+    host.push();
+    await until((frame) => frame.includes("e use on selected row") && frame.includes("Ax"));
+    keys.pressKey("j");
+    keys.pressKey("k");
+    keys.pressKey("e");
+    keys.pressKey("j");
+    keys.pressEnter();
+    await until(() => host.writes.length === 2);
+    expect(host.writes[1].path).toBe("/api/agents/shop/orders/0");
+    expect(host.writes[1].body.text).toBe("Axj");
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("an add reply leaves the selected row alone when a delete view arrived first", async () => {
+  const host = await ordersHost(["A", "B", "C"]);
+  const { setup, until, keys } = await openOrders(host, "3. C");
+  try {
+    keys.pressKey("j");
+    await until((frame) => frame.includes("▶ 2. B"));
+    keys.pressKey("a");
+    await until(() => focused(setup));
+    await keys.typeText("D");
+    host.state.rows = ["B", "C"];
+    host.state.revision = 6;
+    const release = host.hold();
+    keys.pressEnter();
+    await until(() => host.writes.length === 1);
+    host.push(["B", "C"], 6);
+    await until((frame) => frame.includes("1. B") && !frame.includes("3. C"));
+    release();
+    const frame = await until((shown) => shown.includes("Order added."));
+    expect(frame).not.toContain("▶ 2. C");
+  } finally { setup.renderer.destroy(); host.server.stop(true); }
+}, 30_000);
+
+test("the kept edit box shows on an 80x24 screen with 18 orders", async () => {
+  const rows = Array.from({ length: 18 }, (_, at) => `o${at + 1}`);
+  const host = await ordersHost(rows);
+  const { setup, until, keys } = await draw(80, 24, host.server.url.origin);
+  try {
+    await until((frame) => frame.includes("Timeline"));
+    await until(() => host.streaming());
+    keys.pressKey("2");
+    await until((frame) => frame.includes("1. o1"));
+    keys.pressEnter();
+    await until(() => focused(setup));
+    keys.pressKey("e", { ctrl: true });
+    await keys.typeText("x");
+    host.state.rows = ["p1", ...rows.slice(1)];
+    host.state.revision = 6;
+    keys.pressEnter();
+    await until(() => host.writes.length === 1 && !focused(setup));
+    host.push();
+    const frame = await until((shown) => shown.includes("list refreshing") || shown.includes("e use on selected row"));
+    expect(frame).toContain("o1x");
   } finally { setup.renderer.destroy(); host.server.stop(true); }
 }, 30_000);
