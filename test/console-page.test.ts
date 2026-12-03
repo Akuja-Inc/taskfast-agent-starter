@@ -99,6 +99,8 @@ const bootPage = (fetch: (path?: unknown, init?: unknown) => Promise<unknown> = 
     createElement: (tag: string) => { const node = new FakeNode(tag); node.onFocus = () => { fakeDocument.activeElement = node; }; return node; },
     createElementNS: () => new FakeNode("svg"),
     activeElement: null as FakeNode | null,
+    selected: null as FakeNode | null,
+    getSelection() { return { isCollapsed: fakeDocument.selected === null, anchorNode: fakeDocument.selected }; },
     scrollMoves: [] as number[],
     body: new FakeNode("body"),
     documentElement: { dataset: {} as Record<string, string>, style: { setProperty() {} }, scrollHeight: 0 },
@@ -2649,19 +2651,6 @@ it("a poll tick after Tab onto Add keeps that button, and Enter on it still send
   expect(calls.filter(([method]) => method === 'POST').length).toBe(1);
 });
 
-it("a poll tick between mousedown and mouseup on Add keeps the button, so the press still submits", async () => {
-  const { page, calls, add } = await refusedWithFocusedAdd();
-  const button = add.querySelector('button')!;
-  page.document.activeElement = null;
-  button.focus();
-  page.tick();
-  await settle();
-  expect(add.querySelector('button')).toBe(button);
-  add.listeners.submit[0]({ preventDefault() {} });
-  await settle();
-  expect(calls.filter(([method]) => method === 'POST').length).toBe(1);
-});
-
 it("the poll tick render rebuilds the whole page, never only the list", async () => {
   const { page } = await refusedWithFocusedAdd();
   const header = page.app.querySelector('header');
@@ -2719,6 +2708,40 @@ it("a cancelled press releases the deferral, so the next tick draws Use my edit"
   await settle();
   expect(carryButtons(page)).toEqual([]);
   page.events.get('pointercancel')?.({});
+  page.tick();
+  await settle();
+  expect(carryButtons(page).length).toBe(2);
+});
+
+// starter#223 R2: pressed pointers are tracked by id, and a text selection holds the redraw.
+it("a second pointer's tap does not release a held press on the poll interval label", async () => {
+  const { page } = await refusedWithFocusedAdd();
+  const field = page.app.querySelector('#poll-interval')!;
+  page.document.activeElement = null;
+  page.events.get('pointerdown')?.({ pointerId: 1 });
+  page.events.get('pointerdown')?.({ pointerId: 2 });
+  page.events.get('pointerup')?.({ pointerId: 2 });
+  page.tick();
+  await settle();
+  expect(page.app.querySelector('#poll-interval')).toBe(field);
+  page.events.get('pointerup')?.({ pointerId: 1 });
+  field.focus();
+  expect(page.document.activeElement).toBe(field);
+  page.tick();
+  await settle();
+  expect(page.app.querySelector('#poll-interval')).toBe(field);
+});
+
+it("a text selection inside the page holds the deferred redraw until it clears", async () => {
+  const { page, orderBlock } = await refusedWithFocusedAdd();
+  const row = orderBlock().querySelectorAll('li')[0];
+  page.document.activeElement = null;
+  page.document.selected = row;
+  page.tick();
+  await settle();
+  expect(carryButtons(page)).toEqual([]);
+  expect(page.app.contains(row)).toBe(true);
+  page.document.selected = null;
   page.tick();
   await settle();
   expect(carryButtons(page).length).toBe(2);

@@ -1519,11 +1519,12 @@ addEventListener("keydown", (e) => {
 });
 render();
 refresh();
-let pressed = false;
-addEventListener("pointerdown", () => { pressed = true; }, true);
-addEventListener("pointerup", () => { pressed = false; }, true);
-addEventListener("pointercancel", () => { pressed = false; }, true);
-setInterval(() => { if (ui.renderSkipped && !pressed && !app.contains(document.activeElement)) render(); void refresh(); if (token && ui.tab === "capabilities") void capabilities.poll(); }, 1000);
+const pressed = new Set();
+addEventListener("pointerdown", (e) => { pressed.add(e.pointerId); }, true);
+addEventListener("pointerup", (e) => { pressed.delete(e.pointerId); }, true);
+addEventListener("pointercancel", (e) => { pressed.delete(e.pointerId); }, true);
+const selecting = () => { const picked = document.getSelection(); return !!picked && !picked.isCollapsed && app.contains(picked.anchorNode); };
+setInterval(() => { if (ui.renderSkipped && !pressed.size && !selecting() && !app.contains(document.activeElement)) render(); void refresh(); if (token && ui.tab === "capabilities") void capabilities.poll(); }, 1000);
 </script>
 </body>
 </html>
