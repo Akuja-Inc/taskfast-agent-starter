@@ -405,14 +405,25 @@ export function App(p: AppProps) {
     const target = ui().editing === "order" ? undefined : ui().panel === "orders" ? `order-${ui().order.index}` : ui().panel === "fields" ? `field-${FIELDS[ui().field]}` : undefined;
     if (ui().tab === "settings" && target && settingsScroll) settingsScroll.scrollChildIntoView(target);
   });
-  const editorLayout = createMemo(() => ui().editing === "order" ? `${dims().width}x${dims().height}|${drawn()?.frozen}|${view()?.operator.paused}|${lost()}|${notice()}\n${(drawn()?.sidebar.orders ?? []).join("\n")}` : undefined);
+  const editorLayout = createMemo(() => ui().editing === "order"
+    ? `${dims().width}x${dims().height}|${drawn()?.frozen}|${view()?.operator.paused}|${Boolean(kept())}|${lost()}|${notice()}\n${(drawn()?.sidebar.orders ?? []).join("\n")}`
+    : undefined);
+  // The editor scrolls into view when it opens and whenever its place in the content or the viewport height changes; a live edit that keeps an order's height leaves the operator's scroll alone.
+  let editorSeen: string | undefined;
   createEffect(() => {
-    if (editorLayout() === undefined) return;
+    if (editorLayout() === undefined) { editorSeen = undefined; return; }
     const reveal = () => {
       renderer.removePostProcessFn(reveal);
-      if (ui().editing === "order" && settingsScroll) settingsScroll.scrollChildIntoView("new-order");
+      const editor = settingsScroll?.content.findDescendantById("new-order");
+      if (ui().editing !== "order" || !settingsScroll || !editor) return;
+      // Scrolling translates the content and the editor alike, so their difference is the editor's place in the content, not on screen.
+      const placed = `${editor.y - settingsScroll.content.y}|${settingsScroll.viewport.height}`;
+      if (placed === editorSeen) return;
+      editorSeen = placed;
+      settingsScroll.scrollChildIntoView("new-order");
     };
     renderer.addPostProcessFn(reveal);
+    onCleanup(() => renderer.removePostProcessFn(reveal));
     renderer.requestRender();
   });
   const startup = () => { const entry = agent(); return entry && startupScreen(entry); };
