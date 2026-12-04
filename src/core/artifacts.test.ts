@@ -205,6 +205,38 @@ describe("artifact validation", () => {
   });
 });
 
+describe("task input files", () => {
+  const OTHER = "99999999-9999-4999-8999-999999999999";
+  const saved = () => {
+    const dir = agentDir();
+    expect(saveMedia(dir, "image/png", PNG.toString("base64"), T)).toBe(`[image/png input file saved as input:${digest(PNG)}.png, ${PNG.length} bytes; deliver it only on task ${T}]`);
+    return dir;
+  };
+  const handle = `input:${digest(PNG)}.png`;
+  it("saves under the task, never in the shared media store", () => {
+    const dir = saved();
+    expect(existsSync(join(dir, `.pi-state/input-media/${T}/${digest(PNG)}.png`))).toBe(true);
+    expect(existsSync(join(dir, ".pi-state/media"))).toBe(false);
+  });
+  it("resolves on its own task", () => {
+    const dir = saved();
+    expect(resolveArtifacts(dir, artifacts([{ name: "a.png", media: handle }], T))[0]!.bytes).toEqual(PNG);
+  });
+  it("refuses a delivery on another task", () => {
+    const dir = saved();
+    expect(() => resolveArtifacts(dir, artifacts([{ name: "a.png", media: handle }], OTHER))).toThrow(`input file ${handle} was not read from task ${OTHER}. A poster's input file can go back only to the task it came from. Deliver it on that task, or deliver a file you made for this one.`);
+  });
+  it("is not reachable as a media handle", () => {
+    const dir = saved();
+    for (const task of [T, OTHER]) expect(() => resolveArtifacts(dir, artifacts([{ name: "a.png", media: `media:${digest(PNG)}.png` }], task))).toThrow(/media file not found/);
+  });
+  it("leaves MCP media handles working on any task", () => {
+    const dir = agentDir();
+    saveMedia(dir, "image/png", PNG.toString("base64"));
+    expect(resolveArtifacts(dir, artifacts([{ name: "a.png", media: `media:${digest(PNG)}.png` }], OTHER))[0]!.bytes).toEqual(PNG);
+  });
+});
+
 describe("resolveArtifacts", () => {
   it("resolves exact bytes, repeatably, and writes nothing", () => {
     const dir = agentDir();

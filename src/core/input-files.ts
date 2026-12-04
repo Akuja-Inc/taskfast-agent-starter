@@ -14,12 +14,12 @@ export const INPUT_NAME = "input";
 
 const refusal = (error: string): Json => ({ error });
 
-export async function readInputFile(args: string[], dir: string, agentDir: string, run: Run): Promise<Json> {
-  try { return await read(args, dir, agentDir, run); }
+export async function readInputFile(args: string[], dir: string, agentDir: string, run: Run, task: string): Promise<Json> {
+  try { return await read(args, dir, agentDir, run, task); }
   finally { try { rmSync(folderFile({ agentDir, path: dir, resource: "input file" }), { recursive: true, force: true }); } catch {} }
 }
 
-async function read(args: string[], dir: string, agentDir: string, run: Run): Promise<Json> {
+async function read(args: string[], dir: string, agentDir: string, run: Run, task: string): Promise<Json> {
   ensureDirectory(agentDir, folderFile({ agentDir, path: dir, resource: "input file" }), "input file");
   const result = await run(args);
   if (result.outcome !== "ok") return refusal(result.error ?? result.outcome);
@@ -32,8 +32,8 @@ async function read(args: string[], dir: string, agentDir: string, run: Run): Pr
   if (!bytes) return refusal(`input file ${label} was not saved`);
   if (TEXT_TYPES.has(type)) return preview(label, type, bytes);
   if (Object.hasOwn(MEDIA_TYPES, type)) {
-    const line = saveMedia(agentDir, type, bytes.toString("base64"));
-    return line.includes(" saved as media:") ? line : refusal(`input file ${label} is not a real ${type} file, refused`);
+    const line = saveMedia(agentDir, type, bytes.toString("base64"), task);
+    return line.includes(" saved as input:") ? line : refusal(`input file ${label} is not a real ${type} file, refused`);
   }
   return refusal(`input file ${label} has type ${type}, which task_file_read cannot read`);
 }
