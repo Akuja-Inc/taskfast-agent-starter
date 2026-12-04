@@ -433,5 +433,13 @@ it.skipIf(!browserPath)("opens the image preset prefilled with empty masked valu
   expect(await page.evaluate("[...document.querySelectorAll('input[type=password]')].length")).toBe(2);
   expect(await page.evaluate("[...document.querySelectorAll('input[type=password]')].every(n=>n.value==='')")).toBe(true);
   await page.screenshot("preset-editor");
+  expect(await page.path()).toBe("/agents/alpha?tab=capabilities&screen=server&item=images");
+  await page.evaluate("history.back()");
+  await page.until("document.body.innerText.includes('No skills installed')");
+  await page.evaluate("history.forward()");
+  await page.until("document.body.innerText.includes('Keep the name')");
+  expect(await page.evaluate(field("Server name"))).toBe("images");
+  expect(await page.evaluate(field("Installed executable (absolute path)"))).toBe("/kit/scripts/image-mcp.mjs");
+  expect(await page.evaluate("[...document.querySelectorAll('input[type=password]')].length")).toBe(2);
   expect(await page.evaluate("document.body.innerText.includes('Keep the name `images` so skills can find this tool.')")).toBe(true);
 }, 30_000);

@@ -260,11 +260,10 @@ export function capabilitiesPage(deps: {
   function show(s: State, { screen, item, step }: CapabilityRoute) {
     abandon(s); s.screen = screen; s.item = item; s.step = step; s.revision = s.data?.revision || ""; s.error = ""; s.notice = "";
   }
-  function go(s: State, screen: State["screen"], item = "", origin = "", preset?: CapabilityServerConfig) {
+  function go(s: State, screen: State["screen"], item = "", origin = "") {
     if (s.dirty && !confirm("Discard unsaved edits? New credential entries and test approvals will be cleared.")) return;
     if (s.screen === "overview") { s.scroll = window.scrollY; s.origin = origin; }
     show(s, { screen, item, step: 0 });
-    if (preset) s.editor = { ...makeEditor(s, preset), preset: true };
     draw(s);
     if (screen === "overview") {
       window.scrollTo({ top: s.scroll });
@@ -319,7 +318,7 @@ export function capabilitiesPage(deps: {
         para("Guidance, not permission. Existing TaskFast tools work without a skill.", "cap-empty"),
         data.skills.length ? data.skills.map((skill) => row(skill.name, skill.enabled, skill.description + " · " + (skill.provenance ? skill.provenance.source + " " + skill.provenance.version : "Owner-imported folder"), "skill")) : para("No skills installed. Import a folder or add the installed CLI's TaskFast bundle.", "cap-empty")),
       el("section", { class: "cap-section", "aria-label": "MCP servers" }, el("div", { class: "band", text: "MCP servers" }),
-        el("div", { class: "cap-toolbar" }, button("Add MCP server", () => go(s, "server"), { disabled: locked(s) }), ...data.presets.filter((preset) => !data.servers.some((server) => server.name === preset.name)).map((preset) => button("Add image generation (Cloudflare Workers AI)", () => go(s, "server", "", "", preset.config), { disabled: locked(s) }))),
+        el("div", { class: "cap-toolbar" }, button("Add MCP server", () => go(s, "server"), { disabled: locked(s) }), ...data.presets.filter((preset) => !data.servers.some((server) => server.name === preset.name)).map((preset) => button("Add image generation (Cloudflare Workers AI)", () => go(s, "server", preset.name), { disabled: locked(s) }))),
         para("Tool access and connection tests are separate. A passing test does not activate a server.", "cap-empty"),
         data.servers.length ? data.servers.map((server) => row(server.name, server.enabled, ("url" in server.config ? server.config.url : server.config.command) + " · " + server.approved.length + " approved tools", "server")) : para("No MCP servers configured. Add a remote server or an installed local program.", "cap-empty")));
     const filter = field("Filter skills and servers", s.filter, (value) => { s.filter = value; for (const element of columns.querySelectorAll<HTMLElement>("[data-cap-name]")) element.hidden = !data.pending && !element.textContent?.toLowerCase().includes(value.toLowerCase()); });
@@ -417,9 +416,9 @@ export function capabilitiesPage(deps: {
     const save = button(existing ? "Stage explicit replacement" : "Stage imported skill", () => { if (!existing || replace) void command(s, "stage-skill", rules.skillBody(upload, !!proposed && replace, enabled)); }, { class: "primary", disabled: !!existing });
     s.body.append(save);
   }
-  function makeEditor(s: State, preset?: CapabilityServerConfig): Editor {
-    const server = s.data!.servers.find((item) => item.name === s.item) || savedServers(s.data!).find((item) => item.name === s.item), config = preset || server?.config;
-    return { name: server?.name || (preset ? "images" : ""), transport: config && "command" in config ? "local" : "remote", url: config && "url" in config ? config.url : "", command: config && "command" in config ? config.command : "", args: config && "command" in config ? [...config.args || []] : [], cwd: config && "command" in config ? config.cwd || "." : ".", bindings: Object.entries(config ? "command" in config ? config.env || {} : config.headers || {} : {}).map(([target, name]) => ({ target, name, value: "", configured: s.data!.credentials.includes(name) })), step: s.step, consent: false, test: null, approved: new Set(), revision: s.revision || s.data!.revision };
+  function makeEditor(s: State): Editor {
+    const server = s.data!.servers.find((item) => item.name === s.item) || savedServers(s.data!).find((item) => item.name === s.item), preset = server ? undefined : s.data!.presets.find((item) => item.name === s.item), config = server?.config || preset?.config;
+    return { name: server?.name || preset?.name || "", transport: config && "command" in config ? "local" : "remote", url: config && "url" in config ? config.url : "", command: config && "command" in config ? config.command : "", args: config && "command" in config ? [...config.args || []] : [], cwd: config && "command" in config ? config.cwd || "." : ".", bindings: Object.entries(config ? "command" in config ? config.env || {} : config.headers || {} : {}).map(([target, name]) => ({ target, name, value: "", configured: s.data!.credentials.includes(name) })), step: s.step, consent: false, test: null, approved: new Set(), revision: s.revision || s.data!.revision, ...(preset ? { preset: true } : {}) };
   }
   function configOf(editor: Editor): CapabilityServerConfig {
     const bindings = Object.fromEntries(editor.bindings.map((binding) => [binding.target, binding.name]));
@@ -624,12 +623,13 @@ export function capabilitiesPage(deps: {
     if (s.screen !== "overview") s.body.append(button("Back to capabilities", () => go(s, "overview")));
     const skillExists = [...s.data.skills, ...savedSkills(s.data)].some((item) => item.name === s.item);
     const serverExists = [...s.data.servers, ...savedServers(s.data)].some((item) => item.name === s.item);
+    const presetExists = s.data.presets.some((item) => item.name === s.item);
     const credentialExists = s.data.credentials.includes(s.item) || s.data.credentialChanges.some((item) => item.name === s.item);
-    if ((s.screen === "skill" && !skillExists) || (s.screen === "import" && s.item && !skillExists) || (s.screen === "server" && s.item && !serverExists) || (s.screen === "credential" && !credentialExists)) {
+    if ((s.screen === "skill" && !skillExists) || (s.screen === "import" && s.item && !skillExists) || (s.screen === "server" && s.item && !serverExists && !presetExists) || (s.screen === "credential" && !credentialExists)) {
       s.body.append(title("Destination unavailable"), para("This selected capability no longer exists in the current configuration. Back to capabilities to choose an available item."));
       return;
     }
-    if (s.screen === "server" && !s.item && s.step > 0 && !s.editor) {
+    if (s.screen === "server" && (!s.item || presetExists && !serverExists) && s.step > 0 && !s.editor) {
       s.body.append(title("Destination unavailable"), para("This setup step needed an unsaved connection. Links do not contain form fields or credentials. Start a new connection to enter them again."), button("Start new connection", () => go(s, "server")));
       return;
     }
