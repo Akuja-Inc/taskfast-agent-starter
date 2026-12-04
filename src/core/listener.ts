@@ -3,7 +3,7 @@ import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, statSync, writ
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
-import { atLeast, cliEnv, parseTaskfastVersion, taskfastBin } from "./cli.js";
+import { atLeast, cliEnv, MIN_CLI, parseTaskfastVersion, taskfastBin } from "./cli.js";
 import { eventIdProblem, eventProblem } from "./event.js";
 import { agentDirectory } from "./folder.js";
 import type { MarketEvent, Runtime } from "./types.js";
@@ -26,8 +26,6 @@ interface PumpOptions {
   signal?: AbortSignal;
 }
 
-// `events stream --ack-stdin` arrived in taskfast-cli 0.19.0 (taskfast-cli#169). An
-// older CLI rejects the flag and every stream exits at once, so check before pumping.
 export function assertPumpCli(bin: string, runtime: Runtime, env: NodeJS.ProcessEnv = cliEnv(runtime)): string {
   let out = "";
   try {
@@ -37,7 +35,7 @@ export function assertPumpCli(bin: string, runtime: Runtime, env: NodeJS.Process
   }
   const version = parseTaskfastVersion(out);
   if (!version?.semver) throw new Error("cannot read a taskfast version from `taskfast --version`");
-  if (!atLeast(version.semver, [0, 19, 0])) throw new Error(`taskfast ${version.semver.join(".")} is older than 0.19.0, which added events stream --ack-stdin`);
+  if (!atLeast(version.semver, MIN_CLI)) throw new Error(`taskfast ${version.semver.join(".")} is older than ${MIN_CLI.join(".")}, the oldest this kit supports; upgrade taskfast`);
   return version.semver.join(".");
 }
 

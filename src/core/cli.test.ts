@@ -212,7 +212,7 @@ it("signs exactly the tools that declare it, a dry run included, and nothing int
     if (tool.kind === "memory") continue;
     for (const input of [SAMPLES[name]].flat()) expect(signs(tool.args(input as never)), name).toBe(tool.signs === true);
   }
-  expect(Object.entries(TOOLS).filter(([, tool]) => tool.signs).map(([name]) => name).sort()).toEqual(["bond_post", "escrow_sign", "post_task", "settle"]);
+  expect(Object.entries(TOOLS).filter(([, tool]) => tool.signs).map(([name]) => name).sort()).toEqual(["bond_post", "escrow_sign", "post_task", "settle", "task_approve", "task_remedy", "task_submit"]);
   expect(signs(["bond", "post", "--dry-run", "--", TASK])).toBe(true);
   expect(signs(["cast", "call", "--", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"])).toBe(false);
   expect(signs(["artifact", "delete", "--", TASK, TASK])).toBe(false);
@@ -299,4 +299,21 @@ it("keeps .. after a symlink for the OS to follow, for a relative and an absolut
   const absolute = `${base}/link/../bin/taskfast`;
   expect(resolveTaskfastBin(absolute, "/elsewhere")).toBe(absolute);
   expect(run(resolveTaskfastBin(absolute, "/elsewhere"))).toBe("followed");
+});
+
+it.each([
+  ["task_submit", { task_id: "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b", summary: "Done" }, ["task", "submit", "--summary=Done"]],
+  ["task_remedy", { task_id: "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b", summary: "Fixed" }, ["task", "remedy", "--summary=Fixed"]],
+  ["task_approve", { task_id: "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b" }, ["task", "approve"]],
+])("passes the unlock file to %s before the operand delimiter", async (tool, input, head) => {
+  const runtime = commandFixture();
+  const args = TOOLS[tool]!.args(input as never);
+  const result = await runCli(runtime, args);
+  const seen = (result.data as { args: string[] }).args;
+  expect(seen).toEqual(["--env", "local", ...head, `--wallet-password-file=${runtime.walletPasswordFile}`, "--", input.task_id]);
+});
+
+it("keeps a hand-in whose review clock did not start non-retryable", () => {
+  const stdout = JSON.stringify({ ok: false, error: { code: "handed_in_clock_not_started", message: "work handed in, review clock not confirmed started" } });
+  expect(cliOutcome(stdout, "exit 8").outcome).toBe("uncertain");
 });

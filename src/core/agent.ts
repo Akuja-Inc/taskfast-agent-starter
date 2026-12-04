@@ -19,7 +19,7 @@ import { installCapability } from "./capability.js";
 import { loadSkills, skillCapability } from "./skills.js";
 import { parseAgentSpec, splitModel } from "./spec.js";
 import { openAgentStorage } from "./storage.js";
-import { TOOLS } from "./tools.js";
+import { INPUT_FILE_TOOLS, TOOLS } from "./tools.js";
 import { ENVS, type AgentSpec, type MarketEvent, type Runtime } from "./types.js";
 
 // The pinned package exports exactly one runtime factory with this public contract.
@@ -53,6 +53,7 @@ export interface MarketplaceAgent {
   ping(): Promise<void>;
   recover(): Promise<void>;
   status(): ReturnType<MarketplacePolicy["snapshot"]>;
+  inputFiles: boolean;
   operator: OperatorControls;
   // The newest `limit` stored entries' messages, oldest first.
   transcript(limit: number): Promise<Message[]>;
@@ -127,7 +128,8 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
   if (skills.length) log(`skills: ${skills.map((skill) => skill.name).join(", ")}`);
   const registry = createRegistry();
   let policy: MarketplacePolicy | undefined;
-  const tools: ToolRegistration[] = Object.entries(TOOLS).map(([name, tool]) => defineTool({
+  const inputFiles = !o.command?.bytesOnly;
+  const tools: ToolRegistration[] = Object.entries(TOOLS).filter(([name]) => inputFiles || !INPUT_FILE_TOOLS.includes(name)).map(([name, tool]) => defineTool({
     name, description: tool.description, parameters: parameters(tool.schema),
     replay: tool.kind === "read" ? "safe" : "unsafe", executionMode: "sequential",
     execute: async (args, api, ctx) => {
@@ -140,7 +142,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
     name: "taskfast", tools,
     sections: [section("marketplace", async (input, ctx) => {
       const notes = (await input.read.snapshot(Policy, ctx))?.memory ?? [];
-      return marketplacePrompt(spec, notes, (await input.read.snapshot(Operator, ctx))?.orders ?? []);
+      return marketplacePrompt(spec, notes, (await input.read.snapshot(Operator, ctx))?.orders ?? [], inputFiles);
     }, { tag: false })],
   }));
   // Only an agent with skills gets the reader; Pi answers a stored call to it as unavailable.
@@ -324,7 +326,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
     let closing: Promise<void> | undefined;
     let closed = false;
     return {
-      conversation, deliver, ping, recover, status: activePolicy.snapshot, operator, transcript,
+      conversation, deliver, ping, recover, status: activePolicy.snapshot, operator, transcript, inputFiles,
       // Every commit, not viewState(): that view skips commits to session documents (operator, policy, events).
       // A throwing listener is Pi's to report through onReport, which logs it.
       changes: (listener) => owner.subscribeCommits(listener),

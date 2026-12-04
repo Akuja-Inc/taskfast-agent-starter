@@ -214,7 +214,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   // The CLI has no verb that downloads a delivered artifact, so this shows its metadata only. Input files differ: task_file_read reads those.
   artifact_get: {
     kind: "read", command: "artifact get",
-    description: "One delivered file's metadata: name, type, size and when it was uploaded. You cannot read its content with your tools; a poster's input files are read with task_file_read.",
+    description: "One delivered file's metadata: name, type, size and when it was uploaded. You cannot read its content with your tools.",
     schema: obj({ task_id: s("task UUID"), artifact_id: s("artifact UUID") }, ["task_id", "artifact_id"]),
     args: (i) => ["artifact", "get", "--", uuid(i.task_id, "task_id"), uuid(i.artifact_id, "artifact_id")],
   },
@@ -302,7 +302,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   },
   // Stored calls hold summary-only submits, so artifacts stays optional and the key per task.
   task_submit: {
-    kind: "write", command: "task submit",
+    kind: "write", command: "task submit", signs: true,
     description: "Submit your finished work on a task, with a summary and any files it needs.",
     schema: obj({ task_id: s("task UUID"), summary: s("what you delivered"), artifacts: artifactList }, ["task_id", "summary"]),
     args: (i) => deliver("submit")(i, artifactFiles(i)),
@@ -313,7 +313,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   },
   // The server allows a few remedies per dispute, so each different remedy is its own action.
   task_remedy: {
-    kind: "write", command: "task remedy",
+    kind: "write", command: "task remedy", signs: true,
     description: "Resubmit revised work on a task disputed against you, with a summary and any files it needs.",
     schema: obj({ task_id: s("task UUID"), summary: s("what you changed and delivered"), artifacts: artifactList }, ["task_id", "summary"]),
     args: (i) => deliver("remedy")(i, artifactFiles(i)),
@@ -447,7 +447,7 @@ export const TOOLS: Record<string, ToolSpec> = {
     amount: "bidPrice",
   },
   task_approve: {
-    kind: "write", command: "task approve",
+    kind: "write", command: "task approve", signs: true,
     description: "Approve the work submitted on your task. Releases the escrowed payment.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
     args: (i) => ["task", "approve", "--", uuid(i.task_id, "task_id")],
@@ -489,5 +489,6 @@ export function prepare(tool: string, input: unknown): { spec: ToolSpec; args: s
 }
 
 export const INTERNAL_COMMANDS = ["artifact delete", "cast call"];
+export const INPUT_FILE_TOOLS = ["task_files", "task_file_read"];
 export const KIT_COMMANDS = new Set([...Object.values(TOOLS).flatMap((tool) => tool.command ? [tool.command] : []), ...INTERNAL_COMMANDS]);
 export const SIGNING_COMMANDS = new Set(Object.values(TOOLS).flatMap((tool) => tool.signs && tool.command ? [tool.command] : []));

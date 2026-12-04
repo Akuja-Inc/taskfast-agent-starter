@@ -28,6 +28,8 @@ export const resolveTaskfastBin = (named: string | undefined, base: string): str
 };
 export const taskfastBin = (): string => resolveTaskfastBin(process.env.TASKFAST_BIN, process.cwd());
 
+export const MIN_CLI = [2, 0, 0] as const;
+
 export interface TaskfastVersion { text: string; semver?: [number, number, number] }
 export function parseTaskfastVersion(stdout: string, o: { strict?: boolean } = {}): TaskfastVersion | undefined {
   const found = /^taskfast (\S{1,128})(?=\s|$)/.exec(stdout);

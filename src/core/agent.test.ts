@@ -476,6 +476,27 @@ it("charges a failed submission fee again once, counted as the platform's fee", 
   expect((await kit.agent.status()).actions[`retry-fee:${task}`]).toMatchObject({ status: "done", amount: 3 });
 });
 
+it.each([
+  ["a local command", false],
+  ["a byte-only command, as on the Cloudflare host", true],
+])("%s: offers the input file tools and the pre-bid line only when it can return a downloaded file", async (_name, bytesOnly) => {
+  const commands: string[][] = [];
+  const command = Object.assign(async (_rt: unknown, args: string[]): Promise<CliResult> => { commands.push(args); return args[0] === "me" ? me : { outcome: "ok", data: {} }; }, bytesOnly ? { bytesOnly: true as const } : {});
+  const kit = await open({ command, spec: { ...spec(), role: "worker" } });
+  const requests: string[] = [];
+  kit.faux.setResponses([
+    fauxAssistantMessage([fauxToolCall("task_files", { task_id: task })], { stopReason: "toolUse" }),
+    seen(requests, fauxAssistantMessage("Done")),
+  ]);
+  await run(kit.agent);
+  const request = requests[0]!;
+  expect(request.includes('"name":"task_file_read"')).toBe(!bytesOnly);
+  expect(request.includes("Before you bid on a task, call task_files.")).toBe(!bytesOnly);
+  expect(request.includes("Tool task_files is not available")).toBe(bytesOnly);
+  expect(commands.some((args) => args[0] === "task" && args[1] === "files")).toBe(!bytesOnly);
+  expect(kit.agent.inputFiles).toBe(!bytesOnly);
+});
+
 const results = { name: "results.json", content: '{"results":[1,2,3]}\n' };
 const mine = "550e8400-e29b-41d4-a716-446655440001";
 const theirs = "550e8400-e29b-41d4-a716-446655440002";

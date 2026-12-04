@@ -11,7 +11,7 @@ if (config.api_key !== "synthetic-marketplace-key") throw new Error("wrong agent
 const record = (command) => appendFileSync(".taskfast/commands.jsonl", JSON.stringify({ command, cwd: process.cwd(), names }) + "\n");
 if (JSON.stringify(args) === JSON.stringify(["--version"])) {
   record("version");
-  process.stdout.write("taskfast 0.19.0\n");
+  process.stdout.write("taskfast 2.0.0\n");
   process.exit(0);
 }
 if (JSON.stringify(args) === JSON.stringify(["events", "stream", "--ack-stdin", "--env", "local"])) {

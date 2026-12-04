@@ -9,7 +9,7 @@ const unexpected = Object.keys(process.env).filter((key) => !["PATH", "HOME", "T
 if (unexpected.length) throw new Error(`unexpected child environment: ${unexpected.join(", ")}`);
 if (JSON.stringify(process.argv.slice(2)) === JSON.stringify(["--version"])) {
   record("version");
-  process.stdout.write(`taskfast ${config.version ?? "0.19.0"}\n`);
+  process.stdout.write(`taskfast ${config.version ?? "2.0.0"}\n`);
   process.exit(0);
 }
 if (JSON.stringify(process.argv.slice(2)) === JSON.stringify(["--env", "staging", "me"])) {
