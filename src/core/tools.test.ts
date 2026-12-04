@@ -97,7 +97,7 @@ describe("prepare", () => {
     expect(prepare("artifact_get", { task_id: T, artifact_id: A }).args).toEqual(["artifact", "get", "--", T, A]);
     const F = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
     expect(prepare("task_files", { task_id: T }).args).toEqual(["task", "files", "--", T]);
-    expect(prepare("task_file_read", { task_id: T, file_id: F.toUpperCase() }).args).toEqual(["task", "file", "download", `--out=.pi-state/inputs/${T}/${F}`, "--force", "--", T, F]);
+    expect(prepare("task_file_read", { task_id: T, file_id: F.toUpperCase() }).args).toEqual(["task", "file", "download", `--out=.pi-state/inputs/${T}/${F}/input`, "--force", "--", T, F]);
     for (const tool of ["task_files", "task_file_read"]) expect(TOOLS[tool]!.kind).toBe("read");
     expect(prepare("payment_get", { task_id: T }).args).toEqual(["payment", "get", "--", T]);
     expect(prepare("payment_list", { status: "disbursed", from: "2026-10-01", to: "2026-10-31" }).args).toEqual(["payment", "list", "--status=disbursed", "--from=2026-10-01", "--to=2026-10-31"]);

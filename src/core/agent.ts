@@ -19,7 +19,7 @@ import { installCapability } from "./capability.js";
 import { loadSkills, skillCapability } from "./skills.js";
 import { parseAgentSpec, splitModel } from "./spec.js";
 import { openAgentStorage } from "./storage.js";
-import { assertPumpCli } from "./listener.js";
+import { checkCli } from "./listener.js";
 import { INPUT_FILE_TOOLS, TOOLS } from "./tools.js";
 import { ENVS, type AgentSpec, type MarketEvent, type Runtime } from "./types.js";
 
@@ -120,7 +120,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
   o.signal?.throwIfAborted();
   const spec = parseAgentSpec(o.spec);
   const runtime = parseRuntime(o.runtime);
-  if (!o.command) assertPumpCli(taskfastBin(), runtime);
+  if (!o.command) await checkCli(taskfastBin(), runtime, { signal: o.signal });
   const agentDir = agentDirectory(runtime);
   const models = o.models ?? await createAgentModels(spec.model, { agentDir, settings: providerSettings(agentDir) });
   const log = (line: string) => { try { o.log?.(line); } catch {} };

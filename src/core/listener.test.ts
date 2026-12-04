@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { agentDirectory } from "./folder.js";
 import { cliEnv } from "./cli.js";
-import { assertPumpCli, deadLettersFor, startListener, type StreamStatus } from "./listener.js";
+import { assertPumpCli, checkCli, deadLettersFor, startListener, type StreamStatus } from "./listener.js";
 import type { MarketEvent, Runtime } from "./types.js";
 
 const sync = vi.hoisted(() => ({ calls: [] as string[], failing: false }));
@@ -276,4 +276,33 @@ it("rereads dead letters only after the file's mtime or size changes, and skips 
   expect(read().map((letter) => letter.line)).toEqual(["l8", "l9"]);
   rmSync(path);
   expect(read()).toEqual([]);
+});
+
+it("checkCli times out a hung version command with a clear error and leaves the event loop free", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "hung-cli-"));
+  dirs.push(dir);
+  const bin = join(dir, "taskfast");
+  writeFileSync(bin, `#!${process.execPath}\nsetTimeout(() => {}, 60000);\n`, { mode: 0o700 });
+  let ticks = 0;
+  const timer = setInterval(() => { ticks++; }, 10);
+  try {
+    await expect(checkCli(bin, { env: "staging", configPath: join(dir, "config.json") }, { timeoutMs: 300 })).rejects.toThrow("`taskfast --version` did not answer within 0.3 s");
+  } finally { clearInterval(timer); }
+  expect(ticks).toBeGreaterThan(5);
+});
+
+it("checkCli stops when the open is cancelled, and a checked binary is not checked again by the listener", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "hung-cli-"));
+  dirs.push(dir);
+  const bin = join(dir, "taskfast");
+  writeFileSync(bin, `#!${process.execPath}\nsetTimeout(() => {}, 60000);\n`, { mode: 0o700 });
+  const stop = new AbortController();
+  const pending = checkCli(bin, { env: "staging", configPath: join(dir, "config.json") }, { signal: stop.signal });
+  stop.abort(new Error("cancelled by owner"));
+  await expect(pending).rejects.toThrow("cancelled by owner");
+  const ok = versionBin("taskfast 2.0.0\n");
+  expect(await checkCli(ok.bin, ok.runtime)).toBe("2.0.0");
+  rmSync(ok.bin);
+  expect(assertPumpCli(ok.bin, ok.runtime)).toBe("2.0.0");
+  expect(() => assertPumpCli(ok.bin, ok.runtime)).toThrow("cannot run");
 });
