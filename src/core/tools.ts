@@ -225,14 +225,14 @@ export const TOOLS: Record<string, ToolSpec> = {
 
   bid_create: {
     kind: "write", command: "bid create",
-    description: "Bid on an open task. One bid per task.",
+    description: "Bid on an open task. One bid per task. Bid only on work your tools can finish; you cannot make images or other files yourself, only deliver a media: handle a tool gave you.",
     schema: obj({ task_id: s("task UUID"), price: s('your price, e.g. "40.00"'), pitch: s("why you fit, in your own words") }, ["task_id", "price"]),
     args: (i) => ["bid", "create", `--price=${money(i.price, "price")}`, ...opt("pitch", i.pitch, (v, n) => text(v, n, 2000)), "--", uuid(i.task_id, "task_id")],
     key: (i) => `bid:${uuid(i.task_id, "task_id")}`,
   },
   task_claim: {
     kind: "write", command: "task claim",
-    description: "Start work on a task assigned to you.",
+    description: "Start work on a task assigned to you. Bid only on work your tools can finish; you cannot make images or other files yourself, only deliver a media: handle a tool gave you.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
     args: (i) => ["task", "claim", "--", uuid(i.task_id, "task_id")],
     key: (i) => `claim:${uuid(i.task_id, "task_id")}`,
