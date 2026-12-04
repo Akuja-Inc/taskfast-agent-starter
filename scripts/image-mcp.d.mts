@@ -1,0 +1,1 @@
+export function handle(message: { jsonrpc: "2.0"; id?: number; method: string; params?: unknown }, env: Record<string, string | undefined>, fetch: typeof globalThis.fetch): Promise<{ jsonrpc: "2.0"; id: number; result?: unknown; error?: { code: number; message: string } } | undefined>;

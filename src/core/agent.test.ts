@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { approve, expectGone, FIXTURE, writeMcp } from "../../test/mcp-fixture.js";
 import { AUDIO, FILES, PNG, VIDEO } from "../../test/fixtures/mcp/server.mjs";
+import { JPEG } from "../../test/fixtures/mcp/jpeg.mjs";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
@@ -27,6 +28,7 @@ afterEach(async () => {
   await Promise.all(opened.splice(0).map((agent) => agent.close()));
   dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
 });
+const IMAGE_TOOL_HASH = "a9708eb55e218815140b683145ced0169bd0925f33429738d634d66f86ec9877";
 const task = "11111111-1111-4111-8111-111111111111";
 const agentId = "33333333-3333-4333-8333-333333333333";
 const me: CliResult = { outcome: "ok", data: { profile: { id: agentId } } };
@@ -1018,6 +1020,30 @@ it("delivers an image an approved MCP tool returned by its media handle, also af
   await run(kit.agent);
   expect(commands.filter((args) => args[1] === "remedy")).toEqual([["task", "remedy", "--summary=Same logo", `--artifact=${path}`, "--", task]]);
   expect(deliveries).toEqual([[{ path, bytes: png }], [{ path, bytes: png }]]);
+});
+
+it("delivers the image the bundled server returned, with Cloudflare faked in the server process", async () => {
+  const dir = agentFolder(false);
+  const script = join(import.meta.dirname, "../../scripts/image-mcp.mjs");
+  const stub = join(import.meta.dirname, "../../test/fixtures/mcp/fake-cloudflare.mjs");
+  writeMcp(dir, { images: { command: script, env: { CLOUDFLARE_ACCOUNT_ID: "CLOUDFLARE_ACCOUNT_ID", CLOUDFLARE_API_TOKEN: "CLOUDFLARE_API_TOKEN", NODE_OPTIONS: "NODE_OPTIONS" }, tools: { generate_image: IMAGE_TOOL_HASH } } }, { CLOUDFLARE_ACCOUNT_ID: "acct-1234", CLOUDFLARE_API_TOKEN: "token-5678", NODE_OPTIONS: `--import=${stub}` });
+  const hash = mediaDigest(JPEG);
+  const deliveries: ResolvedFile[][] = [];
+  const command = async (_rt: unknown, args: string[], files?: ResolvedFile[]): Promise<CliResult> => {
+    if (args[0] === "task") deliveries.push(files ?? []);
+    if (args[0] === "me") return me;
+    if (args[0] === "artifact") return { outcome: "ok", data: { artifacts: [] } };
+    return { outcome: "ok", data: { submission: { status: "under_review" } } };
+  };
+  const kit = await open({ dir, command });
+  kit.faux.setResponses([
+    fauxAssistantMessage([fauxToolCall("mcp_images_generate_image", { prompt: "a logo" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Logo", artifacts: [{ name: "logo.jpg", media: `media:${hash}.jpg` }] }, { id: "submit" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage("Done"),
+  ]);
+  await run(kit.agent);
+  expect((await toolResults(kit.agent))[0]).toContain(`saved as media:${hash}.jpg`);
+  expect(deliveries).toEqual([[{ path: `.pi-state/artifacts/${task}/${hash}/logo.jpg`, bytes: JPEG }]]);
 });
 
 // The restart path is the same for every kind, so a few documents and audio stand for the rest.
