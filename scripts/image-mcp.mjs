@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { createInterface } from "node:readline";
-import { pathToFileURL } from "node:url";
 
 const MODEL = "@cf/black-forest-labs/flux-1-schnell";
 const TOOL = {
@@ -21,7 +20,7 @@ const fail = (text) => ({ content: [{ type: "text", text }], isError: true });
 
 async function generate(args, env, fetch) {
   const { prompt, steps = 4 } = args ?? {};
-  if (typeof prompt !== "string" || prompt.length < 1 || prompt.length > 2048) return fail("prompt must be 1 to 2048 characters");
+  if (typeof prompt !== "string" || [...prompt].length < 1 || [...prompt].length > 2048) return fail("prompt must be 1 to 2048 characters");
   if (!Number.isInteger(steps) || steps < 1 || steps > 8) return fail("steps must be an integer from 1 to 8");
   const { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: token } = env;
   if (!account || !token) return fail("CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN are required");
@@ -53,7 +52,7 @@ export async function handle(message, env, fetch) {
   return { jsonrpc: "2.0", id: message.id, error: { code: -32601, message: `no method ${method}` } };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   for await (const line of createInterface({ input: process.stdin })) {
     if (!line.trim()) continue;
     void handle(JSON.parse(line), process.env, fetch).then((response) => { if (response) process.stdout.write(`${JSON.stringify(response)}\n`); });

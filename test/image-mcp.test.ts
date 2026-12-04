@@ -1,4 +1,4 @@
-import { mkdtempSync, existsSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -27,6 +27,14 @@ it("lists one read tool the host can approve", async () => {
   expect(mcpToolName("images", "generate_image")).toBe("mcp_images_generate_image");
 });
 
+it("starts and lists its tool when launched through a symlinked directory", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "image-mcp-link-"));
+  dirs.push(dir);
+  symlinkSync(join(import.meta.dirname, "../scripts"), join(dir, "current"));
+  const [tool] = await discoverMcp({ name: "images", transport: "stdio", command: join(dir, "current/image-mcp.mjs"), args: [], cwd: dir, credentials: env, tools: {} });
+  expect(tool).toMatchObject({ name: "generate_image", hash: IMAGE_TOOL_HASH });
+});
+
 it("passes the image through and saves it as media", async () => {
   const dir = mkdtempSync(join(tmpdir(), "image-mcp-"));
   dirs.push(dir);
@@ -53,7 +61,13 @@ it("reports errors without the token or the account id", async () => {
   }
 });
 
-it.each([["an empty prompt", { prompt: "" }], ["a 2049-character prompt", { prompt: "x".repeat(2049) }], ["9 steps", { prompt: "a fox", steps: 9 }]])("refuses %s before any request", async (_why, args) => {
+it("counts a prompt in characters, not UTF-16 units", async () => {
+  const fetch = reply({ success: true, result: { image: JPEG } });
+  expect(JSON.stringify(await call({ prompt: "😀".repeat(2048) }, env, fetch))).not.toContain('"isError":true');
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it.each([["an empty prompt", { prompt: "" }], ["a 2049-character prompt", { prompt: "x".repeat(2049) }], ["2049 astral characters", { prompt: "😀".repeat(2049) }], ["9 steps", { prompt: "a fox", steps: 9 }]])("refuses %s before any request", async (_why, args) => {
   const fetch = vi.fn();
   expect(JSON.stringify(await call(args, env, fetch))).toContain('"isError":true');
   expect(fetch).not.toHaveBeenCalled();
@@ -65,8 +79,8 @@ it("answers a tool error, not a crash, when credentials are missing", async () =
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it("tells the model in bid_create and task_claim that it cannot make files itself", () => {
-  const sentence = "you cannot make images or other files yourself, only deliver a media: handle a tool gave you";
-  expect(TOOLS.bid_create!.description).toContain(sentence);
-  expect(TOOLS.task_claim!.description).toContain(sentence);
+it("tells the model in bid_create and task_claim which files it can make itself", () => {
+  const sentence = "you can write text files yourself, but a binary file such as an image needs a media: handle a tool gave you";
+  expect(TOOLS.bid_create!.description).toContain(`Bid only on work your tools can finish; ${sentence}`);
+  expect(TOOLS.task_claim!.description).toContain(`Claim only work your tools can finish; ${sentence}`);
 });
