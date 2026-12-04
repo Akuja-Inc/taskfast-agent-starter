@@ -11,6 +11,11 @@ import { dirname, join } from "node:path";
 // Five text artifacts of 256 KiB each, base64-encoded, fit with room to spare.
 const MAX_BODY = 2 * 1024 * 1024;
 const TIMEOUT_MS = 120_000;
+const HAND_IN_TIMEOUT_MS = 600_000;
+export const timeoutFor = (args) => {
+  const at = args[0] === "--env" ? 2 : 0;
+  return args[at] === "task" && (args[at + 1] === "submit" || args[at + 1] === "remedy") ? HAND_IN_TIMEOUT_MS : TIMEOUT_MS;
+};
 const text = (value, max) => typeof value === "string" && value.length <= max;
 
 export function valid(body) {
@@ -49,7 +54,7 @@ function run({ args, config, keystore, password, files = [] }) {
   }
   return new Promise((resolve) => {
     // The same child environment as src/core/cli.ts: PATH, HOME and TASKFAST_CONFIG only.
-    execFile("/usr/local/bin/taskfast", argv, { cwd: home, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: home, TASKFAST_CONFIG: configPath }, timeout: TIMEOUT_MS, maxBuffer: 8 << 20 }, (error, stdout, stderr) => {
+    execFile("/usr/local/bin/taskfast", argv, { cwd: home, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: home, TASKFAST_CONFIG: configPath }, timeout: timeoutFor(args), maxBuffer: 8 << 20 }, (error, stdout, stderr) => {
       rmSync(home, { recursive: true, force: true });
       resolve({ stdout, stderr: stderr.slice(0, 2000), ...(error ? { failure: error.message.slice(0, 500) } : {}) });
     });

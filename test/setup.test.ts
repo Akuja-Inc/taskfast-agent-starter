@@ -636,7 +636,7 @@ type InitReply = { status: number; body: unknown; save?: boolean };
 function keylessCli(o: { version?: string; versionStatus?: number; init?: InitReply } = {}): SetupIO["capture"] {
   const init = o.init ?? { status: 0, body: MINTED, save: true };
   return (cmd, args, cwd) => {
-    if (args[0] === "--version") return { status: o.versionStatus ?? 0, stdout: o.version === undefined ? "taskfast 0.26.0\n" : o.version };
+    if (args[0] === "--version") return { status: o.versionStatus ?? 0, stdout: o.version === undefined ? "taskfast 2.0.0\n" : o.version };
     if (init.save) {
       mkdirSync(join(cwd, ".taskfast"), { recursive: true });
       writeFileSync(join(cwd, ".taskfast", "config.json"), JSON.stringify({ environment: "staging", api_key: MINTED_KEY, claim_url: CLAIM }));
@@ -695,21 +695,21 @@ describe("the taskfast binary", () => {
 
 describe("a version banner with build lines after the version", () => {
   it("still starts keyless init", async () => {
-    const k = keyless({ cli: { version: "taskfast 0.26.0\nbuilt 2026-11-01 abc123\n" } });
+    const k = keyless({ cli: { version: "taskfast 2.0.0\nbuilt 2026-11-01 abc123\n" } });
     await k.run({ ...ALL, env: "staging" });
     expect(k.captured.map((c) => c.args)).toEqual([["--version"], INIT_ARGS]);
   });
 });
 
 describe("a version probe that prints a version and exits nonzero", () => {
-  const failing = (...[cmd, args, cwd]: Parameters<SetupIO["capture"]>) => args[0] === "--version" ? { status: 1, stdout: "taskfast 0.26.0\n" } : fakeCli(cmd, args, cwd);
+  const failing = (...[cmd, args, cwd]: Parameters<SetupIO["capture"]>) => args[0] === "--version" ? { status: 1, stdout: "taskfast 2.0.0\n" } : fakeCli(cmd, args, cwd);
   it("stops the skill export before it runs anything else", async () => {
     const k = kit([], { env: { PATH: "/usr/bin", HOME: "/home/someone" }, capture: failing });
     await expect(k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true })).rejects.toThrow("taskfast skills did not finish");
     expect(k.captured.map(({ args }) => args)).toEqual([["--version"]]);
   });
   it("does not run keyless init", async () => {
-    const k = keyless({ cli: { version: "taskfast 0.26.0\n", versionStatus: 1 } });
+    const k = keyless({ cli: { version: "taskfast 2.0.0\n", versionStatus: 1 } });
     await k.run({ ...ALL, env: "staging" });
     expect(k.captured.map((c) => c.args)).toEqual([["--version"]]);
     expect(everything(k)).toContain("Setup did not run taskfast init: it could not read a taskfast version");
@@ -789,16 +789,16 @@ describe("keyless first run", () => {
     expect(agentName()).toMatch(/^[a-z]+-[a-z]+$/);
   });
 
-  it("does not reach init with a CLI older than 0.26.0, and names the installed version", async () => {
-    for (const version of ["0.22.0", "0.25.9", "0.9.99"]) {
+  it("does not reach init with a CLI older than 2.0.0, and names the installed version", async () => {
+    for (const version of ["0.22.0", "0.26.0", "1.9.99"]) {
       const k = keyless({ cli: { version: `taskfast ${version}\n` } });
       await k.run({ ...ALL, env: "staging" });
       expect(k.captured.map((c) => c.args)).toEqual([["--version"]]);
-      expect(everything(k)).toContain(`taskfast ${version} is installed. Creating an agent without a TaskFast API key needs taskfast 0.26.0 or later, so setup did not run taskfast init.`);
+      expect(everything(k)).toContain(`taskfast ${version} is installed. Creating an agent without a TaskFast API key needs taskfast 2.0.0 or later, so setup did not run taskfast init.`);
       expect(everything(k)).toContain("TASKFAST_HUMAN_API_KEY");
       expect(everything(k)).toContain(`cd agents/flagged && taskfast ${INIT_ARGS.join(" ")}`);
     }
-    for (const version of ["0.26.0", "0.26.1-rc.1", "1.0.0"]) {
+    for (const version of ["2.0.0", "2.0.1-rc.1", "3.0.0"]) {
       const k = keyless({ cli: { version: `taskfast ${version}\n` } });
       await k.run({ ...ALL, env: "staging" });
       expect(k.captured).toHaveLength(2);
@@ -829,7 +829,7 @@ describe("keyless first run", () => {
     await k.run({ ...ALL, env: "staging", init: false });
     expect(k.captured).toEqual([]);
     expect(k.ran).toEqual([]);
-    expect(everything(k)).toContain("Run it yourself in your own terminal when ready. With no TaskFast API key it needs taskfast 0.26.0 or later and prints a claim link; whoever opens that link owns the agent:");
+    expect(everything(k)).toContain("Run it yourself in your own terminal when ready. With no TaskFast API key it needs taskfast 2.0.0 or later and prints a claim link; whoever opens that link owns the agent:");
     expect(everything(k)).toContain(`cd agents/flagged && taskfast ${INIT_ARGS.join(" ")}`);
     expect(everything(k)).toContain("A wallet password was generated and saved in agents/flagged/.taskfast/wallet-password; keep a copy in a safe place.");
   });

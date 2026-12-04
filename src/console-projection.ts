@@ -30,7 +30,7 @@ export function consoleProjection() {
     task_claim: "WORKING ON", task_submit: "WORKING ON", bond_post: "WORKING ON", task_remedy: "WORKING ON", task_refuse: "WORKING ON", task_abort: "WORKING ON", task_concede: "WORKING ON",
   };
   const UNGROUPED = [
-    "task_get", "task_bids", "message_list", "message_conversations", "dispute_get", "artifact_list", "artifact_get", "payment_get",
+    "task_get", "task_bids", "message_list", "message_conversations", "dispute_get", "artifact_list", "artifact_get", "task_files", "task_file_read", "payment_get",
     "review_list", "message_send", "review_create", "settle",
   ];
 

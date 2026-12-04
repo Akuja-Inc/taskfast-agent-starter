@@ -1,9 +1,9 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, statSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
-import { atLeast, cliEnv, parseTaskfastVersion, taskfastBin } from "./cli.js";
+import { atLeast, cliEnv, MIN_CLI, parseTaskfastVersion, taskfastBin } from "./cli.js";
 import { eventIdProblem, eventProblem } from "./event.js";
 import { agentDirectory } from "./folder.js";
 import type { MarketEvent, Runtime } from "./types.js";
@@ -26,19 +26,42 @@ interface PumpOptions {
   signal?: AbortSignal;
 }
 
-// `events stream --ack-stdin` arrived in taskfast-cli 0.19.0 (taskfast-cli#169). An
-// older CLI rejects the flag and every stream exits at once, so check before pumping.
+const verified = new Map<string, string>();
+const CHECK_MS = 10_000;
+
+function judge(out: string): string {
+  const version = parseTaskfastVersion(out.trim());
+  if (!version?.semver) throw new Error("cannot read a taskfast version from `taskfast --version`");
+  if (!atLeast(version.semver, MIN_CLI)) throw new Error(`taskfast ${version.semver.join(".")} is older than ${MIN_CLI.join(".")}, the oldest this kit supports; upgrade taskfast`);
+  return version.semver.join(".");
+}
+
 export function assertPumpCli(bin: string, runtime: Runtime, env: NodeJS.ProcessEnv = cliEnv(runtime)): string {
+  const key = `${bin}\0${agentDirectory(runtime)}`;
+  const known = verified.get(key);
+  if (known !== undefined) { verified.delete(key); return known; }
   let out = "";
   try {
-    out = execFileSync(bin, ["--version"], { encoding: "utf8", env, cwd: agentDirectory(runtime), stdio: ["ignore", "pipe", "ignore"] }).trim();
+    out = execFileSync(bin, ["--version"], { encoding: "utf8", env, cwd: agentDirectory(runtime), stdio: ["ignore", "pipe", "ignore"] });
   } catch {
     throw new Error("cannot run `taskfast --version`");
   }
-  const version = parseTaskfastVersion(out);
-  if (!version?.semver) throw new Error("cannot read a taskfast version from `taskfast --version`");
-  if (!atLeast(version.semver, [0, 19, 0])) throw new Error(`taskfast ${version.semver.join(".")} is older than 0.19.0, which added events stream --ack-stdin`);
-  return version.semver.join(".");
+  return judge(out);
+}
+
+export function checkCli(bin: string, runtime: Runtime, o: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<string> {
+  const key = `${bin}\0${agentDirectory(runtime)}`;
+  const known = verified.get(key);
+  if (known !== undefined) return Promise.resolve(known);
+  const ms = o.timeoutMs ?? CHECK_MS;
+  return new Promise((resolve, reject) => {
+    execFile(bin, ["--version"], { encoding: "utf8", env: cliEnv(runtime), cwd: agentDirectory(runtime), timeout: ms, signal: o.signal }, (error, stdout) => {
+      if (o.signal?.aborted) return reject(o.signal.reason ?? new Error("cancelled"));
+      if (error) return reject(new Error((error as NodeJS.ErrnoException & { killed?: boolean }).killed ? `\`taskfast --version\` did not answer within ${ms / 1000} s` : "cannot run `taskfast --version`"));
+      try { const version = judge(stdout); verified.set(key, version); resolve(version); }
+      catch (failure) { reject(failure); }
+    });
+  });
 }
 
 // Runs one `taskfast events stream --ack-stdin` child for one agent until the

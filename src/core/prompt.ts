@@ -17,18 +17,19 @@ export const MARKET: Record<Role, string> = {
 
 // The whole system prompt: the instructions, the agent's own notes, then the user's
 // standing orders, which the agent cannot change.
-export function marketplacePrompt(spec: AgentSpec, notes: readonly string[], orders: readonly string[]): string {
-  return buildSystemPrompt(spec)
+export function marketplacePrompt(spec: AgentSpec, notes: readonly string[], orders: readonly string[], inputFiles = true): string {
+  return buildSystemPrompt(spec, inputFiles)
     + renderNotes(notes)
     + (orders.length ? `\nYour operator's standing orders:\n${orders.map((order) => `- ${oneLine(order)}`).join("\n")}` : "");
 }
 
 // In-character only. Reads the user's instructions, the role and the temperament's
 // manner phrase; the numeric dials are never interpolated.
-export function buildSystemPrompt({ role, instructions, dials }: AgentSpec): string {
+export function buildSystemPrompt({ role, instructions, dials }: AgentSpec, inputFiles = true): string {
   return [
     instructions.trim(),
     `You are ${MANNER[dials.temperament]}.`,
     `${MARKET[role]}, writing the way you normally would.`,
+    ...(role === "poster" || !inputFiles ? [] : ["Before you bid on a task, call task_files."]),
   ].join("\n");
 }

@@ -12,7 +12,7 @@ import password from "@inquirer/password";
 import { createAgentModels, providerSource } from "./core/model.js";
 import { assertFlushable, credentialSetting, folderFile, PASSWORD_PATH, syncDirectory, WALLET_PATH, writeFileAtomic } from "./core/folder.js";
 import { captureCli, exportTaskfastSkill, mergeProvenance, readProvenance, SkillExportError, TASKFAST_SKILL, type CaptureLimits, type ExportedSkill } from "./skill-export.js";
-import { atLeast, parseTaskfastVersion, resolveTaskfastBin } from "./core/cli.js";
+import { atLeast, MIN_CLI, parseTaskfastVersion, resolveTaskfastBin } from "./core/cli.js";
 import { SKILLS_PATH } from "./core/skills.js";
 import { agentFile, INSTRUCTIONS_PATH, parseAgentFile, parseAgentSpec } from "./core/spec.js";
 import type { Role } from "./core/types.js";
@@ -164,7 +164,6 @@ export function agentName(random: () => number = Math.random): string {
   return `${pick(ADJECTIVES, random)}-${pick(NOUNS, random)}`;
 }
 
-const KEYLESS_CLI = [0, 26, 0] as const;
 const KEYLESS_ARGS = "--no-interactive";
 
 export const captureProcess: SetupIO["capture"] = (cmd, args, cwd, env, limits) => {
@@ -216,11 +215,11 @@ function keylessInit(io: SetupIO, c: KeylessRun): void {
   const command = `\n  cd agents/${c.id} && ${exe} ${c.initArgs.join(" ")}`;
   const note = c.generated ? `\nA wallet password was generated and saved in agents/${c.id}/${PASSWORD_PATH}; keep a copy in a safe place.` : "";
   const stop = (why: string) => io.log(`\n${why}${command}${note}`);
-  if (!c.ran) return stop("Run it yourself in your own terminal when ready. With no TaskFast API key it needs taskfast 0.26.0 or later and prints a claim link; whoever opens that link owns the agent:");
+  if (!c.ran) return stop("Run it yourself in your own terminal when ready. With no TaskFast API key it needs taskfast 2.0.0 or later and prints a claim link; whoever opens that link owns the agent:");
   if (!io.terminal) return stop("Setup did not run taskfast init: with no TaskFast API key it creates an agent and prints a claim link, and whoever opens that link owns the agent. Setup runs it only at a terminal. Run it yourself in your own terminal, not through a coding agent.");
   const found = cliVersion(io, c.dir);
-  if (!found) return stop(`Setup did not run taskfast init: it could not read a taskfast version from \`${exe} --version\`. Install taskfast 0.26.0 or later (https://github.com/Akuja-Inc/taskfast-cli). Then run:`);
-  if (!atLeast(found, KEYLESS_CLI)) return stop(`taskfast ${found.join(".")} is installed. Creating an agent without a TaskFast API key needs taskfast 0.26.0 or later, so setup did not run taskfast init. Upgrade it (brew upgrade akuja-inc/taskfast/taskfast-cli, or see https://github.com/Akuja-Inc/taskfast-cli), or set TASKFAST_HUMAN_API_KEY to a personal API key from TaskFast's /accounts page. Then run:`);
+  if (!found) return stop(`Setup did not run taskfast init: it could not read a taskfast version from \`${exe} --version\`. Install taskfast 2.0.0 or later (https://github.com/Akuja-Inc/taskfast-cli). Then run:`);
+  if (!atLeast(found, MIN_CLI)) return stop(`taskfast ${found.join(".")} is installed. Creating an agent without a TaskFast API key needs taskfast 2.0.0 or later, so setup did not run taskfast init. Upgrade it (brew upgrade akuja-inc/taskfast/taskfast-cli, or see https://github.com/Akuja-Inc/taskfast-cli), or set TASKFAST_HUMAN_API_KEY to a personal API key from TaskFast's /accounts page. Then run:`);
   const result = io.capture(cliBin(io), c.initArgs, c.dir, childEnv(io));
   const reply = readEnvelope(result.stdout);
   const saved = existsSync(join(c.dir, ".taskfast/config.json"));

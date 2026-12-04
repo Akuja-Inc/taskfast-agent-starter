@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { agentDirectory } from "./folder.js";
 import { cliEnv } from "./cli.js";
-import { assertPumpCli, deadLettersFor, startListener, type StreamStatus } from "./listener.js";
+import { assertPumpCli, checkCli, deadLettersFor, startListener, type StreamStatus } from "./listener.js";
 import type { MarketEvent, Runtime } from "./types.js";
 
 const sync = vi.hoisted(() => ({ calls: [] as string[], failing: false }));
@@ -80,27 +80,27 @@ function versionBin(output: string, status = 0, record?: string) {
 }
 const refusal = (cli: ReturnType<typeof versionBin>) => { try { assertPumpCli(cli.bin, cli.runtime); } catch (e) { return (e as Error).message; } return ""; };
 
-it("assertPumpCli accepts exactly 0.19.0 and a version followed by build lines", () => {
-  const exact = versionBin("taskfast 0.19.0\n");
-  expect(assertPumpCli(exact.bin, exact.runtime)).toBe("0.19.0");
-  const built = versionBin("taskfast 0.24.0\nbuilt 2026-11-01 abc123\n");
-  expect(assertPumpCli(built.bin, built.runtime)).toBe("0.24.0");
+it("assertPumpCli accepts exactly 2.0.0 and a version followed by build lines", () => {
+  const exact = versionBin("taskfast 2.0.0\n");
+  expect(assertPumpCli(exact.bin, exact.runtime)).toBe("2.0.0");
+  const built = versionBin("taskfast 2.1.3\nbuilt 2026-11-01 abc123\n");
+  expect(assertPumpCli(built.bin, built.runtime)).toBe("2.1.3");
 });
 
-it("assertPumpCli refuses a CLI older than 0.19.0", () => {
-  expect(refusal(versionBin("taskfast 0.18.9\n"))).toBe("taskfast 0.18.9 is older than 0.19.0, which added events stream --ack-stdin");
+it.each(["0.22.0", "0.28.4", "1.9.9"])("assertPumpCli refuses taskfast %s, older than 2.0.0, with a message that says to upgrade", (version) => {
+  expect(refusal(versionBin(`taskfast ${version}\n`))).toBe(`taskfast ${version} is older than 2.0.0, the oldest this kit supports; upgrade taskfast`);
 });
 
 it("assertPumpCli gives fixed reasons that never echo the child's output", () => {
   expect(refusal(versionBin("synthetic-private-stdout\n"))).toBe("cannot read a taskfast version from `taskfast --version`");
-  expect(refusal(versionBin("taskfast 0.24.0\n", 3))).toBe("cannot run `taskfast --version`");
+  expect(refusal(versionBin("taskfast 2.0.0\n", 3))).toBe("cannot run `taskfast --version`");
   expect(refusal({ bin: join(tmpdir(), "no-such-taskfast"), runtime: { env: "staging", configPath: join(tmpdir(), "config.json") } })).toBe("cannot run `taskfast --version`");
 });
 
 it("assertPumpCli runs the CLI in the runtime's agent folder with exactly the restricted environment", () => {
   const record = join(mkdtempSync(join(tmpdir(), "listener-record-")), "child.json");
   dirs.push(join(record, ".."));
-  const cli = versionBin("taskfast 0.19.0\n", 0, record);
+  const cli = versionBin("taskfast 2.0.0\n", 0, record);
   mkdirSync(join(cli.runtime.configPath, ".."), { recursive: true });
   assertPumpCli(cli.bin, cli.runtime);
   const seen = JSON.parse(readFileSync(record, "utf8")) as { cwd: string; keys: string[] };
@@ -110,7 +110,7 @@ it("assertPumpCli runs the CLI in the runtime's agent folder with exactly the re
 
 it("startListener refuses an old CLI before any stream child starts", () => {
   const { runtime, journal } = folder({ version: "0.18.0" });
-  expect(() => startListener({ runtime, deliver: async () => {}, log: () => {} })).toThrow("taskfast 0.18.0 is older than 0.19.0, which added events stream --ack-stdin");
+  expect(() => startListener({ runtime, deliver: async () => {}, log: () => {} })).toThrow("taskfast 0.18.0 is older than 2.0.0, the oldest this kit supports; upgrade taskfast");
   expect(records(journal).filter((item) => item.kind === "start")).toEqual([]);
 });
 
@@ -276,4 +276,33 @@ it("rereads dead letters only after the file's mtime or size changes, and skips 
   expect(read().map((letter) => letter.line)).toEqual(["l8", "l9"]);
   rmSync(path);
   expect(read()).toEqual([]);
+});
+
+it("checkCli times out a hung version command with a clear error and leaves the event loop free", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "hung-cli-"));
+  dirs.push(dir);
+  const bin = join(dir, "taskfast");
+  writeFileSync(bin, `#!${process.execPath}\nsetTimeout(() => {}, 60000);\n`, { mode: 0o700 });
+  let ticks = 0;
+  const timer = setInterval(() => { ticks++; }, 10);
+  try {
+    await expect(checkCli(bin, { env: "staging", configPath: join(dir, "config.json") }, { timeoutMs: 300 })).rejects.toThrow("`taskfast --version` did not answer within 0.3 s");
+  } finally { clearInterval(timer); }
+  expect(ticks).toBeGreaterThan(5);
+});
+
+it("checkCli stops when the open is cancelled, and a checked binary is not checked again by the listener", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "hung-cli-"));
+  dirs.push(dir);
+  const bin = join(dir, "taskfast");
+  writeFileSync(bin, `#!${process.execPath}\nsetTimeout(() => {}, 60000);\n`, { mode: 0o700 });
+  const stop = new AbortController();
+  const pending = checkCli(bin, { env: "staging", configPath: join(dir, "config.json") }, { signal: stop.signal });
+  stop.abort(new Error("cancelled by owner"));
+  await expect(pending).rejects.toThrow("cancelled by owner");
+  const ok = versionBin("taskfast 2.0.0\n");
+  expect(await checkCli(ok.bin, ok.runtime)).toBe("2.0.0");
+  rmSync(ok.bin);
+  expect(assertPumpCli(ok.bin, ok.runtime)).toBe("2.0.0");
+  expect(() => assertPumpCli(ok.bin, ok.runtime)).toThrow("cannot run");
 });

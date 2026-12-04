@@ -18,7 +18,7 @@ import { CapabilityError, type CapabilityManager } from "./capabilities.js";
 export interface ConsoleAgent {
   id: string;
   spec: AgentSpec;
-  agent: Pick<MarketplaceAgent, "operator" | "status" | "transcript" | "changes"> ;
+  agent: Pick<MarketplaceAgent, "operator" | "status" | "transcript" | "changes"> & { inputFiles?: boolean };
   // Writes an already-checked agent.json and INSTRUCTIONS.md and reopens this agent with them.
   saveSpec?(spec: AgentSpec): Promise<void>;
   // What only the host knows, with server reads for the given task IDs. `seen` is the
@@ -148,7 +148,7 @@ export async function view(env: Env, { id, spec, agent, host }: ConsoleAgent) {
   return {
     id, env, spec, operator, notesRevision: policy.memoryRevision, attention, events, queuedMessages,
     actions: policy.actions, spend: policy.spend, notes: policy.memory,
-    prompt: marketplacePrompt(spec, policy.memory, operator.orders),
+    prompt: marketplacePrompt(spec, policy.memory, operator.orders, agent.inputFiles !== false),
     timeline, host: facts && { unlockFile: facts.unlockFile, stream: facts.stream, wallet: facts.wallet, tasks: facts.tasks, ...(facts.pollIntervalMs === undefined ? {} : { pollIntervalMs: facts.pollIntervalMs }) },
   };
 }

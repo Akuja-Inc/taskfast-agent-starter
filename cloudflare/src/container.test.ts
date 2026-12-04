@@ -5,7 +5,7 @@ import { artifacts } from "../../src/core/artifacts.js";
 import { amountOf } from "../../src/core/money.js";
 import { TOOLS } from "../../src/core/tools.js";
 import { dispatched, SAMPLES } from "../../test/cli-parity.js";
-import { valid } from "../cli/server.mjs";
+import { timeoutFor, valid } from "../cli/server.mjs";
 import { exactCommand } from "../../src/core/cli.js";
 import { COMMANDS, containerCommand, type ContainerCall } from "./container.js";
 
@@ -73,6 +73,15 @@ describe("containerCommand", () => {
     const { sent, run } = command(ok);
     await run(runtime, ["bond", "post", "--dry-run", "--", TASK]);
     expect(sent[0]).toMatchObject({ keystore: wallet.keystore, password: wallet.password });
+  });
+  it.each([["task", "submit", "--summary=x"], ["task", "remedy", "--summary=x"], ["task", "approve"]])("sends %s %s with the wallet, and without it when none is set", async (...head) => {
+    const withWallet = command(ok);
+    await withWallet.run(runtime, [...head, "--", TASK]);
+    expect(withWallet.sent[0]).toMatchObject({ args: ["--env", runtime.env, ...head, "--", TASK], keystore: wallet.keystore, password: wallet.password });
+    const bare = command(ok, { wallet: null });
+    expect((await bare.run(runtime, [...head, "--", TASK])).outcome).toBe("ok");
+    expect(bare.sent).toHaveLength(1);
+    expect(Object.keys(bare.sent[0]).sort()).toEqual(["args", "config"]);
   });
   it("refuses a signing command before anything leaves the DO when no wallet is set", async () => {
     const { sent, run, checks } = command(ok, { wallet: null });
@@ -161,5 +170,15 @@ describe("containerCommand", () => {
   ])("is uncertain when %s", async (_name, reply) => {
     const { run } = command(reply);
     expect((await run(runtime, ["bid", "create", "--price=10.00", "--", TASK])).outcome).toBe("uncertain");
+  });
+});
+
+describe("the Container's command time limit", () => {
+  it("gives task submit and task remedy 600 s and every other command 120 s", () => {
+    expect(timeoutFor(["--env", "staging", "task", "submit", "--summary=x", "--", TASK])).toBe(600_000);
+    expect(timeoutFor(["--env", "staging", "task", "remedy", "--", TASK])).toBe(600_000);
+    expect(timeoutFor(["--env", "staging", "task", "approve", "--", TASK])).toBe(120_000);
+    expect(timeoutFor(["--env", "staging", "bid", "create", "--", TASK])).toBe(120_000);
+    expect(timeoutFor(["task", "submit"])).toBe(600_000);
   });
 });

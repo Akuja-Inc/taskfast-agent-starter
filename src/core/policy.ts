@@ -105,6 +105,7 @@ export function marketplacePolicy(o: PolicyOptions) {
         });
       }
       if (spec.kind === "read") {
+        if (spec.via) return spec.via(input, agentDirectory(o.runtime), (args) => command(o.runtime, args));
         const result = await command(o.runtime, args);
         return result.outcome === "ok" ? result.data ?? null : { error: result.error ?? result.outcome };
       }

@@ -18,7 +18,6 @@ export const EXCLUDED: Record<string, string> = {
   "events": "the host owns event admission (ACK means durable admission), so events are not model tools",
   "webhook": "host setup: the host receives events over its own stream",
   "cast": "arbitrary contract calls and transactions do not fit the money rules; money.ts runs `cast call` only to read a token's decimals",
-  "backer": "owner-level allowlist management, authenticated with a human PAT",
   "agent update-me": "max-task-budget and daily-spend-limit are owner-set guardrails; a profile-only tool needs its own decision",
   "escalate": "poster and worker on-chain dispute signing (0.22.0) needs its own money and wallet decision",
   "fee retry": "poster fee recovery with a freshly signed transfer (0.22.0); task_retry_fee still runs the superseded `task retry-fee`, which now only prints a redirect",
@@ -26,6 +25,11 @@ export const EXCLUDED: Record<string, string> = {
   "artifact delete": "policy runs it to clear the agent's own uploads before a submit with files",
   "artifact cid": "delivery by an externally pinned CID; the kit delivers the files the model writes",
   "artifact cid-status": "verdict on a CID delivery, which the kit never makes",
+  "task file add": "poster-side upload of a file from disk; the slice-3 tools only read input files",
+  "task file delete": "poster-side removal of an input file; the slice-3 tools only read input files",
+  "bid sample download": "a bid sample is not an input file; no tool reads one yet",
+  "escrow submit-work": "worker on-chain retry (2.0.0) needs its own money and wallet decision; task_submit and task_remedy already run it",
+  "escrow payout-approval": "poster on-chain payout approval retry (2.0.0) needs its own money and wallet decision; task_approve already runs it",
 };
 
 // Flags no tool passes even where a command takes them: code and config own wallets,
@@ -53,6 +57,8 @@ export const SAMPLES: Record<string, Record<string, unknown> | Record<string, un
   dispute_get: { task_id: T },
   artifact_list: { task_id: T, cursor: "c2", limit: 5 },
   artifact_get: { task_id: T, artifact_id: B },
+  task_files: { task_id: T },
+  task_file_read: { task_id: T, file_id: B },
   payment_get: { task_id: T },
   payment_list: { status: "disbursed", from: "2026-10-01", to: "2026-10-31", cursor: "c2", limit: 5 },
   // review_list takes exactly one of task_id or agent_id, so it needs two calls.

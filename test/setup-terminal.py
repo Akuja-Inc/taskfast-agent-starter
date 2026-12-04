@@ -25,7 +25,7 @@ if scenario == "keyless":
         "#!/usr/bin/env python3\n"
         "import json, os, sys\n"
         "if sys.argv[1:] == ['--version']:\n"
-        "    print('taskfast 0.26.0')\n"
+        "    print('taskfast 2.0.0')\n"
         "    sys.exit(0)\n"
         "link = 'https://staging.taskfast.app/new/claim?claim_token=LINKTOKEN123'\n"
         "sys.stderr.write('Created agent without an account.\\n  Claim link (share it with your owner): ' + link + '\\n')\n"
