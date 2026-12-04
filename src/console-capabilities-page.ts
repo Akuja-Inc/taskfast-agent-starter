@@ -187,7 +187,7 @@ export function capabilitiesPage(deps: {
       el("div", { class: "small cap-status", role: "status", "aria-live": "polite", text: s.notice }));
   }
   function receive(s: State, data: CapabilityView) {
-    s.data = data;
+    s.data = { ...data, presets: data.presets ?? [] };
     if (data.apply.state !== "idle") s.requestId = data.apply.requestId;
     for (const node of s.root.querySelectorAll<HTMLElement>(".cap-health")) node.textContent = connectionStatus(data, node.getAttribute("data-server") || "");
     pending(s);
@@ -630,7 +630,7 @@ export function capabilitiesPage(deps: {
       return;
     }
     if ((s.screen === "server" && !s.item || s.screen === "preset") && s.step > 0 && !s.editor) {
-      s.body.append(title("Destination unavailable"), para("This setup step needed an unsaved connection. Links do not contain form fields or credentials. Start a new connection to enter them again."), button("Start new connection", () => go(s, "server")));
+      s.body.append(title("Destination unavailable"), para("This setup step needed an unsaved connection. Links do not contain form fields or credentials. Start a new connection to enter them again."), button("Start new connection", () => s.screen === "preset" ? go(s, "preset", s.item) : go(s, "server")));
       return;
     }
     switch (s.screen) {

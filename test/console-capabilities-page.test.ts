@@ -465,3 +465,32 @@ it.skipIf(!browserPath)("opens the image preset prefilled with empty masked valu
   expect(await page.evaluate("[...document.querySelectorAll('input[type=password]')].length")).toBe(2);
   expect(await page.evaluate("document.body.innerText.includes('Keep the name `images` so skills can find this tool.')")).toBe(true);
 }, 30_000);
+
+it.skipIf(!browserPath)("draws the capability controls when the host response has no presets field", async () => {
+  const { presets: _omitted, ...older } = initial("alpha");
+  const page = await presetConsole(older as CapabilityView);
+  await openCapabilities(page);
+  await page.until("document.body.innerText.includes('No skills installed')");
+  expect(await page.evaluate("[...document.querySelectorAll('button')].some(n=>n.textContent==='Add MCP server')")).toBe(true);
+  expect(await page.evaluate(hasPresetButton)).toBe(false);
+});
+
+it.skipIf(!browserPath)("restarts a preset link at step 0 of the same preset, prefilled", async () => {
+  const page = await presetConsole({ ...initial("alpha"), presets: [imagePreset] }, "/agents/alpha?tab=capabilities&screen=preset&item=images&step=1");
+  await page.until("document.body.innerText.includes('Destination unavailable')");
+  await page.evaluate("[...document.querySelectorAll('button')].find(n=>n.textContent==='Start new connection').click()");
+  await page.until("document.body.innerText.includes('Keep the name')");
+  const field = (label: string) => `[...document.querySelectorAll('label')].find(n=>n.firstChild.textContent===${JSON.stringify(label)}).querySelector('input').value`;
+  expect(await page.evaluate(field("Server name"))).toBe("images");
+  expect(await page.evaluate(field("Installed executable (absolute path)"))).toBe("/kit/scripts/image-mcp.mjs");
+  expect(await page.path()).toBe("/agents/alpha?tab=capabilities&screen=preset&item=images");
+});
+
+it.skipIf(!browserPath)("restarts a generic server link at step 0 with a blank form", async () => {
+  const page = await presetConsole({ ...initial("alpha"), presets: [imagePreset] }, "/agents/alpha?tab=capabilities&screen=server&step=1");
+  await page.until("document.body.innerText.includes('Destination unavailable')");
+  await page.evaluate("[...document.querySelectorAll('button')].find(n=>n.textContent==='Start new connection').click()");
+  await page.until("[...document.querySelectorAll('label')].some(n=>n.firstChild.textContent==='Server name')");
+  expect(await page.evaluate("[...document.querySelectorAll('label')].find(n=>n.firstChild.textContent==='Server name').querySelector('input').value")).toBe("");
+  expect(await page.evaluate("document.body.innerText.includes('Keep the name')")).toBe(false);
+});
