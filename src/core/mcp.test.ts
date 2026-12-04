@@ -72,6 +72,11 @@ it("bounds a stalled review handshake and closes its HTTP connection", async () 
   writeMcp(dir, { docs: { url: `http://127.0.0.1:${(http.address() as { port: number }).port}/mcp`, tools: {} } });
   await expect(discoverMcp(loadMcpConfig(dir)[0]!, { connectTimeoutMs: 40 })).rejects.toThrow(/timed out/);
 });
+it("opens without the image tool while its entry is disabled and no Cloudflare value exists", async () => {
+  const dir = agentDir();
+  writeMcp(dir, { images: { command: join(import.meta.dirname, "../../scripts/image-mcp.mjs"), env: { CLOUDFLARE_ACCOUNT_ID: "CLOUDFLARE_ACCOUNT_ID", CLOUDFLARE_API_TOKEN: "CLOUDFLARE_API_TOKEN" }, tools: {}, enabled: false } });
+  expect((await connect(dir)).tools).toEqual([]);
+});
 it("has no tools and starts nothing without servers", async () => {
   const mcp = await connect(agentDir());
   expect(mcp.tools).toEqual([]);

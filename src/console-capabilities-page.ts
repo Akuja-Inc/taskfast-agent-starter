@@ -159,7 +159,7 @@ export function capabilitiesPage(deps: {
   const { el, api, readFolder, rules } = deps;
   type Upload = Awaited<ReturnType<typeof readFolder>>;
   type Binding = { target: string; name: string; value: string; configured: boolean };
-  type Editor = { name: string; transport: "remote" | "local"; url: string; command: string; args: string[]; cwd: string; bindings: Binding[]; step: number; consent: boolean; test: CapabilityTest | null; approved: Set<string>; revision: string };
+  type Editor = { name: string; transport: "remote" | "local"; url: string; command: string; args: string[]; cwd: string; bindings: Binding[]; step: number; consent: boolean; test: CapabilityTest | null; approved: Set<string>; revision: string; preset?: boolean };
   type State = { id: string; root: HTMLElement; body: HTMLElement; feedback: HTMLElement; pending: HTMLElement; data: CapabilityView | null; screen: CapabilityRoute["screen"]; item: string; step: number; dirty: boolean; busy: boolean; loading: boolean; revision: string; editor: Editor | null; upload: Upload | null; preview: (NonNullable<CapabilityView["skillPreview"]> & { revision: string }) | null; epoch: number; scroll: number; origin: string; error: string; notice: string; filter: string; requestId: string | null; readVersion: number };
   const states = new Map<string, State>();
   let current: State | null = null;
@@ -260,10 +260,11 @@ export function capabilitiesPage(deps: {
   function show(s: State, { screen, item, step }: CapabilityRoute) {
     abandon(s); s.screen = screen; s.item = item; s.step = step; s.revision = s.data?.revision || ""; s.error = ""; s.notice = "";
   }
-  function go(s: State, screen: State["screen"], item = "", origin = "") {
+  function go(s: State, screen: State["screen"], item = "", origin = "", preset?: CapabilityServerConfig) {
     if (s.dirty && !confirm("Discard unsaved edits? New credential entries and test approvals will be cleared.")) return;
     if (s.screen === "overview") { s.scroll = window.scrollY; s.origin = origin; }
     show(s, { screen, item, step: 0 });
+    if (preset) s.editor = { ...makeEditor(s, preset), preset: true };
     draw(s);
     if (screen === "overview") {
       window.scrollTo({ top: s.scroll });
@@ -318,7 +319,7 @@ export function capabilitiesPage(deps: {
         para("Guidance, not permission. Existing TaskFast tools work without a skill.", "cap-empty"),
         data.skills.length ? data.skills.map((skill) => row(skill.name, skill.enabled, skill.description + " · " + (skill.provenance ? skill.provenance.source + " " + skill.provenance.version : "Owner-imported folder"), "skill")) : para("No skills installed. Import a folder or add the installed CLI's TaskFast bundle.", "cap-empty")),
       el("section", { class: "cap-section", "aria-label": "MCP servers" }, el("div", { class: "band", text: "MCP servers" }),
-        el("div", { class: "cap-toolbar" }, button("Add MCP server", () => go(s, "server"), { disabled: locked(s) })),
+        el("div", { class: "cap-toolbar" }, button("Add MCP server", () => go(s, "server"), { disabled: locked(s) }), ...data.presets.filter((preset) => !data.servers.some((server) => server.name === preset.name)).map((preset) => button("Add image generation (Cloudflare Workers AI)", () => go(s, "server", "", "", preset.config), { disabled: locked(s) }))),
         para("Tool access and connection tests are separate. A passing test does not activate a server.", "cap-empty"),
         data.servers.length ? data.servers.map((server) => row(server.name, server.enabled, ("url" in server.config ? server.config.url : server.config.command) + " · " + server.approved.length + " approved tools", "server")) : para("No MCP servers configured. Add a remote server or an installed local program.", "cap-empty")));
     const filter = field("Filter skills and servers", s.filter, (value) => { s.filter = value; for (const element of columns.querySelectorAll<HTMLElement>("[data-cap-name]")) element.hidden = !data.pending && !element.textContent?.toLowerCase().includes(value.toLowerCase()); });
@@ -416,9 +417,9 @@ export function capabilitiesPage(deps: {
     const save = button(existing ? "Stage explicit replacement" : "Stage imported skill", () => { if (!existing || replace) void command(s, "stage-skill", rules.skillBody(upload, !!proposed && replace, enabled)); }, { class: "primary", disabled: !!existing });
     s.body.append(save);
   }
-  function makeEditor(s: State): Editor {
-    const server = s.data!.servers.find((item) => item.name === s.item) || savedServers(s.data!).find((item) => item.name === s.item), config = server?.config;
-    return { name: server?.name || "", transport: config && "command" in config ? "local" : "remote", url: config && "url" in config ? config.url : "", command: config && "command" in config ? config.command : "", args: config && "command" in config ? [...config.args || []] : [], cwd: config && "command" in config ? config.cwd || "." : ".", bindings: Object.entries(config ? "command" in config ? config.env || {} : config.headers || {} : {}).map(([target, name]) => ({ target, name, value: "", configured: s.data!.credentials.includes(name) })), step: s.step, consent: false, test: null, approved: new Set(), revision: s.revision || s.data!.revision };
+  function makeEditor(s: State, preset?: CapabilityServerConfig): Editor {
+    const server = s.data!.servers.find((item) => item.name === s.item) || savedServers(s.data!).find((item) => item.name === s.item), config = preset || server?.config;
+    return { name: server?.name || (preset ? "images" : ""), transport: config && "command" in config ? "local" : "remote", url: config && "url" in config ? config.url : "", command: config && "command" in config ? config.command : "", args: config && "command" in config ? [...config.args || []] : [], cwd: config && "command" in config ? config.cwd || "." : ".", bindings: Object.entries(config ? "command" in config ? config.env || {} : config.headers || {} : {}).map(([target, name]) => ({ target, name, value: "", configured: s.data!.credentials.includes(name) })), step: s.step, consent: false, test: null, approved: new Set(), revision: s.revision || s.data!.revision };
   }
   function configOf(editor: Editor): CapabilityServerConfig {
     const bindings = Object.fromEntries(editor.bindings.map((binding) => [binding.target, binding.name]));
@@ -453,6 +454,7 @@ export function capabilitiesPage(deps: {
     const controls = el("div", { class: "cap-fields" });
     controls.append(field("Server name", editor.name, (value) => { editor.name = value; invalidate(s, editor); }, { readonly: !!s.item }),
       el("label", {}, "Connection type", el("select", { onchange: (event: Event) => { if (!(event.target instanceof HTMLSelectElement)) return; editor.transport = event.target.value === "local" ? "local" : "remote"; editor.bindings.forEach((binding) => { binding.value = ""; }); editor.bindings = []; invalidate(s, editor); draw(s); } }, el("option", { value: "remote", selected: editor.transport === "remote", text: "Remote server · Streamable HTTP" }), el("option", { value: "local", selected: editor.transport === "local", text: "Local program · stdio" }))));
+    if (editor.preset) controls.append(para("Keep the name `images` so skills can find this tool.", "note"));
     if (editor.transport === "remote") controls.append(field("Remote URL", editor.url, (value) => { editor.url = value; invalidate(s, editor); }, { type: "url", placeholder: "https://…" }));
     else {
       controls.append(field("Installed executable (absolute path)", editor.command, (value) => { editor.command = value; invalidate(s, editor); }, { placeholder: "/absolute/path/to/program" }),

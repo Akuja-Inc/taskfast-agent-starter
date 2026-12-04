@@ -24,9 +24,10 @@ export type CapabilityApply =
   | { state: "idle" }
   | { state: "waiting" | "applying" | "succeeded" | "cancelled"; requestId: string }
   | { state: "failed"; requestId: string; error: string };
+export interface CapabilityPreset { name: "images"; config: CapabilityServerConfig }
 export interface CapabilityView {
   agentDir: string; revision: string; activeRevision: string | null;
-  skills: CapabilitySkill[]; servers: CapabilityServer[]; credentials: string[];
+  skills: CapabilitySkill[]; servers: CapabilityServer[]; credentials: string[]; presets: CapabilityPreset[];
   activeSkills: CapabilitySkill[]; activeServers: CapabilityServer[];
   savedSkills?: CapabilitySkill[]; savedServers?: CapabilityServer[];
   credentialChanges: { name: string; change: "added" | "replaced" | "removed" }[];

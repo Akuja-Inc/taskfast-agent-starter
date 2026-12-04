@@ -16,7 +16,7 @@ afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await c
 function capabilities(id: string): CapabilityView {
   const skill = { name: "research", description: "Read source material.", enabled: true, files: [{ path: "SKILL.md", text: "---\nname: research\ndescription: Read source material.\n---\nRead the supplied sources." }] };
   const server = { name: "catalog", config: { url: "https://catalog.invalid/mcp", headers: { Authorization: "CATALOG_TOKEN" } }, enabled: true, credentials: ["CATALOG_TOKEN"], approved: [{ name: "search", hash: "synthetic-read-hash" }] };
-  return { agentDir: "/fixture/agents/" + id, revision: "b".repeat(64), activeRevision: "a".repeat(64), skills: [structuredClone(skill)], activeSkills: [skill], servers: [structuredClone(server)], activeServers: [server], credentials: ["CATALOG_TOKEN"], credentialChanges: [], pending: true, apply: { state: "idle" } };
+  return { agentDir: "/fixture/agents/" + id, revision: "b".repeat(64), activeRevision: "a".repeat(64), skills: [structuredClone(skill)], presets: [], activeSkills: [skill], servers: [structuredClone(server)], activeServers: [server], credentials: ["CATALOG_TOKEN"], credentialChanges: [], pending: true, apply: { state: "idle" } };
 }
 
 async function fixture() {
