@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { approve, expectGone, FIXTURE, writeMcp } from "../../test/mcp-fixture.js";
 import { AUDIO, FILES, PNG, VIDEO } from "../../test/fixtures/mcp/server.mjs";
 import { JPEG } from "../../test/fixtures/mcp/jpeg.mjs";
@@ -1026,7 +1027,7 @@ it("delivers the image the bundled server returned, with Cloudflare faked in the
   const dir = agentFolder(false);
   const script = join(import.meta.dirname, "../../scripts/image-mcp.mjs");
   const stub = join(import.meta.dirname, "../../test/fixtures/mcp/fake-cloudflare.mjs");
-  writeMcp(dir, { images: { command: script, env: { CLOUDFLARE_ACCOUNT_ID: "CLOUDFLARE_ACCOUNT_ID", CLOUDFLARE_API_TOKEN: "CLOUDFLARE_API_TOKEN", NODE_OPTIONS: "NODE_OPTIONS" }, tools: { generate_image: IMAGE_TOOL_HASH } } }, { CLOUDFLARE_ACCOUNT_ID: "acct-1234", CLOUDFLARE_API_TOKEN: "token-5678", NODE_OPTIONS: `--import=${stub}` });
+  writeMcp(dir, { images: { command: script, env: { CLOUDFLARE_ACCOUNT_ID: "CLOUDFLARE_ACCOUNT_ID", CLOUDFLARE_API_TOKEN: "CLOUDFLARE_API_TOKEN", NODE_OPTIONS: "NODE_OPTIONS" }, tools: { generate_image: IMAGE_TOOL_HASH } } }, { CLOUDFLARE_ACCOUNT_ID: "acct-1234", CLOUDFLARE_API_TOKEN: "token-5678", NODE_OPTIONS: `--import=${pathToFileURL(stub).href}` });
   const hash = mediaDigest(JPEG);
   const deliveries: ResolvedFile[][] = [];
   const command = async (_rt: unknown, args: string[], files?: ResolvedFile[]): Promise<CliResult> => {

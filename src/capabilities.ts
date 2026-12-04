@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
-import { dirname, extname, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 import { parseEnv } from "node:util";
 import { taskfastBin } from "./core/cli.js";
 import { folderFile, syncDirectory, writeFileAtomic } from "./core/folder.js";
@@ -8,7 +8,13 @@ import { exportTaskfastSkill, mergeProvenance, SkillExportError, TASKFAST_SKILL,
 import { loadSkills, MAX_FILE_BYTES, parseSkills, SKILLS_PATH, type SkillEntry } from "./core/skills.js";
 import { loadMcpConfig, MAX_CONFIG_BYTES, MAX_SECRETS_BYTES, MCP_CONFIG, MCP_SECRETS, parseMcpConfig, redact, SECRET_NAME, SERVER_NAME } from "./core/mcp-config.js";
 import { discoverMcp } from "./core/mcp.js";
-import type { CapabilityApply, CapabilityCommand, CapabilityManagerOptions, CapabilityServer, CapabilityServerConfig, CapabilitySkill, CapabilityTest, CapabilityView } from "./capability-types.js";
+import type { CapabilityApply, CapabilityCommand, CapabilityManagerOptions, CapabilityPreset, CapabilityServer, CapabilityServerConfig, CapabilitySkill, CapabilityTest, CapabilityView } from "./capability-types.js";
+
+function imagePreset(): CapabilityPreset[] {
+  const root = [join(import.meta.dirname, ".."), join(import.meta.dirname, "../..")].find((dir) => existsSync(join(dir, "scripts/image-mcp.mjs")));
+  if (!root) return [];
+  return [{ name: "images", config: { command: join(root, "scripts/image-mcp.mjs"), args: [], cwd: ".", env: { CLOUDFLARE_ACCOUNT_ID: "CLOUDFLARE_ACCOUNT_ID", CLOUDFLARE_API_TOKEN: "CLOUDFLARE_API_TOKEN" } } }];
+}
 
 export class CapabilityError extends Error {
   constructor(message: string, readonly status = 400) { super(message); this.name = "CapabilityError"; }
@@ -390,7 +396,7 @@ export class CapabilityManager {
     credentialChanges.sort((a, b) => a.name.localeCompare(b.name));
     const view: CapabilityView = {
       agentDir: this.dir, revision: publicRevision, activeRevision: active ? revision(active) : null,
-      skills, servers: this.serverView(selected), credentials: Object.keys(vault(selected)).sort(),
+      skills, servers: this.serverView(selected), credentials: Object.keys(vault(selected)).sort(), presets: imagePreset(),
       connections: this.options.connections?.() ?? [],
       activeSkills: active ? await this.skillView(active) : [], activeServers: active ? this.serverView(active) : [], credentialChanges,
       savedSkills: await this.skillView(current), savedServers: this.serverView(current),

@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { PAGE } from "../src/console-page.js";
 import { readCapabilityFolder } from "../src/console-capabilities-page.js";
-import type { CapabilityView } from "../src/capability-types.js";
+import type { CapabilityPreset, CapabilityServer, CapabilityView } from "../src/capability-types.js";
 import { browser as openBrowser, browserPath } from "./browser.js";
 import { roster } from "./roster.js";
 
@@ -77,7 +77,7 @@ it.skipIf(!browserPath)("authenticates a token link opened in an already-open Ch
   expect(fixture.requests).toContain('Bearer ' + token);
 }, 30_000);
 
-const initial = (id: string): CapabilityView => ({ agentDir: "/fixture/agents/" + id, revision: "rev-1", activeRevision: "rev-1", skills: [], servers: [], credentials: [], activeSkills: [], activeServers: [], credentialChanges: [], pending: false, apply: { state: "idle" } });
+const initial = (id: string): CapabilityView => ({ agentDir: "/fixture/agents/" + id, revision: "rev-1", activeRevision: "rev-1", skills: [], servers: [], credentials: [], presets: [], activeSkills: [], activeServers: [], credentialChanges: [], pending: false, apply: { state: "idle" } });
 
 it.skipIf(!browserPath)("exercises real browser consent, read approvals, apply status, stale edits and agent isolation", async () => {
   const requests: { agent: string; action: string; body: Record<string, unknown> }[] = [];
@@ -402,3 +402,95 @@ it.skipIf(!browserPath)("keeps stopped-agent removals reviewable after reload an
   expect(await page.evaluate("document.querySelector('[data-review-name=archive]').innerText.includes('Active now: Not loaded') && document.querySelector('[data-review-name=archive]').innerText.includes('Saved hash: saved-lookup-hash') && document.querySelector('[data-review-name=archive]').innerText.includes('After apply hash: saved-lookup-hash')")).toBe(true);
   expect(view.activeRevision).toBeNull();
 }, 60_000);
+
+const imagePreset: CapabilityPreset = { name: "images", config: { command: "/kit/scripts/image-mcp.mjs", args: [], cwd: ".", env: { CLOUDFLARE_ACCOUNT_ID: "CLOUDFLARE_ACCOUNT_ID", CLOUDFLARE_API_TOKEN: "CLOUDFLARE_API_TOKEN" } } };
+const customImages: CapabilityServer = { name: "images", config: { url: "https://custom.invalid/mcp" }, enabled: true, approved: [], credentials: [] };
+async function presetConsole(view: CapabilityView, path = "") {
+  const server = createServer((req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (!req.url?.startsWith("/api/")) { res.setHeader("content-type", "text/html"); res.end(PAGE); return; }
+    if (req.url === "/api/agents") { res.end(JSON.stringify(roster({ id: "alpha", state: "stopped", reason: "held", generation: 1 }, { id: "beta", state: "stopped", reason: "held", generation: 1 }))); return; }
+    if (!/^\/api\/agents\/alpha\/capabilities$/.test(req.url || "")) { res.writeHead(404); res.end("{}"); return; }
+    res.end(JSON.stringify(view));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  cleanup.push(async () => { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
+  const address = server.address(); if (!address || typeof address === "string") throw new Error("No HTTP address");
+  const base = "http://127.0.0.1:" + address.port;
+  const page = await browser(base + path + "#token=" + "a".repeat(64));
+  return page;
+}
+const openCapabilities = (page: Awaited<ReturnType<typeof presetConsole>>) => page.evaluate("[...document.querySelectorAll('button,a')].find(n=>n.textContent==='Capabilities')?.click()");
+const hasPresetButton = "[...document.querySelectorAll('button')].some(n=>n.textContent==='Add image generation (Cloudflare Workers AI)')";
+
+it.skipIf(!browserPath)("hides the image preset while a saved server named images has a staged removal", async () => {
+  const page = await presetConsole({ ...initial("alpha"), presets: [imagePreset], servers: [], savedServers: [customImages], activeServers: [customImages], pending: true });
+  await openCapabilities(page);
+  await page.until("document.body.innerText.includes('MCP servers')");
+  expect(await page.evaluate(hasPresetButton)).toBe(false);
+});
+
+it.skipIf(!browserPath)("keeps the old address of a removed server named images unavailable", async () => {
+  const page = await presetConsole({ ...initial("alpha"), presets: [imagePreset] }, "/agents/alpha?tab=capabilities&screen=server&item=images");
+  await page.until("document.body.innerText.includes('Destination unavailable')");
+  expect(await page.evaluate(hasPresetButton)).toBe(false);
+});
+
+it.skipIf(!browserPath)("opens the image preset prefilled with empty masked values and the name note", async () => {
+  const view: CapabilityView = initial("alpha");
+  const page = await presetConsole(view);
+  await openCapabilities(page);
+  await page.until("document.body.innerText.includes('No skills installed')");
+  await page.screenshot("overview-before");
+  view.presets = [imagePreset];
+  await page.reload();
+  await page.evaluate("[...document.querySelectorAll('button,a')].find(n=>n.textContent==='Capabilities')?.click()");
+  await page.until("[...document.querySelectorAll('button')].some(n=>n.textContent==='Add image generation (Cloudflare Workers AI)')");
+  await page.screenshot("overview-after");
+  await page.evaluate("[...document.querySelectorAll('button')].find(n=>n.textContent==='Add image generation (Cloudflare Workers AI)').click()");
+  const field = (label: string) => `[...document.querySelectorAll('label')].find(n=>n.firstChild.textContent===${JSON.stringify(label)}).querySelector('input').value`;
+  expect(await page.evaluate(field("Server name"))).toBe("images");
+  expect(await page.evaluate(field("Installed executable (absolute path)"))).toBe("/kit/scripts/image-mcp.mjs");
+  expect(await page.evaluate("[...document.querySelectorAll('label')].filter(n=>n.firstChild.textContent==='Private binding name').map(n=>n.querySelector('input').value).join()")).toBe("CLOUDFLARE_ACCOUNT_ID,CLOUDFLARE_API_TOKEN")
+  expect(await page.evaluate("[...document.querySelectorAll('input[type=password]')].length")).toBe(2);
+  expect(await page.evaluate("[...document.querySelectorAll('input[type=password]')].every(n=>n.value==='')")).toBe(true);
+  await page.screenshot("preset-editor");
+  expect(await page.path()).toBe("/agents/alpha?tab=capabilities&screen=preset&item=images");
+  await page.evaluate("history.back()");
+  await page.until("document.body.innerText.includes('No skills installed')");
+  await page.evaluate("history.forward()");
+  await page.until("document.body.innerText.includes('Keep the name')");
+  expect(await page.evaluate(field("Server name"))).toBe("images");
+  expect(await page.evaluate(field("Installed executable (absolute path)"))).toBe("/kit/scripts/image-mcp.mjs");
+  expect(await page.evaluate("[...document.querySelectorAll('input[type=password]')].length")).toBe(2);
+  expect(await page.evaluate("document.body.innerText.includes('Keep the name `images` so skills can find this tool.')")).toBe(true);
+}, 30_000);
+
+it.skipIf(!browserPath)("draws the capability controls when the host response has no presets field", async () => {
+  const { presets: _omitted, ...older } = initial("alpha");
+  const page = await presetConsole(older as CapabilityView);
+  await openCapabilities(page);
+  await page.until("document.body.innerText.includes('No skills installed')");
+  expect(await page.evaluate("[...document.querySelectorAll('button')].some(n=>n.textContent==='Add MCP server')")).toBe(true);
+  expect(await page.evaluate(hasPresetButton)).toBe(false);
+});
+
+it.skipIf(!browserPath)("restarts a preset link at step 0 of the same preset, prefilled", async () => {
+  const page = await presetConsole({ ...initial("alpha"), presets: [imagePreset] }, "/agents/alpha?tab=capabilities&screen=preset&item=images&step=1");
+  await page.until("document.body.innerText.includes('Destination unavailable')");
+  await page.evaluate("[...document.querySelectorAll('button')].find(n=>n.textContent==='Start new connection').click()");
+  await page.until("document.body.innerText.includes('Keep the name')");
+  const field = (label: string) => `[...document.querySelectorAll('label')].find(n=>n.firstChild.textContent===${JSON.stringify(label)}).querySelector('input').value`;
+  expect(await page.evaluate(field("Server name"))).toBe("images");
+  expect(await page.evaluate(field("Installed executable (absolute path)"))).toBe("/kit/scripts/image-mcp.mjs");
+  expect(await page.path()).toBe("/agents/alpha?tab=capabilities&screen=preset&item=images");
+});
+
+it.skipIf(!browserPath)("restarts a generic server link at step 0 with a blank form", async () => {
+  const page = await presetConsole({ ...initial("alpha"), presets: [imagePreset] }, "/agents/alpha?tab=capabilities&screen=server&step=1");
+  await page.until("document.body.innerText.includes('Destination unavailable')");
+  await page.evaluate("[...document.querySelectorAll('button')].find(n=>n.textContent==='Start new connection').click()");
+  await page.until("[...document.querySelectorAll('label')].some(n=>n.firstChild.textContent==='Server name')");
+  expect(await page.evaluate("[...document.querySelectorAll('label')].find(n=>n.firstChild.textContent==='Server name').querySelector('input').value")).toBe("");
+  expect(await page.evaluate("document.body.innerText.includes('Keep the name')")).toBe(false);
+});

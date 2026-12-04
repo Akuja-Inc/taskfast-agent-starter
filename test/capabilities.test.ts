@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { CapabilityManager, recoverCapabilities } from "../src/capabilities.js";
 import type { CapabilityApplyHandle } from "../src/capability-types.js";
@@ -388,4 +388,25 @@ it("fails closed on symlinked private staging and configuration", async () => {
   await expect(manager(dir).view()).rejects.toThrow();
   const other = folder(); mkdirSync(join(other, ".agents")); symlinkSync(outside, join(other, ".agents/skills"));
   await expect(manager(other).view()).rejects.toThrow();
+});
+it("offers the image server as a preset that runs through test, approval and apply without leaking credentials", async () => {
+  const dir = folder(); const m = manager(dir); const token = "cf-token-4417"; const account = "acct-9082";
+  const [preset, ...rest] = (await m.view()).presets;
+  expect(rest).toEqual([]);
+  expect(preset!.name).toBe("images");
+  const config = preset!.config;
+  if (!("command" in config)) throw new Error("the preset runs a local program");
+  expect(isAbsolute(config.command)).toBe(true); expect(existsSync(config.command)).toBe(true);
+  expect(config.env).toEqual({ CLOUDFLARE_ACCOUNT_ID: "CLOUDFLARE_ACCOUNT_ID", CLOUDFLARE_API_TOKEN: "CLOUDFLARE_API_TOKEN" });
+  const secrets = { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: token };
+  const tested = await cmd(m, "test", { name: "images", config, secrets, consent: true });
+  const tool = tested.test!.tools.find((candidate) => candidate.name === "generate_image")!;
+  expect(tool.blocked).toBe(false);
+  const staged = await cmd(m, "server", { name: "images", config, secrets, enabled: true, testId: tested.test!.testId, approved: [{ name: "generate_image", hash: tool.hash, read: true }] });
+  expect(JSON.stringify(staged)).not.toContain(token); expect(JSON.stringify(staged)).not.toContain(account);
+  await cmd(m, "apply", { requestId: "images" });
+  await vi.waitFor(async () => expect((await m.view()).apply.state).toBe("succeeded"));
+  expect(readFileSync(join(dir, "mcp.json"), "utf8")).not.toContain(token);
+  expect(readFileSync(join(dir, ".mcp.env"), "utf8")).toContain(token);
+  expect(loadMcpConfig(dir)[0]).toMatchObject({ name: "images", tools: { generate_image: tool.hash } });
 });
