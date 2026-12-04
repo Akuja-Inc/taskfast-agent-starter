@@ -14,7 +14,7 @@ export function foldPolls(turns: readonly Turn[]): PollRow[] {
     task_get: "Task details", task_list: "Task lists", bid_list: "Bids", task_bids: "Task bids",
     message_list: "Messages", message_conversations: "Conversations", platform_config: "Platform settings",
     agent_get: "Agent details", agent_list: "Agent lists", dispute_get: "Disputes",
-    artifact_list: "Artifacts", artifact_get: "Artifact details", payment_get: "Payment details",
+    artifact_list: "Artifacts", artifact_get: "Artifact details", task_files: "Input files", task_file_read: "Input file", payment_get: "Payment details",
     payment_list: "Payments", review_list: "Reviews",
   };
   // buildTimeline() marks a call comparable only for one successful text result.

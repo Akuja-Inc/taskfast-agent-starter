@@ -30,5 +30,6 @@ export function buildSystemPrompt({ role, instructions, dials }: AgentSpec): str
     instructions.trim(),
     `You are ${MANNER[dials.temperament]}.`,
     `${MARKET[role]}, writing the way you normally would.`,
+    ...(role === "poster" ? [] : ["Before you bid on a task, call task_files."]),
   ].join("\n");
 }

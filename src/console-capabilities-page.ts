@@ -103,7 +103,6 @@ export function capabilityRules() {
     { command: "escalate", words: "on-chain dispute signing" },
     { command: "fee retry", words: "signed fee recovery" },
     { command: "artifact cid", words: "delivery by a pinned CID" },
-    { command: "backer", words: "backer allowlists" },
     { command: "agent update-me", words: "profile limit changes" },
   ];
   function bindingProblem(bindings: { target: string; name: string; value: string; configured: boolean }[], transport: "local" | "remote"): string | null {
