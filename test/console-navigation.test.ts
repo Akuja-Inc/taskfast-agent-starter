@@ -17,6 +17,13 @@ describe("console destination URLs", () => {
     const url = new URL(routes.href(route), "http://console");
     expect(routes.read(url.pathname, url.search)).toEqual(route);
   });
+  it("gives the image preset its own destination, apart from a saved server of the same name", () => {
+    const route = { ...routes.empty(), agent: "alice", tab: "capabilities" as const, capability: { screen: "preset" as const, item: "images", step: 1 } };
+    expect(routes.href(route)).toBe("/agents/alice?tab=capabilities&screen=preset&item=images&step=1");
+    const url = new URL(routes.href(route), "http://console");
+    expect(routes.read(url.pathname, url.search)).toEqual(route);
+    expect(routes.read("/agents/alice", "?tab=capabilities&screen=preset").invalid).toBe(true);
+  });
   it.each([
     ["/agents/alice/more", ""], ["/agents/%2f", ""], ["/agents/%5C", ""], ["/agents/%00", ""], ["/agents/%2e%2e", ""], ["/agents/%zz", ""],
     ["/agents/alice", "?tab=unknown"], ["/agents/alice", "?tab=briefing&tab=timeline"], ["/agents/alice", "?token=secret"],

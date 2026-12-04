@@ -3,7 +3,7 @@ export type ConsoleDestination = {
   tab: "timeline" | "settings" | "capabilities";
   open: string[];
   raw: string[];
-  capability: { screen: "overview" | "import" | "skill" | "server" | "review" | "taskfast" | "credential"; item: string; step: number };
+  capability: { screen: "overview" | "import" | "skill" | "server" | "preset" | "review" | "taskfast" | "credential"; item: string; step: number };
   invalid: boolean;
 };
 
@@ -29,7 +29,7 @@ export function consoleNavigation() {
     route.raw = [...new Set(query.getAll("raw"))];
     if ([...route.open, ...route.raw].some((key) => !key || key.length > 1024 || /[\u0000-\u001f\u007f]/.test(key))) route.invalid = true;
     const screen = query.get("screen") ?? "overview";
-    if (screen === "overview" || screen === "import" || screen === "skill" || screen === "server" || screen === "review" || screen === "taskfast" || screen === "credential") route.capability.screen = screen;
+    if (screen === "overview" || screen === "import" || screen === "skill" || screen === "server" || screen === "preset" || screen === "review" || screen === "taskfast" || screen === "credential") route.capability.screen = screen;
     else route.invalid = true;
     const item = query.get("item") || "";
     if (item && !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(item)) route.invalid = true;
@@ -38,8 +38,8 @@ export function consoleNavigation() {
     if (!["0", "1", "2"].includes(step)) route.invalid = true;
     else route.capability.step = Number(step);
     if (route.tab !== "capabilities" && (query.has("screen") || query.has("item") || query.has("step"))) route.invalid = true;
-    if (route.capability.screen !== "server" && query.has("step")) route.invalid = true;
-    if (["overview", "review", "taskfast"].includes(screen) && item || ["skill", "credential"].includes(screen) && !item) route.invalid = true;
+    if (route.capability.screen !== "server" && route.capability.screen !== "preset" && query.has("step")) route.invalid = true;
+    if (["overview", "review", "taskfast"].includes(screen) && item || ["skill", "credential", "preset"].includes(screen) && !item) route.invalid = true;
     return route;
   }
   function href(route: ConsoleDestination): string {
@@ -50,7 +50,7 @@ export function consoleNavigation() {
     if (route.tab === "capabilities") {
       if (route.capability.screen !== "overview") query.set("screen", route.capability.screen);
       if (route.capability.item) query.set("item", route.capability.item);
-      if (route.capability.screen === "server" && route.capability.step) query.set("step", String(route.capability.step));
+      if ((route.capability.screen === "server" || route.capability.screen === "preset") && route.capability.step) query.set("step", String(route.capability.step));
     }
     return (route.agent ? "/agents/" + encodeURIComponent(route.agent) : "/") + (query.size ? "?" + query.toString() : "");
   }
