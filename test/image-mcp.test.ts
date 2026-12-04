@@ -9,7 +9,7 @@ import { TOOLS } from "../src/core/tools.js";
 import { handle } from "../scripts/image-mcp.mjs";
 
 const SCRIPT = join(import.meta.dirname, "../scripts/image-mcp.mjs");
-const IMAGE_TOOL_HASH = "6296c5787b78682e55b8949cdd1fe88515bdf3b36c3facc6f62a571e1fff5407";
+const IMAGE_TOOL_HASH = "a9708eb55e218815140b683145ced0169bd0925f33429738d634d66f86ec9877";
 const TOKEN = "cf-token-9f3a7c1b";
 const ACCOUNT = "acct-5d2e8a40";
 const env = { CLOUDFLARE_API_TOKEN: TOKEN, CLOUDFLARE_ACCOUNT_ID: ACCOUNT };
@@ -33,6 +33,16 @@ it("starts and lists its tool when launched through a symlinked directory", asyn
   symlinkSync(join(import.meta.dirname, "../scripts"), join(dir, "current"));
   const [tool] = await discoverMcp({ name: "images", transport: "stdio", command: join(dir, "current/image-mcp.mjs"), args: [], cwd: dir, credentials: env, tools: {} });
   expect(tool).toMatchObject({ name: "generate_image", hash: IMAGE_TOOL_HASH });
+});
+
+it.each([["the token", { CLOUDFLARE_ACCOUNT_ID: ACCOUNT }], ["the account id", { CLOUDFLARE_API_TOKEN: TOKEN }], ["both", {}]])("lists no tool when %s is missing", async (_why, credentials) => {
+  expect(await discoverMcp({ name: "images", transport: "stdio", command: SCRIPT, args: [], cwd: import.meta.dirname, credentials, tools: {} })).toEqual([]);
+});
+
+it("says calls count toward Cloudflare usage and may incur charges", async () => {
+  const [tool] = await discoverMcp({ name: "images", transport: "stdio", command: SCRIPT, args: [], cwd: import.meta.dirname, credentials: env, tools: {} });
+  expect(tool!.description).toContain("Cloudflare usage");
+  expect(tool!.description).toContain("charges");
 });
 
 it("passes the image through and saves it as media", async () => {

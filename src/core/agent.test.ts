@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { approve, expectGone, FIXTURE, writeMcp } from "../../test/mcp-fixture.js";
 import { AUDIO, FILES, PNG, VIDEO } from "../../test/fixtures/mcp/server.mjs";
-import { JPEG } from "../../test/fixtures/mcp/fake-cloudflare.mjs";
+import { JPEG } from "../../test/fixtures/mcp/jpeg.mjs";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
@@ -28,7 +28,7 @@ afterEach(async () => {
   await Promise.all(opened.splice(0).map((agent) => agent.close()));
   dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
 });
-const IMAGE_TOOL_HASH = "6296c5787b78682e55b8949cdd1fe88515bdf3b36c3facc6f62a571e1fff5407";
+const IMAGE_TOOL_HASH = "a9708eb55e218815140b683145ced0169bd0925f33429738d634d66f86ec9877";
 const task = "11111111-1111-4111-8111-111111111111";
 const agentId = "33333333-3333-4333-8333-333333333333";
 const me: CliResult = { outcome: "ok", data: { profile: { id: agentId } } };

@@ -1,10 +1,12 @@
 #!/usr/bin/env node
+import { realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 
 const MODEL = "@cf/black-forest-labs/flux-1-schnell";
 const TOOL = {
   name: "generate_image",
-  description: "Generate one image from a text prompt and return it as a JPEG. Each call costs the operator money.",
+  description: "Generate one image from a text prompt and return it as a JPEG. Each call counts toward the operator's Cloudflare usage and may incur charges beyond the free daily allowance.",
   inputSchema: {
     type: "object",
     properties: {
@@ -44,7 +46,7 @@ export async function handle(message, env, fetch) {
   const { method, params = {} } = message;
   if (method === "initialize") return reply({ protocolVersion: params.protocolVersion ?? "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "image-mcp", version: "1.0.0" } });
   if (method === "ping") return reply({});
-  if (method === "tools/list") return reply({ tools: [TOOL] });
+  if (method === "tools/list") return reply({ tools: env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_API_TOKEN ? [TOOL] : [] });
   if (method === "tools/call") {
     if (params.name !== TOOL.name) return { jsonrpc: "2.0", id: message.id, error: { code: -32602, message: `unknown tool ${params.name}` } };
     return reply(await generate(params.arguments, env, fetch));
@@ -52,7 +54,7 @@ export async function handle(message, env, fetch) {
   return { jsonrpc: "2.0", id: message.id, error: { code: -32601, message: `no method ${method}` } };
 }
 
-if (import.meta.main) {
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   for await (const line of createInterface({ input: process.stdin })) {
     if (!line.trim()) continue;
     void handle(JSON.parse(line), process.env, fetch).then((response) => { if (response) process.stdout.write(`${JSON.stringify(response)}\n`); });
