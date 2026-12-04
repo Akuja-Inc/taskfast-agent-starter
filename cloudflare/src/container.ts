@@ -1,9 +1,9 @@
 // The Durable Object's marketplace path (#144 option A): one `taskfast` process per
 // command in a stateless Container that only this DO can reach. The Container
 // returns the CLI's stdout unchanged, so `cliOutcome` and REFUSED keep their meaning.
-import { cliOutcome, exactCommand, signs, type CliResult, type Command } from "../../src/core/cli.js";
+import { cliOutcome, commandPath, exactCommand, signs, type CliResult, type Command } from "../../src/core/cli.js";
 import type { ResolvedFile } from "../../src/core/artifacts.js";
-import { KIT_COMMANDS } from "../../src/core/tools.js";
+import { KIT_COMMANDS, OPTIONAL_SIGNING } from "../../src/core/tools.js";
 import type { Runtime } from "../../src/core/types.js";
 
 export const COMMANDS = KIT_COMMANDS;
@@ -21,7 +21,7 @@ export function containerCommand(o: { ready(): Promise<boolean>; call(body: Cont
     const secrets = o.secrets();
     if (!secrets) return { outcome: "failed", error: "config: the agent's secrets are not loaded" };
     const signing = signs(args);
-    if (signing && !secrets.wallet) return { outcome: "failed", error: "keystore: the WALLET_KEYSTORE and WALLET_PASSWORD secrets are not set" };
+    if (signing && !secrets.wallet && !OPTIONAL_SIGNING.has(commandPath(args))) return { outcome: "failed", error: "keystore: the WALLET_KEYSTORE and WALLET_PASSWORD secrets are not set" };
     const files = suppliedFiles?.map(({ path, bytes }) => ({ path, base64: bytes.toString("base64") }));
     // A cold or failing Container is found before the command leaves the DO, so it
     // stays a known refusal. The library retries only this readiness, never a request.
@@ -30,7 +30,7 @@ export function containerCommand(o: { ready(): Promise<boolean>; call(body: Cont
     if (!ready) return { outcome: "failed", error: "unavailable: the CLI Container did not start" };
     let response: Response;
     // Anything after the request leaves the DO may have reached the server.
-    try { response = await o.call({ args: ["--env", runtime.env, ...args], config: secrets.config, ...(signing ? secrets.wallet : {}), ...(files ? { files } : {}) }); }
+    try { response = await o.call({ args: ["--env", runtime.env, ...args], config: secrets.config, ...(signing && secrets.wallet ? secrets.wallet : {}), ...(files ? { files } : {}) }); }
     catch (error) { return { outcome: "uncertain", error: `container unreachable: ${error instanceof Error ? error.message : String(error)}` }; }
     if (!response.ok) return { outcome: "uncertain", error: `container answered ${response.status}` };
     let reply: ContainerReply;

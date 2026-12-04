@@ -3,7 +3,7 @@ import { isAbsolute } from "node:path";
 import type { Json, Runtime } from "./types.js";
 import { agentDirectory } from "./folder.js";
 import { writeArtifactFiles, type ResolvedFile } from "./artifacts.js";
-import { KIT_COMMANDS, SIGNING_COMMANDS } from "./tools.js";
+import { HAND_IN, KIT_COMMANDS, SIGNING_COMMANDS } from "./tools.js";
 
 // How a command ended, from the agent's side:
 // - ok: the CLI reported success.
@@ -80,7 +80,10 @@ export const signs = (args: string[]): boolean => SIGNING_COMMANDS.has(commandPa
 // Runs one command with the agent's env before the subcommand, its own TaskFast
 // config, and a clean environment. Only signing commands receive the host's file
 // path, as one option before the positional delimiter; no password is inherited.
-export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], timeoutMs = 120_000): Promise<CliResult> {
+export const HAND_IN_TIMEOUT_MS = 600_000;
+export const commandTimeout = (args: string[]): number => HAND_IN.has(commandPath(args)) ? HAND_IN_TIMEOUT_MS : 120_000;
+
+export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], timeoutMs = commandTimeout(args)): Promise<CliResult> {
   let commandArgs = args;
   if (rt.walletPasswordFile !== undefined) {
     let file: string;

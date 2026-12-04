@@ -1,3 +1,4 @@
+import { rmSync } from "node:fs";
 import { basename, join } from "node:path";
 import { ensureDirectory, readRegularFile } from "./artifact-files.js";
 import { MEDIA_TYPES, saveMedia } from "./artifacts.js";
@@ -13,6 +14,11 @@ export const inputDirectory = (task: string, file: string) => `.pi-state/inputs/
 const refusal = (error: string): Json => ({ error });
 
 export async function readInputFile(args: string[], dir: string, agentDir: string, run: Run): Promise<Json> {
+  try { return await read(args, dir, agentDir, run); }
+  finally { try { rmSync(folderFile({ agentDir, path: dir, resource: "input file" }), { recursive: true, force: true }); } catch {} }
+}
+
+async function read(args: string[], dir: string, agentDir: string, run: Run): Promise<Json> {
   ensureDirectory(agentDir, folderFile({ agentDir, path: dir, resource: "input file" }), "input file");
   const result = await run(args);
   if (result.outcome !== "ok") return refusal(result.error ?? result.outcome);
@@ -37,8 +43,10 @@ export function countRecords(bytes: Buffer, quoted: boolean): number {
   for (let at = 0; at < bytes.length; at++) {
     const byte = bytes[at]!;
     if (quoted && byte === 0x22) { open = !open; filled = true; }
-    else if ((byte === 0x0a || byte === 0x0d) && !open) { if (filled) count++; filled = false; }
-    else filled = true;
+    else if ((byte === 0x0a || byte === 0x0d) && !open) {
+      if (quoted ? filled : !(byte === 0x0a && bytes[at - 1] === 0x0d)) count++;
+      filled = false;
+    } else filled = true;
   }
   return filled ? count + 1 : count;
 }

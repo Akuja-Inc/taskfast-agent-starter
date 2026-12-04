@@ -50,7 +50,7 @@ it("returns a small CSV as text inside the untrusted frame", async () => {
   const { result, args, agentDir } = await download("orders.csv", "text/csv; charset=utf-8", csv);
   expect(result).toBe(frame("orders.csv", csv.trimEnd()));
   expect(args).toEqual(["--env", "local", "task", "file", "download", `--out=.pi-state/inputs/${T}/${F}`, "--force", "--", T, F]);
-  expect(readFileSync(join(agentDir, `.pi-state/inputs/${T}/${F}/orders.csv`), "utf8")).toBe(csv);
+  expect(existsSync(join(agentDir, `.pi-state/inputs/${T}/${F}`))).toBe(false);
 });
 
 it("cuts a 40 KiB CSV at 32 KiB and says how much was left out", async () => {
@@ -71,12 +71,14 @@ it("saves a PDF as a media handle instead of returning its bytes", async () => {
   const { result, agentDir } = await download("spec.pdf", "application/pdf", pdf);
   expect(result).toBe(`[application/pdf saved as media:${mediaDigest(pdf)}.pdf, ${pdf.length} bytes]`);
   expect(existsSync(join(agentDir, `.pi-state/media/${mediaDigest(pdf)}.pdf`))).toBe(true);
+  expect(existsSync(join(agentDir, `.pi-state/inputs/${T}/${F}`))).toBe(false);
 });
 
 it("refuses a file whose bytes do not match its type", async () => {
   const { result, agentDir } = await download("fake.pdf", "application/pdf", "<html>not a pdf</html>");
   expect(result).toEqual({ error: "input file fake.pdf is not a real application/pdf file, refused" });
   expect(existsSync(join(agentDir, ".pi-state/media"))).toBe(false);
+  expect(existsSync(join(agentDir, `.pi-state/inputs/${T}/${F}`))).toBe(false);
 });
 
 it("refuses a type it cannot read", async () => {
@@ -117,4 +119,17 @@ it("counts a 50 MiB file of short rows in one pass without building an array", (
   const grown = process.memoryUsage().heapUsed - before;
   expect(records).toBe(Math.floor(bytes.length / 4));
   expect(grown).toBeLessThan(8 * 1024 * 1024);
+});
+
+it("counts blank lines and treats CRLF as one break for non-CSV text", () => {
+  expect(countRecords(Buffer.from("a\n\n\nb\n"), false)).toBe(4);
+  expect(countRecords(Buffer.from("a\r\n\r\nb"), false)).toBe(3);
+  expect(countRecords(Buffer.from("a\rb\n"), false)).toBe(2);
+  expect(countRecords(Buffer.from(""), false)).toBe(0);
+});
+
+it("reports the full line count of a truncated text file with blank lines", async () => {
+  const text = "x\n\n".repeat(17500);
+  const { result } = await download("blank.txt", "text/plain", text);
+  expect(result as string).toContain("35000 lines in all]");
 });

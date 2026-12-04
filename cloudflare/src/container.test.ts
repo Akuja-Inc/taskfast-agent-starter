@@ -74,6 +74,15 @@ describe("containerCommand", () => {
     await run(runtime, ["bond", "post", "--dry-run", "--", TASK]);
     expect(sent[0]).toMatchObject({ keystore: wallet.keystore, password: wallet.password });
   });
+  it.each([["task", "submit", "--summary=x"], ["task", "remedy", "--summary=x"], ["task", "approve"]])("sends %s %s with the wallet, and without it when none is set", async (...head) => {
+    const withWallet = command(ok);
+    await withWallet.run(runtime, [...head, "--", TASK]);
+    expect(withWallet.sent[0]).toMatchObject({ args: ["--env", runtime.env, ...head, "--", TASK], keystore: wallet.keystore, password: wallet.password });
+    const bare = command(ok, { wallet: null });
+    expect((await bare.run(runtime, [...head, "--", TASK])).outcome).toBe("ok");
+    expect(bare.sent).toHaveLength(1);
+    expect(Object.keys(bare.sent[0]).sort()).toEqual(["args", "config"]);
+  });
   it("refuses a signing command before anything leaves the DO when no wallet is set", async () => {
     const { sent, run, checks } = command(ok, { wallet: null });
     expect(await run(runtime, ["bond", "post", "--", TASK])).toEqual({ outcome: "failed", error: "keystore: the WALLET_KEYSTORE and WALLET_PASSWORD secrets are not set" });

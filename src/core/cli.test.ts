@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync, truncateSync, utimesSy
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
-import { atLeast, cliOutcome, commandPath, exactCommand, parseTaskfastVersion, resolveTaskfastBin, runCli, signs, stageArtifacts, type Command } from "./cli.js";
+import { HAND_IN_TIMEOUT_MS, commandTimeout, atLeast, cliOutcome, commandPath, exactCommand, parseTaskfastVersion, resolveTaskfastBin, runCli, signs, stageArtifacts, type Command } from "./cli.js";
 import type { Command as PolicyCommand } from "./policy.js";
 import { SAMPLES } from "../../test/cli-parity.js";
 import { TOOLS } from "./tools.js";
@@ -316,4 +316,12 @@ it.each([
 it("keeps a hand-in whose review clock did not start non-retryable", () => {
   const stdout = JSON.stringify({ ok: false, error: { code: "handed_in_clock_not_started", message: "work handed in, review clock not confirmed started" } });
   expect(cliOutcome(stdout, "exit 8").outcome).toBe("uncertain");
+});
+
+it("gives submit and remedy more time than the CLI's three-minute confirmation wait, and other commands the default", () => {
+  expect(HAND_IN_TIMEOUT_MS).toBe(600_000);
+  expect(commandTimeout(["task", "submit", "--summary=x", "--", TASK])).toBeGreaterThan(180_000 + 120_000);
+  expect(commandTimeout(["task", "remedy", "--", TASK])).toBe(HAND_IN_TIMEOUT_MS);
+  expect(commandTimeout(["task", "approve", "--", TASK])).toBe(120_000);
+  expect(commandTimeout(["me"])).toBe(120_000);
 });

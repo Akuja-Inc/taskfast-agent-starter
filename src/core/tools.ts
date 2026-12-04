@@ -490,5 +490,7 @@ export function prepare(tool: string, input: unknown): { spec: ToolSpec; args: s
 
 export const INTERNAL_COMMANDS = ["artifact delete", "cast call"];
 export const INPUT_FILE_TOOLS = ["task_files", "task_file_read"];
+export const HAND_IN = new Set(["task submit", "task remedy"]);
+export const OPTIONAL_SIGNING = new Set(["task submit", "task remedy", "task approve"]);
 export const KIT_COMMANDS = new Set([...Object.values(TOOLS).flatMap((tool) => tool.command ? [tool.command] : []), ...INTERNAL_COMMANDS]);
 export const SIGNING_COMMANDS = new Set(Object.values(TOOLS).flatMap((tool) => tool.signs && tool.command ? [tool.command] : []));

@@ -1,7 +1,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { Type, StringEnum, type Message, type Models, type TSchema } from "@earendil-works/pi-ai";
 import * as piDurable from "@earendil-works/pi-durable";
-import { parseWalletPasswordFile } from "./cli.js";
+import { parseWalletPasswordFile, taskfastBin } from "./cli.js";
 import { createRegistry, defineExtension, defineTool, section, ROOT_CONVERSATION_ID, type Conversation, type SessionEnd, type Storage, type ToolRegistration } from "@earendil-works/pi-durable";
 import { openEventWork, type EventWork } from "./events.js";
 import { openSchedulingGate } from "./gate.js";
@@ -19,6 +19,7 @@ import { installCapability } from "./capability.js";
 import { loadSkills, skillCapability } from "./skills.js";
 import { parseAgentSpec, splitModel } from "./spec.js";
 import { openAgentStorage } from "./storage.js";
+import { assertPumpCli } from "./listener.js";
 import { INPUT_FILE_TOOLS, TOOLS } from "./tools.js";
 import { ENVS, type AgentSpec, type MarketEvent, type Runtime } from "./types.js";
 
@@ -119,6 +120,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
   o.signal?.throwIfAborted();
   const spec = parseAgentSpec(o.spec);
   const runtime = parseRuntime(o.runtime);
+  if (!o.command) assertPumpCli(taskfastBin(), runtime);
   const agentDir = agentDirectory(runtime);
   const models = o.models ?? await createAgentModels(spec.model, { agentDir, settings: providerSettings(agentDir) });
   const log = (line: string) => { try { o.log?.(line); } catch {} };
