@@ -32,6 +32,7 @@ function kit(answers: string[], opts: { env?: NodeJS.ProcessEnv; envFile?: strin
   const root = mkdtempSync(join(tmpdir(), "kit-"));
   writeFileSync(join(root, "package.json"), readFileSync(join(ROOT, "package.json")));
   cpSync(join(ROOT, "examples"), join(root, "examples"), { recursive: true });
+cpSync(join(ROOT, "agent-skills"), join(root, "agent-skills"), { recursive: true });
   cpSync(join(ROOT, "providers.json"), join(root, "providers.json"));
   symlinkSync(join(ROOT, "node_modules"), join(root, "node_modules"));
   if (opts.envFile !== undefined) writeFileSync(join(root, ".env"), opts.envFile);
@@ -401,6 +402,18 @@ describe("setup", () => {
   });
 });
 
+describe("the writing-a-bid skill", () => {
+  it("is in every new agent folder, byte for byte, without the CLI export", async () => {
+    const k = kit([]);
+    await k.run({ ...ALL, env: "staging", init: false });
+    const dir = join(k.root, "agents", "flagged");
+    expect(k.captured).toEqual([]);
+    expect(readFileSync(join(dir, ".agents/skills/writing-a-bid/SKILL.md"), "utf8")).toBe(readFileSync(join(ROOT, "agent-skills/writing-a-bid/SKILL.md"), "utf8"));
+    expect(loadSkills(dir).map((skill) => skill.name)).toEqual(["writing-a-bid"]);
+    expect(k.logs).toContain("Added the writing-a-bid skill to agents/flagged/.agents/skills");
+  });
+});
+
 describe("--taskfast-skill", () => {
   const skillDir = (root: string) => join(root, "agents", "flagged", ".agents/skills/taskfast-agent");
   it("exports the CLI's skill in a throwaway folder and publishes only the .agents copy, with its provenance", async () => {
@@ -422,14 +435,14 @@ describe("--taskfast-skill", () => {
     const provenance = JSON.parse(readFileSync(join(k.root, "agents", "flagged", ".agents/provenance.json"), "utf8"));
     expect(provenance["taskfast-agent"]).toMatchObject({ source: "taskfast-cli", version: "0.21.0", files: { "SKILL.md": "f775a3b40a870b1074ff583fd8e7092ee1c7e8f7a99fb9b13d7e3b1baf254564" } });
     expect(Object.keys(provenance["taskfast-agent"].files)).toHaveLength(7);
-    expect(loadSkills(join(k.root, "agents", "flagged")).map((skill) => skill.name)).toEqual(["taskfast-agent"]);
+    expect(loadSkills(join(k.root, "agents", "flagged")).map((skill) => skill.name)).toEqual(["taskfast-agent", "writing-a-bid"]);
     expect(k.logs).toContain("Added the taskfast-agent skill from taskfast 0.21.0 to agents/flagged/.agents/skills (file hashes in .agents/provenance.json)");
   });
   it("never runs the export without the flag", async () => {
     const k = kit([]);
     await k.run({ ...ALL, env: "staging", init: false });
     expect(k.captured).toEqual([]);
-    expect(existsSync(join(k.root, "agents", "flagged", ".agents"))).toBe(false);
+    expect(existsSync(join(k.root, "agents", "flagged", ".agents/skills/taskfast-agent"))).toBe(false);
   });
   const failures: { name: string; capture: SetupIO["capture"]; error: RegExp }[] = [
     { name: "a missing CLI", capture: () => ({ status: 127, stdout: "" }), error: /taskfast skills did not finish/ },
@@ -463,7 +476,7 @@ describe("--taskfast-skill", () => {
     expect(mode(join(skillDir(k.root), "reference/WORKER.md"))).toBe(0o600);
     expect(mode(join(agentFolder(k.root), ".agents/provenance.json"))).toBe(0o600);
     expect(readdirSync(join(agentFolder(k.root), ".agents")).sort()).toEqual(["provenance.json", "skills"]);
-    expect(readdirSync(join(agentFolder(k.root), ".agents/skills"))).toEqual(["taskfast-agent"]);
+    expect(readdirSync(join(agentFolder(k.root), ".agents/skills")).sort()).toEqual(["taskfast-agent", "writing-a-bid"]);
   });
   it("merges its provenance entry into an existing file without dropping another skill", async () => {
     const k = kit([]);
@@ -496,7 +509,7 @@ describe("--taskfast-skill", () => {
       chmodSync(agents, 0o700);
       await k.run({ ...ALL, env: "staging", init: false, taskfastSkill: true });
       expect(existsSync(join(agentFolder(k.root), "agent.json"))).toBe(true);
-      expect(loadSkills(agentFolder(k.root)).map((skill) => skill.name)).toEqual(["taskfast-agent"]);
+      expect(loadSkills(agentFolder(k.root)).map((skill) => skill.name)).toEqual(["taskfast-agent", "writing-a-bid"]);
     } finally { chmodSync(agents, 0o700); }
   });
   it("stops before writing any agent file when the merged provenance would be larger than the console loads", async () => {

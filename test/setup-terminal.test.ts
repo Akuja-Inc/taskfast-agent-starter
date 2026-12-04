@@ -10,6 +10,7 @@ const HAS_PTY = process.platform !== "win32" && spawnSync("python3", ["-c", "imp
 function kit(): string {
   const root = mkdtempSync(join(tmpdir(), "setup-terminal-"));
   cpSync(join(ROOT, "examples"), join(root, "examples"), { recursive: true });
+cpSync(join(ROOT, "agent-skills"), join(root, "agent-skills"), { recursive: true });
   cpSync(join(ROOT, "providers.json"), join(root, "providers.json"));
   writeFileSync(join(root, "package.json"), "{}");
   symlinkSync(join(ROOT, "node_modules"), join(root, "node_modules"), "dir");

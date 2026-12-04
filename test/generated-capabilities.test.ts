@@ -30,6 +30,7 @@ it.each(["stdio", "http"])("runs a generated agent's capabilities through compac
   const logs: string[] = [];
   try {
     cpSync(join(ROOT, "examples"), join(root, "examples"), { recursive: true });
+cpSync(join(ROOT, "agent-skills"), join(root, "agent-skills"), { recursive: true });
     cpSync(join(ROOT, "providers.json"), join(root, "providers.json"));
     const io: SetupIO = {
       root, env: {}, terminal: false,

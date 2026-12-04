@@ -10,7 +10,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import { createSession, defineDoc, LiveDoc } from "@earendil-works/pi-durable";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { failingStorage } from "../../test/failing-storage.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import { runCli, type CliResult } from "./cli.js";
@@ -1224,4 +1224,55 @@ it("answers a stored skill_read call as unavailable once the skill is removed, a
   await run(second.agent);
   expect(requests[0]).toContain("Tool skill_read is not available");
   expect(second.faux.state.callCount).toBe(2);
+});
+
+const BID_SKILL = join(import.meta.dirname, "../../agent-skills/writing-a-bid");
+describe("writing-a-bid skill", () => {
+  const bid = { task_id: task, price: "40.00", pitch: "I write short, exact copy." };
+  async function bidWith(prepare: (dir: string) => void, notes: string[], call: Record<string, import("./types.js").Json>) {
+    const dir = agentFolder(false);
+    cpSync(BID_SKILL, join(dir, ".agents/skills/writing-a-bid"), { recursive: true });
+    prepare(dir);
+    const sent: { args: string[]; files: ResolvedFile[] }[] = [];
+    const kit = await open({ dir, command: async (_rt, args, files): Promise<CliResult> => {
+      if (args[0] === "me") return me;
+      sent.push({ args, files: files ?? [] });
+      return { outcome: "ok", data: { bid: { id: "b1" } } };
+    } });
+    kit.faux.setResponses([
+      fauxAssistantMessage([...notes.map((note) => fauxToolCall("remember", { note })), fauxToolCall("skill_read", { skill: "writing-a-bid" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("bid_create", call, { id: "bid" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("Done"),
+    ]);
+    await run(kit.agent);
+    return { kit, sent, results: await toolResults(kit.agent) };
+  }
+  const saved = (name: string, bytes: Buffer) => (dir: string) => {
+    mkdirSync(join(dir, ".pi-state/media"), { recursive: true });
+    writeFileSync(join(dir, `.pi-state/media/${mediaDigest(bytes)}.${name}`), bytes);
+  };
+  const png = (tail: string) => Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.from(tail)]);
+
+  it("installs the skill so the agent can read it, and a portfolio link from its notes reaches the CLI", async () => {
+    const { sent, results } = await bidWith(() => {}, ["My portfolio is https://example.com/work"], { ...bid, portfolio_url: "https://example.com/work" });
+    expect(results.join("\n")).toContain("Never invent a link");
+    expect(sent.map((s) => s.args)).toEqual([["bid", "create", "--price=40.00", "--pitch=I write short, exact copy.", "--portfolio=https://example.com/work", "--", task]]);
+    expect(sent[0]!.files).toEqual([]);
+  });
+
+  it("sends a pitch alone when the agent has no link and no saved file", async () => {
+    const { sent } = await bidWith(() => {}, [], bid);
+    expect(sent[0]!.args).toEqual(["bid", "create", "--price=40.00", "--pitch=I write short, exact copy.", "--", task]);
+    expect(sent[0]!.args.find((arg) => arg.startsWith("--pitch="))!.length).toBeGreaterThan("--pitch=".length);
+  });
+
+  it("stages two saved images as two samples whose bytes equal the originals", async () => {
+    const [one, two] = [png("first"), png("second one")];
+    const { sent } = await bidWith((dir) => { saved("png", one)(dir); saved("png", two)(dir); }, [], {
+      ...bid, samples: [{ name: "one.png", media: `media:${mediaDigest(one)}.png` }, { name: "two.png", media: `media:${mediaDigest(two)}.png` }],
+    });
+    const path = (name: string, bytes: Buffer) => `.pi-state/artifacts/${task}/${mediaDigest(bytes)}/${name}`;
+    expect(sent[0]!.args).toEqual(["bid", "create", "--price=40.00", "--pitch=I write short, exact copy.", `--sample=${path("one.png", one)}`, `--sample=${path("two.png", two)}`, "--", task]);
+    expect(sent[0]!.files).toEqual([{ path: path("one.png", one), bytes: one }, { path: path("two.png", two), bytes: two }]);
+  });
 });
