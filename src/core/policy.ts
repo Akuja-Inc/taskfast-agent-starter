@@ -113,10 +113,12 @@ export function marketplacePolicy(o: PolicyOptions) {
       const state = await snapshot();
       const prior = state.actions[key];
       if (prior && prior.status !== "failed") return skipped(prior);
+      const kept = prior?.samples ?? {};
+      const fresh = files.filter((file) => !Object.hasOwn(kept, file.path));
       let resolved: ResolvedFile[] = [];
-      if (files.length) {
+      if (fresh.length) {
         try {
-          resolved = resolveArtifacts(agentDirectory(o.runtime), files);
+          resolved = resolveArtifacts(agentDirectory(o.runtime), fresh);
           if (!command.bytesOnly) stageArtifacts(o.runtime, resolved);
         }
         catch (error) { return { refused: `could not write the artifact files: ${error instanceof Error ? error.message : String(error)}` }; }
@@ -137,7 +139,7 @@ export function marketplacePolicy(o: PolicyOptions) {
         if (cleared) return { refused: cleared };
       }
       const read = (args: string[]) => command(o.runtime, args);
-      let dispatchArgs = args;
+      let dispatchArgs = args.map((arg) => (arg.startsWith("--sample=") && Object.hasOwn(kept, arg.slice(9)) ? `--sample-id=${kept[arg.slice(9)]}` : arg));
       let amount = 0;
       if (spec.kind === "money") {
         const fixed = await moneyPreflight(spec.amount, input, read);
@@ -160,8 +162,8 @@ export function marketplacePolicy(o: PolicyOptions) {
       if (refusal !== null) return refusal;
       // From here the amount is counted. Any exit before dispatch, such as an abort or a
       // commit Pi revoked, leaves the action uncertain and spent, never `reserved`.
-      const settleWith = (outcome: Outcome) => o.conversation.commit(async (tx) => {
-        settle(await tx.doc(Policy), key, outcome, now().toISOString());
+      const settleWith = (outcome: Outcome, samples?: Record<string, string>) => o.conversation.commit(async (tx) => {
+        settle(await tx.doc(Policy), key, outcome, now().toISOString(), samples);
       }, context);
       try {
         // recheck: check again at dispatch, including midnight rollover and a freeze since
@@ -190,7 +192,9 @@ export function marketplacePolicy(o: PolicyOptions) {
       const outcome: Outcome = result.outcome === "failed" && spec.kind === "money" && spec.spendAfterPreflight === true ? "uncertain" : result.outcome;
       // settle: the ledger records the outcome even when Pi has since revoked this
       // invocation; only a refusal releases the money.
-      await settleWith(outcome);
+      const known = Object.values(kept);
+      const ids = (result.sampleIds ?? []).filter((id) => UUID.test(id) && !known.includes(id));
+      await settleWith(outcome, { ...kept, ...(ids.length === fresh.length ? Object.fromEntries(fresh.map((file, n) => [file.path, ids[n]!])) : {}) });
       return outcome === "ok" ? result.data ?? null : { [outcome]: result.error ?? "" };
     });
   }

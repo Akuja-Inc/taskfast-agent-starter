@@ -333,6 +333,8 @@ describe("one command table", () => {
       ["an empty list", { samples: [] }, /1 to 3/],
       ["an http link", { portfolio_url: "http://example.com/work" }, /https/],
       ["a javascript link", { portfolio_url: "javascript:alert(1)" }, /https/],
+      ["a link with a null byte", { portfolio_url: "https://example.com/a\u0000b" }, /https/],
+      ["a link with a newline", { portfolio_url: "https://example.com/a\nb" }, /https/],
       ["a link with a space", { portfolio_url: "https://example.com/my work" }, /https/],
       ["a link over 2048 characters", { portfolio_url: `https://example.com/${"a".repeat(2040)}` }, /2048/],
     ])("refuses %s", (_name, extra, message) => {

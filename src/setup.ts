@@ -279,6 +279,10 @@ const agentProblem = (root: string, v: string) => {
 
 const SKILL = TASKFAST_SKILL;
 const BID_SKILL = "writing-a-bid";
+function planBidSkill(dir: string): "write" | "keep" {
+  const target = folderFile({ agentDir: dir, path: join(SKILLS_PATH, BID_SKILL), resource: `${BID_SKILL} skill folder` });
+  return existsSync(target) ? "keep" : "write";
+}
 function publishBidSkill(root: string, dir: string): void {
   const source = join(root, "agent-skills", BID_SKILL);
   const target = join(dir, SKILLS_PATH, BID_SKILL);
@@ -431,6 +435,7 @@ export async function setup(io: SetupIO, o: SetupOptions = {}): Promise<void> {
   if (o.taskfastSkill && existsSync(folderFile({ agentDir: dir, path: `${SKILLS_PATH}/${SKILL}`, resource: "agent resource" }))) {
     throw new Error(`agents/${id}/${SKILLS_PATH}/${SKILL} already exists; setup never replaces a skill`);
   }
+  const bidSkill = planBidSkill(dir);
   const bundle = o.taskfastSkill ? exportBundle(io, taskfastEnv(environment), dir, id) : undefined;
   let envText = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
   const save = (name: string, value: string) => {
@@ -509,8 +514,8 @@ export async function setup(io: SetupIO, o: SetupOptions = {}): Promise<void> {
     io.log(`Added the ${SKILL} skill from taskfast ${bundle.version} to agents/${id}/${SKILLS_PATH} (file hashes in .agents/provenance.json)`);
   }
 
-  publishBidSkill(io.root, dir);
-  io.log(`Added the ${BID_SKILL} skill to agents/${id}/${SKILLS_PATH}`);
+  if (bidSkill === "write") publishBidSkill(io.root, dir);
+  io.log(`${bidSkill === "write" ? "Added" : "Kept"} the ${BID_SKILL} skill ${bidSkill === "write" ? "to" : "already in"} agents/${id}/${SKILLS_PATH}`);
 
   // 4. The agent's TaskFast account, in the environment given by --env.
   const cliEnv = taskfastEnv(environment);

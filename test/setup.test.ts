@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -403,6 +403,7 @@ describe("setup", () => {
 });
 
 describe("the writing-a-bid skill", () => {
+  const agentFolder = (root: string) => join(root, "agents", "flagged");
   it("is in every new agent folder, byte for byte, without the CLI export", async () => {
     const k = kit([]);
     await k.run({ ...ALL, env: "staging", init: false });
@@ -411,6 +412,26 @@ describe("the writing-a-bid skill", () => {
     expect(readFileSync(join(dir, ".agents/skills/writing-a-bid/SKILL.md"), "utf8")).toBe(readFileSync(join(ROOT, "agent-skills/writing-a-bid/SKILL.md"), "utf8"));
     expect(loadSkills(dir).map((skill) => skill.name)).toEqual(["writing-a-bid"]);
     expect(k.logs).toContain("Added the writing-a-bid skill to agents/flagged/.agents/skills");
+  });
+  it("leaves an owner's own writing-a-bid skill alone", async () => {
+    const k = kit([]);
+    const mine = join(agentFolder(k.root), ".agents/skills/writing-a-bid");
+    mkdirSync(mine, { recursive: true });
+    writeFileSync(join(mine, "SKILL.md"), "---\nname: writing-a-bid\ndescription: mine\n---\nMy own words.\n");
+    await k.run({ ...ALL, env: "staging", init: false });
+    expect(readFileSync(join(mine, "SKILL.md"), "utf8")).toContain("My own words.");
+    expect(existsSync(join(agentFolder(k.root), "agent.json"))).toBe(true);
+    expect(k.logs).toContain("Kept the writing-a-bid skill already in agents/flagged/.agents/skills");
+  });
+  it("stops before writing anything when the skill's folder is a symlink, and writes nothing through it", async () => {
+    const k = kit([]);
+    const elsewhere = mkdtempSync(join(tmpdir(), "elsewhere-"));
+    mkdirSync(join(agentFolder(k.root), ".agents/skills"), { recursive: true });
+    symlinkSync(elsewhere, join(agentFolder(k.root), ".agents/skills/writing-a-bid"));
+    await expect(k.run({ ...ALL, env: "staging", init: false })).rejects.toThrow(/symlink/);
+    expect(readdirSync(elsewhere)).toEqual([]);
+    expect(existsSync(join(agentFolder(k.root), "agent.json"))).toBe(false);
+    rmSync(elsewhere, { recursive: true, force: true });
   });
 });
 

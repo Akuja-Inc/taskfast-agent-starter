@@ -133,7 +133,7 @@ const sampleFiles = (i: Record<string, unknown>) => {
 };
 const portfolio = (v: unknown) => {
   const url = text(v, "portfolio_url", 2048);
-  if (!/^https:\/\/[^\s]+$/.test(url)) bad("portfolio_url must be an https link without spaces");
+  if (!/^https:\/\/[^\s\p{Cc}]+$/u.test(url)) bad("portfolio_url must be an https link without spaces or control characters");
   return url;
 };
 const artifactList = {

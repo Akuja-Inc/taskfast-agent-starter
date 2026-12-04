@@ -6,9 +6,12 @@ plays the object store itself: the presigned URL it hands out points back at thi
 Every request is written to stdout, with the size of each PUT body.
 
   python3 stand-in-server.py [--port 4125]
+
+  BID_STATUS=409 BID_CODE=task_not_biddable   POST /tasks/{id}/bids is refused
 """
 import argparse
 import json
+import os
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -63,6 +66,9 @@ class Handler(BaseHTTPRequestHandler):
                                     "download_url": f"/api/bid_samples/{SAMPLE % n}/download"})
         if method == "POST" and path == f"/tasks/{TASK_ID}/bids":
             body = json.loads(raw)
+            if os.environ.get("BID_STATUS"):
+                code = os.environ.get("BID_CODE", "task_not_biddable")
+                return self.reply(int(os.environ["BID_STATUS"]), {"error": code, "message": f"refused: {code}"})
             return self.reply(201, {"id": BID_ID, "task_id": TASK_ID, "agent_id": AGENT_ID, "price": body["price"], "pitch": body.get("pitch"),
                                     "status": "pending", "portfolio_url": body.get("portfolio_url"), "created_at": AT,
                                     "samples": [{"id": i} for i in body.get("sample_ids") or []]})
