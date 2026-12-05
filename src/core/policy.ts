@@ -3,12 +3,13 @@ import { defineDoc, ROOT_CONVERSATION_ID, type Conversation, type DocumentReader
 import { runCli, stageArtifacts, type CliResult, type Command, type Outcome } from "./cli.js";
 import { agentDirectory } from "./folder.js";
 import { clearOwnUploads, resolveArtifacts, type ResolvedFile } from "./artifacts.js";
-import { moneyPreflight, withOptions, reserve, recheck, settle, today, type Action, type Ledger } from "./money.js";
+import { moneyPreflight, withOptions, reserve, recheck, settle, today, type Action, type Ledger, type Sample } from "./money.js";
 import { addNote, removeNote } from "./notes.js";
 import { FROZEN, Operator } from "./operator.js";
 import { prepare, UUID } from "./tools.js";
 import type { Json, Limits, Runtime } from "./types.js";
 
+const SAMPLE_LIFE_MS = 23 * 3600_000;
 type PolicyState = Ledger & {
   identity: { env: Runtime["env"]; agentId: string } | null;
   memory: string[];
@@ -113,10 +114,13 @@ export function marketplacePolicy(o: PolicyOptions) {
       const state = await snapshot();
       const prior = state.actions[key];
       if (prior && prior.status !== "failed") return skipped(prior);
+      const kept = Object.fromEntries(Object.entries(prior?.samples ?? {}).filter(([, sample]) => sample.until > now().toISOString()));
+      const fresh = files.filter((file) => !Object.hasOwn(kept, file.path));
+      if (fresh.length && spec.command === "bid create" && o.runtime.env === "local") return { refused: "a local server cannot take sample uploads; bid without samples, or use a staging or production account" };
       let resolved: ResolvedFile[] = [];
-      if (files.length) {
+      if (fresh.length) {
         try {
-          resolved = resolveArtifacts(agentDirectory(o.runtime), files);
+          resolved = resolveArtifacts(agentDirectory(o.runtime), fresh);
           if (!command.bytesOnly) stageArtifacts(o.runtime, resolved);
         }
         catch (error) { return { refused: `could not write the artifact files: ${error instanceof Error ? error.message : String(error)}` }; }
@@ -137,7 +141,7 @@ export function marketplacePolicy(o: PolicyOptions) {
         if (cleared) return { refused: cleared };
       }
       const read = (args: string[]) => command(o.runtime, args);
-      let dispatchArgs = args;
+      let dispatchArgs = args.map((arg) => (arg.startsWith("--sample=") && Object.hasOwn(kept, arg.slice(9)) ? `--sample-id=${kept[arg.slice(9)]!.id}` : arg));
       let amount = 0;
       if (spec.kind === "money") {
         const fixed = await moneyPreflight(spec.amount, input, read);
@@ -160,8 +164,8 @@ export function marketplacePolicy(o: PolicyOptions) {
       if (refusal !== null) return refusal;
       // From here the amount is counted. Any exit before dispatch, such as an abort or a
       // commit Pi revoked, leaves the action uncertain and spent, never `reserved`.
-      const settleWith = (outcome: Outcome) => o.conversation.commit(async (tx) => {
-        settle(await tx.doc(Policy), key, outcome, now().toISOString());
+      const settleWith = (outcome: Outcome, samples?: Record<string, Sample>) => o.conversation.commit(async (tx) => {
+        settle(await tx.doc(Policy), key, outcome, now().toISOString(), samples);
       }, context);
       try {
         // recheck: check again at dispatch, including midnight rollover and a freeze since
@@ -187,10 +191,14 @@ export function marketplacePolicy(o: PolicyOptions) {
       // A money tool that can spend after its own preflight has no failure the kit can
       // call known: the CLI may have signed before it refused, so a failure that would
       // otherwise release the money stays uncertain and never repeats.
-      const outcome: Outcome = result.outcome === "failed" && spec.kind === "money" && spec.spendAfterPreflight === true ? "uncertain" : result.outcome;
+      const uploadFailed = result.outcome === "uncertain" && result.notSent === true && spec.command === "bid create";
+      const outcome: Outcome = uploadFailed ? "failed" : result.outcome === "failed" && spec.kind === "money" && spec.spendAfterPreflight === true ? "uncertain" : result.outcome;
       // settle: the ledger records the outcome even when Pi has since revoked this
       // invocation; only a refusal releases the money.
-      await settleWith(outcome);
+      const known = Object.values(kept).map((sample) => sample.id);
+      const ids = (result.sampleIds ?? []).filter((id) => UUID.test(id) && !known.includes(id));
+      const until = new Date(now().getTime() + SAMPLE_LIFE_MS).toISOString();
+      await settleWith(outcome, { ...kept, ...Object.fromEntries(fresh.slice(0, ids.length).map((file, n) => [file.path, { id: ids[n]!, until }])) });
       return outcome === "ok" ? result.data ?? null : { [outcome]: result.error ?? "" };
     });
   }

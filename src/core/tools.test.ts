@@ -306,4 +306,40 @@ describe("one command table", () => {
     expect([input].map(TOOLS.task_submit!.args)).toEqual([TOOLS.task_submit!.args(input)]);
     expect([input].map(TOOLS.task_remedy!.key!)).toEqual([TOOLS.task_remedy!.key!(input)]);
   });
+  describe("bid_create samples", () => {
+    const D = "0123456789abcdef";
+    const bid = { task_id: T, price: "40.00", pitch: "I do this daily" };
+    const sample = (name: string, ext: string) => ({ name, media: `media:${D}.${ext}` });
+    const staged = (name: string) => `.pi-state/artifacts/${T}/${D}/${name}`;
+    it("passes a portfolio link and no files", () => {
+      const call = prepare("bid_create", { ...bid, portfolio_url: "https://example.com/work" });
+      expect(call.args).toEqual(["bid", "create", "--price=40.00", "--pitch=I do this daily", "--portfolio=https://example.com/work", "--", T]);
+      expect(call.files).toEqual([]);
+    });
+    it("passes each saved sample as one --sample, in order, by the task's own staged path", () => {
+      const call = prepare("bid_create", { ...bid, samples: [sample("one.png", "png"), sample("two.jpeg", "jpg"), sample("three.webp", "webp")] });
+      expect(call.files.map((file) => file.path)).toEqual([staged("one.png"), staged("two.jpeg"), staged("three.webp")]);
+      expect(call.args).toEqual(["bid", "create", "--price=40.00", "--pitch=I do this daily", `--sample=${staged("one.png")}`, `--sample=${staged("two.jpeg")}`, `--sample=${staged("three.webp")}`, "--", T]);
+    });
+    it("accepts a PDF and keeps one action per task whatever the samples", () => {
+      expect(prepare("bid_create", { ...bid, samples: [sample("cv.pdf", "pdf")] }).args).toContain(`--sample=${staged("cv.pdf")}`);
+      expect(prepare("bid_create", { ...bid, samples: [sample("cv.pdf", "pdf")] }).key).toBe(`bid:${T}`);
+    });
+    it.each([
+      ["a fourth sample", { samples: ["a", "b", "c", "d"].map((n) => sample(`${n}.png`, "png")) }, /1 to 3/],
+      ["a poster's input file", { samples: [{ name: "a.png", media: `input:${T}/${D}.png` }] }, /input/],
+      ["a gif", { samples: [sample("a.gif", "gif")] }, /png, jpeg, webp or pdf/],
+      ["a video", { samples: [sample("a.mp4", "mp4")] }, /png, jpeg, webp or pdf/],
+      ["a text file", { samples: [{ name: "a.txt", content: "hello" }] }, /handle/],
+      ["an empty list", { samples: [] }, /1 to 3/],
+      ["an http link", { portfolio_url: "http://example.com/work" }, /https/],
+      ["a javascript link", { portfolio_url: "javascript:alert(1)" }, /https/],
+      ["a link with a null byte", { portfolio_url: "https://example.com/a\u0000b" }, /https/],
+      ["a link with a newline", { portfolio_url: "https://example.com/a\nb" }, /https/],
+      ["a link with a space", { portfolio_url: "https://example.com/my work" }, /https/],
+      ["a link over 2048 characters", { portfolio_url: `https://example.com/${"a".repeat(2040)}` }, /2048/],
+    ])("refuses %s", (_name, extra, message) => {
+      expect(() => prepare("bid_create", { ...bid, ...extra })).toThrow(message);
+    });
+  });
 });

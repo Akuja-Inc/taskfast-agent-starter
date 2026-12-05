@@ -45,12 +45,12 @@ export function ensureDirectory(agentDir: string, directory: string, resource: s
   }
 }
 
-export function readRegularFile(path: string, resource: string, name: string): Buffer | null {
+export function readRegularFile(path: string, resource: string, name: string, max = MAX_FILE_BYTES): Buffer | null {
   const fd = openRegular(path, constants.O_RDONLY, resource, name);
   if (fd === null) return null;
   try {
     const size = fstatSync(fd).size;
-    if (size > MAX_FILE_BYTES) throw new Error(`${resource} file is larger than ${MAX_FILE_BYTES} bytes: ${name}`);
+    if (size > max) throw new Error(`${resource} file is larger than ${max} bytes: ${name}`);
     const bytes = Buffer.alloc(size);
     let done = 0;
     while (done < bytes.length) {

@@ -16,6 +16,8 @@ export interface CliResult {
   outcome: Outcome;
   data?: Json;
   error?: string;
+  sampleIds?: string[];
+  notSent?: true;
 }
 
 // CLI error codes that mean the request was refused before it did anything.
@@ -81,7 +83,10 @@ export const signs = (args: string[]): boolean => SIGNING_COMMANDS.has(commandPa
 // config, and a clean environment. Only signing commands receive the host's file
 // path, as one option before the positional delimiter; no password is inherited.
 export const HAND_IN_TIMEOUT_MS = 600_000;
-export const commandTimeout = (args: string[]): number => HAND_IN.has(commandPath(args)) ? HAND_IN_TIMEOUT_MS : 120_000;
+export const commandTimeout = (args: string[]): number => HAND_IN.has(commandPath(args)) || (commandPath(args) === "bid create" && args.some((arg) => arg.startsWith("--sample="))) ? HAND_IN_TIMEOUT_MS : 120_000;
+
+export const uploadNotSent = (args: string[], result: CliResult): boolean =>
+  result.outcome === "uncertain" && commandPath(args) === "bid create" && args.some((arg) => arg.startsWith("--sample=")) && /^[a-z_]+: /.test(result.error ?? "") && !(result.error ?? "").includes("the bid may already exist");
 
 export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], timeoutMs = commandTimeout(args)): Promise<CliResult> {
   let commandArgs = args;
@@ -99,7 +104,8 @@ export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], 
   catch (error) { return Promise.resolve({ outcome: "failed", error: `could not write the artifact files: ${error instanceof Error ? error.message : String(error)}` }); }
   return new Promise((resolve) => {
     execFile(taskfastBin(), ["--env", rt.env, ...commandArgs], { env: cliEnv(rt), cwd: agentDirectory(rt), timeout: timeoutMs, maxBuffer: 8 << 20 }, (err, stdout, stderr) => {
-      resolve(cliOutcome(stdout, err ? err.message : undefined, stderr));
+      const result = cliOutcome(stdout, err ? err.message : undefined, stderr);
+      resolve(uploadNotSent(commandArgs, result) ? { ...result, notSent: true } : result);
     });
   });
 }
@@ -109,7 +115,7 @@ export const stageArtifacts = (rt: Runtime, files: ResolvedFile[]): void => writ
 // One finished command's stdout as an outcome. `failure` is set when the process
 // did not exit 0 (or never ran); only a known refusal code becomes `failed`.
 export function cliOutcome(stdout: string, failure: string | undefined, stderr = ""): CliResult {
-  let envelope: { ok?: unknown; data?: Json; error?: { code?: unknown; message?: unknown } } | null = null;
+  let envelope: { ok?: unknown; data?: Json; error?: { code?: unknown; message?: unknown; sample_ids?: unknown } } | null = null;
   try {
     envelope = JSON.parse(stdout);
   } catch {}
@@ -117,5 +123,6 @@ export function cliOutcome(stdout: string, failure: string | undefined, stderr =
   const code = typeof envelope?.error?.code === "string" ? envelope.error.code : null;
   const message = (typeof envelope?.error?.message === "string" ? envelope.error.message : (failure ?? stderr).slice(0, 500) || "taskfast gave no readable result").replace(/claim_token=[^&\s"']+/g, "claim_token=***");
   const outcome: Outcome = code && REFUSED.has(code) ? "failed" : "uncertain";
-  return { outcome, error: code ? `${code}: ${message}` : message };
+  const ids = envelope?.error?.sample_ids;
+  return { outcome, error: code ? `${code}: ${message}` : message, ...(Array.isArray(ids) ? { sampleIds: ids.filter((id): id is string => typeof id === "string") } : {}) };
 }

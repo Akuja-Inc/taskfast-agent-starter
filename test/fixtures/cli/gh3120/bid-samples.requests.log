@@ -1,0 +1,7 @@
+POST /tasks/4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b/bid_samples/uploads body={"content_type":"image/png","filename":"a.png","size_bytes":12}
+PUT /object/1 size=12
+POST /tasks/4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b/bid_samples/uploads/7c1d0000-0000-4000-8000-000000000001/complete body=null
+POST /tasks/4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b/bid_samples/uploads body={"content_type":"image/png","filename":"b.png","size_bytes":14}
+PUT /object/2 size=14
+POST /tasks/4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b/bid_samples/uploads/7c1d0000-0000-4000-8000-000000000002/complete body=null
+POST /tasks/4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b/bids body={"pitch":"I can do this","portfolio_url":"https://example.com/work","price":"40.00","sample_ids":["5a3e0000-0000-4000-8000-000000000001","5a3e0000-0000-4000-8000-000000000002"]}

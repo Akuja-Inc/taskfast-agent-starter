@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseEnv } from "node:util";
@@ -278,6 +278,25 @@ const agentProblem = (root: string, v: string) => {
 };
 
 const SKILL = TASKFAST_SKILL;
+const BID_SKILL = "writing-a-bid";
+function planBidSkill(dir: string): "write" | "keep" {
+  const target = folderFile({ agentDir: dir, path: join(SKILLS_PATH, BID_SKILL), resource: `${BID_SKILL} skill folder` });
+  return existsSync(target) ? "keep" : "write";
+}
+function publishBidSkill(root: string, dir: string): void {
+  const source = join(root, "agent-skills", BID_SKILL);
+  const skills = join(dir, SKILLS_PATH);
+  mkdirSync(skills, { recursive: true, mode: 0o700 });
+  const staging = mkdtempSync(join(dir, ".agents", `.${BID_SKILL}-`));
+  try {
+    for (const name of readdirSync(source)) writeFileAtomic(join(staging, name), readFileSync(join(source, name), "utf8"), 0o600);
+    renameSync(staging, join(skills, BID_SKILL));
+    syncDirectory(skills);
+  } catch (error) {
+    rmSync(staging, { recursive: true, force: true });
+    throw error;
+  }
+}
 type Bundle = { version: string; files: Map<string, string>; provenance: string };
 function exportBundle(io: SetupIO, cliEnv: string, dir: string, id: string): Bundle {
   let exported: ExportedSkill;
@@ -424,6 +443,7 @@ export async function setup(io: SetupIO, o: SetupOptions = {}): Promise<void> {
   if (o.taskfastSkill && existsSync(folderFile({ agentDir: dir, path: `${SKILLS_PATH}/${SKILL}`, resource: "agent resource" }))) {
     throw new Error(`agents/${id}/${SKILLS_PATH}/${SKILL} already exists; setup never replaces a skill`);
   }
+  const bidSkill = planBidSkill(dir);
   const bundle = o.taskfastSkill ? exportBundle(io, taskfastEnv(environment), dir, id) : undefined;
   let envText = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
   const save = (name: string, value: string) => {
@@ -493,6 +513,8 @@ export async function setup(io: SetupIO, o: SetupOptions = {}): Promise<void> {
     writeFileSync(envPath, envText, { mode: 0o600 });
     chmodSync(envPath, 0o600);
   }
+  if (bidSkill === "write") publishBidSkill(io.root, dir);
+  io.log(`${bidSkill === "write" ? "Added" : "Kept"} the ${BID_SKILL} skill ${bidSkill === "write" ? "to" : "already in"} agents/${id}/${SKILLS_PATH}`);
   writeFileSync(join(dir, "agent.json"), `${JSON.stringify(agentFile(spec), null, 2)}\n`);
   writeFileSync(join(dir, INSTRUCTIONS_PATH), spec.instructions);
   io.log(`\nWrote agents/${id}/${INSTRUCTIONS_PATH} from your answers; edit it any time to change who the agent is and what it wants.`);
@@ -501,6 +523,7 @@ export async function setup(io: SetupIO, o: SetupOptions = {}): Promise<void> {
     publishSkill(dir, bundle);
     io.log(`Added the ${SKILL} skill from taskfast ${bundle.version} to agents/${id}/${SKILLS_PATH} (file hashes in .agents/provenance.json)`);
   }
+
 
   // 4. The agent's TaskFast account, in the environment given by --env.
   const cliEnv = taskfastEnv(environment);

@@ -96,7 +96,7 @@ export function saveMedia(agentDir: string, mimeType: string, data: string, task
   return task ? `[${mimeType} input file saved as input:${task}/${handle}, ${bytes.length} bytes; deliver it only on task ${task}]` : `[${mimeType} saved as media:${handle}, ${bytes.length} bytes]`;
 }
 
-export type ArtifactFile = { path: string; content: string } | { path: string; media: string; digest: string };
+export type ArtifactFile = { path: string; content: string } | { path: string; media: string; digest: string; max?: number };
 
 // Artifacts are files the kit writes: text the model writes, or media an approved MCP
 // tool returned, which code saved under .pi-state/media and named by a media: handle.
@@ -165,7 +165,7 @@ export function resolveArtifacts(agentDir: string, files: ArtifactFile[]): Resol
   const resolved = files.map((file) => {
     if ("content" in file) return { path: file.path, bytes: Buffer.from(file.content) };
     const source = folderFile({ agentDir, path: file.media, resource: "media" });
-    const bytes = readRegularFile(source, "media", file.media);
+    const bytes = readRegularFile(source, "media", file.media, file.max);
     if (!bytes) throw new Error(`media file not found: ${file.media}`);
     if (mediaDigest(bytes) !== file.digest) throw new Error(`media file changed since it was saved: ${file.media}`);
     return { path: file.path, bytes };

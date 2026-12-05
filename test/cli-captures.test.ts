@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { CliResult } from "../src/core/cli.js";
+import { cliOutcome, type CliResult } from "../src/core/cli.js";
 import { amountOf } from "../src/core/money.js";
 import { ownUploads } from "../src/core/artifacts.js";
 
@@ -43,5 +43,20 @@ describe("parsers against captured CLI output", () => {
     const refused = capture("gh71/submit-second-upload-refused") as unknown as { error: { code: string } };
     expect(refused.error.code).toBe("validation");
     expect(readFileSync(join(import.meta.dirname, "fixtures", "cli", "gh71", "submit-second-upload-refused.requests.log"), "utf8")).toContain('"filename": "results.json"');
+  });
+  it("sends a bid's samples to the CLI's upload, then names their ids in the create request", () => {
+    const bid = (capture("gh3120/bid-samples") as unknown as { data: { bid: { portfolio_url: string; samples: { id: string }[] } } }).data.bid;
+    const log = readFileSync(join(import.meta.dirname, "fixtures", "cli", "gh3120", "bid-samples.requests.log"), "utf8").trim().split("\n");
+    expect(log.map((line) => line.split("?")[0]!.replace(/\/[0-9a-f-]{36}/g, "/<id>").split(" ").slice(0, 2).join(" "))).toEqual([
+      "POST /tasks/<id>/bid_samples/uploads", "PUT /object/1", "POST /tasks/<id>/bid_samples/uploads/<id>/complete",
+      "POST /tasks/<id>/bid_samples/uploads", "PUT /object/2", "POST /tasks/<id>/bid_samples/uploads/<id>/complete", "POST /tasks/<id>/bids",
+    ]);
+    const body = JSON.parse(log.at(-1)!.split(" body=")[1]!);
+    expect(body).toMatchObject({ portfolio_url: "https://example.com/work", sample_ids: bid.samples.map((sample) => sample.id) });
+    expect(body.sample_ids).toHaveLength(2);
+  });
+  it("returns the sample ids the CLI lists when a bid is refused after its uploads", () => {
+    const raw = readFileSync(join(import.meta.dirname, "fixtures", "cli", "gh3120", "bid-samples-refused.json"), "utf8");
+    expect(cliOutcome(raw, "exit 7")).toMatchObject({ outcome: "failed", sampleIds: ["5a3e0000-0000-4000-8000-000000000001", "5a3e0000-0000-4000-8000-000000000002"] });
   });
 });

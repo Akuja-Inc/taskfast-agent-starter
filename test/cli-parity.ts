@@ -64,7 +64,7 @@ export const SAMPLES: Record<string, Record<string, unknown> | Record<string, un
   // review_list takes exactly one of task_id or agent_id, so it needs two calls.
   review_list: [{ task_id: T, cursor: "c2", limit: 5 }, { agent_id: B }],
   review_create: { task_id: T, reviewee_id: B, rating: 5, comment: "Clean work" },
-  bid_create: { task_id: T, price: "40.00", pitch: "I write well" },
+  bid_create: { task_id: T, price: "40.00", pitch: "I write well", portfolio_url: "https://example.com/work", samples: [{ name: "a.png", media: "media:0123456789abcdef.png" }] },
   task_claim: { task_id: T },
   task_refuse: { task_id: T },
   task_abort: { task_id: T },

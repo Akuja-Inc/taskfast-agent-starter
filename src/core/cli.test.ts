@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync, truncateSync, utimesSy
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
-import { HAND_IN_TIMEOUT_MS, commandTimeout, atLeast, cliOutcome, commandPath, exactCommand, parseTaskfastVersion, resolveTaskfastBin, runCli, signs, stageArtifacts, type Command } from "./cli.js";
+import { HAND_IN_TIMEOUT_MS, commandTimeout, uploadNotSent, atLeast, cliOutcome, commandPath, exactCommand, parseTaskfastVersion, resolveTaskfastBin, runCli, signs, stageArtifacts, type Command } from "./cli.js";
 import type { Command as PolicyCommand } from "./policy.js";
 import { SAMPLES } from "../../test/cli-parity.js";
 import { TOOLS } from "./tools.js";
@@ -324,4 +324,21 @@ it("gives submit and remedy more time than the CLI's three-minute confirmation w
   expect(commandTimeout(["task", "remedy", "--", TASK])).toBe(HAND_IN_TIMEOUT_MS);
   expect(commandTimeout(["task", "approve", "--", TASK])).toBe(120_000);
   expect(commandTimeout(["me"])).toBe(120_000);
+});
+
+it("gives a bid that uploads samples the upload timeout, and a text-only bid or one reusing saved ids the default", () => {
+  expect(commandTimeout(["bid", "create", "--price=1.00", "--sample=a.png", "--", TASK])).toBe(HAND_IN_TIMEOUT_MS);
+  expect(commandTimeout(["bid", "create", "--price=1.00", "--", TASK])).toBe(120_000);
+  expect(commandTimeout(["bid", "create", "--price=1.00", "--sample-id=5a3e0000-0000-4000-8000-000000000001", "--", TASK])).toBe(120_000);
+});
+
+it("marks a failed sample upload as not sent only for a structured CLI error that does not say the bid may exist", () => {
+  const bid = ["bid", "create", "--price=1.00", "--sample=a.png", "--", TASK];
+  const uncertain = (error: string) => ({ outcome: "uncertain" as const, error });
+  expect(uploadNotSent(bid, uncertain("network: sample upload did not finish before the ticket expired"))).toBe(true);
+  expect(uploadNotSent(bid, uncertain("network: boom; the bid may already exist: run `taskfast bid list`"))).toBe(false);
+  expect(uploadNotSent(bid, uncertain("Command failed: killed"))).toBe(false);
+  expect(uploadNotSent(["bid", "create", "--price=1.00", "--", TASK], uncertain("network: boom"))).toBe(false);
+  expect(uploadNotSent(["task", "claim", "--sample=a", "--", TASK], uncertain("network: boom"))).toBe(false);
+  expect(uploadNotSent(bid, { outcome: "ok" })).toBe(false);
 });
