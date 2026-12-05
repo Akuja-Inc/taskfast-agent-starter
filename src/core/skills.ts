@@ -105,12 +105,13 @@ function disabledNames(list: unknown): string[] {
   return list as string[];
 }
 
-function settle(skills: Skill[], disabled: string[], options: { includeDisabled?: boolean }): Skill[] {
-  for (const name of disabled) if (!skills.some((skill) => skill.name === name)) bad("disabled-skills.json names a skill that is not installed");
+type SkillOptions = { includeDisabled?: boolean; alsoInstalled?: readonly string[] };
+function settle(skills: Skill[], disabled: string[], options: SkillOptions): Skill[] {
+  for (const name of disabled) if (!skills.some((skill) => skill.name === name) && !options.alsoInstalled?.includes(name)) bad("disabled-skills.json names a skill that is not installed");
   return options.includeDisabled ? skills : skills.filter((skill) => !disabled.includes(skill.name));
 }
 
-export function parseSkills(entries: readonly SkillEntry[], disabledList: unknown, options: { includeDisabled?: boolean } = {}): Skill[] {
+export function parseSkills(entries: readonly SkillEntry[], disabledList: unknown, options: SkillOptions = {}): Skill[] {
   const disabled = disabledNames(disabledList);
   const folders = new Map<string, Map<string, SkillEntry>>();
   for (const entry of entries) {
@@ -144,7 +145,7 @@ export function parseSkills(entries: readonly SkillEntry[], disabledList: unknow
 
 // The agent folder's skills. No skills folder means none; anything there that is not a
 // valid skill throws, so the agent fails closed before any marketplace work.
-export function loadSkills(agentDir: string, options: { includeDisabled?: boolean } = {}): Skill[] {
+export function loadSkills(agentDir: string, options: SkillOptions = {}): Skill[] {
   const disabledPath = folderFile({ agentDir, path: ".agents/disabled-skills.json", resource: "disabled skills" });
   const disabledStat = lstatSync(disabledPath, { throwIfNoEntry: false });
   let parsed: unknown = [];

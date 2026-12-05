@@ -444,6 +444,32 @@ describe("the writing-a-bid skill", () => {
     await k.run({ ...ALL, env: "staging", init: false });
     expect(loadSkills(agentFolder(k.root))).toHaveLength(MAX_SKILLS);
   });
+  it("refuses 19 skills, one disabled, plus --taskfast-skill before export, file writes or account init", async () => {
+    const k = kit([]);
+    fill(k.root, MAX_SKILLS - 1);
+    writeFileSync(join(agentFolder(k.root), ".agents/disabled-skills.json"), JSON.stringify(["skill-00"]));
+    await expect(k.run({ ...ALL, env: "staging", init: true, taskfastSkill: true })).rejects.toThrow(new RegExp(`${MAX_SKILLS + 1}.*${MAX_SKILLS}`));
+    const dir = agentFolder(k.root);
+    for (const file of ["agent.json", "INSTRUCTIONS.md"]) expect(existsSync(join(dir, file))).toBe(false);
+    expect(readdirSync(join(dir, ".agents/skills")).sort()).toHaveLength(MAX_SKILLS - 1);
+    expect(k.captured).toEqual([]);
+    expect(k.ran).toEqual([]);
+  });
+  it("accepts a disabled list that names the bundled skill setup is about to install", async () => {
+    const k = kit([]);
+    mkdirSync(join(agentFolder(k.root), ".agents"), { recursive: true });
+    writeFileSync(join(agentFolder(k.root), ".agents/disabled-skills.json"), JSON.stringify(["writing-a-bid"]));
+    await k.run({ ...ALL, env: "staging", init: false });
+    expect(loadSkills(agentFolder(k.root), { includeDisabled: true }).map((skill) => skill.name)).toEqual(["writing-a-bid"]);
+    expect(loadSkills(agentFolder(k.root))).toEqual([]);
+  });
+  it("still refuses a disabled name that no skill will have after setup", async () => {
+    const k = kit([]);
+    mkdirSync(join(agentFolder(k.root), ".agents"), { recursive: true });
+    writeFileSync(join(agentFolder(k.root), ".agents/disabled-skills.json"), JSON.stringify(["ghost"]));
+    await expect(k.run({ ...ALL, env: "staging", init: false })).rejects.toThrow(/not installed/);
+    expect(existsSync(join(agentFolder(k.root), "agent.json"))).toBe(false);
+  });
   it("leaves an owner's own writing-a-bid skill alone", async () => {
     const k = kit([]);
     const mine = join(agentFolder(k.root), ".agents/skills/writing-a-bid");

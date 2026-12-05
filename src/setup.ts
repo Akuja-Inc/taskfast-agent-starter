@@ -444,10 +444,8 @@ export async function setup(io: SetupIO, o: SetupOptions = {}): Promise<void> {
     throw new Error(`agents/${id}/${SKILLS_PATH}/${SKILL} already exists; setup never replaces a skill`);
   }
   const bidSkill = planBidSkill(dir);
-  // The loader refuses more than MAX_SKILLS, so count the final set before any write.
-  const have = new Set(loadSkills(dir, { includeDisabled: true }).map((skill) => skill.name));
-  if (bidSkill === "write") have.add(BID_SKILL);
-  if (o.taskfastSkill) have.add(SKILL);
+  const planned = [...(bidSkill === "write" ? [BID_SKILL] : []), ...(o.taskfastSkill ? [SKILL] : [])];
+  const have = new Set([...loadSkills(dir, { includeDisabled: true, alsoInstalled: planned }).map((skill) => skill.name), ...planned]);
   if (have.size > MAX_SKILLS) throw new Error(`agents/${id} would have ${have.size} skills, but an agent loads at most ${MAX_SKILLS}; remove a skill and run setup again`);
   const bundle = o.taskfastSkill ? exportBundle(io, taskfastEnv(environment), dir, id) : undefined;
   let envText = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
