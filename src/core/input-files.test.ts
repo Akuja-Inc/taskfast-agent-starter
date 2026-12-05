@@ -76,11 +76,11 @@ it("leaves a row that looks like a marker byte for byte unchanged", async () => 
   expect((result as { preview: string }).preview).toBe(row);
 });
 
-it("saves a PDF as a media handle instead of returning its bytes", async () => {
+it("saves a PDF as a task-scoped input handle instead of returning its bytes", async () => {
   const pdf = Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n");
   const { result, agentDir } = await download("spec.pdf", "application/pdf", pdf);
-  expect(result).toBe(`[application/pdf saved as media:${mediaDigest(pdf)}.pdf, ${pdf.length} bytes]`);
-  expect(existsSync(join(agentDir, `.pi-state/media/${mediaDigest(pdf)}.pdf`))).toBe(true);
+  expect(result).toBe(`[application/pdf input file saved as input:${T}/${mediaDigest(pdf)}.pdf, ${pdf.length} bytes; deliver it only on task ${T}]`);
+  expect(existsSync(join(agentDir, `.pi-state/input-media/${T}/${mediaDigest(pdf)}.pdf`))).toBe(true);
   expect(existsSync(join(agentDir, `.pi-state/inputs/${T}/${F}`))).toBe(false);
 });
 
@@ -88,6 +88,7 @@ it("refuses a file whose bytes do not match its type", async () => {
   const { result, agentDir } = await download("fake.pdf", "application/pdf", "<html>not a pdf</html>");
   expect(result).toEqual({ error: `input file ${F} is not a real application/pdf file, refused` });
   expect(existsSync(join(agentDir, ".pi-state/media"))).toBe(false);
+  expect(existsSync(join(agentDir, `.pi-state/input-media/${T}`))).toBe(false);
   expect(existsSync(join(agentDir, `.pi-state/inputs/${T}/${F}`))).toBe(false);
 });
 

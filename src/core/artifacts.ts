@@ -10,6 +10,7 @@ const bad = (why: string): never => { throw new Error(why); };
 // handle without ever holding their bytes or naming a path. The server stores whatever
 // type the CLI reports from the file name and never checks the bytes, so these do.
 const MEDIA_PATH = ".pi-state/media";
+const INPUT_MEDIA_PATH = ".pi-state/input-media";
 // One base64 video or audio file fits the existing 80 MiB MCP message budget. The
 // server's 200 MB video and audio caps are not reachable through this pinned transport
 // and timeout.
@@ -72,7 +73,7 @@ export function mediaLine(agentDir: string | undefined, mimeType: string, data: 
 
 // Saves one media block before returning its handle. Other kinds keep the server's size
 // limit; video and audio have a lower capture cap to fit the pinned MCP transport.
-export function saveMedia(agentDir: string, mimeType: string, data: string): string {
+export function saveMedia(agentDir: string, mimeType: string, data: string, task?: string): string {
   const type = mediaType(mimeType);
   if (!type) return omittedLine(mimeType);
   const tooLarge = omittedLine(mimeType, `: larger than ${AV_CAP}`);
@@ -86,13 +87,13 @@ export function saveMedia(agentDir: string, mimeType: string, data: string): str
   if (!bytes.length || !type.magic(bytes) || bytes.toString("base64") !== data) return omittedLine(mimeType);
   const handle = `${mediaDigest(bytes)}.${type.ext}`;
   try {
-    const path = folderFile({ agentDir, path: `${MEDIA_PATH}/${handle}`, resource: "media" });
+    const path = folderFile({ agentDir, path: `${task ? `${INPUT_MEDIA_PATH}/${task}` : MEDIA_PATH}/${handle}`, resource: "media" });
     ensureDirectory(agentDir, dirname(path), "media");
     syncRegularFile(path, bytes, "media", handle);
   } catch {
     return omittedLine(mimeType, ": could not save it");
   }
-  return `[${mimeType} saved as media:${handle}, ${bytes.length} bytes]`;
+  return task ? `[${mimeType} input file saved as input:${task}/${handle}, ${bytes.length} bytes; deliver it only on task ${task}]` : `[${mimeType} saved as media:${handle}, ${bytes.length} bytes]`;
 }
 
 export type ArtifactFile = { path: string; content: string } | { path: string; media: string; digest: string };
@@ -109,7 +110,9 @@ const ARTIFACT_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,59}\.([a-z0-9]+)$/;
 export const TEXT_NAMES = ["txt", "md", "csv", "json", "xml", "html", "css", "js", "svg"];
 // Each binary extension a name may end in, by the media type of its file; .jpeg names a .jpg.
 const MEDIA_NAMES: Record<string, MediaType> = { ...Object.fromEntries(Object.values(MEDIA_TYPES).map((type) => [type.ext, type])), jpeg: MEDIA_TYPES["image/jpeg"]! };
-const MEDIA_HANDLE = new RegExp(`^media:([0-9a-f]{16})\\.(${Object.values(MEDIA_TYPES).map((type) => type.ext).join("|")})$`);
+const HANDLE_EXTS = Object.values(MEDIA_TYPES).map((type) => type.ext).join("|");
+const MEDIA_HANDLE = new RegExp(`^(media):([0-9a-f]{16})\\.(${HANDLE_EXTS})$`);
+const INPUT_HANDLE = new RegExp(`^(input):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/([0-9a-f]{16})\\.(${HANDLE_EXTS})$`);
 export const NAMES = [...TEXT_NAMES, ...Object.keys(MEDIA_NAMES)].map((ext) => `.${ext}`).join(", ");
 export const MAX_ARTIFACTS = 5;
 export const MAX_ARTIFACT_BYTES = 256 * 1024;
@@ -124,11 +127,13 @@ export function artifacts(v: unknown, task: string): ArtifactFile[] {
     if (!ext || !(TEXT_NAMES.includes(ext) || Object.hasOwn(MEDIA_NAMES, ext)) || names.has(name as string)) bad(`artifact name must be a unique file name like results.json or chart.png, ending in ${NAMES}`);
     names.add(name as string);
     if (media !== undefined) {
-      const handle = typeof media === "string" ? MEDIA_HANDLE.exec(media) : null;
-      if (!handle) bad(`artifact ${name as string} media must be a handle a tool result gave you, like media:0123456789abcdef.png`);
-      const [, hash, type] = handle!;
+      const input = typeof media === "string" ? INPUT_HANDLE.exec(media) : null;
+      if (input && input[2] !== task) bad(`input file ${media as string} was not read from task ${task}. A poster's input file can go back only to the task it came from. Deliver it on that task, or deliver a file you made for this one.`);
+      const handle = input ? [input[0], input[1], input[3], input[4]] : typeof media === "string" ? MEDIA_HANDLE.exec(media) : null;
+      if (!handle) bad(`artifact ${name as string} media must be a handle a tool result gave you, like media:0123456789abcdef.png, or input:<task UUID>/0123456789abcdef.png from the same task`);
+      const [, kind, hash, type] = handle!;
       if (MEDIA_NAMES[ext!]?.ext !== type) bad(`artifact ${name as string} must end in ${Object.keys(MEDIA_NAMES).filter((n) => MEDIA_NAMES[n]!.ext === type).map((n) => `.${n}`).join(" or ")} to match its media`);
-      return { path: `${ARTIFACTS_PATH}/${task}/${hash}/${name as string}`, media: `${MEDIA_PATH}/${hash}.${type}`, digest: hash! };
+      return { path: `${ARTIFACTS_PATH}/${task}/${hash}/${name as string}`, media: `${kind === "input" ? `${INPUT_MEDIA_PATH}/${task}` : MEDIA_PATH}/${hash}.${type}`, digest: hash! };
     }
     if (!TEXT_NAMES.includes(ext!)) bad(`artifact ${name as string} is a binary file: deliver it as { name, media } with a handle a tool result gave you`);
     const bytes = typeof content === "string" ? Buffer.byteLength(content) : 0;
