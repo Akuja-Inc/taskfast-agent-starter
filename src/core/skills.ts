@@ -12,7 +12,7 @@ import { MAX_ARTIFACTS, MAX_ARTIFACT_BYTES, MEDIA_FILES, TEXT_NAMES, AV_LIMIT } 
 // skill_read by catalog name, never by path. Skill text never grants a tool or changes
 // policy; scripts and other files stay inert because nothing can read or run them.
 export const SKILLS_PATH = ".agents/skills";
-const MAX_SKILLS = 20;
+export const MAX_SKILLS = 20;
 const MAX_FILES = 64;
 const MAX_DEPTH = 3;
 export const MAX_FILE_BYTES = 256 * 1024;

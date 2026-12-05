@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { providerSource } from "../src/core/model.js";
-import { loadSkills } from "../src/core/skills.js";
+import { loadSkills, MAX_SKILLS } from "../src/core/skills.js";
 import { splitModel } from "../src/core/spec.js";
 import { ADJECTIVES, agentName, installedVersion, NOUNS, parseSetupArgs, readCatalogue, setup, upsertEnv, type SetupIO, type SetupOptions } from "../src/setup.js";
 
@@ -412,6 +412,37 @@ describe("the writing-a-bid skill", () => {
     expect(readFileSync(join(dir, ".agents/skills/writing-a-bid/SKILL.md"), "utf8")).toBe(readFileSync(join(ROOT, "agent-skills/writing-a-bid/SKILL.md"), "utf8"));
     expect(loadSkills(dir).map((skill) => skill.name)).toEqual(["writing-a-bid"]);
     expect(k.logs).toContain("Added the writing-a-bid skill to agents/flagged/.agents/skills");
+  });
+  const fill = (root: string, n: number) => {
+    for (let i = 0; i < n; i++) {
+      const dir = join(agentFolder(root), ".agents/skills", `skill-${String(i).padStart(2, "0")}`);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "SKILL.md"), `---\nname: skill-${String(i).padStart(2, "0")}\ndescription: mine\n---\nText.\n`);
+    }
+  };
+  it("refuses to add a skill past the loader limit, before any write or account init", async () => {
+    const k = kit([]);
+    fill(k.root, MAX_SKILLS);
+    await expect(k.run({ ...ALL, env: "staging", init: true })).rejects.toThrow(new RegExp(`at most ${MAX_SKILLS}.*${MAX_SKILLS + 1}|${MAX_SKILLS + 1}.*at most ${MAX_SKILLS}`));
+    const dir = agentFolder(k.root);
+    for (const file of ["agent.json", "INSTRUCTIONS.md"]) expect(existsSync(join(dir, file))).toBe(false);
+    expect(existsSync(join(dir, ".agents/skills/writing-a-bid"))).toBe(false);
+    expect(k.ran).toEqual([]);
+  });
+  it("sets up a folder with one skill fewer than the limit, and the agent loads", async () => {
+    const k = kit([]);
+    fill(k.root, MAX_SKILLS - 1);
+    await k.run({ ...ALL, env: "staging", init: false });
+    expect(loadSkills(agentFolder(k.root))).toHaveLength(MAX_SKILLS);
+  });
+  it("does not count the bundled skill twice when it is already there", async () => {
+    const k = kit([]);
+    fill(k.root, MAX_SKILLS - 1);
+    const mine = join(agentFolder(k.root), ".agents/skills/writing-a-bid");
+    mkdirSync(mine, { recursive: true });
+    writeFileSync(join(mine, "SKILL.md"), "---\nname: writing-a-bid\ndescription: mine\n---\nMine.\n");
+    await k.run({ ...ALL, env: "staging", init: false });
+    expect(loadSkills(agentFolder(k.root))).toHaveLength(MAX_SKILLS);
   });
   it("leaves an owner's own writing-a-bid skill alone", async () => {
     const k = kit([]);
