@@ -430,6 +430,16 @@ describe("the writing-a-bid skill", () => {
     expect(k.ran).toEqual([]);
     expect(existsSync(join(dir, ".env"))).toBe(false);
   });
+  it("refuses a linked file in the skills folder with the loader's symlink error instead of counting it", async () => {
+    const k = kit([]);
+    fill(k.root, MAX_SKILLS - 1);
+    const skills = join(agentFolder(k.root), ".agents/skills");
+    writeFileSync(join(skills, "note.md"), "A note.\n");
+    symlinkSync(join(skills, "note.md"), join(skills, "linked-note"));
+    await expect(k.run({ ...ALL, env: "staging", init: true })).rejects.toThrow(/linked-note is a symlink/);
+    expect(existsSync(join(agentFolder(k.root), "agent.json"))).toBe(false);
+    expect(k.ran).toEqual([]);
+  });
   it("names the planned total and the limit when the folder is already over the limit", async () => {
     const k = kit([]);
     fill(k.root, MAX_SKILLS + 2);

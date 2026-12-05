@@ -4,7 +4,7 @@
 
 The replacement host uses Pi Durable, Pi-ai and Chord pinned at **1.1.0**. Marketplace policy is session-scoped, independent of the conversation transcript. SQLite is opened with WAL and `synchronous=FULL`; a separate SQLite database holds the process-lifetime owner lock. Forks and child conversations are disabled. There is no old-runtime adapter or state importer.
 
-Breaking package changes: `actors`, `self`, `turn`, `PersonaActor`, `loadModel` and `setModelFactory` are removed. Hosts use `openMarketplaceAgent` from `/agent` and `startListener` from `/listener`, and close streams before stores. `/model` exposes `createAgentModels`. `/policy` and `/storage` expose the policy and storage boundaries. Tool enum values and CLI command names are unchanged; UUID inputs are normalized so casing cannot change an action's identity. Write/money tools must now provide an action key at compile time.
+Breaking package changes: `actors`, `self`, `turn`, `PersonaActor`, `loadModel` and `setModelFactory` are removed. Hosts use `openMarketplaceAgent` from `/agent` and `startListener` from `/listener`, and close streams before stores. Pass `checked: agent.checkedCli` from the same open attempt to `startListener`; without it the listener runs a second `taskfast --version` check that has no timeout. `/model` exposes `createAgentModels`. `/policy` and `/storage` expose the policy and storage boundaries. Tool enum values and CLI command names are unchanged; UUID inputs are normalized so casing cannot change an action's identity. Write/money tools must now provide an action key at compile time.
 
 ## Local evidence
 

@@ -161,7 +161,7 @@ export function loadSkills(agentDir: string, options: SkillOptions = {}): Skill[
   const skills: Skill[] = [];
   for (const entry of readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
     const where = `${SKILLS_PATH}/${entry.name}`;
-    if (entry.isSymbolicLink()) bad(`${where} is a symlink; copy the skill into the agent folder instead`);
+    refuseSymlink(entry, where);
     if (entry.name.startsWith(".") || !entry.isDirectory()) continue;
     if (!NAME.test(entry.name) || entry.name.length > 64) bad(`${where}: a skill name is 1-64 lowercase letters, digits and single hyphens`);
     if (skills.length >= MAX_SKILLS) bad(`${SKILLS_PATH} has more than ${MAX_SKILLS} skills`);
@@ -172,10 +172,16 @@ export function loadSkills(agentDir: string, options: SkillOptions = {}): Skill[
   return settle(skills, disabled, options);
 }
 
+function refuseSymlink(entry: { isSymbolicLink(): boolean }, where: string): void {
+  if (entry.isSymbolicLink()) bad(`${where} is a symlink; copy the skill into the agent folder instead`);
+}
+
 export function countSkillFolders(agentDir: string): number {
   const root = folderFile({ agentDir, path: SKILLS_PATH, resource: "skills folder" });
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return 0;
-  return readdirSync(root, { withFileTypes: true }).filter((entry) => !entry.name.startsWith(".") && (entry.isDirectory() || entry.isSymbolicLink())).length;
+  const entries = readdirSync(root, { withFileTypes: true });
+  for (const entry of entries) refuseSymlink(entry, `${SKILLS_PATH}/${entry.name}`);
+  return entries.filter((entry) => !entry.name.startsWith(".") && entry.isDirectory()).length;
 }
 
 // skill_read: one listed file of one installed skill, SKILL.md by default.
