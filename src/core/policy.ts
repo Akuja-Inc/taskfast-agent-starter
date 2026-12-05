@@ -191,7 +191,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       // A money tool that can spend after its own preflight has no failure the kit can
       // call known: the CLI may have signed before it refused, so a failure that would
       // otherwise release the money stays uncertain and never repeats.
-      const uploadFailed = result.outcome === "uncertain" && spec.command === "bid create" && dispatchArgs.some((arg) => arg.startsWith("--sample=")) && /^[a-z_]+: /.test(result.error ?? "") && !(result.error ?? "").includes("the bid may already exist");
+      const uploadFailed = result.outcome === "uncertain" && result.notSent === true && spec.command === "bid create";
       const outcome: Outcome = uploadFailed ? "failed" : result.outcome === "failed" && spec.kind === "money" && spec.spendAfterPreflight === true ? "uncertain" : result.outcome;
       // settle: the ledger records the outcome even when Pi has since revoked this
       // invocation; only a refusal releases the money.

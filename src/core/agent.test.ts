@@ -1367,7 +1367,7 @@ describe("writing-a-bid skill", () => {
     saved("png", one)(dir);
     const samples = [{ name: "one.png", media: `media:${mediaDigest(one)}.png` }];
     const sent: string[][] = [];
-    const answers: CliResult[] = [{ outcome: "uncertain", error: "network: sample upload did not finish before the ticket expired" }, { outcome: "ok", data: { bid: { id: "b1" } } }];
+    const answers: CliResult[] = [{ outcome: "uncertain", error: "network: sample upload did not finish before the ticket expired", notSent: true }, { outcome: "ok", data: { bid: { id: "b1" } } }];
     const kit = await open({ dir, command: async (_rt, args): Promise<CliResult> => { if (args[0] === "me") return me; sent.push(args); return answers.shift()!; } });
     kit.faux.setResponses([
       fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, samples }, { id: "first" })], { stopReason: "toolUse" }),
@@ -1383,7 +1383,7 @@ describe("writing-a-bid skill", () => {
   it("keeps a bid uncertain when the CLI says it may already exist, or gave no answer at all", async () => {
     const one = png("first");
     const samples = [{ name: "one.png", media: `media:${mediaDigest(one)}.png` }];
-    for (const error of ["network: boom; the bid may already exist: run `taskfast bid list` before retrying", "killed by timeout"]) {
+    for (const error of ["network: boom; the bid may already exist: run `taskfast bid list` before retrying", "killed by timeout", "network: response lost after the bid POST"]) {
       const dir = agentFolder(false);
       saved("png", one)(dir);
       const sent: string[][] = [];

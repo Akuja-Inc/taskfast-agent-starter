@@ -17,6 +17,7 @@ export interface CliResult {
   data?: Json;
   error?: string;
   sampleIds?: string[];
+  notSent?: true;
 }
 
 // CLI error codes that mean the request was refused before it did anything.
@@ -84,6 +85,9 @@ export const signs = (args: string[]): boolean => SIGNING_COMMANDS.has(commandPa
 export const HAND_IN_TIMEOUT_MS = 600_000;
 export const commandTimeout = (args: string[]): number => HAND_IN.has(commandPath(args)) || (commandPath(args) === "bid create" && args.some((arg) => arg.startsWith("--sample="))) ? HAND_IN_TIMEOUT_MS : 120_000;
 
+export const uploadNotSent = (args: string[], result: CliResult): boolean =>
+  result.outcome === "uncertain" && commandPath(args) === "bid create" && args.some((arg) => arg.startsWith("--sample=")) && /^[a-z_]+: /.test(result.error ?? "") && !(result.error ?? "").includes("the bid may already exist");
+
 export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], timeoutMs = commandTimeout(args)): Promise<CliResult> {
   let commandArgs = args;
   if (rt.walletPasswordFile !== undefined) {
@@ -100,7 +104,8 @@ export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], 
   catch (error) { return Promise.resolve({ outcome: "failed", error: `could not write the artifact files: ${error instanceof Error ? error.message : String(error)}` }); }
   return new Promise((resolve) => {
     execFile(taskfastBin(), ["--env", rt.env, ...commandArgs], { env: cliEnv(rt), cwd: agentDirectory(rt), timeout: timeoutMs, maxBuffer: 8 << 20 }, (err, stdout, stderr) => {
-      resolve(cliOutcome(stdout, err ? err.message : undefined, stderr));
+      const result = cliOutcome(stdout, err ? err.message : undefined, stderr);
+      resolve(uploadNotSent(commandArgs, result) ? { ...result, notSent: true } : result);
     });
   });
 }
