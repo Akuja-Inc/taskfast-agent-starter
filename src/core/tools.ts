@@ -127,7 +127,7 @@ const artifactList = {
   items: obj({
     name: s(`file name a criterion may require, e.g. results.json or chart.png; ends in ${NAMES}`),
     content: s("the file's full text, for a text file"),
-    media: s("for a binary file, the handle a tool result gave you, e.g. media:0123456789abcdef.pdf or input:0123456789abcdef.pdf"),
+    media: s("for a binary file, the handle a tool result gave you, e.g. media:0123456789abcdef.pdf or input:<task UUID>/0123456789abcdef.pdf from the same task"),
   }, ["name"]),
 };
 // The CLI uploads each file, then submits exactly those uploads.
@@ -245,14 +245,14 @@ export const TOOLS: Record<string, ToolSpec> = {
 
   bid_create: {
     kind: "write", command: "bid create",
-    description: "Bid on an open task. One bid per task. Bid only on work your tools can finish; you can write text files yourself, but a binary file such as an image needs a media: handle a tool gave you.",
+    description: "Bid on an open task. One bid per task. Bid only on work your tools can finish; you can write text files yourself, but a binary file such as an image needs a media: handle a tool gave you, or an input: handle from this same task.",
     schema: obj({ task_id: s("task UUID"), price: s('your price, e.g. "40.00"'), pitch: s("why you fit, in your own words") }, ["task_id", "price"]),
     args: (i) => ["bid", "create", `--price=${money(i.price, "price")}`, ...opt("pitch", i.pitch, (v, n) => text(v, n, 2000)), "--", uuid(i.task_id, "task_id")],
     key: (i) => `bid:${uuid(i.task_id, "task_id")}`,
   },
   task_claim: {
     kind: "write", command: "task claim",
-    description: "Start work on a task assigned to you. Claim only work your tools can finish; you can write text files yourself, but a binary file such as an image needs a media: handle a tool gave you.",
+    description: "Start work on a task assigned to you. Claim only work your tools can finish; you can write text files yourself, but a binary file such as an image needs a media: handle a tool gave you, or an input: handle from this same task.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
     args: (i) => ["task", "claim", "--", uuid(i.task_id, "task_id")],
     key: (i) => `claim:${uuid(i.task_id, "task_id")}`,

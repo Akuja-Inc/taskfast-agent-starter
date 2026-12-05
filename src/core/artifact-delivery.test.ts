@@ -68,7 +68,7 @@ it.each(["submit", "remedy"] as const)("refuses an input file handle on another 
   const dir = mkdtempSync(join(tmpdir(), "artifact-input-"));
   const [home, other] = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"];
   const bytes = Buffer.from("%PDF-input file");
-  const handle = `input:${mediaDigest(bytes)}.pdf`;
+  const handle = `input:${home}/${mediaDigest(bytes)}.pdf`;
   const faux = fauxProvider({ models: [{ id: "test" }] });
   const models = createModels();
   models.setProvider(faux.provider);
