@@ -327,6 +327,7 @@ describe("one command table", () => {
     });
     it.each([
       ["a fourth sample", { samples: ["a", "b", "c", "d"].map((n) => sample(`${n}.png`, "png")) }, /1 to 3/],
+      ["a poster's input file", { samples: [{ name: "a.png", media: `input:${T}/${D}.png` }] }, /input/],
       ["a gif", { samples: [sample("a.gif", "gif")] }, /png, jpeg, webp or pdf/],
       ["a video", { samples: [sample("a.mp4", "mp4")] }, /png, jpeg, webp or pdf/],
       ["a text file", { samples: [{ name: "a.txt", content: "hello" }] }, /handle/],
