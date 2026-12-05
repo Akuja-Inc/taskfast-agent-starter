@@ -172,6 +172,12 @@ export function loadSkills(agentDir: string, options: SkillOptions = {}): Skill[
   return settle(skills, disabled, options);
 }
 
+export function countSkillFolders(agentDir: string): number {
+  const root = folderFile({ agentDir, path: SKILLS_PATH, resource: "skills folder" });
+  if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return 0;
+  return readdirSync(root, { withFileTypes: true }).filter((entry) => !entry.name.startsWith(".") && (entry.isDirectory() || entry.isSymbolicLink())).length;
+}
+
 // skill_read: one listed file of one installed skill, SKILL.md by default.
 export function readSkill(skills: readonly Skill[], input: unknown): string {
   if (input === null || typeof input !== "object" || Array.isArray(input)) bad("tool input must be an object");

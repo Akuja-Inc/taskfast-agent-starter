@@ -13,7 +13,7 @@ import { createAgentModels, providerSource } from "./core/model.js";
 import { assertFlushable, credentialSetting, folderFile, PASSWORD_PATH, syncDirectory, WALLET_PATH, writeFileAtomic } from "./core/folder.js";
 import { captureCli, exportTaskfastSkill, mergeProvenance, readProvenance, SkillExportError, TASKFAST_SKILL, type CaptureLimits, type ExportedSkill } from "./skill-export.js";
 import { atLeast, MIN_CLI, parseTaskfastVersion, resolveTaskfastBin } from "./core/cli.js";
-import { loadSkills, MAX_SKILLS, SKILLS_PATH } from "./core/skills.js";
+import { countSkillFolders, loadSkills, MAX_SKILLS, SKILLS_PATH } from "./core/skills.js";
 import { agentFile, INSTRUCTIONS_PATH, parseAgentFile, parseAgentSpec } from "./core/spec.js";
 import type { Role } from "./core/types.js";
 import { ENVIRONMENTS, taskfastEnv, type Environment } from "./core/environment.js";
@@ -445,8 +445,9 @@ export async function setup(io: SetupIO, o: SetupOptions = {}): Promise<void> {
   }
   const bidSkill = planBidSkill(dir);
   const planned = [...(bidSkill === "write" ? [BID_SKILL] : []), ...(o.taskfastSkill ? [SKILL] : [])];
-  const have = new Set([...loadSkills(dir, { includeDisabled: true, alsoInstalled: planned }).map((skill) => skill.name), ...planned]);
-  if (have.size > MAX_SKILLS) throw new Error(`agents/${id} would have ${have.size} skills, but an agent loads at most ${MAX_SKILLS}; remove a skill and run setup again`);
+  const total = countSkillFolders(dir) + planned.length;
+  if (total > MAX_SKILLS) throw new Error(`agents/${id} would have ${total} skills, but an agent loads at most ${MAX_SKILLS}; remove a skill and run setup again`);
+  loadSkills(dir, { includeDisabled: true, alsoInstalled: planned });
   const bundle = o.taskfastSkill ? exportBundle(io, taskfastEnv(environment), dir, id) : undefined;
   let envText = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
   const save = (name: string, value: string) => {

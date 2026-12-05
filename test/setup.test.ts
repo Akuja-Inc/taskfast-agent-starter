@@ -428,6 +428,13 @@ describe("the writing-a-bid skill", () => {
     for (const file of ["agent.json", "INSTRUCTIONS.md"]) expect(existsSync(join(dir, file))).toBe(false);
     expect(existsSync(join(dir, ".agents/skills/writing-a-bid"))).toBe(false);
     expect(k.ran).toEqual([]);
+    expect(existsSync(join(dir, ".env"))).toBe(false);
+  });
+  it("names the planned total and the limit when the folder is already over the limit", async () => {
+    const k = kit([]);
+    fill(k.root, MAX_SKILLS + 2);
+    await expect(k.run({ ...ALL, env: "staging", init: false })).rejects.toThrow(`would have ${MAX_SKILLS + 3} skills, but an agent loads at most ${MAX_SKILLS}`);
+    expect(existsSync(join(agentFolder(k.root), ".env"))).toBe(false);
   });
   it("sets up a folder with one skill fewer than the limit, and the agent loads", async () => {
     const k = kit([]);
@@ -454,6 +461,7 @@ describe("the writing-a-bid skill", () => {
     expect(readdirSync(join(dir, ".agents/skills")).sort()).toHaveLength(MAX_SKILLS - 1);
     expect(k.captured).toEqual([]);
     expect(k.ran).toEqual([]);
+    expect(existsSync(join(dir, ".env"))).toBe(false);
   });
   it("accepts a disabled list that names the bundled skill setup is about to install", async () => {
     const k = kit([]);
