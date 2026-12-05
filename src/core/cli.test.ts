@@ -318,6 +318,21 @@ it("keeps a hand-in whose review clock did not start non-retryable", () => {
   expect(cliOutcome(stdout, "exit 8").outcome).toBe("uncertain");
 });
 
+it("carries a valid review-clock hash on the result and in its error text, and drops anything else", () => {
+  const hash = `0x${"ab".repeat(32)}`;
+  const stdout = (partial: unknown) => JSON.stringify({ ok: false, error: { code: "handed_in_clock_not_started", message: "clock not started", partial } });
+  const result = cliOutcome(stdout({ signed_tx_hash: hash }), "exit 8");
+  expect(result).toMatchObject({ outcome: "uncertain", signedTxHash: hash });
+  expect(result.error).toBe(`handed_in_clock_not_started: clock not started (signed_tx_hash: ${hash})`);
+  for (const bad of [{ signed_tx_hash: "0x12" }, { signed_tx_hash: `0x${"zz".repeat(32)}` }, { signed_tx_hash: `${"ab".repeat(32)}` }, { signed_tx_hash: 5 }, {}, null, "x"]) {
+    const dropped = cliOutcome(stdout(bad), "exit 8");
+    expect(dropped.signedTxHash).toBeUndefined();
+    expect(dropped.error).toBe("handed_in_clock_not_started: clock not started");
+  }
+  const other = JSON.stringify({ ok: false, error: { code: "network", message: "boom", partial: { signed_tx_hash: hash } } });
+  expect(cliOutcome(other, "exit 1").signedTxHash).toBeUndefined();
+});
+
 it("gives submit and remedy more time than the CLI's three-minute confirmation wait, and other commands the default", () => {
   expect(HAND_IN_TIMEOUT_MS).toBe(600_000);
   expect(commandTimeout(["task", "submit", "--summary=x", "--", TASK])).toBeGreaterThan(180_000 + 120_000);
