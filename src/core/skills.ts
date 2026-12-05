@@ -12,7 +12,7 @@ import { MAX_ARTIFACTS, MAX_ARTIFACT_BYTES, MEDIA_FILES, TEXT_NAMES, AV_LIMIT } 
 // skill_read by catalog name, never by path. Skill text never grants a tool or changes
 // policy; scripts and other files stay inert because nothing can read or run them.
 export const SKILLS_PATH = ".agents/skills";
-const MAX_SKILLS = 20;
+export const MAX_SKILLS = 20;
 const MAX_FILES = 64;
 const MAX_DEPTH = 3;
 export const MAX_FILE_BYTES = 256 * 1024;
@@ -105,12 +105,13 @@ function disabledNames(list: unknown): string[] {
   return list as string[];
 }
 
-function settle(skills: Skill[], disabled: string[], options: { includeDisabled?: boolean }): Skill[] {
-  for (const name of disabled) if (!skills.some((skill) => skill.name === name)) bad("disabled-skills.json names a skill that is not installed");
+type SkillOptions = { includeDisabled?: boolean; alsoInstalled?: readonly string[] };
+function settle(skills: Skill[], disabled: string[], options: SkillOptions): Skill[] {
+  for (const name of disabled) if (!skills.some((skill) => skill.name === name) && !options.alsoInstalled?.includes(name)) bad("disabled-skills.json names a skill that is not installed");
   return options.includeDisabled ? skills : skills.filter((skill) => !disabled.includes(skill.name));
 }
 
-export function parseSkills(entries: readonly SkillEntry[], disabledList: unknown, options: { includeDisabled?: boolean } = {}): Skill[] {
+export function parseSkills(entries: readonly SkillEntry[], disabledList: unknown, options: SkillOptions = {}): Skill[] {
   const disabled = disabledNames(disabledList);
   const folders = new Map<string, Map<string, SkillEntry>>();
   for (const entry of entries) {
@@ -144,7 +145,7 @@ export function parseSkills(entries: readonly SkillEntry[], disabledList: unknow
 
 // The agent folder's skills. No skills folder means none; anything there that is not a
 // valid skill throws, so the agent fails closed before any marketplace work.
-export function loadSkills(agentDir: string, options: { includeDisabled?: boolean } = {}): Skill[] {
+export function loadSkills(agentDir: string, options: SkillOptions = {}): Skill[] {
   const disabledPath = folderFile({ agentDir, path: ".agents/disabled-skills.json", resource: "disabled skills" });
   const disabledStat = lstatSync(disabledPath, { throwIfNoEntry: false });
   let parsed: unknown = [];
@@ -169,6 +170,12 @@ export function loadSkills(agentDir: string, options: { includeDisabled?: boolea
     skills.push(checkSkill(entry.name, inside));
   }
   return settle(skills, disabled, options);
+}
+
+export function countSkillFolders(agentDir: string): number {
+  const root = folderFile({ agentDir, path: SKILLS_PATH, resource: "skills folder" });
+  if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return 0;
+  return readdirSync(root, { withFileTypes: true }).filter((entry) => !entry.name.startsWith(".") && (entry.isDirectory() || entry.isSymbolicLink())).length;
 }
 
 // skill_read: one listed file of one installed skill, SKILL.md by default.
