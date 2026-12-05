@@ -19,7 +19,7 @@ import { installCapability } from "./capability.js";
 import { loadSkills, skillCapability } from "./skills.js";
 import { parseAgentSpec, splitModel } from "./spec.js";
 import { openAgentStorage } from "./storage.js";
-import { checkCli } from "./listener.js";
+import { checkCli, type CheckedCli } from "./listener.js";
 import { INPUT_FILE_TOOLS, TOOLS } from "./tools.js";
 import { ENVS, type AgentSpec, type MarketEvent, type Runtime } from "./types.js";
 
@@ -55,6 +55,7 @@ export interface MarketplaceAgent {
   recover(): Promise<void>;
   status(): ReturnType<MarketplacePolicy["snapshot"]>;
   inputFiles: boolean;
+  checkedCli: CheckedCli | undefined;
   operator: OperatorControls;
   // The newest `limit` stored entries' messages, oldest first.
   transcript(limit: number): Promise<Message[]>;
@@ -120,7 +121,8 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
   o.signal?.throwIfAborted();
   const spec = parseAgentSpec(o.spec);
   const runtime = parseRuntime(o.runtime);
-  if (!o.command) await checkCli(taskfastBin(), runtime, { signal: o.signal });
+  const cliBin = taskfastBin();
+  const checkedCli = o.command ? undefined : { version: await checkCli(cliBin, runtime, { signal: o.signal }), bin: cliBin, cwd: agentDirectory(runtime) };
   const agentDir = agentDirectory(runtime);
   const models = o.models ?? await createAgentModels(spec.model, { agentDir, settings: providerSettings(agentDir) });
   const log = (line: string) => { try { o.log?.(line); } catch {} };
@@ -328,7 +330,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
     let closing: Promise<void> | undefined;
     let closed = false;
     return {
-      conversation, deliver, ping, recover, status: activePolicy.snapshot, operator, transcript, inputFiles,
+      conversation, deliver, ping, recover, status: activePolicy.snapshot, operator, transcript, inputFiles, checkedCli,
       // Every commit, not viewState(): that view skips commits to session documents (operator, policy, events).
       // A throwing listener is Pi's to report through onReport, which logs it.
       changes: (listener) => owner.subscribeCommits(listener),

@@ -291,7 +291,7 @@ it("checkCli times out a hung version command with a clear error and leaves the 
   expect(ticks).toBeGreaterThan(5);
 });
 
-it("checkCli stops when the open is cancelled, and a checked binary is not checked again by the listener", async () => {
+it("checkCli stops when the open is cancelled, and every check probes the binary again", async () => {
   const dir = mkdtempSync(join(tmpdir(), "hung-cli-"));
   dirs.push(dir);
   const bin = join(dir, "taskfast");
@@ -302,7 +302,33 @@ it("checkCli stops when the open is cancelled, and a checked binary is not check
   await expect(pending).rejects.toThrow("cancelled by owner");
   const ok = versionBin("taskfast 2.0.0\n");
   expect(await checkCli(ok.bin, ok.runtime)).toBe("2.0.0");
-  rmSync(ok.bin);
-  expect(assertPumpCli(ok.bin, ok.runtime)).toBe("2.0.0");
-  expect(() => assertPumpCli(ok.bin, ok.runtime)).toThrow("cannot run");
+  writeFileSync(ok.bin, `#!${process.execPath}\nprocess.stdout.write("taskfast 1.9.9\\n");\n`, { mode: 0o700 });
+  await expect(checkCli(ok.bin, ok.runtime)).rejects.toThrow("taskfast 1.9.9 is older than 2.0.0");
+  expect(() => assertPumpCli(ok.bin, ok.runtime)).toThrow("taskfast 1.9.9 is older than 2.0.0");
+});
+
+it("startListener checks again when the executable changed after the check", () => {
+  const old = versionBin("taskfast 2.0.0\n");
+  const swapped = versionBin("taskfast 1.9.9\n");
+  const before = process.env.TASKFAST_BIN;
+  process.env.TASKFAST_BIN = swapped.bin;
+  try {
+    expect(() => startListener({ runtime: old.runtime, checked: { version: "2.0.0", bin: old.bin, cwd: agentDirectory(old.runtime) }, deliver: async () => {} })).toThrow("taskfast 1.9.9 is older than 2.0.0");
+  } finally {
+    if (before === undefined) delete process.env.TASKFAST_BIN; else process.env.TASKFAST_BIN = before;
+  }
+});
+
+it("startListener trusts the version its start attempt checked and probes only when it has none", () => {
+  const ok = versionBin("taskfast 2.0.0\n");
+  const before = process.env.TASKFAST_BIN;
+  process.env.TASKFAST_BIN = ok.bin;
+  try {
+    rmSync(ok.bin);
+    const listener = startListener({ runtime: ok.runtime, checked: { version: "2.0.0", bin: ok.bin, cwd: agentDirectory(ok.runtime) }, deliver: async () => {} });
+    void listener.close();
+    expect(() => startListener({ runtime: ok.runtime, deliver: async () => {} })).toThrow("cannot run `taskfast --version`");
+  } finally {
+    if (before === undefined) delete process.env.TASKFAST_BIN; else process.env.TASKFAST_BIN = before;
+  }
 });

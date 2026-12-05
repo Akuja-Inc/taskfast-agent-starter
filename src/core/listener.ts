@@ -26,7 +26,6 @@ interface PumpOptions {
   signal?: AbortSignal;
 }
 
-const verified = new Map<string, string>();
 const CHECK_MS = 10_000;
 
 function judge(out: string): string {
@@ -37,9 +36,6 @@ function judge(out: string): string {
 }
 
 export function assertPumpCli(bin: string, runtime: Runtime, env: NodeJS.ProcessEnv = cliEnv(runtime)): string {
-  const key = `${bin}\0${agentDirectory(runtime)}`;
-  const known = verified.get(key);
-  if (known !== undefined) { verified.delete(key); return known; }
   let out = "";
   try {
     out = execFileSync(bin, ["--version"], { encoding: "utf8", env, cwd: agentDirectory(runtime), stdio: ["ignore", "pipe", "ignore"] });
@@ -49,16 +45,15 @@ export function assertPumpCli(bin: string, runtime: Runtime, env: NodeJS.Process
   return judge(out);
 }
 
+export interface CheckedCli { version: string; bin: string; cwd: string }
+
 export function checkCli(bin: string, runtime: Runtime, o: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<string> {
-  const key = `${bin}\0${agentDirectory(runtime)}`;
-  const known = verified.get(key);
-  if (known !== undefined) return Promise.resolve(known);
   const ms = o.timeoutMs ?? CHECK_MS;
   return new Promise((resolve, reject) => {
     execFile(bin, ["--version"], { encoding: "utf8", env: cliEnv(runtime), cwd: agentDirectory(runtime), timeout: ms, signal: o.signal }, (error, stdout) => {
       if (o.signal?.aborted) return reject(o.signal.reason ?? new Error("cancelled"));
       if (error) return reject(new Error((error as NodeJS.ErrnoException & { killed?: boolean }).killed ? `\`taskfast --version\` did not answer within ${ms / 1000} s` : "cannot run `taskfast --version`"));
-      try { const version = judge(stdout); verified.set(key, version); resolve(version); }
+      try { resolve(judge(stdout)); }
       catch (failure) { reject(failure); }
     });
   });
@@ -266,6 +261,7 @@ export function deadLettersFor(runtime: Pick<Runtime, "configPath">): () => Dead
 
 export function startListener(o: {
   runtime: Runtime;
+  checked?: CheckedCli;
   deliver(event: MarketEvent): Promise<void>;
   onStatus?(status: StreamStatus): void;
   log?(line: string): void;
@@ -273,7 +269,7 @@ export function startListener(o: {
 }): { close(): Promise<void> } {
   const bin = taskfastBin();
   const env = cliEnv(o.runtime);
-  assertPumpCli(bin, o.runtime, env);
+  if (o.checked?.bin !== bin || o.checked.cwd !== agentDirectory(o.runtime)) assertPumpCli(bin, o.runtime, env);
   const stop = new AbortController();
   const running = runEventPumpForever({
     ...o.tuning, bin, env, runtime: o.runtime, signal: stop.signal, deliver: o.deliver, onStatus: o.onStatus, log: o.log,

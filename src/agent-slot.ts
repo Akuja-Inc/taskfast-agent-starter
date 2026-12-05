@@ -5,14 +5,14 @@ import type { CapabilityManager } from "./capabilities.js";
 import type { CapabilityApplyHandle } from "./capability-types.js";
 import { HostFactCache, type HostFactSource } from "./host-facts.js";
 import type { MarketplaceAgent } from "./core/agent.js";
-import type { StreamStatus } from "./core/listener.js";
+import type { CheckedCli, StreamStatus } from "./core/listener.js";
 import { CleanupError } from "./core/cleanup-error.js";
 import { providerSettings, writeFileAtomic } from "./core/folder.js";
 import { createAgentModels } from "./core/model.js";
 import { agentFile } from "./core/spec.js";
 import type { AgentSpec, Runtime } from "./core/types.js";
 
-export type AgentHandle = Pick<MarketplaceAgent, "closed" | "deliver" | "ping" | "close" | "quiesce" | "releaseInitialHold" | "capabilityConnections"> & ConsoleAgent["agent"];
+export type AgentHandle = Pick<MarketplaceAgent, "closed" | "deliver" | "ping" | "close" | "quiesce" | "releaseInitialHold" | "capabilityConnections"> & { checkedCli?: CheckedCli } & ConsoleAgent["agent"];
 export interface AgentItem { id: string; agentDir: string; spec: AgentSpec; specPath: string; instructionsPath: string; storePath: string; runtime: Runtime }
 export interface SlotHost {
   ended(): boolean;
