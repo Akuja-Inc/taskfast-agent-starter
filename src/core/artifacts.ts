@@ -112,7 +112,7 @@ export const TEXT_NAMES = ["txt", "md", "csv", "json", "xml", "html", "css", "js
 const MEDIA_NAMES: Record<string, MediaType> = { ...Object.fromEntries(Object.values(MEDIA_TYPES).map((type) => [type.ext, type])), jpeg: MEDIA_TYPES["image/jpeg"]! };
 const HANDLE_EXTS = Object.values(MEDIA_TYPES).map((type) => type.ext).join("|");
 const MEDIA_HANDLE = new RegExp(`^(media):([0-9a-f]{16})\\.(${HANDLE_EXTS})$`);
-const INPUT_HANDLE = new RegExp(`^(input):(${UUID.source.slice(1, -1)})/([0-9a-f]{16})\\.(${HANDLE_EXTS})$`, "i");
+const INPUT_HANDLE = new RegExp(`^(input):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/([0-9a-f]{16})\\.(${HANDLE_EXTS})$`);
 export const NAMES = [...TEXT_NAMES, ...Object.keys(MEDIA_NAMES)].map((ext) => `.${ext}`).join(", ");
 export const MAX_ARTIFACTS = 5;
 export const MAX_ARTIFACT_BYTES = 256 * 1024;
@@ -128,7 +128,7 @@ export function artifacts(v: unknown, task: string): ArtifactFile[] {
     names.add(name as string);
     if (media !== undefined) {
       const input = typeof media === "string" ? INPUT_HANDLE.exec(media) : null;
-      if (input && input[2]!.toLowerCase() !== task) bad(`input file ${media as string} was not read from task ${task}. A poster's input file can go back only to the task it came from. Deliver it on that task, or deliver a file you made for this one.`);
+      if (input && input[2] !== task) bad(`input file ${media as string} was not read from task ${task}. A poster's input file can go back only to the task it came from. Deliver it on that task, or deliver a file you made for this one.`);
       const handle = input ? [input[0], input[1], input[3], input[4]] : typeof media === "string" ? MEDIA_HANDLE.exec(media) : null;
       if (!handle) bad(`artifact ${name as string} media must be a handle a tool result gave you, like media:0123456789abcdef.png, or input:<task UUID>/0123456789abcdef.png from the same task`);
       const [, kind, hash, type] = handle!;

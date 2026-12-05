@@ -88,6 +88,7 @@ it("refuses a file whose bytes do not match its type", async () => {
   const { result, agentDir } = await download("fake.pdf", "application/pdf", "<html>not a pdf</html>");
   expect(result).toEqual({ error: `input file ${F} is not a real application/pdf file, refused` });
   expect(existsSync(join(agentDir, ".pi-state/media"))).toBe(false);
+  expect(existsSync(join(agentDir, `.pi-state/input-media/${T}`))).toBe(false);
   expect(existsSync(join(agentDir, `.pi-state/inputs/${T}/${F}`))).toBe(false);
 });
 

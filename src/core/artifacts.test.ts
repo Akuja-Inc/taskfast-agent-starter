@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { MAX_FILE_BYTES } from "./artifact-files.js";
 import { artifacts, clearOwnUploads, resolveArtifacts, ownUploads, MAX_AV_BYTES, MEDIA_TYPES, mediaDigest as digest, saveMedia, mediaLine, writeArtifactFiles, materializeArtifacts, AV_CAP, MEDIA_FILES } from "./artifacts.js";
 import type { CliResult } from "./cli.js";
+import { prepare } from "./tools.js";
 import { AUDIO, FILES, VIDEO } from "../../test/fixtures/mcp/server.mjs";
 
 const dirs: string[] = [];
@@ -231,6 +232,11 @@ describe("task input files", () => {
     saveMedia(dir, "image/png", PNG.toString("base64"), OTHER);
     expect(() => artifacts([{ name: "a.png", media: handle }], OTHER)).toThrow(`input file ${handle} was not read from task ${OTHER}.`);
     expect(resolveArtifacts(dir, artifacts([{ name: "a.png", media: `input:${OTHER}/${digest(PNG)}.png` }], OTHER))[0]!.bytes).toEqual(PNG);
+  });
+  it.each(["task_submit", "task_remedy"])("refuses a mixed-case handle prefix on %s", (tool) => {
+    for (const media of [`Input:${T}/${digest(PNG)}.png`, `INPUT:${T}/${digest(PNG)}.png`, `MEDIA:${digest(PNG)}.png`, `Media:${digest(PNG)}.png`]) {
+      expect(() => prepare(tool, { task_id: T, summary: "Done", artifacts: [{ name: "a.png", media }] })).toThrow(/media must be a handle/);
+    }
   });
   it("is not reachable as a media handle", () => {
     const dir = saved();
