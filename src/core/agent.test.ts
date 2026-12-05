@@ -516,6 +516,26 @@ it("stops on an old default CLI before opening the store or running any recovery
   }
 });
 
+it("checks the default CLI again on every open attempt, so a retry never trusts an earlier attempt's version", async () => {
+  const binDir = mkdtempSync(join(tmpdir(), "agent-swap-bin-"));
+  dirs.push(binDir);
+  const bin = join(binDir, "taskfast");
+  const report = (version: string) => writeFileSync(bin, `#!${process.execPath}\nprocess.stdout.write("taskfast ${version}\\n");\n`, { mode: 0o700 });
+  report("2.0.0");
+  const before = process.env.TASKFAST_BIN;
+  process.env.TASKFAST_BIN = bin;
+  try {
+    const dir = mkdtempSync(join(tmpdir(), "marketplace-agent-"));
+    dirs.push(dir);
+    const options = { storePath: join(dir, "state.sqlite"), spec: spec(), runtime: { env: "staging" as const, configPath: join(dir, "config.json") }, models: testModels().models };
+    await expect(openMarketplaceAgent({ ...options, openStorage: async () => { throw new Error("store unavailable"); } })).rejects.toThrow("store unavailable");
+    report("1.9.9");
+    await expect(openMarketplaceAgent(options)).rejects.toThrow("taskfast 1.9.9 is older than 2.0.0");
+  } finally {
+    if (before === undefined) delete process.env.TASKFAST_BIN; else process.env.TASKFAST_BIN = before;
+  }
+});
+
 const results = { name: "results.json", content: '{"results":[1,2,3]}\n' };
 const mine = "550e8400-e29b-41d4-a716-446655440001";
 const theirs = "550e8400-e29b-41d4-a716-446655440002";
