@@ -114,6 +114,7 @@ it("restores a stopped complete agent archive with private resources, event hist
     expect(responses).toEqual([]);
     const commands = readFileSync(join(destination, ".taskfast", "commands.jsonl"), "utf8").trim().split("\n").map((line): unknown => JSON.parse(line));
     expect(commands.filter((value) => typeof value === "object" && value !== null && "command" in value && value.command === "post")).toHaveLength(1);
+    expect(commands.filter((value) => typeof value === "object" && value !== null && "command" in value && value.command === "version" && "cwd" in value && value.cwd === destination)).toHaveLength(1);
     for (const command of ["wallet", "version", "events"]) expect(commands).toContainEqual({ command, cwd: destination, names: ["HOME", "PATH", "TASKFAST_CONFIG"] });
     expect(JSON.stringify(requests)).toContain("already done");
     expect(existsSync(join(root, "stopped-original", ".pi-state", "local", "state.sqlite"))).toBe(true);

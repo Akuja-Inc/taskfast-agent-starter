@@ -45,6 +45,8 @@ export function assertPumpCli(bin: string, runtime: Runtime, env: NodeJS.Process
   return judge(out);
 }
 
+export interface CheckedCli { version: string; bin: string; cwd: string }
+
 export function checkCli(bin: string, runtime: Runtime, o: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<string> {
   const ms = o.timeoutMs ?? CHECK_MS;
   return new Promise((resolve, reject) => {
@@ -259,7 +261,7 @@ export function deadLettersFor(runtime: Pick<Runtime, "configPath">): () => Dead
 
 export function startListener(o: {
   runtime: Runtime;
-  cliVersion?: string;
+  checked?: CheckedCli;
   deliver(event: MarketEvent): Promise<void>;
   onStatus?(status: StreamStatus): void;
   log?(line: string): void;
@@ -267,7 +269,7 @@ export function startListener(o: {
 }): { close(): Promise<void> } {
   const bin = taskfastBin();
   const env = cliEnv(o.runtime);
-  if (o.cliVersion === undefined) assertPumpCli(bin, o.runtime, env);
+  if (o.checked?.bin !== bin || o.checked.cwd !== agentDirectory(o.runtime)) assertPumpCli(bin, o.runtime, env);
   const stop = new AbortController();
   const running = runEventPumpForever({
     ...o.tuning, bin, env, runtime: o.runtime, signal: stop.signal, deliver: o.deliver, onStatus: o.onStatus, log: o.log,

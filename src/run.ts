@@ -92,7 +92,7 @@ export async function runAgents(o: RunOptions): Promise<void> {
     open: (item, signal, startHeld) => o.openAgent
       ? o.openAgent({ ...item, signal, startHeld })
       : openMarketplaceAgent({ spec: item.spec, runtime: item.runtime, storePath: item.storePath, signal, startHeld, log: (line) => o.log(`${item.id}: ${line}`) }),
-    listen: (item, agent, hooks) => (o.listen ?? startListener)({ runtime: item.runtime, cliVersion: agent.cliVersion, deliver: (event) => agent.deliver(event), ...hooks }),
+    listen: (item, agent, hooks) => (o.listen ?? startListener)({ runtime: item.runtime, checked: agent.checkedCli, deliver: (event) => agent.deliver(event), ...hooks }),
     closeStreams: async (id) => { await consoleServer?.closeStreams(id); },
     factSource: (item) => ({
       run: (args) => (o.command ?? runCli)(item.runtime, args), unlockFile: () => findUnlockFile(item.agentDir),
