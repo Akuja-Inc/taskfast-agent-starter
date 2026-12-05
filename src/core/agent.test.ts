@@ -1301,12 +1301,13 @@ describe("writing-a-bid skill", () => {
     const path = (name: string, bytes: Buffer) => `.pi-state/artifacts/${task}/${mediaDigest(bytes)}/${name}`;
     const sent: { args: string[]; files: ResolvedFile[] }[] = [];
     const answers: CliResult[] = [{ outcome: "failed", error: "validation: task_not_biddable", sampleIds: [idOne, idTwo] }, { outcome: "ok", data: { bid: { id: "b1" } } }];
-    const kit = await open({ dir, command: async (_rt, args, files): Promise<CliResult> => { if (args[0] === "me") return me; sent.push({ args, files: files ?? [] }); return answers.shift()!; } });
-    kit.faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, samples }, { id: "first" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, pitch: "A corrected pitch.", samples }, { id: "second" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage("Done"),
-    ]);
+    const command = async (_rt: unknown, args: string[], files?: ResolvedFile[]): Promise<CliResult> => { if (args[0] === "me") return me; sent.push({ args, files: files ?? [] }); return answers.shift()!; };
+    const first = await open({ dir, command });
+    first.faux.setResponses([fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, samples }, { id: "first" })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
+    await run(first.agent);
+    await first.agent.close();
+    const kit = await open({ dir, command });
+    kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, pitch: "A corrected pitch.", samples }, { id: "second" })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
     await run(kit.agent);
     expect(sent[0]!.args).toEqual(["bid", "create", "--price=40.00", "--pitch=I write short, exact copy.", `--sample=${path("one.png", one)}`, `--sample=${path("two.png", two)}`, "--", task]);
     expect(sent[1]!.args).toEqual(["bid", "create", "--price=40.00", "--pitch=A corrected pitch.", `--sample-id=${idOne}`, `--sample-id=${idTwo}`, "--", task]);
@@ -1358,6 +1359,76 @@ describe("writing-a-bid skill", () => {
     await attempt("c", 25);
     expect(sent[1]!.slice(4, 5)).toEqual([`--sample-id=${idOne}`]);
     expect(sent[2]!.slice(4, 5)).toEqual([`--sample=.pi-state/artifacts/${task}/${mediaDigest(one)}/one.png`]);
+  });
+
+  it("releases the bid when the CLI shows its sample upload failed before the bid was sent, so a text-only bid still goes out", async () => {
+    const one = png("first");
+    const dir = agentFolder(false);
+    saved("png", one)(dir);
+    const samples = [{ name: "one.png", media: `media:${mediaDigest(one)}.png` }];
+    const sent: string[][] = [];
+    const answers: CliResult[] = [{ outcome: "uncertain", error: "network: sample upload did not finish before the ticket expired" }, { outcome: "ok", data: { bid: { id: "b1" } } }];
+    const kit = await open({ dir, command: async (_rt, args): Promise<CliResult> => { if (args[0] === "me") return me; sent.push(args); return answers.shift()!; } });
+    kit.faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, samples }, { id: "first" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("bid_create", bid, { id: "second" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("Done"),
+    ]);
+    await run(kit.agent);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(["bid", "create", "--price=40.00", "--pitch=I write short, exact copy.", "--", task]);
+    expect((await kit.agent.status()).actions[`bid:${task}`]!.status).toBe("done");
+  });
+
+  it("keeps a bid uncertain when the CLI says it may already exist, or gave no answer at all", async () => {
+    const one = png("first");
+    const samples = [{ name: "one.png", media: `media:${mediaDigest(one)}.png` }];
+    for (const error of ["network: boom; the bid may already exist: run `taskfast bid list` before retrying", "killed by timeout"]) {
+      const dir = agentFolder(false);
+      saved("png", one)(dir);
+      const sent: string[][] = [];
+      const kit = await open({ dir, command: async (_rt, args): Promise<CliResult> => { if (args[0] === "me") return me; sent.push(args); return { outcome: "uncertain", error }; } });
+      kit.faux.setResponses([
+        fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, samples }, { id: "first" })], { stopReason: "toolUse" }),
+        fauxAssistantMessage([fauxToolCall("bid_create", bid, { id: "second" })], { stopReason: "toolUse" }),
+        fauxAssistantMessage("Done"),
+      ]);
+      await run(kit.agent);
+      expect(sent).toHaveLength(1);
+      expect((await kit.agent.status()).actions[`bid:${task}`]!.status).toBe("uncertain");
+    }
+  });
+
+  it("refuses sample uploads on a local server before reserving, so a text-only bid still goes out", async () => {
+    const one = png("first");
+    const dir = agentFolder(false);
+    saved("png", one)(dir);
+    const sent: string[][] = [];
+    const kit = await open({ dir, runtime: { env: "local", configPath: join(dir, "config.json") }, command: async (_rt, args): Promise<CliResult> => { if (args[0] === "me") return me; sent.push(args); return { outcome: "ok", data: { bid: { id: "b1" } } }; } });
+    kit.faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, samples: [{ name: "one.png", media: `media:${mediaDigest(one)}.png` }] }, { id: "first" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("bid_create", bid, { id: "second" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("Done"),
+    ]);
+    await run(kit.agent);
+    expect((await toolResults(kit.agent))[0]).toMatch(/refused.*local/);
+    expect(sent).toEqual([["bid", "create", "--price=40.00", "--pitch=I write short, exact copy.", "--", task]]);
+  });
+
+  it("refuses a sample over 5 MiB by its size, before the file is read, and still lets a corrected bid through", async () => {
+    const big = Buffer.concat([png("big"), Buffer.alloc(5 * 1024 * 1024)]);
+    const dir = agentFolder(false);
+    saved("png", big)(dir);
+    const sent: string[][] = [];
+    const kit = await open({ dir, command: async (_rt, args): Promise<CliResult> => { if (args[0] === "me") return me; sent.push(args); return { outcome: "ok", data: { bid: { id: "b1" } } }; } });
+    kit.faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, samples: [{ name: "big.png", media: `media:${mediaDigest(big)}.png` }] }, { id: "first" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("bid_create", bid, { id: "second" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("Done"),
+    ]);
+    await run(kit.agent);
+    expect((await toolResults(kit.agent))[0]).toContain("larger than 5242880 bytes");
+    expect(sent).toHaveLength(1);
   });
 
   it("keeps an uncertain bid blocked and forgets nothing about its samples", async () => {

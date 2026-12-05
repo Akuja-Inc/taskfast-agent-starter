@@ -116,6 +116,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       if (prior && prior.status !== "failed") return skipped(prior);
       const kept = Object.fromEntries(Object.entries(prior?.samples ?? {}).filter(([, sample]) => sample.until > now().toISOString()));
       const fresh = files.filter((file) => !Object.hasOwn(kept, file.path));
+      if (fresh.length && spec.command === "bid create" && o.runtime.env === "local") return { refused: "a local server cannot take sample uploads; bid without samples, or use a staging or production account" };
       let resolved: ResolvedFile[] = [];
       if (fresh.length) {
         try {
@@ -190,7 +191,8 @@ export function marketplacePolicy(o: PolicyOptions) {
       // A money tool that can spend after its own preflight has no failure the kit can
       // call known: the CLI may have signed before it refused, so a failure that would
       // otherwise release the money stays uncertain and never repeats.
-      const outcome: Outcome = result.outcome === "failed" && spec.kind === "money" && spec.spendAfterPreflight === true ? "uncertain" : result.outcome;
+      const uploadFailed = result.outcome === "uncertain" && spec.command === "bid create" && dispatchArgs.some((arg) => arg.startsWith("--sample=")) && /^[a-z_]+: /.test(result.error ?? "") && !(result.error ?? "").includes("the bid may already exist");
+      const outcome: Outcome = uploadFailed ? "failed" : result.outcome === "failed" && spec.kind === "money" && spec.spendAfterPreflight === true ? "uncertain" : result.outcome;
       // settle: the ledger records the outcome even when Pi has since revoked this
       // invocation; only a refusal releases the money.
       const known = Object.values(kept).map((sample) => sample.id);

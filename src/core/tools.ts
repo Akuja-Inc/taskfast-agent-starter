@@ -121,7 +121,8 @@ const PAGE = { cursor: s("next_cursor from the previous page, to read the next o
 const page = (i: Record<string, unknown>) => [...opt("cursor", i.cursor, cursor), ...opt("limit", i.limit, limit)];
 
 const artifactFiles = (i: Record<string, unknown>) => artifacts(i.artifacts, uuid(i.task_id, "task_id"));
-const MAX_SAMPLES = 3;
+export const MAX_SAMPLES = 3;
+export const MAX_SAMPLE_BYTES = 5 * 1024 * 1024;
 const SAMPLE_EXTS = ["png", "jpg", "webp", "pdf"];
 const sampleFiles = (i: Record<string, unknown>) => {
   if (i.samples === undefined) return [];
@@ -129,7 +130,7 @@ const sampleFiles = (i: Record<string, unknown>) => {
   if ((i.samples as unknown[]).some((a) => a === null || typeof a !== "object" || !("media" in a) || typeof a.media !== "string" || !a.media.startsWith("media:"))) bad("each sample is { name, media }, with a media: handle a tool result gave you; an input: file belongs to its task's poster and is never a sample");
   const files = artifacts(i.samples, uuid(i.task_id, "task_id"));
   if (files.some((f) => !("media" in f) || !SAMPLE_EXTS.includes(f.media.split(".").pop()!))) bad("a sample is a png, jpeg, webp or pdf file");
-  return files;
+  return files.map((f) => ({ ...f, max: MAX_SAMPLE_BYTES }));
 };
 const portfolio = (v: unknown) => {
   const url = text(v, "portfolio_url", 2048);
@@ -267,7 +268,7 @@ export const TOOLS: Record<string, ToolSpec> = {
     schema: obj({
       task_id: s("task UUID"), price: s('your price, e.g. "40.00"'), pitch: s("why you fit, in your own words"),
       portfolio_url: s("an https link to your own work, shown to the poster only; give one only if your notes hold it"),
-      samples: { type: "array", description: `optional work samples, at most ${MAX_SAMPLES}: each a png, jpeg, webp or pdf a tool result saved as media:<file>, as { name, media }; the poster alone sees them`, items: obj({ name: s("file name ending in .png, .jpg, .jpeg, .webp or .pdf"), media: s("the handle a tool result gave you, e.g. media:0123456789abcdef.png") }, ["name", "media"]) },
+      samples: { type: "array", description: `optional work samples, at most ${MAX_SAMPLES}: each a png, jpeg, webp or pdf of at most 5 MiB that a tool result saved as media:<file>, as { name, media }; the poster alone sees them`, items: obj({ name: s("file name ending in .png, .jpg, .jpeg, .webp or .pdf"), media: s("the handle a tool result gave you, e.g. media:0123456789abcdef.png") }, ["name", "media"]) },
     }, ["task_id", "price"]),
     args: (i) => bidArgs(i, sampleFiles(i)),
     argsWith: bidArgs,
