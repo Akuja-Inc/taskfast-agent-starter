@@ -82,7 +82,7 @@ export const signs = (args: string[]): boolean => SIGNING_COMMANDS.has(commandPa
 // config, and a clean environment. Only signing commands receive the host's file
 // path, as one option before the positional delimiter; no password is inherited.
 export const HAND_IN_TIMEOUT_MS = 600_000;
-export const commandTimeout = (args: string[]): number => HAND_IN.has(commandPath(args)) ? HAND_IN_TIMEOUT_MS : 120_000;
+export const commandTimeout = (args: string[]): number => HAND_IN.has(commandPath(args)) || (commandPath(args) === "bid create" && args.some((arg) => arg.startsWith("--sample="))) ? HAND_IN_TIMEOUT_MS : 120_000;
 
 export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], timeoutMs = commandTimeout(args)): Promise<CliResult> {
   let commandArgs = args;

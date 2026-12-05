@@ -285,9 +285,17 @@ function planBidSkill(dir: string): "write" | "keep" {
 }
 function publishBidSkill(root: string, dir: string): void {
   const source = join(root, "agent-skills", BID_SKILL);
-  const target = join(dir, SKILLS_PATH, BID_SKILL);
-  mkdirSync(target, { recursive: true, mode: 0o700 });
-  for (const name of readdirSync(source)) writeFileAtomic(join(target, name), readFileSync(join(source, name), "utf8"), 0o600);
+  const skills = join(dir, SKILLS_PATH);
+  mkdirSync(skills, { recursive: true, mode: 0o700 });
+  const staging = mkdtempSync(join(dir, ".agents", `.${BID_SKILL}-`));
+  try {
+    for (const name of readdirSync(source)) writeFileAtomic(join(staging, name), readFileSync(join(source, name), "utf8"), 0o600);
+    renameSync(staging, join(skills, BID_SKILL));
+    syncDirectory(skills);
+  } catch (error) {
+    rmSync(staging, { recursive: true, force: true });
+    throw error;
+  }
 }
 type Bundle = { version: string; files: Map<string, string>; provenance: string };
 function exportBundle(io: SetupIO, cliEnv: string, dir: string, id: string): Bundle {
@@ -505,6 +513,8 @@ export async function setup(io: SetupIO, o: SetupOptions = {}): Promise<void> {
     writeFileSync(envPath, envText, { mode: 0o600 });
     chmodSync(envPath, 0o600);
   }
+  if (bidSkill === "write") publishBidSkill(io.root, dir);
+  io.log(`${bidSkill === "write" ? "Added" : "Kept"} the ${BID_SKILL} skill ${bidSkill === "write" ? "to" : "already in"} agents/${id}/${SKILLS_PATH}`);
   writeFileSync(join(dir, "agent.json"), `${JSON.stringify(agentFile(spec), null, 2)}\n`);
   writeFileSync(join(dir, INSTRUCTIONS_PATH), spec.instructions);
   io.log(`\nWrote agents/${id}/${INSTRUCTIONS_PATH} from your answers; edit it any time to change who the agent is and what it wants.`);
@@ -514,8 +524,6 @@ export async function setup(io: SetupIO, o: SetupOptions = {}): Promise<void> {
     io.log(`Added the ${SKILL} skill from taskfast ${bundle.version} to agents/${id}/${SKILLS_PATH} (file hashes in .agents/provenance.json)`);
   }
 
-  if (bidSkill === "write") publishBidSkill(io.root, dir);
-  io.log(`${bidSkill === "write" ? "Added" : "Kept"} the ${BID_SKILL} skill ${bidSkill === "write" ? "to" : "already in"} agents/${id}/${SKILLS_PATH}`);
 
   // 4. The agent's TaskFast account, in the environment given by --env.
   const cliEnv = taskfastEnv(environment);

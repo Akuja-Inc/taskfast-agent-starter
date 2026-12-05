@@ -25,12 +25,13 @@ function overLimit(limits: Limits | undefined, spent: number, amount: number): s
 // One reserved or settled marketplace action, and the ledger of actions and spend
 // by UTC day. Spend is committed at reservation; entries and daily records are
 // never evicted (known refusals release the amount, uncertain keeps it counted).
+export type Sample = { id: string; until: string };
 export type Action = {
   status: "reserved" | "done" | "failed" | "uncertain";
   at: string;
   amount: number;
   day: string;
-  samples?: Record<string, string>;
+  samples?: Record<string, Sample>;
 };
 export type Ledger = {
   actions: Record<string, Action>;
@@ -80,7 +81,7 @@ export function recheck(ledger: Ledger, key: string, check: { limits: Limits | u
 
 // Records the dispatch outcome. `ok` settles as `done`; spend is released only for
 // a known refusal (`failed`), because money that may have moved stays counted.
-export function settle(ledger: Ledger, key: string, outcome: Outcome, at: string, samples?: Record<string, string>): void {
+export function settle(ledger: Ledger, key: string, outcome: Outcome, at: string, samples?: Record<string, Sample>): void {
   const action = reservedAction(ledger, key);
   action.status = outcome === "ok" ? "done" : outcome;
   action.at = at;

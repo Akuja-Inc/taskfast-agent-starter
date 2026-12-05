@@ -423,6 +423,22 @@ describe("the writing-a-bid skill", () => {
     expect(existsSync(join(agentFolder(k.root), "agent.json"))).toBe(true);
     expect(k.logs).toContain("Kept the writing-a-bid skill already in agents/flagged/.agents/skills");
   });
+  it.skipIf(process.getuid?.() === 0)("leaves the folder retryable when the skill cannot be copied", async () => {
+    const k = kit([]);
+    const skills = join(agentFolder(k.root), ".agents/skills");
+    mkdirSync(skills, { recursive: true });
+    chmodSync(skills, 0o500);
+    try {
+      await expect(k.run({ ...ALL, env: "staging", init: false })).rejects.toThrow();
+      expect(existsSync(join(agentFolder(k.root), "agent.json"))).toBe(false);
+      expect(existsSync(join(agentFolder(k.root), "INSTRUCTIONS.md"))).toBe(false);
+      expect(readdirSync(skills)).toEqual([]);
+      chmodSync(skills, 0o700);
+      await k.run({ ...ALL, env: "staging", init: false });
+      expect(existsSync(join(skills, "writing-a-bid/SKILL.md"))).toBe(true);
+      expect(existsSync(join(agentFolder(k.root), "agent.json"))).toBe(true);
+    } finally { chmodSync(skills, 0o700); }
+  });
   it("stops before writing anything when the skill's folder is a symlink, and writes nothing through it", async () => {
     const k = kit([]);
     const elsewhere = mkdtempSync(join(tmpdir(), "elsewhere-"));
