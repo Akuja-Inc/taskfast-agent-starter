@@ -16,14 +16,14 @@ Lessons are added by hand, in the PR that learns them; there is no automation br
 Topic files are created on demand. Each lesson is one bullet on one source line: the trap, the fix, and the provenance in parentheses. Example:
 
 ```
-- `pnpm tui:test` needs Bun, which CI does not run; run it locally whenever `src/tui/` or the console API changes. (PR #12)
+- `bun run tui:test` needs Bun, which CI does not run; run it locally whenever `src/tui/` or the console API changes. (PR #12)
 ```
 
 A lesson that would serve a task no single session sees can still become a skill: write the skill in the same PR and leave one pointer where the trap stood.
 
 ## Ledger
 
-`LEDGER.tsv` records every source item judged and what was done with it, so nothing is proposed twice. The ledger's contract is defined and enforced by `scripts/check-lessons-ledger.py`, which `pnpm check` runs: the six columns, the `source_id` key formats (the checker's docstring lists them), uniqueness of `source_id`, UTC timestamps, the disposition names, and that every non-discard row's `target` is a tracked path or a repository issue URL. Run it before you commit a ledger change; `scripts/test-lessons-ledger.sh` is its regression suite.
+`LEDGER.tsv` records every source item judged and what was done with it, so nothing is proposed twice. The ledger's contract is defined and enforced by `scripts/check-lessons-ledger.py`, which `bun run check` runs: the six columns, the `source_id` key formats (the checker's docstring lists them), uniqueness of `source_id`, UTC timestamps, the disposition names, and that every non-discard row's `target` is a tracked path or a repository issue URL. Run it before you commit a ledger change; `scripts/test-lessons-ledger.sh` is its regression suite.
 
 ## What never goes here
 

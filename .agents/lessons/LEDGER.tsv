@@ -38,3 +38,4 @@ hand:426e09ee6091	hand	2026-11-15T21:25:49Z	agents_md	AGENTS.md	A worktree needs
 hand:c9d87b391b41	hand	2026-11-16T04:30:00Z	lesson	.agents/lessons/contract-spec-gaps.md	The vendored OpenAPI text can omit types the server accepts; carve out only confirmed gaps.
 pr:185:worker-request-url	pr	2026-11-29T05:26:36Z	lesson	.agents/lessons/worker-request-url.md	Node Request normalizes its URL, so a raw-path test needs a request-shaped stub.
 hand:af7730b64419	hand	2026-12-03T18:02:44Z	lesson	.agents/lessons/tui-smoke-keys.md	mockInput.pressKey("escape") types the word into the focused editor; pressEscape() sends the key.
+hand:7fc6946ee447	hand	2026-12-07T21:14:19Z	lesson	.agents/lessons/bun-install.md	A pnpm left in package.json scripts makes bun install run pnpm; convert bun.lock from the pnpm lock, never re-resolve.

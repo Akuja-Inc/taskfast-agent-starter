@@ -46,7 +46,7 @@ describe("tool and CLI parity", () => {
     expect(problems).toContain("discover: status is free text, but --status accepts only open, bidding");
   });
 
-  // The gate: `pnpm test` (and so `pnpm check` and CI) fails here on any drift.
+  // The gate: `bun run test` (and so `bun run check` and CI) fails here on any drift.
   it("finds none in the current tools", () => {
     expect(parityProblems(TOOLS, surface)).toEqual([]);
   });

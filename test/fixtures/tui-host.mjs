@@ -1,6 +1,6 @@
 // A throwaway host for the terminal UI's smoke test and screenshots: two temporary
 // agent folders with real stores, a scripted model and a fake CLI. Nothing reaches a
-// TaskFast server. Runs under Node from dist/ (pnpm build); prints the console link
+// TaskFast server. Runs under Node from dist/ (bun run build); prints the console link
 // and runs until SIGTERM. Every credential and ID is synthetic.
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

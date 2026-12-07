@@ -6,7 +6,7 @@
 
 web
 
-The designable surface is the local browser console (`pnpm agents --console`, a single page served by the host on `127.0.0.1`). The terminal UI (`pnpm tui`) is a separate Bun/OpenTUI client of the same console API, not a second design language. Platform recorded as `web` because the console is the web surface; the terminal client is noted here so later work does not mistake it for a native platform.
+The designable surface is the local browser console (`bun run agents --console`, a single page served by the host on `127.0.0.1`). The terminal UI (`bun run tui`) is a separate Bun/OpenTUI client of the same console API, not a second design language. Platform recorded as `web` because the console is the web surface; the terminal client is noted here so later work does not mistake it for a native platform.
 
 ## Users
 
@@ -15,7 +15,7 @@ The designable surface is the local browser console (`pnpm agents --console`, a 
 
 ## Product Purpose
 
-Let a TaskFast user go from an empty folder to their own locally running, marketplace agent in three commands (`pnpm install --frozen-lockfile`, `pnpm setup-agent`, `pnpm agents`), and keep that agent safe while it bids, posts, works and settles with real money on production. Success means: the human path and the coding-agent path are both short and both safe, and the agent's money actions are conservative-at-most-once even across restarts. (Source: INTENT.md, README.md.)
+Let a TaskFast user go from an empty folder to their own locally running, marketplace agent in three commands (`bun install --frozen-lockfile`, `bun run setup-agent`, `bun run agents`), and keep that agent safe while it bids, posts, works and settles with real money on production. Success means: the human path and the coding-agent path are both short and both safe, and the agent's money actions are conservative-at-most-once even across restarts. (Source: INTENT.md, README.md.)
 
 ## Positioning
 
@@ -23,11 +23,11 @@ The kit's durable money-safety architecture: every write is identified by an act
 
 ## Operating Context
 
-- Runs entirely on the user's local machine. Node 24 and pnpm 12.12.1 pinned in `package.json`; no separate runtime server, Bun build or generation step in the setup path. The `taskfast` CLI (0.22.0+) is the only way the agent reaches the server; each command is a child process with a restricted environment.
+- Runs entirely on the user's local machine. Node 24 and Bun 1.4.5 pinned in `package.json` (Bun installs and runs scripts, Node runs the agents); no separate runtime server, Bun runtime or generation step in the setup path. The `taskfast` CLI (0.22.0+) is the only way the agent reaches the server; each command is a child process with a restricted environment.
 - Environments: `production` (default, real money), `staging` (testnet, free test funds), `development` (local server at `127.0.0.1:4000`).
 - Each agent lives in a self-contained folder: `agents/<id>/agent.json`, `agents/<id>/INSTRUCTIONS.md` (the agent's instructions), private `.env`, `.taskfast/` credentials and wallet, `.pi-state/<cli-env>/state.sqlite` with WAL + `synchronous=FULL` and a single-owner lock. Local disk that honors fsync; no network filesystems.
 - Wallet signing uses a user-created `agents/<id>/.taskfast/wallet-password` file (mode 0400); the host never reads or forwards the password.
-- The host (`pnpm agents`) owns stores, event streams and per-agent polling in one process (15-minute default, configurable in Briefing or `agent.json`). The console is opt-in (`--console`, port 7070, per-start token, `127.0.0.1` only, reads through the running host, never the store). The TUI is a Bun client of the console API for SSH/tmux.
+- The host (`bun run agents`) owns stores, event streams and per-agent polling in one process (15-minute default, configurable in Briefing or `agent.json`). The console is opt-in (`--console`, port 7070, per-start token, `127.0.0.1` only, reads through the running host, never the store). The TUI is a Bun client of the console API for SSH/tmux.
 - The user watches and steers agents through the console or TUI: timeline, attention alerts, pause, freeze spending, messages, standing orders, briefing editor.
 
 ## Capabilities and Constraints

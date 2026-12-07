@@ -369,7 +369,7 @@ function jsonBlock(key, value) {
 }
 async function api(method, path, body, signal) {
   const res = await fetch(path, { method, signal, headers: { authorization: "Bearer " + token, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
-  if (res.status === 401) { capabilities.clear(); token = null; store.drop("token"); render(); throw new Error("The console token was refused. Paste the link pnpm agents printed."); }
+  if (res.status === 401) { capabilities.clear(); token = null; store.drop("token"); render(); throw new Error("The console token was refused. Paste the link bun run agents printed."); }
   if (!res.ok) {
     let message = res.statusText, safeCapability = false;
     try {
@@ -1411,7 +1411,7 @@ function unlock() {
   return el("div", { class: "unlock" },
     el("div", { class: "brand" }, el("span", { class: "sq you" }, pict("agent", 16)), "Agent console"),
     el("h1", { style: "margin:0", text: "Unlock the console" }),
-    el("p", { style: "margin:0", text: "When pnpm agents --console starts, it prints a console link with a one-time token. Open that link, or paste the token here." }),
+    el("p", { style: "margin:0", text: "When bun run agents --console starts, it prints a console link with a one-time token. Open that link, or paste the token here." }),
     el("form", { style: "display:flex;flex-direction:column;gap:12px", onsubmit: (e) => { e.preventDefault(); if (/^[0-9a-f]{64}$/.test(value.trim())) { token = value.trim(); store.set("token", token); refresh(); } else { ui.error = "That is not a console token."; render(); } } },
       el("label", {}, "Console token", el("input", { type: "password", autocomplete: "off", oninput: (e) => { value = e.target.value; } })),
       el("button", { type: "submit", class: "primary", style: "align-self:flex-start", text: "Unlock" })),

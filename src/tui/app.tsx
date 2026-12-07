@@ -451,7 +451,7 @@ export function App(p: AppProps) {
             <text><b>{clean(agentId() ?? "Console")}</b>{agent()?.role ? ` (${clean(agent()?.role ?? "")})` : ""}</text>
             <text>{startup()?.detail ?? `Connecting to ${p.origin}…`}</text>
             <Show when={down()}><text fg={BAD}>{clean(down() ?? "")}</text></Show>
-            <Show when={!agent()}><text fg={MUTED}>{`Console: ${p.origin}. Is pnpm agents --console still running? A restarted host prints a new link with a new token.`}</text></Show>
+            <Show when={!agent()}><text fg={MUTED}>{`Console: ${p.origin}. Is bun run agents --console still running? A restarted host prints a new link with a new token.`}</text></Show>
             <text>{busy() ? "Sending startup request…" : startup()?.action}</text>
             <text fg={MUTED}>Messages are not queued until this agent is ready.</text>
             <Show when={ui().messageText || ui().draft}><text fg={WARN}>Your unsent draft is kept in memory.</text></Show>

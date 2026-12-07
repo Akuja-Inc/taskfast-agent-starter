@@ -61,7 +61,7 @@ export async function runAgents(o: RunOptions): Promise<void> {
       return false;
     }
   });
-  if (!ids.length) throw new NoMatchingAgents([`no agents match ${o.env}${o.env === "prod" ? " (production is the default)" : ""}. Skipped: ${excluded.join("; ")}`, ...[...elsewhere].flatMap((name) => [`To run the folders configured for ${name}:`, `  pnpm agents --env ${name}`])].join("\n"));
+  if (!ids.length) throw new NoMatchingAgents([`no agents match ${o.env}${o.env === "prod" ? " (production is the default)" : ""}. Skipped: ${excluded.join("; ")}`, ...[...elsewhere].flatMap((name) => [`To run the folders configured for ${name}:`, `  bun run agents --env ${name}`])].join("\n"));
   // Re-read each folder only when its previous owner has finished closing. A bad
   // folder stops that slot, never validation or marketplace work in its siblings.
   function load(id: string) {
@@ -161,7 +161,7 @@ export async function runAgents(o: RunOptions): Promise<void> {
 async function main(): Promise<void> {
   const { values } = parseArgs({ options: { help: { type: "boolean", short: "h" }, env: { type: "string", default: "production" }, "wallet-password-file": { type: "string" }, console: { type: "boolean", default: false }, "console-port": { type: "string", default: "7070" } } });
   if (values.help) {
-    process.stdout.write(`Usage: pnpm agents [options]
+    process.stdout.write(`Usage: bun run agents [options]
 
 Run only agents associated with the selected TaskFast environment.
   --env production|staging|development  Select production (default), staging or development

@@ -41,7 +41,7 @@ describe("skill directory validation", () => {
 });
 
 // Optional real-browser coverage without a browser-test dependency in the host package.
-// TASKFAST_BROWSER=/path/to/chromium pnpm exec vitest run test/console-capabilities-page.test.ts
+// TASKFAST_BROWSER=/path/to/chromium bun run vitest run test/console-capabilities-page.test.ts
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 async function browser(url: string, ready = "document.querySelector('nav') !== null") {

@@ -12,14 +12,19 @@ import { copyExample, example } from "./example.js";
 
 const ROOT = join(import.meta.dirname, "..");
 
-it("uses the manifest as the single pnpm version source in CI", () => {
+it("uses the manifest as the single bun version source in CI", () => {
   const manifest: unknown = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
   if (typeof manifest !== "object" || manifest === null || !("packageManager" in manifest)) throw new Error("package manager pin missing");
-  expect(manifest.packageManager).toMatch(/^pnpm@\d+\.\d+\.\d+$/);
+  expect(manifest.packageManager).toMatch(/^bun@\d+\.\d+\.\d+$/);
   const workflow = readFileSync(join(ROOT, ".github", "workflows", "ci.yml"), "utf8");
-  const options = workflow.match(/uses: pnpm\/action-setup@[^\n]+\n\s+with:\n((?:[ \t]{10}.+\n)+)/)?.[1];
-  expect(options).toBeDefined();
-  expect(options).not.toMatch(/\bversion:/);
+  // With no version input, setup-bun reads the pin from package.json.
+  expect(workflow).toMatch(/uses: oven-sh\/setup-bun@[0-9a-f]{40}/);
+  expect(workflow).not.toMatch(/bun-version/);
+});
+
+it("keeps pnpm out of the package scripts, so bun install never falls back to it", () => {
+  const manifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { scripts: Record<string, string> };
+  for (const [name, script] of Object.entries(manifest.scripts)) expect(script, name).not.toMatch(/\bpnpm\b/);
 });
 
 it("builds plain-Node fixtures before workers, not independently inside suites", () => {

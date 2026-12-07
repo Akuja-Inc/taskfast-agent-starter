@@ -1,6 +1,6 @@
 ---
 name: ship-pr
-description: "Take a change in this starter kit from request to an opened pull request: fetch the latest main, branch per change, implement test-first where the change allows, run `pnpm check`, capture proof of work, and open the PR from `.github/PULL_REQUEST_TEMPLATE.md` with every slot filled. Use when asked to ship a PR, open a PR for a change, or take a branch to merge-ready in this repo. NOT for watching, fixing or merging a PR that is already open (use landing-a-pr). NOT for creating or configuring an agent (use setting-up-an-agent), or starting, watching or fixing a running one (use running-an-agent)."
+description: "Take a change in this starter kit from request to an opened pull request: fetch the latest main, branch per change, implement test-first where the change allows, run `bun run check`, capture proof of work, and open the PR from `.github/PULL_REQUEST_TEMPLATE.md` with every slot filled. Use when asked to ship a PR, open a PR for a change, or take a branch to merge-ready in this repo. NOT for watching, fixing or merging a PR that is already open (use landing-a-pr). NOT for creating or configuring an agent (use setting-up-an-agent), or starting, watching or fixing a running one (use running-an-agent)."
 ---
 
 # Ship a PR
@@ -15,9 +15,9 @@ This skill takes one change from a clean main checkout to an opened pull request
 
 Write the failing vitest case first, then the code that passes it. Read `AGENTS.md` ("Rules the code depends on") before touching `src/core/`, and `INTENT.md` for what to choose when a change is unclear; a design choice the request does not settle goes back to the user with each option's pro and con. For policy or storage changes, cover persistent-store restart and ownership checks, not only mocked model calls. Keep a clarity pass in its own PR (use `simplify`), not mixed into this change.
 
-## 3. Run `pnpm check`
+## 3. Run `bun run check`
 
-`pnpm check` is the composite gate: typecheck, test, the skill check, the prose-wrap check and the lessons-ledger check. Fix everything it reports before committing. `pnpm typecheck` and `pnpm test` alone are not the gate.
+`bun run check` is the composite gate: typecheck, test, the skill check, the prose-wrap check and the lessons-ledger check. Fix everything it reports before committing. `bun run typecheck` and `bun run test` alone are not the gate.
 
 ## 4. Generated and captured files
 
@@ -29,7 +29,7 @@ Write the failing vitest case first, then the code that passes it. Read `AGENTS.
 
 | Class | When | What |
 |---|---|---|
-| A | Always | Body evidence: the Summary, the source-issue marker, the Mermaid diagram, the `pnpm check` result and the Contract proof. |
+| A | Always | Body evidence: the Summary, the source-issue marker, the Mermaid diagram, the `bun run check` result and the Contract proof. |
 | B | TUI or console changes | A screenshot under `docs/`, pinned to the commit SHA it was captured at. |
 | C | Logic, policy or money-math changes | One repro command another person can run. |
 | D | Always | Gates: the PR's required `CI` workflow checks green. |

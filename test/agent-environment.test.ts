@@ -60,9 +60,9 @@ it("names a runnable command for each environment the skipped folders use", asyn
   folder(dir, "u", {});
   const error = await runAgents({ agentsDir: dir, env: "prod", signal: new AbortController().signal, log: () => {}, openAgent: vi.fn() }).catch((caught: unknown) => caught);
   const lines = String((error as Error).message).split("\n");
-  expect(lines).toContain("  pnpm agents --env staging");
-  expect(lines).toContain("  pnpm agents --env development");
-  expect(lines.filter((line) => line.includes("pnpm agents"))).toHaveLength(2);
+  expect(lines).toContain("  bun run agents --env staging");
+  expect(lines).toContain("  bun run agents --env development");
+  expect(lines.filter((line) => line.includes("bun run agents"))).toHaveLength(2);
 });
 
 it("gives no retry command when no skipped folder has a valid environment", async () => {
@@ -70,7 +70,7 @@ it("gives no retry command when no skipped folder has a valid environment", asyn
   folder(dir, "u", {});
   const error = await runAgents({ agentsDir: dir, env: "prod", signal: new AbortController().signal, log: () => {}, openAgent: vi.fn() }).catch((caught: unknown) => caught);
   expect(String((error as Error).message)).toContain("no agents match prod");
-  expect(String((error as Error).message)).not.toContain("pnpm agents");
+  expect(String((error as Error).message)).not.toContain("bun run agents");
 });
 
 it.each([{}, { environment: null }, { environment: "" }, { environment: "development" }, { environment: 7 }, { environment: ["staging", "prod"] }, { environment: "synthetic-secret" }])("fails closed for an unassociated config %j", async (config) => {

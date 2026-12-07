@@ -1,0 +1,5 @@
+[install]
+# pnpm's strict layout: a package sees only what it declares.
+linker = "isolated"
+# pnpm 12 refuses releases younger than 1440 minutes; bun counts seconds.
+minimumReleaseAge = 86400

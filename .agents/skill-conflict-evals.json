@@ -4,7 +4,7 @@
   "evals": [
     {
       "id": "test-then-pr-for-existing-tool-change",
-      "prompt": "Run pnpm test and open a PR for my tools.ts change.",
+      "prompt": "Run bun run test and open a PR for my tools.ts change.",
       "expected_skill": "ship-pr",
       "must_not_trigger": [
         "changing-an-agent-tool"
@@ -78,7 +78,7 @@
     },
     {
       "id": "store-owner-error",
-      "prompt": "pnpm agents says the agent store is already owned. What should I do?",
+      "prompt": "bun run agents says the agent store is already owned. What should I do?",
       "expected_skill": "running-an-agent",
       "must_not_trigger": [
         "setting-up-an-agent"
