@@ -57,6 +57,11 @@ it("fails closed on an entry form it does not understand", () => {
   expect(() => lockedVersions(lock({ a: ["a@npm:b@1.0.0"] }))).toThrow(/not a form this check understands/);
 });
 
+it("refuses one id locked under two different checksums, and accepts two identical ones", () => {
+  expect(() => lockedVersions(lock({ a: ["a@1.0.0"], "x/a": ["a@1.0.0", "", sum("b")] }))).toThrow(/two different checksums/);
+  expect(lockedVersions(lock({ a: ["a@1.0.0"], "x/a": ["a@1.0.0"] })).size).toBe(1);
+});
+
 it("keeps only versions that are new or changed against the base", () => {
   const base = lockedVersions(lock({ a: ["a@1.0.0"], b: ["b@1.0.0"] }));
   const head = lockedVersions(lock({ a: ["a@1.0.0"], b: ["b@1.1.0"], "@s/c": ["@s/c@2.0.0"] }));

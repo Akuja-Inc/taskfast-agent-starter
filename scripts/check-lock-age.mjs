@@ -22,6 +22,7 @@ export function lockedVersions(text, skipped = []) {
     if (REGISTRY.test(id)) {
       if (source !== "") throw new Error(`bun.lock entry ${id} comes from ${JSON.stringify(source)}, not the default npm registry`);
       if (typeof checksum !== "string" || !CHECKSUM.test(checksum)) throw new Error(`bun.lock entry ${id} has no valid checksum`);
+      if (ids.get(id) !== undefined && ids.get(id) !== checksum) throw new Error(`bun.lock entry ${id} has two different checksums`);
       ids.set(id, checksum);
     } else if (REMOTE.test(id)) throw new Error(`bun.lock entry ${id} is a Git or remote tarball dependency`);
     else if (SKIPPED.test(id)) skipped.push(id);
