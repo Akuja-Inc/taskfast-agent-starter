@@ -7,13 +7,13 @@ import { EXCLUDED } from "../../test/cli-parity.js";
 import { countSkillFolders, loadSkills, readSkill, SKILL_COMMANDS, SKILLS_PATH, skillCapability, skillsPrompt, UNSUPPORTED_COMMANDS } from "./skills.js";
 import { TOOLS } from "./tools.js";
 
-// Lets one test make readdir return entries in reverse name order, as some filesystems do.
+// Lets one test make readdir return entries in descending name order, whatever the filesystem does.
 const listing = vi.hoisted(() => ({ reversed: false }));
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
   const readdirSync = ((...args: Parameters<typeof fs.readdirSync>) => {
     const entries = (fs.readdirSync as (...a: unknown[]) => unknown[])(...args);
-    return listing.reversed ? [...entries].reverse() : entries;
+    return listing.reversed ? [...entries].sort((a, b) => String((b as { name?: string }).name).localeCompare(String((a as { name?: string }).name))) : entries;
   }) as typeof fs.readdirSync;
   return { ...fs, readdirSync };
 });
