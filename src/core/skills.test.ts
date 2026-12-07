@@ -2,15 +2,26 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, syml
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { EXCLUDED } from "../../test/cli-parity.js";
-import { loadSkills, readSkill, SKILL_COMMANDS, SKILLS_PATH, skillCapability, skillsPrompt, UNSUPPORTED_COMMANDS } from "./skills.js";
+import { countSkillFolders, loadSkills, readSkill, SKILL_COMMANDS, SKILLS_PATH, skillCapability, skillsPrompt, UNSUPPORTED_COMMANDS } from "./skills.js";
 import { TOOLS } from "./tools.js";
+
+// Lets one test make readdir return entries in reverse name order, as some filesystems do.
+const listing = vi.hoisted(() => ({ reversed: false }));
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  const readdirSync = ((...args: Parameters<typeof fs.readdirSync>) => {
+    const entries = (fs.readdirSync as (...a: unknown[]) => unknown[])(...args);
+    return listing.reversed ? [...entries].reverse() : entries;
+  }) as typeof fs.readdirSync;
+  return { ...fs, readdirSync };
+});
 
 // The real bundle `taskfast skills --yes` writes; see test/fixtures/cli/README.md.
 const BUNDLE = join(import.meta.dirname, "../../test/fixtures/cli/skills/taskfast-agent");
 const dirs: string[] = [];
-afterEach(() => { dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })); });
+afterEach(() => { listing.reversed = false; dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })); });
 function agentDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "skills-"));
   dirs.push(dir);
@@ -171,4 +182,13 @@ it("skillCapability installs nothing without skills and the skill_read tool with
   await expect(cap.tools[0]!.execute({} as never, { conversationId: "child" } as never, {} as never)).rejects.toThrow(/skills are unavailable/);
   const result = await cap.tools[0]!.execute({ skill: "taskfast-agent", file: "reference/WORKER.md" } as never, { conversationId: ROOT_CONVERSATION_ID } as never, {} as never);
   expect(result.output?.[0]).toEqual({ type: "text", text: readSkill(skills, { skill: "taskfast-agent", file: "reference/WORKER.md" }) });
+});
+
+it("names the first symlink in name order, not creation order, when counting skill folders", () => {
+  const dir = agentDir();
+  mkdirSync(join(dir, SKILLS_PATH), { recursive: true });
+  symlinkSync(dir, join(dir, SKILLS_PATH, "b-link"));
+  symlinkSync(dir, join(dir, SKILLS_PATH, "a-link"));
+  listing.reversed = true;
+  expect(() => countSkillFolders(dir)).toThrow(`${SKILLS_PATH}/a-link is a symlink`);
 });
