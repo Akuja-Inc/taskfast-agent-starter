@@ -15,9 +15,20 @@ it("reads registry versions from the real bun.lock, trailing commas and all", ()
   expect(ids.has("retry@0.13.1")).toBe(true);
 });
 
-it("skips entries that are not registry versions", () => {
-  const ids = lockedVersions(lock({ a: ["a@1.0.0"], b: ["b@github:o/r#abc"], c: ["c@npm:d@2.0.0"], w: ["app@workspace:."] }));
+it("checks an alias as the package it points to", () => {
+  expect([...lockedVersions(lock({ a: ["young@npm:real@2.0.0"], s: ["@s/x@npm:@o/real@3.1.0"] }))].sort()).toEqual(["@o/real@3.1.0", "real@2.0.0"]);
+});
+
+it("reports workspace, git, file and tarball entries as skipped, not as checked", () => {
+  const skipped: string[] = [];
+  const ids = lockedVersions(lock({ a: ["a@1.0.0"], b: ["b@github:o/r#abc"], w: ["app@workspace:."], f: ["f@file:../f"], t: ["t@https://x.test/t.tgz"] }), skipped);
   expect([...ids]).toEqual(["a@1.0.0"]);
+  expect(skipped).toEqual(["b@github:o/r#abc", "app@workspace:.", "f@file:../f", "t@https://x.test/t.tgz"]);
+});
+
+it("fails closed on an entry form it does not understand", () => {
+  expect(() => lockedVersions(lock({ a: ["a@latest"] }))).toThrow(/not a form this check understands/);
+  expect(() => lockedVersions(lock({ a: ["a@npm:b@latest"] }))).toThrow(/not a form this check understands/);
 });
 
 it("keeps only versions that are new or changed against the base", () => {

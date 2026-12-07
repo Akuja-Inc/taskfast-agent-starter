@@ -10,15 +10,25 @@ import { pathToFileURL } from "node:url";
 export const MIN_AGE_HOURS = 24;
 const NAME = /^(@[^/@:]+\/)?[^/@:]+$/;
 
-// Registry packages only ("name@1.2.3"); git, file and alias entries have no npm publish time.
-export function lockedVersions(text) {
+const REGISTRY = /^((?:@[^/@]+\/)?[^/@:]+)@(\d+\.\d+\.\d+.*)$/;
+const ALIAS = /^(?:@[^/@]+\/)?[^/@:]+@npm:((?:@[^/@]+\/)?[^/@:]+)@(\d+\.\d+\.\d+.*)$/;
+const NOT_NPM = /@(?:workspace|github|git|git\+[a-z]+|file|link|https?):/;
+
+// "name@1.2.3" for every registry entry, with an alias ("a@npm:real@1.2.3") checked as the real
+// package. Workspace, git, file and tarball entries have no npm publish time: they are pushed to
+// `skipped` so the caller prints them. Any other form throws, so nothing passes unchecked.
+export function lockedVersions(text, skipped = []) {
   // ponytail: bun.lock is JSON with trailing commas; stripping them is safe as no value holds ",}" or ",]".
   const lock = JSON.parse(text.replace(/,(\s*[}\]])/g, "$1"));
   const ids = new Set();
   for (const entry of Object.values(lock.packages ?? {})) {
     const id = entry[0];
-    const at = id.lastIndexOf("@");
-    if (at > 0 && NAME.test(id.slice(0, at)) && /^\d+\.\d+\.\d+/.test(id.slice(at + 1))) ids.add(id);
+    const alias = ALIAS.exec(id);
+    const plain = REGISTRY.exec(id);
+    if (alias) ids.add(`${alias[1]}@${alias[2]}`);
+    else if (plain) ids.add(id);
+    else if (NOT_NPM.test(id)) skipped.push(id);
+    else throw new Error(`bun.lock entry ${id} is not a form this check understands`);
   }
   return ids;
 }
@@ -49,7 +59,9 @@ const packument = async (name) => {
 async function main(baseRev) {
   let base = new Set();
   try { base = lockedVersions(execFileSync("git", ["show", `${baseRev}:bun.lock`], { encoding: "utf8", maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "ignore"] })); } catch { /* no bun.lock at the base */ }
-  const fresh = added(lockedVersions(readFileSync("bun.lock", "utf8")), base);
+  const skipped = [];
+  const fresh = added(lockedVersions(readFileSync("bun.lock", "utf8"), skipped), base);
+  if (skipped.length) console.log(`not on the npm registry, not age-checked:\n  ${skipped.join("\n  ")}`);
   const young = await tooYoung(fresh, packument);
   if (young.length) {
     console.error(`bun.lock adds versions published less than ${MIN_AGE_HOURS} hours ago:\n  ${young.join("\n  ")}\nWait a day, or pin an older version.`);
