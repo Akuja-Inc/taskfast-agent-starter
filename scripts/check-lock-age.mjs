@@ -8,26 +8,24 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 export const MIN_AGE_HOURS = 24;
-const NAME = /^(@[^/@:]+\/)?[^/@:]+$/;
 
 const REGISTRY = /^((?:@[^/@]+\/)?[^/@:]+)@(\d+\.\d+\.\d+.*)$/;
-const ALIAS = /^(?:@[^/@]+\/)?[^/@:]+@npm:((?:@[^/@]+\/)?[^/@:]+)@(\d+\.\d+\.\d+.*)$/;
 const NOT_NPM = /@(?:workspace|github|git|git\+[a-z]+|file|link|https?):/;
 
-// "name@1.2.3" for every registry entry, with an alias ("a@npm:real@1.2.3") checked as the real
-// package. Workspace, git, file and tarball entries have no npm publish time: they are pushed to
-// `skipped` so the caller prints them. Any other form throws, so nothing passes unchecked.
+// "name@1.2.3" for every npm entry. Bun writes the real package name, even under an alias, and
+// an empty second field for the default npm registry; any other source or URL throws, because
+// the publish time below says nothing about a file served from elsewhere. Workspace, git, file
+// and tarball entries have no npm publish time: they go to `skipped` so the caller prints them.
+// Any other form throws, so nothing passes unchecked.
 export function lockedVersions(text, skipped = []) {
   // ponytail: bun.lock is JSON with trailing commas; stripping them is safe as no value holds ",}" or ",]".
   const lock = JSON.parse(text.replace(/,(\s*[}\]])/g, "$1"));
   const ids = new Set();
-  for (const entry of Object.values(lock.packages ?? {})) {
-    const id = entry[0];
-    const alias = ALIAS.exec(id);
-    const plain = REGISTRY.exec(id);
-    if (alias) ids.add(`${alias[1]}@${alias[2]}`);
-    else if (plain) ids.add(id);
-    else if (NOT_NPM.test(id)) skipped.push(id);
+  for (const [id, source] of Object.values(lock.packages ?? {})) {
+    if (REGISTRY.test(id)) {
+      if (source !== "") throw new Error(`bun.lock entry ${id} comes from ${JSON.stringify(source)}, not the default npm registry`);
+      ids.add(id);
+    } else if (NOT_NPM.test(id)) skipped.push(id);
     else throw new Error(`bun.lock entry ${id} is not a form this check understands`);
   }
   return ids;

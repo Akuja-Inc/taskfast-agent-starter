@@ -5,7 +5,7 @@ import { added, lockedVersions, tooYoung } from "../scripts/check-lock-age.mjs";
 
 const NOW = Date.parse("2026-12-08T12:00:00Z");
 const HOUR = 3_600_000;
-const lock = (packages: Record<string, string[]>) => `{\n  "lockfileVersion": 2,\n  "packages": {\n${Object.entries(packages).map(([key, [id]]) => `    "${key}": ["${id}", "", {}, "sha512-x"],`).join("\n")}\n  }\n}\n`;
+const lock = (packages: Record<string, string[]>) => `{\n  "lockfileVersion": 2,\n  "packages": {\n${Object.entries(packages).map(([key, [id, source = ""]]) => `    "${key}": ["${id}", "${source}", {}, "sha512-x"],`).join("\n")}\n  }\n}\n`;
 const at = (hoursAgo: number) => new Date(NOW - hoursAgo * HOUR).toISOString();
 const registry = (times: Record<string, Record<string, string>>) => async (name: string) => ({ time: times[name] });
 
@@ -15,8 +15,14 @@ it("reads registry versions from the real bun.lock, trailing commas and all", ()
   expect(ids.has("retry@0.13.1")).toBe(true);
 });
 
-it("checks an alias as the package it points to", () => {
-  expect([...lockedVersions(lock({ a: ["young@npm:real@2.0.0"], s: ["@s/x@npm:@o/real@3.1.0"] }))].sort()).toEqual(["@o/real@3.1.0", "real@2.0.0"]);
+it("checks the real package of an alias, as Bun writes it", () => {
+  // `bun add myretry@npm:retry@0.13.1` writes "myretry": ["retry@0.13.1", "", {}, "sha512-..."].
+  expect([...lockedVersions(lock({ myretry: ["retry@0.13.1"], "@s/x": ["@o/real@3.1.0"] }))].sort()).toEqual(["@o/real@3.1.0", "retry@0.13.1"]);
+});
+
+it("rejects an npm entry whose source is not the default registry, even at an unchanged name and version", () => {
+  expect(lockedVersions(lock({ a: ["a@1.0.0"] })).has("a@1.0.0")).toBe(true);
+  expect(() => lockedVersions(lock({ a: ["a@1.0.0", "https://registry.example.test/"] }))).toThrow(/not the default npm registry/);
 });
 
 it("reports workspace, git, file and tarball entries as skipped, not as checked", () => {
@@ -28,7 +34,7 @@ it("reports workspace, git, file and tarball entries as skipped, not as checked"
 
 it("fails closed on an entry form it does not understand", () => {
   expect(() => lockedVersions(lock({ a: ["a@latest"] }))).toThrow(/not a form this check understands/);
-  expect(() => lockedVersions(lock({ a: ["a@npm:b@latest"] }))).toThrow(/not a form this check understands/);
+  expect(() => lockedVersions(lock({ a: ["a@npm:b@1.0.0"] }))).toThrow(/not a form this check understands/);
 });
 
 it("keeps only versions that are new or changed against the base", () => {

@@ -365,10 +365,13 @@ No dynamic package installation or arbitrary `@ai-sdk` provider loading is suppo
 With Node 24 and Bun 1.4.5:
 
 ```bash
+node scripts/check-lock-age.mjs origin/main   # PR checkout only: refuses a locked version under 24 hours old
 bun install --frozen-lockfile   # prepare builds dist/
 bun run typecheck
 bun run test
 ```
+
+Bun checks a version's age only when it picks one, never for a version already in `bun.lock`. On a PR checkout, run `git fetch origin main` and the first line above before installing: it reads each added or changed version's npm publish time, refuses any under 24 hours old, and refuses an npm entry that does not come from the default registry. CI runs the same check.
 
 Keep `bun.lock` in step with `package.json`. `bun run build` runs the TypeScript build directly; no actor generation is needed. Do not delete `bun.lock` to resolve again: the Pi packages depend on ranges such as `chord ^1.2.0`, which a fresh resolve moves to newer releases.
 

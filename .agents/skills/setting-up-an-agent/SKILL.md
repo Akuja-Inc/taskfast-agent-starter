@@ -25,6 +25,7 @@ A request about the repository, not an agent, also lands here: a fresh clone, a 
 ```bash
 git clone https://github.com/Akuja-Inc/taskfast-agent-starter
 cd taskfast-agent-starter
+node scripts/check-lock-age.mjs origin/main   # PR checkout only: refuses a locked version under 24 hours old
 bun install --frozen-lockfile   # prepare builds dist/
 bun run typecheck
 bun run test

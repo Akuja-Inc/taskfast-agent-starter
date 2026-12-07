@@ -63,6 +63,7 @@ Never loosen a check to make a new tool fit.
 Use Node 24 and Bun 1.4.5:
 
 ```bash
+node scripts/check-lock-age.mjs origin/main   # PR checkout only: refuses a locked version under 24 hours old
 bun install --frozen-lockfile   # prepare builds dist/
 bun run typecheck
 bun run test

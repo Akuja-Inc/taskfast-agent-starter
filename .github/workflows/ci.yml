@@ -38,15 +38,16 @@ jobs:
         with:
           node-version: "24"
 
-      # A frozen install never checks the age of versions already in bun.lock, so check
-      # the versions this PR adds or changes against the base's lockfile.
+      # A frozen install never checks the age of versions already in bun.lock, so check the
+      # versions this change adds or changes against its base: the PR's base, or the commit
+      # before a push. A base that cannot be fetched is treated as having no lockfile, so
+      # every version is checked.
       - name: Locked versions are at least 24 hours old
-        if: github.event_name == 'pull_request'
         env:
-          BASE_REF: ${{ github.base_ref }}
+          BASE_REV: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          git fetch --depth=1 origin "$BASE_REF"
-          node scripts/check-lock-age.mjs FETCH_HEAD
+          git fetch --depth=1 origin "$BASE_REV" || true
+          node scripts/check-lock-age.mjs "$BASE_REV"
 
       # setup-bun caches the Bun binary only, so the package cache is saved here.
       - name: Cache Bun packages
