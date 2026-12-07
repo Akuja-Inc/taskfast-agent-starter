@@ -10,28 +10,27 @@ import { pathToFileURL } from "node:url";
 export const MIN_AGE_HOURS = 24;
 
 const REGISTRY = /^((?:@[^/@]+\/)?[^/@:]+)@(\d+\.\d+\.\d+.*)$/;
-const NOT_NPM = /@(?:workspace|github|git|git\+[a-z]+|file|link|https?):/;
+const SKIPPED = /@(?:workspace|file|link):/;
+const REMOTE = /@(?:github|git|git\+[a-z]+|https?):/;
+const CHECKSUM = /^sha512-[A-Za-z0-9+/]{86}==$/;
 
-// "name@1.2.3" for every npm entry. Bun writes the real package name, even under an alias, and
-// an empty second field for the default npm registry; any other source or URL throws, because
-// the publish time below says nothing about a file served from elsewhere. Workspace, git, file
-// and tarball entries have no npm publish time: they go to `skipped` so the caller prints them.
-// Any other form throws, so nothing passes unchecked.
 export function lockedVersions(text, skipped = []) {
   // ponytail: bun.lock is JSON with trailing commas; stripping them is safe as no value holds ",}" or ",]".
   const lock = JSON.parse(text.replace(/,(\s*[}\]])/g, "$1"));
-  const ids = new Set();
-  for (const [id, source] of Object.values(lock.packages ?? {})) {
+  const ids = new Map();
+  for (const [id, source, , checksum] of Object.values(lock.packages ?? {})) {
     if (REGISTRY.test(id)) {
       if (source !== "") throw new Error(`bun.lock entry ${id} comes from ${JSON.stringify(source)}, not the default npm registry`);
-      ids.add(id);
-    } else if (NOT_NPM.test(id)) skipped.push(id);
+      if (typeof checksum !== "string" || !CHECKSUM.test(checksum)) throw new Error(`bun.lock entry ${id} has no valid checksum`);
+      ids.set(id, checksum);
+    } else if (REMOTE.test(id)) throw new Error(`bun.lock entry ${id} is a Git or remote tarball dependency`);
+    else if (SKIPPED.test(id)) skipped.push(id);
     else throw new Error(`bun.lock entry ${id} is not a form this check understands`);
   }
   return ids;
 }
 
-export const added = (head, base) => [...head].filter((id) => !base.has(id)).sort();
+export const added = (head, base) => [...head].filter(([id, checksum]) => base.get(id) !== checksum).map(([id]) => id).sort();
 
 // Returns the ids younger than `hours`. A missing or unreadable publish time throws: fail closed.
 export async function tooYoung(ids, packument, now = Date.now(), hours = MIN_AGE_HOURS) {
@@ -48,6 +47,17 @@ export async function tooYoung(ids, packument, now = Date.now(), hours = MIN_AGE
   });
 }
 
+export async function unpublishedChecksums(ids, head, packument) {
+  const bad = [];
+  for (const id of ids) {
+    const at = id.lastIndexOf("@");
+    const published = (await packument(id.slice(0, at))).versions?.[id.slice(at + 1)]?.dist?.integrity;
+    if (typeof published !== "string") throw new Error(`no npm integrity for ${id}`);
+    if (published !== head.get(id)) bad.push(id);
+  }
+  return bad;
+}
+
 const packument = async (name) => {
   const response = await fetch(`https://registry.npmjs.org/${name.replace("/", "%2f")}`, { signal: AbortSignal.timeout(30_000) });
   if (!response.ok) throw new Error(`npm registry answered ${response.status} for ${name}`);
@@ -55,17 +65,25 @@ const packument = async (name) => {
 };
 
 async function main(baseRev) {
-  let base = new Set();
+  let base = new Map();
   try { base = lockedVersions(execFileSync("git", ["show", `${baseRev}:bun.lock`], { encoding: "utf8", maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "ignore"] })); } catch { /* no bun.lock at the base */ }
   const skipped = [];
   const fresh = added(lockedVersions(readFileSync("bun.lock", "utf8"), skipped), base);
   if (skipped.length) console.log(`not on the npm registry, not age-checked:\n  ${skipped.join("\n  ")}`);
-  const young = await tooYoung(fresh, packument);
+  const cache = new Map();
+  const cached = (name) => cache.get(name) ?? cache.set(name, packument(name)).get(name);
+  const head = lockedVersions(readFileSync("bun.lock", "utf8"));
+  const mismatched = await unpublishedChecksums(fresh, head, cached);
+  if (mismatched.length) {
+    console.error(`bun.lock checksums differ from the integrity npm publishes:\n  ${mismatched.join("\n  ")}`);
+    process.exit(1);
+  }
+  const young = await tooYoung(fresh, cached);
   if (young.length) {
     console.error(`bun.lock adds versions published less than ${MIN_AGE_HOURS} hours ago:\n  ${young.join("\n  ")}\nWait a day, or pin an older version.`);
     process.exit(1);
   }
-  console.log(`checked ${fresh.length} new or changed locked version(s); none is younger than ${MIN_AGE_HOURS} hours`);
+  console.log(`checked ${fresh.length} new or changed locked version(s); checksums match npm and none is younger than ${MIN_AGE_HOURS} hours`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
