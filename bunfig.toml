@@ -1,3 +1,6 @@
+# Do not load the root .env files into install scripts; the kit never reads repository-level settings.
+env = false
+
 [install]
 # pnpm's strict layout: a package sees only what it declares.
 linker = "isolated"

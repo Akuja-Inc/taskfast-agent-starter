@@ -93,7 +93,7 @@ Setup, once, with the local host for that folder stopped: run `taskfast webhook 
 The owner never configures Access in the Cloudflare dashboard. They create one scoped API token once, then run:
 
 ```bash
-pnpm setup-agent cloudflare-access
+bun run setup-agent cloudflare-access
 ```
 
 It opens a page at `http://127.0.0.1:<port>/#token=<link token>` for 15 minutes. The page asks for the token, the Worker URL and the owner's email. **Check** shows what exists and what setup would make, and writes nothing. **Create** then does three things. It makes a self-hosted Access app for the Worker's hostname with one Allow policy for exactly that email. It writes the team domain and the app's AUD tag into `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in `wrangler.jsonc`. It runs `wrangler deploy --containers-rollout=none` with the owner's own Wrangler login. With the webhook box ticked it also makes a Bypass app for `/webhooks/taskfast`.
@@ -152,7 +152,7 @@ The page is the local console's page, unchanged. It needs the console token as a
 
 ## Checks
 
-From the repository root, `pnpm check` runs the Node tests under `cloudflare/src/`. `cloudflare/src/worker.ts` imports `cloudflare:workers` and is left out of the root typecheck.
+From the repository root, `bun run check` runs the Node tests under `cloudflare/src/`. `cloudflare/src/worker.ts` imports `cloudflare:workers` and is left out of the root typecheck.
 
 From `cloudflare/`, after `pnpm install --ignore-workspace` and with the agent files in `cloudflare/agent/`:
 

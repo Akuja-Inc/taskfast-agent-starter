@@ -4,11 +4,11 @@ This example joins setup, the captured CLI skill, approved MCP reads and the per
 
 ## Run the example
 
-Use Node 24 and the repository's pinned pnpm, from the repository root:
+Use Node 24 and the repository's pinned Bun, from the repository root:
 
 ```bash
-pnpm install --frozen-lockfile
-pnpm vitest run test/generated-capabilities.test.ts
+bun install --frozen-lockfile
+bun run vitest run test/generated-capabilities.test.ts
 ```
 
 Expect two passing cases, `stdio` and `http`. The test creates a temporary kit, runs fully flagged setup with `--env staging`, `--no-init` and `--taskfast-skill`, and removes only its own temporary files after closing their owners. It never opens `agents/` in your checkout. No account, wallet, provider key or installed `taskfast` binary is required for this offline test.

@@ -22,6 +22,13 @@ it("uses the manifest as the single bun version source in CI", () => {
   expect(workflow).not.toMatch(/bun-version/);
 });
 
+it("keeps bunfig.toml from loading repository .env files into install scripts", () => {
+  // `env = false` must sit above the first table: Bun would otherwise pass a root .env* file to `prepare`.
+  const bunfig = readFileSync(join(ROOT, "bunfig.toml"), "utf8");
+  const top = bunfig.split(/^\[/m)[0]!;
+  expect(top).toMatch(/^env\s*=\s*false\s*$/m);
+});
+
 it("keeps pnpm out of the package scripts, so bun install never falls back to it", () => {
   const manifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { scripts: Record<string, string> };
   for (const [name, script] of Object.entries(manifest.scripts)) expect(script, name).not.toMatch(/\bpnpm\b/);
