@@ -39,7 +39,7 @@ Opening a PR for review asserts the work is DONE, not that it is far enough alon
 - [ ] **Acceptance criteria are written down and MET.** Not deferred, not "worth confirming later", not filed under "still open". An unsettled criterion is settled before review, with whoever owns the call.
 - [ ] **One coherent behavior slice works end to end**, exercised against the real boundary.
 - [ ] **Tests assert persisted outcomes and failure recovery**, not success-shaped markup. A test that passes both before and after the fix proves nothing.
-- [ ] **TUI and console changes run `pnpm tui:test`** when `src/tui/` or the console API changes: `pnpm typecheck` and `pnpm test` cover only the pure TUI modules, and CI does not run `pnpm tui:test`.
+- [ ] **TUI and console changes run `bun run tui:test`** when `src/tui/` or the console API changes: `bun run typecheck` and `bun run test` cover only the pure TUI modules, and CI does not run `bun run tui:test`.
 - [ ] **Unrelated feature expansion moved to another PR.** Defect repairs for this change stay.
 
 ## Contract proof
@@ -76,7 +76,7 @@ Opening a PR for review asserts the work is DONE, not that it is far enough alon
 For stateful changes, link the transition table and its tests. Cover the relevant state/event/outcome combinations, enabled controls, side effects, and information retained through failed retries. Name the source of external API status values and size units. For stateless changes, explain why this does not apply.
 
 ### Tests
-- Result: `pnpm check` → `Test Files  N passed (N) | Tests  N passed (N)`, or `N/A — Markdown-only change` when every changed file is Markdown (required CI checks still run).
+- Result: `bun run check` → `Test Files  N passed (N) | Tests  N passed (N)`, or `N/A — Markdown-only change` when every changed file is Markdown (required CI checks still run).
 - [ ] Happy path
 - [ ] Negative cases
 - [ ] Regression cases

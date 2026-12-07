@@ -81,7 +81,7 @@ export interface SetupOptions {
   taskfastSkill?: boolean;
 }
 
-export const USAGE = `Usage: pnpm setup-agent [options]
+export const USAGE = `Usage: bun run setup-agent [options]
 
 Sets up a model provider and one agent. Anything you leave out is asked.
 
@@ -111,7 +111,7 @@ Sets up a model provider and one agent. Anything you leave out is asked.
                           .agents/skills folder, with the CLI version and file hashes
   -h, --help              Show this help
 
-pnpm setup-agent cloudflare-access [--help]
+bun run setup-agent cloudflare-access [--help]
   Puts an agent hosted on Cloudflare behind Cloudflare Access: opens a setup page
   on this computer for your scoped API token, Worker URL and email.
   See docs/cloudflare/do-host.md.`;
@@ -574,7 +574,7 @@ export async function setup(io: SetupIO, o: SetupOptions = {}): Promise<void> {
     if (status !== 0) io.log(`\n${ran ? "taskfast init did not finish. " : ""}Run it yourself when ready:\n  cd agents/${id} && ${quoted(cliBin(io))} ${initArgs.join(" ")}`);
   }
 
-  io.log(`\nNext:\n  pnpm agents --env ${environment}`);
+  io.log(`\nNext:\n  bun run agents --env ${environment}`);
 }
 
 // Reads setup's command-line flags; throws on an unknown flag.

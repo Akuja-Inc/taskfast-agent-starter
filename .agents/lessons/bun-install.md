@@ -1,0 +1,1 @@
+- A `pnpm` left in a `package.json` script makes `bun install` run pnpm when pnpm is on PATH, so the tree ends up pnpm-built; `test/kit.test.ts` now refuses it. Keep `bun.lock` converted from the pnpm lock and never re-resolve it, because Pi's own ranges (`chord ^1.2.0`) float to newer releases. (Bun package manager PR)

@@ -1,5 +1,5 @@
 // The terminal UI against a throwaway host (test/fixtures/tui-host.mjs: temporary agent
-// folders, real stores, scripted model, fake CLI). Run with `pnpm tui:test`.
+// folders, real stores, scripted model, fake CLI). Run with `bun run tui:test`.
 import { afterAll, expect, spyOn, test } from "bun:test";
 import type { AgentRosterEntry } from "../console-lifecycle.js";
 import type { ConsoleView } from "../console.js";

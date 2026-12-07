@@ -328,7 +328,7 @@ After completing a simplification pass:
 
 - [ ] All existing tests pass without modification
 - [ ] Build succeeds with no new warnings
-- [ ] `pnpm check` passes (no new type, test or prose failures)
+- [ ] `bun run check` passes (no new type, test or prose failures)
 - [ ] Each simplification is a reviewable, incremental change
 - [ ] The diff is clean: no unrelated changes mixed in
 - [ ] Simplified code follows project conventions (checked against `AGENTS.md`)

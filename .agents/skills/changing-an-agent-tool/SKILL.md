@@ -60,15 +60,16 @@ Never loosen a check to make a new tool fit.
 
 ## 5. Check
 
-Use Node 24 and pnpm 12.12.1:
+Use Node 24 and Bun 1.4.5:
 
 ```bash
-pnpm install --frozen-lockfile   # prepare builds dist/
-pnpm typecheck
-pnpm test
+node scripts/check-lock-age.mjs origin/main   # PR checkout only: refuses a locked version under 24 hours old
+bun install --frozen-lockfile   # prepare builds dist/
+bun run typecheck
+bun run test
 ```
 
-No Bun or generation step is needed. If policy dispatch changes, cover persistent-store restart as well as argument construction: reservation and spending must commit before the CLI, limits must be rechecked at dispatch, interrupted reservations must become uncertain, and only known refusals may retry. Keep the session-scoped action ledger and UTC-day spend records permanent and unbounded. Never delete or copy live state to test a reset; use fresh temporary stores. Local tests do not prove live staging or production behavior.
+No Bun runtime or generation step is needed. If policy dispatch changes, cover persistent-store restart as well as argument construction: reservation and spending must commit before the CLI, limits must be rechecked at dispatch, interrupted reservations must become uncertain, and only known refusals may retry. Keep the session-scoped action ledger and UTC-day spend records permanent and unbounded. Never delete or copy live state to test a reset; use fresh temporary stores. Local tests do not prove live staging or production behavior.
 
 ## 6. Tell TaskFast
 
@@ -87,4 +88,4 @@ TaskFast's downstream tooling pins this repository by commit, and its `tools-con
 | `run.ts`, `listener.ts`, `pump.ts` | Console readiness is not agent readiness. ACK means durable admission. The host closes streams before stores. |
 | `console-page.ts`, `console-*.ts`, `src/tui/` | The console reads through the running host. The TUI is a separate client of the same API. |
 
-Whatever the surface: write the failing test first where the change allows, keep the change scoped to what the request needs, and run `pnpm check` before committing. Policy and storage changes also need real persistent-store restart and ownership checks, not only mocked model calls. A behavior-preserving cleanup is `simplify`, and the finished change reaches main through `ship-pr`.
+Whatever the surface: write the failing test first where the change allows, keep the change scoped to what the request needs, and run `bun run check` before committing. Policy and storage changes also need real persistent-store restart and ownership checks, not only mocked model calls. A behavior-preserving cleanup is `simplify`, and the finished change reaches main through `ship-pr`.

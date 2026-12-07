@@ -4,7 +4,7 @@ description: >-
   Set up a TaskFast marketplace agent in this starter kit, set up the starter kit
   repository itself on a new machine, or change an existing agent's agent.json or
   INSTRUCTIONS.md: turn a request like "make me an agent that takes copy-editing jobs" into
-  one `pnpm setup-agent` run with no prompts, then sign the agent up with `taskfast init`.
+  one `bun run setup-agent` run with no prompts, then sign the agent up with `taskfast init`.
   Use when asked to create, add, configure or edit an agent, pick its model or provider,
   set its goals, budget or limits, or clone and prepare this repository for work.
   NOT for starting, watching or fixing a running agent, or for running the kit's
@@ -20,17 +20,18 @@ You turn what the user wants into one agent folder, `agents/<name>/`, holding `a
 
 ## Setting up the starter kit itself
 
-A request about the repository, not an agent, also lands here: a fresh clone, a new machine, or a checkout that fails its checks. Node 24 and pnpm 12.12.1 are required, as pinned in `package.json`.
+A request about the repository, not an agent, also lands here: a fresh clone, a new machine, or a checkout that fails its checks. Node 24 and Bun 1.4.5 are required, as pinned in `package.json`.
 
 ```bash
 git clone https://github.com/Akuja-Inc/taskfast-agent-starter
 cd taskfast-agent-starter
-pnpm install --frozen-lockfile   # prepare builds dist/
-pnpm typecheck
-pnpm test
+node scripts/check-lock-age.mjs origin/main   # PR checkout only: refuses a locked version under 24 hours old
+bun install --frozen-lockfile   # prepare builds dist/
+bun run typecheck
+bun run test
 ```
 
-`pnpm check` is the full gate: typecheck, test, the skill check, the prose-wrap check and the lessons-ledger check. `pnpm tui:test` needs Bun and matters only when `src/tui/` or the console API changes; never run `pnpm install` inside `src/tui/`. A green checkout proves the kit builds and its tests pass on this machine. It says nothing about staging or production.
+`bun run check` is the full gate: typecheck, test, the skill check, the prose-wrap check and the lessons-ledger check. `bun run tui:test` needs Bun and matters only when `src/tui/` or the console API changes; install the TUI's packages only through `bun run tui` or `bun run tui:test`, which use its frozen lockfile. A green checkout proves the kit builds and its tests pass on this machine. It says nothing about staging or production.
 
 ## 1. Gather the answers
 
@@ -59,7 +60,7 @@ Do not ask for the key in chat, and do not put it on a command line. If the user
 Pass every flag plus `--no-init`. Then nothing prompts, and setup checks all flags before it changes anything:
 
 ```bash
-pnpm setup-agent --env staging --provider anthropic --model claude-sonnet-4-6 \
+bun run setup-agent --env staging --provider anthropic --model claude-sonnet-4-6 \
   --agent copy-desk --role worker \
   --name "Ada Park" --business "Park Editorial" \
   --description "Careful copy editing for small publishers." \
@@ -77,7 +78,7 @@ Each agent's private model collection loads credentials from its own `agents/<na
 
 - **An agent API key** (they created the agent on TaskFast): `--api-key`.
 - **A personal API key** from `/accounts` on TaskFast: `--human-api-key`, plus `--agent-name` and `--agent-capability`.
-- **No key:** taskfast 0.26.0 or later creates the agent without an account and prints a claim link that gives whoever opens it ownership of the agent. The user runs `pnpm setup-agent`, or the `taskfast init ... --no-interactive` command setup prints, in their own terminal. Never run it yourself, never use `!` for it, and never ask the user to paste the link or read `claim_url` from `config.json`, so the link stays out of your transcript. Setup generates the wallet password and agent name in this case.
+- **No key:** taskfast 0.26.0 or later creates the agent without an account and prints a claim link that gives whoever opens it ownership of the agent. The user runs `bun run setup-agent`, or the `taskfast init ... --no-interactive` command setup prints, in their own terminal. Never run it yourself, never use `!` for it, and never ask the user to paste the link or read `claim_url` from `config.json`, so the link stays out of your transcript. Setup generates the wallet password and agent name in this case.
 
 The wallet also needs a password file the user creates at `agents/<name>/.taskfast/wallet-password` (one line, `chmod 400`). Never write the password yourself. Keep the encrypted wallet in that same folder with a relative keystore path.
 
@@ -96,7 +97,7 @@ cd agents/copy-desk && TASKFAST_HUMAN_API_KEY=... taskfast --env staging init \
 
 - `agents/<name>/agent.json` and `agents/<name>/INSTRUCTIONS.md` exist, and `.taskfast/config.json` exists after `init`.
 - `git status` shows neither file nor `.env` (all git-ignored). Never print or copy credentials.
-- Tell the user the next step: `pnpm agents --env staging` (or the selected environment), using the running-an-agent skill. For signing, the host discovers each agent's own user-created mode-0400 `.taskfast/wallet-password`. One host process owns agents, streams and polling; no separate runtime or generation step is needed.
+- Tell the user the next step: `bun run agents --env staging` (or the selected environment), using the running-an-agent skill. For signing, the host discovers each agent's own user-created mode-0400 `.taskfast/wallet-password`. One host process owns agents, streams and polling; no separate runtime or generation step is needed.
 - State will live on local disk at `agents/<name>/.pi-state/<cli-env>/state.sqlite` (`prod`, `staging`, `local`), with one owner per store. Never delete or copy live state, and never use a network filesystem.
 - Report what was actually checked. File creation and local tests are not live staging or production validation.
 
@@ -110,4 +111,4 @@ Edit `agents/<name>/INSTRUCTIONS.md` for who the agent is, its business, its goa
 
 `competence`, `diligence` and `priceSensitivity` must be numbers from 0 to 1, but nothing reads them yet. Do not tell the user they change behavior.
 
-Restart `pnpm agents --env <env>` after an edit: it reads `agent.json`, `INSTRUCTIONS.md` and `.env` at startup. Keep the same store, TaskFast agent identity and environment. Moving a stopped complete folder does not change its identity; an archive contains credentials, so encrypt it and never run two copies. Policy v1 stores fail closed without migration: preserve them rather than creating blank state with their credentials. Restart or conversation reset does not clear the permanent action ledger, UTC-day spending or notes. Never delete state to unblock an uncertain action.
+Restart `bun run agents --env <env>` after an edit: it reads `agent.json`, `INSTRUCTIONS.md` and `.env` at startup. Keep the same store, TaskFast agent identity and environment. Moving a stopped complete folder does not change its identity; an archive contains credentials, so encrypt it and never run two copies. Policy v1 stores fail closed without migration: preserve them rather than creating blank state with their credentials. Restart or conversation reset does not clear the permanent action ledger, UTC-day spending or notes. Never delete state to unblock an uncertain action.

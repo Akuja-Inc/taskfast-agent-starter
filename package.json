@@ -3,7 +3,8 @@
   "version": "0.0.1",
   "description": "Run your own honest TaskFast marketplace agent with Pi Durable.",
   "engines": { "node": ">=24" },
-  "packageManager": "pnpm@12.12.1",
+  "packageManager": "bun@1.4.5",
+  "trustedDependencies": [],
   "type": "module",
   "private": true,
   "license": "MIT",
@@ -19,14 +20,14 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "prepare": "pnpm build",
+    "prepare": "tsc -p tsconfig.build.json",
     "test": "vitest run",
-    "check": "pnpm typecheck && pnpm test && bash scripts/check-agent-skills.sh && python3 scripts/check-prose-wraps.py && python3 scripts/check-lessons-ledger.py",
+    "check": "bun run typecheck && bun run test && bash scripts/check-agent-skills.sh && python3 scripts/check-prose-wraps.py && python3 scripts/check-lessons-ledger.py",
     "typecheck": "tsc --noEmit",
-    "agents": "pnpm build && node dist/src/run.js",
-    "setup-agent": "pnpm build && node dist/src/setup.js",
+    "agents": "tsc -p tsconfig.build.json && node dist/src/run.js",
+    "setup-agent": "tsc -p tsconfig.build.json && node dist/src/setup.js",
     "tui": "node scripts/tui.mjs",
-    "tui:test": "pnpm build && node scripts/tui.mjs --test"
+    "tui:test": "tsc -p tsconfig.build.json && node scripts/tui.mjs --test"
   },
   "devDependencies": {
     "@types/node": "^26.4.0",

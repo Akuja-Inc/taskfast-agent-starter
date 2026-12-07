@@ -188,9 +188,9 @@ describe("setup", () => {
   });
 
   it.each([
-    ["staging", ["--env", "staging", "init", "--keystore-path=.taskfast/wallet.json"], "pnpm agents --env staging"],
-    ["development", ["--env", "local", "init", "--keystore-path=.taskfast/wallet.json"], "pnpm agents --env development"],
-    ["production", ["init", "--keystore-path=.taskfast/wallet.json"], "pnpm agents"],
+    ["staging", ["--env", "staging", "init", "--keystore-path=.taskfast/wallet.json"], "bun run agents --env staging"],
+    ["development", ["--env", "local", "init", "--keystore-path=.taskfast/wallet.json"], "bun run agents --env development"],
+    ["production", ["init", "--keystore-path=.taskfast/wallet.json"], "bun run agents"],
   ])("uses --env %s without asking where the agent runs", async (env, args, next) => {
     const k = kit(["anthropic", "w", "sk-x", "", ...worker("")]);
     await k.run({ env });

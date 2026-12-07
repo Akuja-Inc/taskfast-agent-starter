@@ -1,4 +1,4 @@
-// `pnpm tui '<console link>'`: runs under Bun (scripts/tui.mjs). The token stays in
+// `bun run tui '<console link>'`: runs under Bun (scripts/tui.mjs). The token stays in
 // memory: it is never written, logged or put in the window title.
 import { spawn } from "node:child_process";
 import { render } from "@opentui/solid";

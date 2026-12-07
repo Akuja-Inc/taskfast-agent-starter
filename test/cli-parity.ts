@@ -2,7 +2,7 @@ import type { ToolSpec } from "../src/core/tools.js";
 
 // Keeps the TOOLS table and the taskfast CLI from drifting apart. The CLI side is the raw
 // `--help` text of every command in fixtures/cli/surface.json (re-captured with
-// scripts/capture-cli-surface.mjs, never by `pnpm check`); cli-parity.test.ts runs the
+// scripts/capture-cli-surface.mjs, never by `bun run check`); cli-parity.test.ts runs the
 // check offline. It fails when a tool passes a flag or a value the CLI's own argument
 // parser refuses, and when a CLI command has neither a tool nor a reason below.
 

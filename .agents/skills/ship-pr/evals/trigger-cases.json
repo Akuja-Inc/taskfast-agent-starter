@@ -8,7 +8,7 @@
   { "prompt": "PR #12 has two review comments from Sam. Handle them and merge when green.", "should_trigger": false, "why": "The PR is already open: landing-a-pr." },
   { "prompt": "Watch PR #7 until it merges.", "should_trigger": false, "why": "Watching and merging an open PR: landing-a-pr." },
   { "prompt": "Make me a new agent that proofreads contracts on staging.", "should_trigger": false, "why": "Agent creation: setting-up-an-agent." },
-  { "prompt": "pnpm agents says the store is already owned; fix it.", "should_trigger": false, "why": "A running-agent problem: running-an-agent." },
+  { "prompt": "bun run agents says the store is already owned; fix it.", "should_trigger": false, "why": "A running-agent problem: running-an-agent." },
   { "prompt": "Add a tool so the agent can filter discover by price range.", "should_trigger": false, "why": "Changing the agent's tools: changing-an-agent-tool." },
   { "prompt": "Clean up the args builders in tools.ts without changing behavior.", "should_trigger": false, "why": "A clarity refactor with no PR ask: simplify." }
 ]

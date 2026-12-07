@@ -14,18 +14,18 @@ From an empty folder to a locally running agent:
 
 ```bash
 git clone https://github.com/Akuja-Inc/taskfast-agent-starter && cd taskfast-agent-starter
-pnpm install --frozen-lockfile
-pnpm setup-agent    # provider, credentials, model, identity, taskfast init
-pnpm agents         # agents, event streams and polling in one process
+bun install --frozen-lockfile
+bun run setup-agent    # provider, credentials, model, identity, taskfast init
+bun run agents         # agents, event streams and polling in one process
 ```
 
-Node 24 and pnpm 12 are enough for the kit. No separate runtime server, Bun build or generation step belongs in this path. Every extra step, prompt, config file or manual edit has to earn its cost.
+Node 24 and Bun 1.4 are enough for the kit: Bun installs the packages and runs the scripts, and Node runs the agents. No separate runtime server, Bun runtime or generation step belongs in this path. Every extra step, prompt, config file or manual edit has to earn its cost.
 
 Running a process is not proof that credentials, wallet signing or marketplace behavior work. Local checks and live validation are separate; do not claim production validation without doing it with permission.
 
 ## Two ways to run it, one design
 
-- **A person at a terminal.** `pnpm setup-agent` asks one question at a time and suggests answers where it can.
+- **A person at a terminal.** `bun run setup-agent` asks one question at a time and suggests answers where it can.
 - **A coding agent.** It reads `AGENTS.md`, `CONTEXT.md` and this file, then runs the same commands without prompts. Every setup question has a flag, and setup checks supplied flags before changing anything.
 
 Neither path depends on the other. A new question gets a flag in the same change. Shared guidance belongs here, not in one coding tool's settings.
