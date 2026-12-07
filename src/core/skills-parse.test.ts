@@ -85,6 +85,21 @@ it.each(Object.entries(fixtures))("parseSkills matches loadSkills: %s", (_name, 
   expect(enabledMemory).toEqual(enabledDisk);
 });
 
+it.each([
+  "file and folder differing only by case",
+  "two files differing only by case",
+  "twenty skills",
+])("loadSkills gives the same outcome whatever order readdir lists a folder in: %s", (name) => {
+  const fixture = fixtures[name]!;
+  const root = onDisk(fixture);
+  const real = vi.mocked(fs.readdirSync).getMockImplementation()!;
+  const listing = real as unknown as (...args: unknown[]) => unknown[];
+  vi.mocked(fs.readdirSync).mockImplementation(((...args: unknown[]) => [...listing(...args)].reverse()) as unknown as typeof fs.readdirSync);
+  try {
+    expect(outcome(() => loadSkills(root, { includeDisabled: true }))).toEqual(outcome(() => parseSkills(entries(fixture), [], { includeDisabled: true })));
+  } finally { vi.mocked(fs.readdirSync).mockImplementation(real); }
+});
+
 it("parseSkills fails closed on a disabled name that is not installed", () => {
   expect(() => parseSkills([{ path: "a", kind: "dir" }, { path: "a/SKILL.md", kind: "file", text: doc("a") }], ["ghost"])).toThrow(/not installed/);
 });

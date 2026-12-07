@@ -48,7 +48,7 @@ export async function runAgents(o: RunOptions): Promise<void> {
     const config = parseTaskfastConfig(readFileSync(configPath, "utf8"), env, ".taskfast/config.json", "set it explicitly with taskfast config set environment prod|staging|local in this folder after checking the account");
     return { configPath, config };
   }
-  const discovered = existsSync(o.agentsDir) ? readdirSync(o.agentsDir).filter((id) => existsSync(join(o.agentsDir, id, "agent.json"))) : [];
+  const discovered = existsSync(o.agentsDir) ? readdirSync(o.agentsDir).sort().filter((id) => existsSync(join(o.agentsDir, id, "agent.json"))) : [];
   if (!discovered.length) throw new Error(`no agents: put one in ${o.agentsDir}/<id>/ with agent.json and ${INSTRUCTIONS_PATH} (copy a folder from examples/)`);
   const excluded: string[] = [];
   const elsewhere = new Set<string>();

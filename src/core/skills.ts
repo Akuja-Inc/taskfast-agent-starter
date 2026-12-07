@@ -54,8 +54,11 @@ function frontmatter(text: string, where: string): { name?: string; description?
 
 export type SkillEntry = { path: string; kind: "dir" } | { path: string; kind: "file"; text?: string };
 
+// Code-unit order, so the first error and the file order do not depend on the runtime's readdir order.
+const byName = (a: { name: string }, b: { name: string }) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+
 function walk(o: { root: string; dir: string; depth: number; inside: Map<string, SkillEntry>; where: string; count: { n: number } }): void {
-  for (const entry of readdirSync(join(o.root, o.dir), { withFileTypes: true })) {
+  for (const entry of readdirSync(join(o.root, o.dir), { withFileTypes: true }).sort(byName)) {
     const path = o.dir ? `${o.dir}/${entry.name}` : entry.name;
     const where = `${o.where}/${path}`;
     if (entry.isSymbolicLink()) bad(`${where} is a symlink; copy the file into the skill instead`);
@@ -179,7 +182,7 @@ function refuseSymlink(entry: { isSymbolicLink(): boolean }, where: string): voi
 export function countSkillFolders(agentDir: string): number {
   const root = folderFile({ agentDir, path: SKILLS_PATH, resource: "skills folder" });
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return 0;
-  const entries = readdirSync(root, { withFileTypes: true });
+  const entries = readdirSync(root, { withFileTypes: true }).sort(byName);
   for (const entry of entries) refuseSymlink(entry, `${SKILLS_PATH}/${entry.name}`);
   return entries.filter((entry) => !entry.name.startsWith(".") && entry.isDirectory()).length;
 }
