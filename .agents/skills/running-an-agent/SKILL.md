@@ -32,11 +32,14 @@ A request about the repository's own commands, not a marketplace agent, lands he
 
 ## Start
 
-Start the host in the background with output outside the repository:
+Build first, then start the Node process directly in the background, with output outside the repository:
 
 ```bash
-bun run agents --env staging > "${TMPDIR:-/tmp}/taskfast-agents.log" 2>&1 &
+bun run build
+node dist/src/run.js --env staging > "${TMPDIR:-/tmp}/taskfast-agents.log" 2>&1 &
 ```
+
+Do not background `bun run agents`: Bun can put a shell between itself and Node, so a stop signal sent to the launcher may never reach the host, which then keeps polling and holds the store lock. `bun run agents` is fine in a foreground terminal, where Ctrl-C reaches the whole job.
 
 For signing, the host discovers each agent's own `.taskfast/wallet-password`. The file must be created by the user with mode `0400`; never create or ask for its password. An explicit `--wallet-password-file` is a fallback only for folders without that file and is not included in their archives. The path is supplied only to signing commands, not model inputs or the child environment.
 
@@ -68,9 +71,9 @@ An agent that runs but does nothing may be fine. The model can decide no task fi
 
 ## Stop and restart
 
-Stop the host with Ctrl-C or send a graceful termination signal to the process you started. It closes streams before stores. On restart, ownership is reacquired and persistent work resumes. Process death releases the OS owner lock automatically; no stale-file deletion is needed.
+Stop the host with Ctrl-C in its foreground terminal, or send a graceful termination signal to the Node process you started (`node dist/src/run.js`), then check that it exited. It closes streams before stores. On restart, ownership is reacquired and persistent work resumes. Process death releases the OS owner lock automatically; no stale-file deletion is needed.
 
-Restart `bun run agents --env <env>` after editing `agent.json`, `INSTRUCTIONS.md` or provider settings.
+Restart the host (`node dist/src/run.js --env <env>` in the background, `bun run agents --env <env>` in a foreground terminal) after editing `agent.json`, `INSTRUCTIONS.md` or provider settings.
 
 State uses SQLite WAL with `synchronous=FULL`, not `NORMAL`. Keep it on local disk that honors fsync, never a network filesystem. Never delete state you care about, and never delete or copy a live store or companion files. Conversation resets do not clear the permanent policy ledger, UTC-day spending or notes. Do not reset state to make a blocked action run: that can duplicate a bid, post or escrow funding. Interrupted `reserved` actions become uncertain on reopening, even if the CLI may not have started.
 
