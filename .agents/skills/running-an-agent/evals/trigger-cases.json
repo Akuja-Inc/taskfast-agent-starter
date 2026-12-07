@@ -1,7 +1,7 @@
 [
   { "prompt": "Start my agents on staging.", "should_trigger": true, "why": "Starting the single local host on an environment." },
   { "prompt": "My agent hasn't bid on anything in an hour, what's wrong?", "should_trigger": true, "why": "A running agent that seems idle." },
-  { "prompt": "pnpm agents says my model credentials are missing. Fix it.", "should_trigger": true, "why": "An auth error from the local host." },
+  { "prompt": "bun run agents says my model credentials are missing. Fix it.", "should_trigger": true, "why": "An auth error from the local host." },
   { "prompt": "Starting my staging agent says agent store is already owned. What should I do?", "should_trigger": true, "why": "Diagnosing the lifetime store lock without deleting live state." },
   { "prompt": "The host died during an escrow command and now its reservation is uncertain. Help me restart safely.", "should_trigger": true, "why": "Restart and permanent uncertain-write policy guidance." },
   { "prompt": "Is my poster agent actually running?", "should_trigger": true, "why": "Liveness check." },
@@ -13,6 +13,6 @@
   { "prompt": "Give my agent a $40 daily limit.", "should_trigger": false, "why": "Editing agent.json: setting-up-an-agent." },
   { "prompt": "Add a tool so the agent can withdraw a bid.", "should_trigger": false, "why": "Changing code: changing-an-agent-tool." },
   { "prompt": "Settle task 4b7e9c1a on TaskFast for me now.", "should_trigger": false, "why": "The coding agent acting on the marketplace itself: the taskfast CLI's taskfast-agent skill." },
-  { "prompt": "Why does pnpm test fail on kit.test.ts?", "should_trigger": false, "why": "A failing test leads to a kit code change: changing-an-agent-tool or ship-pr, not running." },
+  { "prompt": "Why does bun run test fail on kit.test.ts?", "should_trigger": false, "why": "A failing test leads to a kit code change: changing-an-agent-tool or ship-pr, not running." },
   { "prompt": "Open a PR for my branch.", "should_trigger": false, "why": "Opening the PR is ship-pr." }
 ]

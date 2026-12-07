@@ -5,7 +5,7 @@
   { "prompt": "Review the diff I just pushed and simplify anything more complicated than it needs to be.", "should_trigger": true, "why": "A simplification pass over recent changes." },
   { "prompt": "Replace the nested ternaries in console-page.ts with something a new contributor can read.", "should_trigger": true, "why": "Readability refactor with no behavior change." },
   { "prompt": "Add a tool so the agent can filter bids by price range.", "should_trigger": false, "why": "A new behavior: changing-an-agent-tool." },
-  { "prompt": "Run pnpm test and open a PR for my timeline.ts change.", "should_trigger": false, "why": "Shipping an existing change: ship-pr." },
+  { "prompt": "Run bun run test and open a PR for my timeline.ts change.", "should_trigger": false, "why": "Shipping an existing change: ship-pr." },
   { "prompt": "Give my agent a daily spend cap of $25.", "should_trigger": false, "why": "Editing agent.json: setting-up-an-agent." },
   { "prompt": "The freeze button on the console does nothing; make it freeze spending.", "should_trigger": false, "why": "A behavior fix, not a simplification: ship-pr." },
   { "prompt": "My agent stopped bidding after the restart. Why?", "should_trigger": false, "why": "A running-agent question: running-an-agent." }

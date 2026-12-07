@@ -1,6 +1,6 @@
-// `pnpm tui '<console link>'` runs the terminal UI under Bun; `pnpm tui:test` typechecks
-// it and runs its smoke test. Only the TUI needs Bun: pnpm agents, the build and the
-// tests never do. The TUI's own pinned packages (src/tui/package.json) install here.
+// `bun run tui '<console link>'` runs the terminal UI under Bun; `bun run tui:test` typechecks
+// it and runs its smoke test. Bun installs the packages and runs scripts, but only the TUI
+// runs on it: `bun run agents`, the build and the tests still run on Node. The TUI's own pinned packages (src/tui/package.json) install here.
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -11,7 +11,7 @@ const run = (command, args, env = process.env) => {
   if (result.status !== 0) process.exit(result.status ?? 1);
 };
 if (spawnSync("bun", ["--version"], { stdio: "ignore" }).error) {
-  process.stderr.write("The terminal UI runs under Bun. Install it from https://bun.sh (curl -fsSL https://bun.sh/install | bash), open a new terminal, and run pnpm tui again. pnpm agents does not need Bun.\n");
+  process.stderr.write("The terminal UI runs under Bun. Install it from https://bun.sh (curl -fsSL https://bun.sh/install | bash), open a new terminal, and run bun run tui again.\n");
   process.exit(1);
 }
 run("bun", ["install", "--frozen-lockfile", "--silent"]);
@@ -23,6 +23,6 @@ if (process.argv[2] === "--test") {
   // environment. A link given to this launcher instead sits in its argv and, as the README
   // warns, in the process list and the shell history.
   const link = process.argv[2] ?? process.env.TASKFAST_CONSOLE_URL;
-  if (process.argv[2] !== undefined) process.stderr.write("A console link on the command line leaks through the process list and your shell history; prefer TASKFAST_CONSOLE_URL=… pnpm tui.\n");
+  if (process.argv[2] !== undefined) process.stderr.write("A console link on the command line leaks through the process list and your shell history; prefer TASKFAST_CONSOLE_URL=… bun run tui.\n");
   run("bun", ["main.tsx"], { ...process.env, ...(link === undefined ? {} : { TASKFAST_CONSOLE_URL: link }) });
 }

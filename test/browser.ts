@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect } from "vitest";
 
 // Shared Chromium DevTools harness for the optional real-browser tests. No browser dependency.
-// TASKFAST_BROWSER=/path/to/chromium pnpm exec vitest run test/console-navigation-browser.test.ts
+// TASKFAST_BROWSER=/path/to/chromium bun run vitest run test/console-navigation-browser.test.ts
 export const browserPath = process.env.TASKFAST_BROWSER;
 
 const browserHelpers = `window.navTest = {

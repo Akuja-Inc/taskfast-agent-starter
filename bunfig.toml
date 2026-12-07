@@ -1,0 +1,8 @@
+# Do not load the root .env files into install scripts; the kit never reads repository-level settings.
+env = false
+
+[install]
+# pnpm's strict layout: a package sees only what it declares.
+linker = "isolated"
+# pnpm 12 refuses releases younger than 1440 minutes; bun counts seconds.
+minimumReleaseAge = 86400

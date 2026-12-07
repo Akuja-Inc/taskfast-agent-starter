@@ -21,8 +21,8 @@ The manager records apply request identities so a lost acknowledgement does not 
 ## Local proof
 
 ```bash
-pnpm vitest run test/capabilities.test.ts test/capability-activation.test.ts src/core/agent-quiesce.test.ts
-pnpm check
+bun run vitest run test/capabilities.test.ts test/capability-activation.test.ts src/core/agent-quiesce.test.ts
+bun run check
 ```
 
 The integration test publishes a staged skill and reopens a real SQLite store, checking that a completed marketplace action and the owner's Pause choice survive unchanged. Other tests exercise local stdio and Streamable HTTP fixtures, credential redaction, explicit approval, stale revisions, import failures, cancellation and journal recovery. No live marketplace, model provider or third-party MCP service is exercised.

@@ -503,7 +503,7 @@ it("takes the console link from the argument or TASKFAST_CONSOLE_URL, and never 
   for (const [arg, env] of refusals) {
     let message = "";
     try { parseLink(arg, env); } catch (error) { message = (error as Error).message; }
-    expect(message).toMatch(/pnpm tui/);
+    expect(message).toMatch(/bun run tui/);
     expect(message).not.toContain(token.slice(0, 16));
   }
 });

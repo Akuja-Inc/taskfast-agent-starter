@@ -1,6 +1,6 @@
 // Regenerates the state.sqlite checked in beside this file. Run it only on a
 // checkout whose @earendil-works/pi-durable and pi-ai resolve to 1.1.0, after
-// `pnpm build`:
+// `bun run build`:
 //
 //   node test/fixtures/pi-1.1.0-store/make-store.mjs            # crash mid-write
 //   node test/fixtures/pi-1.1.0-store/make-store.mjs --checkpoint <sqlite>

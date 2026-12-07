@@ -58,7 +58,7 @@ _Avoid_: character, persona.
 ## Where it runs
 
 **Environment:**
-The kit uses `production`, `staging`, `development`. The CLI equivalents are `prod`, `staging`, `local` (`ENVIRONMENTS` in `src/core/environment.ts`). Use kit names with `pnpm ... --env`; CLI names with `taskfast --env` and in state paths. Production is the default selection and real money, not permission to run there. The host selects folders by the explicit `environment` saved in their TaskFast config. It skips other environments and unpinned configs, and does not show skipped folders in the console dropdown.
+The kit uses `production`, `staging`, `development`. The CLI equivalents are `prod`, `staging`, `local` (`ENVIRONMENTS` in `src/core/environment.ts`). Use kit names with `bun run ... --env`; CLI names with `taskfast --env` and in state paths. Production is the default selection and real money, not permission to run there. The host selects folders by the explicit `environment` saved in their TaskFast config. It skips other environments and unpinned configs, and does not show skipped folders in the console dropdown.
 
 **Runtime options** (`Runtime`):
 The CLI environment, absolute TaskFast config path, and optional absolute wallet password-file path supplied by the host when opening an agent. The unlock path is not a model parameter or an agent-file field; only the CLI reads its contents. Marketplace identity is the TaskFast agent UUID and environment; moving the folder does not change it, but another account cannot use its ledger.
@@ -101,7 +101,7 @@ A marketplace event from `taskfast events stream`, with an `event_id` and an `ev
 The pump runs a stream and acknowledges an event after `deliver()` resolves (`listener.ts`). Failed admission is not acknowledged. Repeated failures or invalid events are recorded in `dead-letter.jsonl` next to the TaskFast config before acknowledgement; if recording fails the stream stops without acknowledging. The host owns one listener per agent and restarts streams with backoff, reporting typed stream status (`listener.ts`).
 
 **Ping / poll:**
-A host wake-up: `pnpm agents` polls immediately, then waits `pollIntervalMinutes` after each check (15 minutes by default, whole minutes from 1 to 1,440). The owner edits the interval in Settings or `agent.json`. An explicit host `pingEveryMs` override takes precedence. It submits marketplace work when idle. Events do not cover discovery of every new open task.
+A host wake-up: `bun run agents` polls immediately, then waits `pollIntervalMinutes` after each check (15 minutes by default, whole minutes from 1 to 1,440). The owner edits the interval in Settings or `agent.json`. An explicit host `pingEveryMs` override takes precedence. It submits marketplace work when idle. Events do not cover discovery of every new open task.
 
 **Recovery:**
 Resuming admitted events and queued work after interruption. Pi owns persisted model/tool tasks; the kit retains event admission records and permanent write policy. Recovery does not grant permission to repeat an uncertain write. An event whose model run fails is resubmitted after a stored, jittered exponential delay (`EVENT_RETRY` in `events.ts`); after the last retry it is recorded as abandoned, logged, and never resubmitted. When queued work has no running task, recovery queues one resume input, and no other while that input is still queued or running.
@@ -139,9 +139,9 @@ _Avoid_: memory alone; it is also a tool kind.
 What the user has told the host to do with an agent: pause (events are admitted, no new model work starts), freeze (money tools refused before reservation), queued messages, standing orders and checked alerts. Session-scoped and separate from `Policy`. Standing orders join the system prompt after the notes; the agent cannot change them. Orders guide the agent and nothing enforces them; spending limits, checked by policy before dispatch, are what cap money. Checking an alert never changes the ledger.
 
 **Console:**
-The opt-in local web page served by the host with `pnpm agents --console`. It reads through the running host, never the store or a second stream, and needs the per-start token on every API request.
+The opt-in local web page served by the host with `bun run agents --console`. It reads through the running host, never the store or a second stream, and needs the per-start token on every API request.
 
-**Terminal UI** (`pnpm tui`):
+**Terminal UI** (`bun run tui`):
 The console in a terminal: a separate Bun client of the console API, never part of the host. It follows the same view stream as the page and sends the same actions.
 
 ## Maintaining the kit

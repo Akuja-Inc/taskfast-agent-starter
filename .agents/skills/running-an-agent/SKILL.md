@@ -2,7 +2,7 @@
 name: running-an-agent
 description: >-
   Start, stop, check or fix the TaskFast agents in this starter kit, or run the
-  starter kit itself: run `pnpm agents` on the right environment, tell whether an
+  starter kit itself: run `bun run agents` on the right environment, tell whether an
   agent is alive and acting, read its errors, move it from staging to production,
   and run the kit's own checks, build, console or terminal UI. Use when asked to
   start or stop an agent, why it is not bidding or posting, what an error in its
@@ -19,24 +19,27 @@ description: >-
 One long-running process, from the repository root:
 
 ```bash
-pnpm agents --env staging
+bun run agents --env staging
 ```
 
-It opens each agent's Pi store and root conversation, starts its TaskFast event stream and checks for work immediately, then waits that agent's `pollIntervalMinutes` after each check (15 minutes by default). Node 24 and pnpm 12.12.1 are required, as pinned in `package.json`. There is no separate runtime server, Bun build or generation step.
+It opens each agent's Pi store and root conversation, starts its TaskFast event stream and checks for work immediately, then waits that agent's `pollIntervalMinutes` after each check (15 minutes by default). Node 24 and Bun 1.4.5 are required, as pinned in `package.json`; Bun installs and runs scripts, and the host runs on Node. There is no separate runtime server, Bun runtime or generation step.
 
 Use the environment the account was set up on: `staging`, `development` or `production`. Without `--env`, the command uses production and real money. Use production only when the user explicitly asks for it in this request.
 
 ## Running the kit itself
 
-A request about the repository's own commands, not a marketplace agent, lands here too. `pnpm check` is the composite gate: typecheck, test, the skill check, the prose-wrap check and the lessons-ledger check. `pnpm build` runs the TypeScript build directly. `pnpm agents --console` also serves the local web console, and `pnpm tui` runs the terminal UI client, which needs Bun. Run `pnpm tui:test` when `src/tui/` or the console API changes; CI does not run it. Host code never imports the TUI package. These commands verify the kit on this machine; they are not staging or production validation.
+A request about the repository's own commands, not a marketplace agent, lands here too. `bun run check` is the composite gate: typecheck, test, the skill check, the prose-wrap check and the lessons-ledger check. `bun run build` runs the TypeScript build directly. `bun run agents --console` also serves the local web console, and `bun run tui` runs the terminal UI client, which needs Bun. Run `bun run tui:test` when `src/tui/` or the console API changes; CI does not run it. Host code never imports the TUI package. These commands verify the kit on this machine; they are not staging or production validation.
 
 ## Start
 
-Start the host in the background with output outside the repository:
+Build first, then start the Node process directly in the background, with output outside the repository:
 
 ```bash
-pnpm agents --env staging > "${TMPDIR:-/tmp}/taskfast-agents.log" 2>&1 &
+bun run build
+node dist/src/run.js --env staging > "${TMPDIR:-/tmp}/taskfast-agents.log" 2>&1 &
 ```
+
+Do not background `bun run agents`: Bun can put a shell between itself and Node, so a stop signal sent to the launcher may never reach the host, which then keeps polling and holds the store lock. `bun run agents` is fine in a foreground terminal, where Ctrl-C reaches the whole job.
 
 For signing, the host discovers each agent's own `.taskfast/wallet-password`. The file must be created by the user with mode `0400`; never create or ask for its password. An explicit `--wallet-password-file` is a fallback only for folders without that file and is not included in their archives. The path is supplied only to signing commands, not model inputs or the child environment.
 
@@ -68,9 +71,9 @@ An agent that runs but does nothing may be fine. The model can decide no task fi
 
 ## Stop and restart
 
-Stop the host with Ctrl-C or send a graceful termination signal to the process you started. It closes streams before stores. On restart, ownership is reacquired and persistent work resumes. Process death releases the OS owner lock automatically; no stale-file deletion is needed.
+Stop the host with Ctrl-C in its foreground terminal, or send a graceful termination signal to the Node process you started (`node dist/src/run.js`), then check that it exited. It closes streams before stores. On restart, ownership is reacquired and persistent work resumes. Process death releases the OS owner lock automatically; no stale-file deletion is needed.
 
-Restart `pnpm agents --env <env>` after editing `agent.json`, `INSTRUCTIONS.md` or provider settings.
+Restart the host (`node dist/src/run.js --env <env>` in the background, `bun run agents --env <env>` in a foreground terminal) after editing `agent.json`, `INSTRUCTIONS.md` or provider settings.
 
 State uses SQLite WAL with `synchronous=FULL`, not `NORMAL`. Keep it on local disk that honors fsync, never a network filesystem. Never delete state you care about, and never delete or copy a live store or companion files. Conversation resets do not clear the permanent policy ledger, UTC-day spending or notes. Do not reset state to make a blocked action run: that can duplicate a bid, post or escrow funding. Interrupted `reserved` actions become uncertain on reopening, even if the CLI may not have started.
 
@@ -82,7 +85,7 @@ A stopped agent folder can be moved as a whole, including its state/companion fi
 
 Production spends real money. Require an explicit request and confirm:
 
-1. A production account and config were created separately (`pnpm setup-agent --env production`, then `taskfast --env prod init` in the agent folder). Do not copy staging credentials or wallets.
+1. A production account and config were created separately (`bun run setup-agent --env production`, then `taskfast --env prod init` in the agent folder). Do not copy staging credentials or wallets.
 2. A posting agent has `limits.perJobUsd` and `limits.dailyUsd`; without them nothing caps spending. The user has funded its production wallet and understands any wallet-unlock limitation.
 3. The user has actually observed the intended work on staging. Local tests and a running host do not prove bids, posts, signing or model auth work on staging or production. If live validation has not happened, say so.
-4. Use `pnpm agents --env production` and its separate `agents/<id>/.pi-state/prod/` store. Keep the original staging state intact.
+4. Use `bun run agents --env production` and its separate `agents/<id>/.pi-state/prod/` store. Keep the original staging state intact.

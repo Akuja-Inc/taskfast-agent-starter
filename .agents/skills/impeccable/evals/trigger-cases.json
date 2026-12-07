@@ -7,6 +7,6 @@
   { "prompt": "Open a PR for my console-page changes and fill in the whole template.", "should_trigger": false, "why": "Opening a PR for finished work: ship-pr." },
   { "prompt": "Give my agent a daily spend cap of $25.", "should_trigger": false, "why": "Agent configuration: setting-up-an-agent." },
   { "prompt": "Add a tool so the agent can filter discover by price range.", "should_trigger": false, "why": "Changing the agent's tools: changing-an-agent-tool." },
-  { "prompt": "pnpm agents says the store is already owned; fix it.", "should_trigger": false, "why": "A running-agent problem with no UI: running-an-agent." },
+  { "prompt": "bun run agents says the store is already owned; fix it.", "should_trigger": false, "why": "A running-agent problem with no UI: running-an-agent." },
   { "prompt": "deliver() acknowledges an event twice after a restart. Find out why.", "should_trigger": false, "why": "Backend event admission, not a frontend interface." }
 ]

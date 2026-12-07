@@ -1,6 +1,6 @@
-// The link `pnpm agents --console` prints, from the argument or TASKFAST_CONSOLE_URL.
+// The link `bun run agents --console` prints, from the argument or TASKFAST_CONSOLE_URL.
 // Errors never repeat the link: it holds the token.
-const USAGE = "pnpm tui '<link printed by pnpm agents --console>', or set TASKFAST_CONSOLE_URL";
+const USAGE = "bun run tui '<link printed by bun run agents --console>', or set TASKFAST_CONSOLE_URL";
 export function parseLink(arg: string | undefined, env: string | undefined): { origin: string; token: string } {
   const link = arg ?? env;
   if (!link) throw new Error(`no console link: ${USAGE}`);
