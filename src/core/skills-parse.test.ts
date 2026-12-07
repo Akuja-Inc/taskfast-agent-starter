@@ -85,6 +85,32 @@ it.each(Object.entries(fixtures))("parseSkills matches loadSkills: %s", (_name, 
   expect(enabledMemory).toEqual(enabledDisk);
 });
 
+it("loadSkills names the same file in a case collision from a descending readdir as parseSkills does", () => {
+  const fixture = fixtures["file and folder differing only by case"]!;
+  const root = onDisk(fixture);
+  const real = vi.mocked(fs.readdirSync).getMockImplementation()!;
+  const listing = real as unknown as (...args: unknown[]) => { name: string }[];
+  // A known descending listing: without the sort, guide.md (the folder) comes before Guide.md (the file).
+  vi.mocked(fs.readdirSync).mockImplementation(((...args: unknown[]) => [...listing(...args)].sort((x, y) => (x.name < y.name ? 1 : x.name > y.name ? -1 : 0))) as unknown as typeof fs.readdirSync);
+  try {
+    const fromDisk = outcome(() => loadSkills(root, { includeDisabled: true }));
+    expect(fromDisk).toEqual({ error: ".agents/skills/a/guide.md differs only by case from a file" });
+    expect(fromDisk).toEqual(outcome(() => parseSkills(entries(fixture), [], { includeDisabled: true })));
+  } finally { vi.mocked(fs.readdirSync).mockImplementation(real); }
+});
+
+it("loadSkills lists a skill's files in code-unit order from a descending readdir", () => {
+  const root = onDisk({ files: { "a/SKILL.md": doc("a"), "a/b.md": "b", "a/c.md": "c", "a/Z.md": "z", "a/sub/x.md": "x", "a/sub/a.md": "y" } });
+  const real = vi.mocked(fs.readdirSync).getMockImplementation()!;
+  const listing = real as unknown as (...args: unknown[]) => { name: string }[];
+  // A known descending listing, whatever the filesystem would have returned.
+  vi.mocked(fs.readdirSync).mockImplementation(((...args: unknown[]) => [...listing(...args)].sort((x, y) => (x.name < y.name ? 1 : x.name > y.name ? -1 : 0))) as unknown as typeof fs.readdirSync);
+  try {
+    // Uppercase sorts before lowercase by code unit; a locale sort would put b.md and c.md first.
+    expect([...loadSkills(root)[0]!.files.keys()]).toEqual(["SKILL.md", "Z.md", "b.md", "c.md", "sub/a.md", "sub/x.md"]);
+  } finally { vi.mocked(fs.readdirSync).mockImplementation(real); }
+});
+
 it("parseSkills fails closed on a disabled name that is not installed", () => {
   expect(() => parseSkills([{ path: "a", kind: "dir" }, { path: "a/SKILL.md", kind: "file", text: doc("a") }], ["ghost"])).toThrow(/not installed/);
 });
