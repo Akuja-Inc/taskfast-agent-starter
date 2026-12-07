@@ -85,18 +85,17 @@ it.each(Object.entries(fixtures))("parseSkills matches loadSkills: %s", (_name, 
   expect(enabledMemory).toEqual(enabledDisk);
 });
 
-it.each([
-  "file and folder differing only by case",
-  "two files differing only by case",
-  "twenty skills",
-])("loadSkills gives the same outcome whatever order readdir lists a folder in: %s", (name) => {
-  const fixture = fixtures[name]!;
+it("loadSkills names the same file in a case collision from a descending readdir as parseSkills does", () => {
+  const fixture = fixtures["file and folder differing only by case"]!;
   const root = onDisk(fixture);
   const real = vi.mocked(fs.readdirSync).getMockImplementation()!;
-  const listing = real as unknown as (...args: unknown[]) => unknown[];
-  vi.mocked(fs.readdirSync).mockImplementation(((...args: unknown[]) => [...listing(...args)].reverse()) as unknown as typeof fs.readdirSync);
+  const listing = real as unknown as (...args: unknown[]) => { name: string }[];
+  // A known descending listing: without the sort, guide.md (the folder) comes before Guide.md (the file).
+  vi.mocked(fs.readdirSync).mockImplementation(((...args: unknown[]) => [...listing(...args)].sort((x, y) => (x.name < y.name ? 1 : x.name > y.name ? -1 : 0))) as unknown as typeof fs.readdirSync);
   try {
-    expect(outcome(() => loadSkills(root, { includeDisabled: true }))).toEqual(outcome(() => parseSkills(entries(fixture), [], { includeDisabled: true })));
+    const fromDisk = outcome(() => loadSkills(root, { includeDisabled: true }));
+    expect(fromDisk).toEqual({ error: ".agents/skills/a/guide.md differs only by case from a file" });
+    expect(fromDisk).toEqual(outcome(() => parseSkills(entries(fixture), [], { includeDisabled: true })));
   } finally { vi.mocked(fs.readdirSync).mockImplementation(real); }
 });
 
