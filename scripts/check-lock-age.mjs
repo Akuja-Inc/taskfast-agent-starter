@@ -33,30 +33,30 @@ export function lockedVersions(text, skipped = []) {
 
 export const added = (head, base) => [...head].filter(([id, checksum]) => base.get(id) !== checksum).map(([id]) => id).sort();
 
-// Returns the ids younger than `hours`. A missing or unreadable publish time throws: fail closed.
-export async function tooYoung(ids, packument, now = Date.now(), hours = MIN_AGE_HOURS) {
-  const names = [...new Set(ids.map((id) => id.slice(0, id.lastIndexOf("@"))))];
-  const times = new Map();
-  for (let at = 0; at < names.length; at += 8) {
-    await Promise.all(names.slice(at, at + 8).map(async (name) => times.set(name, (await packument(name)).time ?? {})));
-  }
-  return ids.filter((id) => {
-    const at = id.lastIndexOf("@");
-    const published = Date.parse(times.get(id.slice(0, at))[id.slice(at + 1)]);
-    if (Number.isNaN(published)) throw new Error(`no npm publish time for ${id}`);
-    return now - published < hours * 3_600_000;
-  });
-}
-
-export async function unpublishedChecksums(ids, head, packument) {
-  const bad = [];
+export async function checkRegistry(ids, head, packument, now = Date.now(), hours = MIN_AGE_HOURS) {
+  const byName = new Map();
   for (const id of ids) {
-    const at = id.lastIndexOf("@");
-    const published = (await packument(id.slice(0, at))).versions?.[id.slice(at + 1)]?.dist?.integrity;
-    if (typeof published !== "string") throw new Error(`no npm integrity for ${id}`);
-    if (published !== head.get(id)) bad.push(id);
+    const name = id.slice(0, id.lastIndexOf("@"));
+    byName.set(name, [...(byName.get(name) ?? []), id]);
   }
-  return bad;
+  const names = [...byName.keys()];
+  const young = [];
+  const mismatched = [];
+  for (let at = 0; at < names.length; at += 8) {
+    await Promise.all(names.slice(at, at + 8).map(async (name) => {
+      const reply = await packument(name);
+      for (const id of byName.get(name)) {
+        const version = id.slice(name.length + 1);
+        const published = Date.parse(reply.time?.[version]);
+        if (Number.isNaN(published)) throw new Error(`no npm publish time for ${id}`);
+        const integrity = reply.versions?.[version]?.dist?.integrity;
+        if (typeof integrity !== "string") throw new Error(`no npm integrity for ${id}`);
+        if (integrity !== head.get(id)) mismatched.push(id);
+        if (now - published < hours * 3_600_000) young.push(id);
+      }
+    }));
+  }
+  return { young: young.sort(), mismatched: mismatched.sort() };
 }
 
 const packument = async (name) => {
@@ -69,17 +69,14 @@ async function main(baseRev) {
   let base = new Map();
   try { base = lockedVersions(execFileSync("git", ["show", `${baseRev}:bun.lock`], { encoding: "utf8", maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "ignore"] })); } catch { /* no bun.lock at the base */ }
   const skipped = [];
-  const fresh = added(lockedVersions(readFileSync("bun.lock", "utf8"), skipped), base);
+  const head = lockedVersions(readFileSync("bun.lock", "utf8"), skipped);
+  const fresh = added(head, base);
   if (skipped.length) console.log(`not on the npm registry, not age-checked:\n  ${skipped.join("\n  ")}`);
-  const cache = new Map();
-  const cached = (name) => cache.get(name) ?? cache.set(name, packument(name)).get(name);
-  const head = lockedVersions(readFileSync("bun.lock", "utf8"));
-  const mismatched = await unpublishedChecksums(fresh, head, cached);
+  const { young, mismatched } = await checkRegistry(fresh, head, packument);
   if (mismatched.length) {
     console.error(`bun.lock checksums differ from the integrity npm publishes:\n  ${mismatched.join("\n  ")}`);
     process.exit(1);
   }
-  const young = await tooYoung(fresh, cached);
   if (young.length) {
     console.error(`bun.lock adds versions published less than ${MIN_AGE_HOURS} hours ago:\n  ${young.join("\n  ")}\nWait a day, or pin an older version.`);
     process.exit(1);
