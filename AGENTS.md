@@ -47,9 +47,9 @@ These rules come from the coordinator's property and mutation test work (Akuja-I
 
 - Before you write the test, read the code against the rule text and note each mismatch. A mismatch gets a GitHub issue or an operator ruling before any fix.
 - Name the rule that each test checks, in the `it` or `describe` name: an AGENTS.md line, a `docs/` page or the OpenAPI contract.
-- Give each rule one test case for each single fault of a good world: start from a fixture where every condition holds, and break one condition per case. Random generation alone misses rare combinations.
-- Make a fake match the whole request (a stub `fetch`, a CLI recorder or an MCP stub: method, URL or argv, and body) and record each request it does not expect. Assert that this list is empty after the call, because a `catch` in the code under test can hide a thrown error.
-- Mutation runs, if used, stay advisory and never gate. The evidence that a test can fail is a hand-break table: change one production line, run the tests, restore the line and record the result. Call a surviving mutant "equivalent" only after a recorded run fails to tell it apart from the original. Otherwise call it an "accepted gap".
+- For each valid case, start the test from a passing example. If the case has independent preconditions, break one at a time and check the expected result. A rule with several valid outcomes needs one passing example for each. Random generation alone misses rare combinations.
+- Make a fake match the whole request (a stub `fetch`, a CLI recorder or an MCP stub: method, URL or argv, body and any header the rule requires or forbids, for example that an API key is absent) and record each request it does not expect. Assert that this list is empty after the call, because a `catch` in the code under test can hide a thrown error.
+- Mutation runs, if used, stay advisory and never gate. The evidence that a test can fail is a hand-break table: change one production line, run the tests, restore the line and record the result. A green run does not prove a mutant equivalent: record the one-line change and which rule test failed, restore the line and confirm that test passes. Call a surviving mutant "equivalent" only if you can show why no input can change the behavior the rule requires. Otherwise add a distinguishing test or record an "accepted gap".
 
 ### Rules the code depends on
 
