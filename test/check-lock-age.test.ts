@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -124,22 +124,27 @@ it("fails closed when the registry has no publish time for a version", async () 
 it("exits 1 when a checksum changed at the same version and npm publishes the old one, and contacts no npm when nothing changed", () => {
   const env = { ...process.env };
   for (const name of execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" }).split("\n")) delete env[name];
+  const gitEnv = { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
   const dir = mkdtempSync(join(tmpdir(), "lock-age-"));
-  const git = (...args: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "ignore", env });
-  git("init", "-q");
-  writeFileSync(join(dir, "bun.lock"), lock({ a: ["a@1.0.0"] }));
-  git("add", "."); git("commit", "-qm", "base");
-  writeFileSync(join(dir, "bun.lock"), lock({ a: ["a@1.0.0", "", sum("b")] }));
-  const answers = join(dir, "answers.mjs");
-  const refuses = join(dir, "refuses.mjs");
-  writeFileSync(answers, `globalThis.fetch = async () => Response.json(${JSON.stringify(reply({ "1.0.0": at(1000) }, sum("a")))});\n`);
-  writeFileSync(refuses, `globalThis.fetch = async () => { throw new Error("npm contacted"); };\n`);
-  const run = (stub: string) => spawnSync("node", ["--import", stub, join(import.meta.dirname, "..", "scripts", "check-lock-age.mjs"), "HEAD"], { cwd: dir, encoding: "utf8", env });
-  const changed = run(answers);
-  expect(changed.status).toBe(1);
-  expect(changed.stderr).toContain("a@1.0.0");
-  writeFileSync(join(dir, "bun.lock"), lock({ a: ["a@1.0.0"] }));
-  const unchanged = run(refuses);
-  expect(unchanged.stderr).not.toContain("npm contacted");
-  expect(unchanged.status).toBe(0);
+  try {
+    const git = (...args: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "ignore", env: gitEnv });
+    git("init", "-q", "--template=");
+    writeFileSync(join(dir, "bun.lock"), lock({ a: ["a@1.0.0"] }));
+    git("add", "."); git("commit", "-qm", "base");
+    writeFileSync(join(dir, "bun.lock"), lock({ a: ["a@1.0.0", "", sum("b")] }));
+    const answers = join(dir, "answers.mjs");
+    const refuses = join(dir, "refuses.mjs");
+    writeFileSync(answers, `globalThis.fetch = async () => Response.json(${JSON.stringify(reply({ "1.0.0": at(1000) }, sum("a")))});\n`);
+    writeFileSync(refuses, `globalThis.fetch = async () => { throw new Error("npm contacted"); };\n`);
+    const run = (stub: string) => spawnSync("node", ["--import", stub, join(import.meta.dirname, "..", "scripts", "check-lock-age.mjs"), "HEAD"], { cwd: dir, encoding: "utf8", env: gitEnv });
+    const changed = run(answers);
+    expect(changed.status).toBe(1);
+    expect(changed.stderr).toContain("bun.lock checksums differ from the integrity npm publishes:\n  a@1.0.0");
+    writeFileSync(join(dir, "bun.lock"), lock({ a: ["a@1.0.0"] }));
+    const unchanged = run(refuses);
+    expect(unchanged.stderr).not.toContain("npm contacted");
+    expect(unchanged.status).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
