@@ -121,19 +121,25 @@ it("fails closed when the registry has no publish time for a version", async () 
   await expect(checkRegistry(["a@1.0.0"], head, async () => ({}), NOW)).rejects.toThrow(/no npm publish time/);
 });
 
-it("exits 1 when a checksum changed at the same version and npm publishes the old one", () => {
+it("exits 1 when a checksum changed at the same version and npm publishes the old one, and contacts no npm when nothing changed", () => {
+  const env = { ...process.env };
+  for (const name of execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" }).split("\n")) delete env[name];
   const dir = mkdtempSync(join(tmpdir(), "lock-age-"));
-  const git = (...args: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "ignore" });
+  const git = (...args: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "ignore", env });
   git("init", "-q");
   writeFileSync(join(dir, "bun.lock"), lock({ a: ["a@1.0.0"] }));
   git("add", "."); git("commit", "-qm", "base");
   writeFileSync(join(dir, "bun.lock"), lock({ a: ["a@1.0.0", "", sum("b")] }));
-  const stub = join(dir, "stub.mjs");
-  writeFileSync(stub, `globalThis.fetch = async () => Response.json(${JSON.stringify(reply({ "1.0.0": at(1000) }, sum("a")))});\n`);
-  const run = () => spawnSync("node", ["--import", stub, join(import.meta.dirname, "..", "scripts", "check-lock-age.mjs"), "HEAD"], { cwd: dir, encoding: "utf8" });
-  const result = run();
-  expect(result.status).toBe(1);
-  expect(result.stderr).toContain("a@1.0.0");
+  const answers = join(dir, "answers.mjs");
+  const refuses = join(dir, "refuses.mjs");
+  writeFileSync(answers, `globalThis.fetch = async () => Response.json(${JSON.stringify(reply({ "1.0.0": at(1000) }, sum("a")))});\n`);
+  writeFileSync(refuses, `globalThis.fetch = async () => { throw new Error("npm contacted"); };\n`);
+  const run = (stub: string) => spawnSync("node", ["--import", stub, join(import.meta.dirname, "..", "scripts", "check-lock-age.mjs"), "HEAD"], { cwd: dir, encoding: "utf8", env });
+  const changed = run(answers);
+  expect(changed.status).toBe(1);
+  expect(changed.stderr).toContain("a@1.0.0");
   writeFileSync(join(dir, "bun.lock"), lock({ a: ["a@1.0.0"] }));
-  expect(run().status).toBe(0);
+  const unchanged = run(refuses);
+  expect(unchanged.stderr).not.toContain("npm contacted");
+  expect(unchanged.status).toBe(0);
 });
