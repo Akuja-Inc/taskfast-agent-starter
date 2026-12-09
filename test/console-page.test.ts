@@ -2770,18 +2770,36 @@ it("a poll tick between a touch release and its click on Add keeps Add and sends
   const { page, calls, add } = await refusedWithFocusedAdd();
   const button = add.querySelector('button')!;
   page.document.activeElement = null;
-  page.events.get('pointerdown')?.({ pointerId: 1, pointerType: 'touch' });
-  page.events.get('pointerup')?.({ pointerId: 1, pointerType: 'touch' });
+  page.events.get('pointerdown')?.({ pointerId: 1, pointerType: 'touch', target: button });
+  page.events.get('pointerup')?.({ pointerId: 1, pointerType: 'touch', target: button });
   page.tick();
   await settle();
   expect(page.app.contains(button)).toBe(true);
-  page.events.get('click')?.({});
+  page.events.get('click')?.({ target: button });
   add.listeners.submit[0]({ preventDefault() {} });
   await settle();
   expect(calls.filter(([method]) => method === 'POST').length).toBe(1);
   page.tick();
   await settle();
   expect(carryButtons(page).length).toBeGreaterThan(0);
+});
+
+// starter#224: only the tap's own click releases the hold; an unrelated click must not.
+it("a click elsewhere between a touch release on Add and its delayed click keeps Add, and exactly one request is sent", async () => {
+  const { page, calls, add } = await refusedWithFocusedAdd();
+  const button = add.querySelector('button')!;
+  const elsewhere = page.app.querySelector('header')!;
+  page.document.activeElement = null;
+  page.events.get('pointerdown')?.({ pointerId: 1, pointerType: 'touch', target: button });
+  page.events.get('pointerup')?.({ pointerId: 1, pointerType: 'touch', target: button });
+  page.events.get('click')?.({ target: elsewhere });
+  page.tick();
+  await settle();
+  expect(page.app.contains(button)).toBe(true);
+  page.events.get('click')?.({ target: button });
+  add.listeners.submit[0]({ preventDefault() {} });
+  await settle();
+  expect(calls.filter(([method]) => method === 'POST').length).toBe(1);
 });
 
 it("a touch release with no click stops holding the redraw after the timeout", async () => {
