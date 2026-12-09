@@ -1,12 +1,14 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { CapabilityManager, recoverCapabilities } from "../src/capabilities.js";
 import type { CapabilityApplyHandle } from "../src/capability-types.js";
 import { loadSkills } from "../src/core/skills.js";
 import { loadMcpConfig } from "../src/core/mcp-config.js";
 import { FIXTURE, approve, expectGone } from "./mcp-fixture.js";
+import { JPEG } from "./fixtures/mcp/jpeg.mjs";
 
 const dirs: string[] = [];
 const managers: CapabilityManager[] = [];
@@ -409,4 +411,39 @@ it("offers the image server as a preset that runs through test, approval and app
   expect(readFileSync(join(dir, "mcp.json"), "utf8")).not.toContain(token);
   expect(readFileSync(join(dir, ".mcp.env"), "utf8")).toContain(token);
   expect(loadMcpConfig(dir)[0]).toMatchObject({ name: "images", tools: { generate_image: tool.hash } });
+});
+
+// The bundled server runs with Cloudflare faked in its own process, so no request leaves the machine.
+async function imageSetup(extra: Record<string, string> = {}) {
+  const dir = folder(); const m = manager(dir); const log = join(dir, "requests.log");
+  const config = (await m.view()).presets[0]!.config;
+  if (!("command" in config)) throw new Error("the preset runs a local program");
+  const stub = pathToFileURL(join(import.meta.dirname, "fixtures/mcp/fake-cloudflare.mjs")).href;
+  const withStub = { ...config, env: { ...config.env, NODE_OPTIONS: "NODE_OPTIONS", FAKE_CF_LOG: "FAKE_CF_LOG", ...Object.fromEntries(Object.keys(extra).map((key) => [key, key])) } };
+  const secrets = { CLOUDFLARE_ACCOUNT_ID: "acct-9082", CLOUDFLARE_API_TOKEN: "cf-token-4417", NODE_OPTIONS: `--import=${stub}`, FAKE_CF_LOG: log, ...extra };
+  const tested = await cmd(m, "test", { name: "images", config: withStub, secrets, consent: true });
+  return { m, log, config: withStub, secrets, tested };
+}
+const requests = (log: string) => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).length : 0;
+
+it("makes no generation request until the owner asks for a test image, then returns one preview", async () => {
+  const { m, log, config, secrets, tested } = await imageSetup();
+  expect(requests(log)).toBe(0);
+  expect(tested.test!.preview).toBeUndefined();
+  await expect(cmd(m, "generate-test", { name: "images", config, secrets, consent: false, testId: tested.test!.testId })).rejects.toThrow("consent");
+  expect(requests(log)).toBe(0);
+  const shown = await cmd(m, "generate-test", { name: "images", config, secrets, consent: true, testId: tested.test!.testId });
+  expect(requests(log)).toBe(1);
+  expect(shown.test!.preview).toEqual({ mimeType: "image/jpeg", data: JPEG.toString("base64") });
+  for (const sentinel of ["cf-token-4417", "acct-9082"]) expect(JSON.stringify(await m.view())).not.toContain(sentinel);
+});
+
+it("refuses a test image for a stale test and reports a failure without the credential", async () => {
+  const { m, log, config, secrets, tested } = await imageSetup({ FAKE_CF_FAIL: "fail-on-purpose" });
+  await expect(cmd(m, "generate-test", { name: "images", config, secrets: { ...secrets, CLOUDFLARE_API_TOKEN: "other" }, consent: true, testId: tested.test!.testId })).rejects.toMatchObject({ status: 409 });
+  expect(requests(log)).toBe(0);
+  const failure = await cmd(m, "generate-test", { name: "images", config, secrets, consent: true, testId: tested.test!.testId }).catch((error: unknown) => error as Error);
+  expect(failure).toBeInstanceOf(Error);
+  expect(String((failure as Error).message)).not.toContain("cf-token-4417");
+  expect(JSON.stringify(await m.view())).not.toContain("cf-token-4417");
 });

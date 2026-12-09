@@ -7,7 +7,7 @@ import { folderFile, syncDirectory, writeFileAtomic } from "./core/folder.js";
 import { exportTaskfastSkill, mergeProvenance, SkillExportError, TASKFAST_SKILL, type ExportedSkill } from "./skill-export.js";
 import { loadSkills, MAX_FILE_BYTES, parseSkills, SKILLS_PATH, type SkillEntry } from "./core/skills.js";
 import { loadMcpConfig, MAX_CONFIG_BYTES, MAX_SECRETS_BYTES, MCP_CONFIG, MCP_SECRETS, parseMcpConfig, redact, SECRET_NAME, SERVER_NAME } from "./core/mcp-config.js";
-import { discoverMcp } from "./core/mcp.js";
+import { callMcpImage, discoverMcp } from "./core/mcp.js";
 import type { CapabilityApply, CapabilityCommand, CapabilityManagerOptions, CapabilityPreset, CapabilityServer, CapabilityServerConfig, CapabilitySkill, CapabilityTest, CapabilityView } from "./capability-types.js";
 
 function imagePreset(): CapabilityPreset[] {
@@ -278,6 +278,7 @@ function parseCommand(action: string, input: unknown): CapabilityCommand {
     case "remove-server": only("name"); return { action, revision, name: named(body.name) };
     case "remove-credential": only("name"); return { action, revision, name: text(body.name) };
     case "test": only("name", "config", "secrets", "consent"); return { action, revision, name: named(body.name), config: serverConfig(body.config), secrets: body.secrets, consent: body.consent };
+    case "generate-test": only("name", "config", "secrets", "consent", "testId"); return { action, revision, name: named(body.name), config: serverConfig(body.config), secrets: body.secrets, consent: body.consent, testId: text(body.testId) };
     case "server": only("name", "config", "secrets", "enabled", "testId", "approved");
       return { action, revision, name: named(body.name), config: serverConfig(body.config), secrets: body.secrets, enabled: boolean(body.enabled), testId: optionalText(body.testId), approved: body.approved };
     default: return fail("Unknown capability action");
@@ -487,12 +488,12 @@ export class CapabilityManager {
       const { name } = command;
       if (this.serverView(draft.snapshot).some((server) => server.credentials.includes(name))) fail("Credential is still used by a server");
       const values = vault(draft.snapshot); if (!(name in values)) fail("Credential is not configured"); delete values[name]; setVault(draft.snapshot, values);
-    } else if (command.action === "test" || command.action === "server") {
+    } else if (command.action === "test" || command.action === "server" || command.action === "generate-test") {
       const { name, config } = command;
       const values = { ...vault(draft.snapshot), ...secretInput(command.secrets) };
       const publicFields = JSON.stringify([name, config, Object.keys(values), "url" in config ? decodeURIComponent(config.url) : ""]);
       if (Object.values(values).some((secret) => secret && publicFields.includes(JSON.stringify(secret).slice(1, -1)))) fail("Credentials cannot appear in public server fields");
-      const enabled = command.action === "test" ? true : command.enabled;
+      const enabled = command.action === "server" ? command.enabled : true;
       const parsed = parseMcpConfig(this.dir, { servers: { [name]: { ...config, tools: {}, enabled } } }, new Map(Object.entries(values)))[0];
       const fingerprint = hash({ name, config, values, revision: rev, draft: revision(draft.snapshot) });
       if (command.action === "test") {
@@ -505,6 +506,19 @@ export class CapabilityManager {
         const view: CapabilityTest = { name, testId: randomUUID(), tools };
         if (this.tests.size >= 8) this.tests.delete(this.tests.keys().next().value!);
         this.tests.set(view.testId, { fingerprint, view }); this.latestTest = view;
+        return this.view();
+      }
+      if (command.action === "generate-test") {
+        if (command.consent !== true) fail("Explicit owner consent is required before generating a test image");
+        const record = this.tests.get(command.testId);
+        if (!record || record.fingerprint !== fingerprint) throw new CapabilityError("Test is stale; test this configuration again", 409);
+        const tool = record.view.tools.find((candidate) => candidate.name === "generate_image" && !candidate.blocked);
+        if (!tool) fail("This server offers no reviewed generate_image tool");
+        this.testing = new AbortController();
+        try { record.view.preview = await callMcpImage(parsed!, tool, { prompt: "a small red circle on a white background", steps: 1 }, { signal: this.testing.signal }); }
+        catch { throw new CapabilityError("Test image failed; verify credentials and Cloudflare usage limits"); }
+        finally { this.testing = undefined; }
+        this.latestTest = record.view;
         return this.view();
       }
       const tested = command.testId === undefined ? undefined : this.tests.get(command.testId);
