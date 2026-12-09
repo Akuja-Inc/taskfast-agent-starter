@@ -426,24 +426,36 @@ async function imageSetup(extra: Record<string, string> = {}) {
 }
 const requests = (log: string) => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).length : 0;
 
-it("makes no generation request until the owner asks for a test image, then returns one preview", async () => {
+const approvalOf = (tested: Awaited<ReturnType<typeof imageSetup>>["tested"]) => ({ name: "generate_image", hash: tested.test!.tools.find((tool) => tool.name === "generate_image")!.hash, read: true });
+const FAILED = "Test image failed; verify credentials and Cloudflare usage limits";
+
+it("AGENTS.md: connection test lists tools only; an approved, consented test makes one request and returns one preview", async () => {
   const { m, log, config, secrets, tested } = await imageSetup();
   expect(requests(log)).toBe(0);
   expect(tested.test!.preview).toBeUndefined();
-  await expect(cmd(m, "generate-test", { name: "images", config, secrets, consent: false, testId: tested.test!.testId })).rejects.toThrow("consent");
+  const approved = approvalOf(tested);
+  await expect(cmd(m, "generate-test", { name: "images", config, secrets, consent: false, testId: tested.test!.testId, approved })).rejects.toThrow("consent");
   expect(requests(log)).toBe(0);
-  const shown = await cmd(m, "generate-test", { name: "images", config, secrets, consent: true, testId: tested.test!.testId });
+  const shown = await cmd(m, "generate-test", { name: "images", config, secrets, consent: true, testId: tested.test!.testId, approved });
   expect(requests(log)).toBe(1);
   expect(shown.test!.preview).toEqual({ mimeType: "image/jpeg", data: JPEG.toString("base64") });
   for (const sentinel of ["cf-token-4417", "acct-9082"]) expect(JSON.stringify(await m.view())).not.toContain(sentinel);
 });
 
-it("refuses a test image for a stale test and reports a failure without the credential", async () => {
-  const { m, log, config, secrets, tested } = await imageSetup({ FAKE_CF_FAIL: "fail-on-purpose" });
-  await expect(cmd(m, "generate-test", { name: "images", config, secrets: { ...secrets, CLOUDFLARE_API_TOKEN: "other" }, consent: true, testId: tested.test!.testId })).rejects.toMatchObject({ status: 409 });
+it.each([["no approval", () => undefined], ["an unread approval", (a: Record<string, unknown>) => ({ ...a, read: false })], ["another tool", (a: Record<string, unknown>) => ({ ...a, name: "other" })], ["the wrong hash", (a: Record<string, unknown>) => ({ ...a, hash: "not-the-reviewed-hash" })]])("AGENTS.md owner approves an MCP tool: %s makes no generation request", async (_why, change) => {
+  const { m, log, config, secrets, tested } = await imageSetup();
+  await expect(cmd(m, "generate-test", { name: "images", config, secrets, consent: true, testId: tested.test!.testId, approved: change(approvalOf(tested)) })).rejects.toThrow();
   expect(requests(log)).toBe(0);
-  const failure = await cmd(m, "generate-test", { name: "images", config, secrets, consent: true, testId: tested.test!.testId }).catch((error: unknown) => error as Error);
+});
+
+it("AGENTS.md: a changed secret makes the test stale (409) and a provider failure reports only a fixed message without either credential", async () => {
+  const { m, log, config, secrets, tested } = await imageSetup({ FAKE_CF_FAIL: "fail-on-purpose" });
+  const approved = approvalOf(tested);
+  await expect(cmd(m, "generate-test", { name: "images", config, secrets: { ...secrets, CLOUDFLARE_API_TOKEN: "other" }, consent: true, testId: tested.test!.testId, approved })).rejects.toMatchObject({ status: 409 });
+  expect(requests(log)).toBe(0);
+  const failure = await cmd(m, "generate-test", { name: "images", config, secrets, consent: true, testId: tested.test!.testId, approved }).catch((error: unknown) => error as Error);
+  expect(requests(log)).toBe(1);
   expect(failure).toBeInstanceOf(Error);
-  expect(String((failure as Error).message)).not.toContain("cf-token-4417");
-  expect(JSON.stringify(await m.view())).not.toContain("cf-token-4417");
+  expect((failure as Error).message).toBe(FAILED);
+  for (const text of [(failure as Error).message, JSON.stringify(await m.view())]) for (const sentinel of ["cf-token-4417", "acct-9082"]) expect(text).not.toContain(sentinel);
 });

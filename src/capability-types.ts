@@ -56,7 +56,7 @@ export type CapabilityCommand = { revision: unknown } & (
   | { action: "skill"; name: string; operation: unknown }
   | { action: "remove-server" | "remove-credential"; name: string }
   | { action: "test"; name: string; config: CapabilityServerConfig; secrets: unknown; consent: unknown }
-  | { action: "generate-test"; name: string; config: CapabilityServerConfig; secrets: unknown; consent: unknown; testId: string }
+  | { action: "generate-test"; name: string; config: CapabilityServerConfig; secrets: unknown; consent: unknown; testId: string; approved: unknown }
   | { action: "server"; name: string; config: CapabilityServerConfig; secrets: unknown; enabled: boolean; testId: string | undefined; approved: unknown }
 );
 export interface CapabilityManagerOptions {

@@ -278,7 +278,7 @@ function parseCommand(action: string, input: unknown): CapabilityCommand {
     case "remove-server": only("name"); return { action, revision, name: named(body.name) };
     case "remove-credential": only("name"); return { action, revision, name: text(body.name) };
     case "test": only("name", "config", "secrets", "consent"); return { action, revision, name: named(body.name), config: serverConfig(body.config), secrets: body.secrets, consent: body.consent };
-    case "generate-test": only("name", "config", "secrets", "consent", "testId"); return { action, revision, name: named(body.name), config: serverConfig(body.config), secrets: body.secrets, consent: body.consent, testId: text(body.testId) };
+    case "generate-test": only("name", "config", "secrets", "consent", "testId", "approved"); return { action, revision, name: named(body.name), config: serverConfig(body.config), secrets: body.secrets, consent: body.consent, testId: text(body.testId), approved: body.approved };
     case "server": only("name", "config", "secrets", "enabled", "testId", "approved");
       return { action, revision, name: named(body.name), config: serverConfig(body.config), secrets: body.secrets, enabled: boolean(body.enabled), testId: optionalText(body.testId), approved: body.approved };
     default: return fail("Unknown capability action");
@@ -512,8 +512,9 @@ export class CapabilityManager {
         if (command.consent !== true) fail("Explicit owner consent is required before generating a test image");
         const record = this.tests.get(command.testId);
         if (!record || record.fingerprint !== fingerprint) throw new CapabilityError("Test is stale; test this configuration again", 409);
+        const approval = object(command.approved); fields(approval, ["name", "hash", "read"]);
         const tool = record.view.tools.find((candidate) => candidate.name === "generate_image" && !candidate.blocked);
-        if (!tool) fail("This server offers no reviewed generate_image tool");
+        if (!tool || approval.read !== true || approval.name !== tool.name || approval.hash !== tool.hash) fail("Approve the reviewed generate_image tool before generating a test image");
         this.testing = new AbortController();
         try { record.view.preview = await callMcpImage(parsed!, tool, { prompt: "a small red circle on a white background", steps: 1 }, { signal: this.testing.signal }); }
         catch { throw new CapabilityError("Test image failed; verify credentials and Cloudflare usage limits"); }

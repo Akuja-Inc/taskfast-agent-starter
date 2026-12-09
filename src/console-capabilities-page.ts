@@ -501,15 +501,16 @@ export function capabilitiesPage(deps: {
         const panel = el("fieldset", {}, el("legend", { text: tool.name }), para(tool.description, ""),
           el("details", {}, el("summary", { text: "Review input and output schemas" }), el("pre", { text: JSON.stringify({ input: tool.inputSchema, output: tool.outputSchema }, null, 2) })),
           el("details", {}, el("summary", { text: "Server claims · not independently verified" }), el("pre", { text: JSON.stringify(tool.annotations ?? {}, null, 2) })), para("Definition fingerprint: " + tool.hash));
-        panel.append(tool.blocked ? para("Unavailable: known write or unsafe tool. It cannot be approved.", "error") : check("I reviewed this contract and approve " + tool.name + " as a read", editor.approved.has(tool.name), (value) => { if (value) editor.approved.add(tool.name); else editor.approved.delete(tool.name); s.dirty = true; }));
-        if (tool.name === "generate_image" && !tool.blocked && editor.approved.has(tool.name)) {
-          const run = button("Generate test image", async () => {
+        let run: HTMLElement | undefined;
+        panel.append(tool.blocked ? para("Unavailable: known write or unsafe tool. It cannot be approved.", "error") : check("I reviewed this contract and approve " + tool.name + " as a read", editor.approved.has(tool.name), (value) => { if (value) editor.approved.add(tool.name); else editor.approved.delete(tool.name); s.dirty = true; if (run) disable(run, !editor.approved.has(tool.name) || s.busy); }));
+        if (tool.name === "generate_image" && !tool.blocked) {
+          run = button("Generate test image", async () => {
             if (s.busy) return;
-            const epoch = s.epoch; disable(run, true);
-            const data = await command(s, "generate-test", { name: editor.name, config: configOf(editor), secrets: secretsOf(editor), consent: true, testId: editor.test!.testId }, { stay: true, revision: editor.revision });
+            const epoch = s.epoch; disable(run!, true);
+            const data = await command(s, "generate-test", { name: editor.name, config: configOf(editor), secrets: secretsOf(editor), consent: true, testId: editor.test!.testId, approved: { name: tool.name, hash: tool.hash, read: true } }, { stay: true, revision: editor.revision });
             if (current !== s || epoch !== s.epoch) return;
-            if (data?.test?.preview) { editor.test = data.test; editor.revision = data.revision; s.revision = data.revision; draw(s); } else disable(run, false);
-          }, { disabled: s.busy });
+            if (data?.test?.preview) { editor.test = data.test; editor.revision = data.revision; s.revision = data.revision; draw(s); } else disable(run!, false);
+          }, { disabled: s.busy || !editor.approved.has(tool.name) });
           panel.append(para("Generates one small image with your Cloudflare account. This is one request that counts toward your Cloudflare usage and may incur charges.", "note"), run);
           if (editor.test.preview) {
             // The page policy has no img-src, so decode the bytes and draw them; nothing is fetched.
