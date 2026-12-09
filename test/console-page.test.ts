@@ -2802,14 +2802,32 @@ it("a click elsewhere between a touch release on Add and its delayed click keeps
   expect(calls.filter(([method]) => method === 'POST').length).toBe(1);
 });
 
+it("a mouse click on the padding of the form around Add does not release the touch hold", async () => {
+  const { page, calls, add } = await refusedWithFocusedAdd();
+  const button = add.querySelector('button')!;
+  page.document.activeElement = null;
+  page.events.get('pointerdown')?.({ pointerId: 1, pointerType: 'touch', target: button });
+  page.events.get('pointerup')?.({ pointerId: 1, pointerType: 'touch', target: button });
+  page.events.get('click')?.({ target: add, pointerId: 9, pointerType: 'mouse' });
+  page.events.get('click')?.({ target: add });
+  page.tick();
+  await settle();
+  expect(page.app.contains(button)).toBe(true);
+  page.events.get('click')?.({ target: button, pointerId: 1, pointerType: 'touch' });
+  page.tick();
+  await settle();
+  expect(page.app.contains(button)).toBe(false);
+  expect(calls.filter(([method]) => method === 'POST').length).toBe(0);
+});
+
 it("a touch release with no click stops holding the redraw after the timeout", async () => {
   const { page } = await refusedWithFocusedAdd();
   const now = vi.spyOn(Date, 'now');
   const start = Date.now();
   now.mockReturnValue(start);
   page.document.activeElement = null;
-  page.events.get('pointerdown')?.({ pointerId: 1, pointerType: 'touch' });
-  page.events.get('pointerup')?.({ pointerId: 1, pointerType: 'touch' });
+  page.events.get('pointerdown')?.({ pointerId: 1, pointerType: 'touch', target: page.app });
+  page.events.get('pointerup')?.({ pointerId: 1, pointerType: 'touch', target: page.app });
   now.mockReturnValue(start + 499);
   page.tick();
   await settle();
