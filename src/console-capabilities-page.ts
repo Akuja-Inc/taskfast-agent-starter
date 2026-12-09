@@ -509,7 +509,7 @@ export function capabilitiesPage(deps: {
             const epoch = s.epoch; disable(run!, true);
             const data = await command(s, "generate-test", { name: editor.name, config: configOf(editor), secrets: secretsOf(editor), consent: true, testId: editor.test!.testId, approved: { name: tool.name, hash: tool.hash, read: true } }, { stay: true, revision: editor.revision });
             if (current !== s || epoch !== s.epoch) return;
-            if (data?.test?.preview) { editor.test = data.test; editor.revision = data.revision; s.revision = data.revision; draw(s); } else disable(run!, false);
+            if (data?.test?.preview) { editor.test = data.test; editor.revision = data.revision; s.revision = data.revision; draw(s); } else disable(run!, !editor.approved.has(tool.name));
           }, { disabled: s.busy || !editor.approved.has(tool.name) });
           panel.append(para("Generates one small image with your Cloudflare account. This is one request that counts toward your Cloudflare usage and may incur charges.", "note"), run);
           if (editor.test.preview) {
