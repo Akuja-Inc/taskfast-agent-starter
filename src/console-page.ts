@@ -1521,13 +1521,18 @@ render();
 refresh();
 const pressed = new Set();
 addEventListener("pointerdown", (e) => { pressed.add(e.pointerId); }, true);
-let tapUntil = 0;
-addEventListener("pointerup", (e) => { pressed.delete(e.pointerId); if (e.pointerType === "touch") tapUntil = Date.now() + 500; }, true);
-addEventListener("click", () => { tapUntil = 0; }, true);
+let tapUntil = 0, tapTarget = null, tapPointer = null;
+const tapDone = () => { tapUntil = 0; tapTarget = null; tapPointer = null; };
+addEventListener("pointerup", (e) => { pressed.delete(e.pointerId); if (e.pointerType === "touch") { tapUntil = Date.now() + 500; tapTarget = (e.target.closest && e.target.closest("button,a,input,select,summary,label")) || e.target; tapPointer = e.pointerId; } }, true);
+addEventListener("click", (e) => {
+  if (!tapTarget || !e.target) return;
+  if (e.pointerType) { if (e.pointerType === "touch" && e.pointerId === tapPointer) tapDone(); }
+  else if (tapTarget.contains(e.target)) tapDone();
+}, true);
 addEventListener("pointercancel", (e) => { pressed.delete(e.pointerId); }, true);
 addEventListener("pointermove", (e) => { if (!e.buttons) pressed.delete(e.pointerId); }, true);
 const selecting = () => { const picked = document.getSelection(); return !!picked && !picked.isCollapsed && app.contains(picked.anchorNode); };
-setInterval(() => { if (ui.renderSkipped && !pressed.size && Date.now() >= tapUntil && !selecting() && !app.contains(document.activeElement)) render(); void refresh(); if (token && ui.tab === "capabilities") void capabilities.poll(); }, 1000);
+setInterval(() => { if (tapTarget && Date.now() >= tapUntil) tapDone(); if (ui.renderSkipped && !pressed.size && Date.now() >= tapUntil && !selecting() && !app.contains(document.activeElement)) render(); void refresh(); if (token && ui.tab === "capabilities") void capabilities.poll(); }, 1000);
 </script>
 </body>
 </html>

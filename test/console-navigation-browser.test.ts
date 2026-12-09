@@ -285,4 +285,24 @@ describe.skipIf(!browserPath)("console URL navigation in Chromium", () => {
     expect(await page.path()).toBe(destination);
     expect(f.calls).toEqual([]); expect(page.writes).toEqual([]); expect(page.errors).toEqual([]);
   }, 40_000);
+
+  it("starter#224: Add survives a poll during the press and a click elsewhere after a touch release, and its own click sends one order", async () => {
+    const f = await fixture();
+    const page = await browser(f.base + "/agents/alpha?tab=settings#token=" + token, cleanup);
+    await page.until("document.querySelector('#order-input') !== null");
+    const polls = () => page.evaluate("performance.getEntriesByType('resource').length") as Promise<number>;
+    const nextPoll = async () => { const before = await polls(); await page.until("performance.getEntriesByType('resource').length > " + before); };
+    await page.evaluate("(() => { const input = document.querySelector('#order-input'); input.focus(); input.value = 'Ship it'; input.dispatchEvent(new Event('input', { bubbles: true })); window.addButton = input.closest('form').querySelector('button'); })()");
+    f.settleFirst();
+    await nextPoll();
+    await page.evaluate("(() => { document.activeElement.blur(); const now = Date.now(); Date.now = () => now; window.addButton.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 7, pointerType: 'touch', bubbles: true })); })()");
+    await nextPoll();
+    expect(await page.evaluate("document.body.contains(window.addButton)")).toBe(true);
+    await page.evaluate("window.addButton.dispatchEvent(new PointerEvent('pointerup', { pointerId: 7, pointerType: 'touch', bubbles: true })); document.querySelector('header').click(); window.addButton.closest('form').click()");
+    await nextPoll();
+    expect(await page.evaluate("document.body.contains(window.addButton)")).toBe(true);
+    await page.evaluate("window.addButton.click()");
+    await expect.poll(() => f.calls.filter((call) => call.action === "addOrder")).toHaveLength(1);
+    expect(page.errors).toEqual([]);
+  }, 30_000);
 });
