@@ -358,6 +358,7 @@ No dynamic package installation or arbitrary `@ai-sdk` provider loading is suppo
 - Permanent ledgers and spend records grow over time. Do not prune them or reset state to clear a stuck write.
 - TaskFast CLI children deliberately do not inherit wallet passwords or model credentials from the host. Supply a user-owned file with `--wallet-password-file` for signing; without a supported unlock method the command is refused. Do not widen the child environment to work around it.
 - The Pi packages are experimental and pinned exactly to 1.9.0. Upgrade them deliberately with storage, recovery and policy validation.
+- Pi Durable 1.9.0 migrates an agent's store to SQLite schema 3 on its first open, and 1.2.0 refuses that store afterwards. Before upgrading, archive each stopped agent folder (encrypted) if rollback must stay possible.
 - Local tests do not establish live staging or production readiness. This runtime change does not claim real staging or production validation; obtain explicit permission before any live run.
 
 ## Maintainers

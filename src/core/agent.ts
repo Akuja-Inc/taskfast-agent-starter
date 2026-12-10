@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { type Message, type Models } from "@earendil-works/pi-ai";
-import { arr, num, obj, oneOf, opt, str, type Schema } from "@earendil-works/pi-schema";
+import { StringEnum, type Message, type Models } from "@earendil-works/pi-ai";
+import { arr, num, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import * as piDurable from "@earendil-works/pi-durable";
 import { parseWalletPasswordFile, taskfastBin } from "./cli.js";
 import { createRegistry, defineExtension, defineTool, section, ROOT_CONVERSATION_ID, type Conversation, type SessionEnd, type Storage, type ToolRegistration } from "@earendil-works/pi-durable";
@@ -99,7 +99,7 @@ export interface OperatorControls {
 export function parameters(schema: typeof TOOLS[string]["schema"]): Schema {
   const fields: Record<string, Schema | ReturnType<typeof opt>> = {};
   for (const [name, property] of Object.entries(schema.properties)) {
-    const value = property.items ? arr(parameters(property.items)) : property.enum ? oneOf(property.enum) : property.type === "number" ? num() : str();
+    const value = property.items ? arr(parameters(property.items)) : property.enum ? StringEnum(property.enum) : property.type === "number" ? num() : str();
     fields[name] = schema.required.includes(name) ? value : opt(value);
   }
   return obj(fields);
@@ -333,7 +333,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
     return {
       conversation, deliver, ping, recover, status: activePolicy.snapshot, operator, transcript, inputFiles, checkedCli,
       // Every commit, not viewState(): that view skips commits to session documents (operator, policy, events).
-      // A throwing listener is Pi's to report through onReport, which logs it.
+      // A throwing listener is reported through onReport and detached; the stream then refreshes only on its ping.
       changes: (listener) => owner.observeCommits({ advance: () => listener(), end: () => {} }).detach,
       closed: owner.closed,
       capabilityConnections: () => capabilities.flatMap((cap) => cap.status()),

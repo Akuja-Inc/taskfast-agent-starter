@@ -157,6 +157,12 @@ const docs = ["# Providers", "", `Fresh setup uses the installed \`${PACKAGE}@${
 for (const id of FORMER) docs.push(`| \`${id}\` | ${REMOVED[id] ? `Unsupported: ${REMOVED[id]}` : id === "ollama" ? "Supported via pi-ai createProvider + lazy OpenAI Completions implementation." : ALIASES[id] ? `Supported alias for \`${ALIASES[id]}\`.` : id === "zai" ? "Supported only for the native Z.ai Coding Plan global endpoint." : "Supported native provider."} |`);
 docs.push("", "## Changed or removed settings", "", "No setting conversion is performed. Old variable names are refused by `--set` for the selected provider.", "", "| Former setting | Replacement / reason |", "| --- | --- |");
 for (const [name, reason] of Object.entries(REMOVED_SETTINGS)) docs.push(`| \`${name}\` | ${reason} |`);
+const MOVED = JSON.parse(readFileSync(new URL("scripts/removed-models-1.9.0.json", root), "utf8"));
+docs.push("", "## Models removed in pi-ai 1.9.0", "", "pi-ai 1.9.0 dropped model IDs that 1.2.0 listed. An agent whose `model` in `agent.json` names a dropped ID stops opening with `unsupported model ... in the pinned chat catalog`; the kit changes no model for you. Fix it by editing `model` in that agent's `agent.json` to an ID listed for its provider in `providers.json`. Setup suggested these IDs as defaults under 1.2.0:", "", "| Provider | Removed 1.2.0 default | Current default |", "| --- | --- | --- |");
+for (const [id, old] of Object.entries(MOVED.defaults)) docs.push(`| \`${id}\` | \`${old}\` | \`${out.find((p) => p.id === id)?.defaultModel ?? ""}\` |`);
+docs.push("", `<details><summary>All ${Object.values(MOVED.removed).flat().length} removed model IDs</summary>`, "");
+for (const [id, models] of Object.entries(MOVED.removed)) docs.push(`- \`${id}\`: ${models.map((m) => `\`${m}\``).join(", ")}`);
+docs.push("", "</details>");
 docs.push("", "## Current provider choices", "", "All entries share the package pin above. Aliases retain their ID in agent files and model lookup. Optional settings are listed in `providers.json`.", "", "| ID | Default required settings | Alternatives / notes |", "| --- | --- | --- |");
 for (const p of out) docs.push(`| \`${p.id}\` | ${p.settings.filter((s) => s.required).map((s) => `\`${s.name}\``).join(", ") || "None"} | ${[...(p.id === "amazon-bedrock" ? [] : p.authAlternatives).map((group) => group.map((s) => `\`${s}\``).join(" + ")), p.note ?? ""].filter(Boolean).join("; ")} |`);
 docs.push("", "## Other unsupported native entries", "");

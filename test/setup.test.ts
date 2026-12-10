@@ -728,6 +728,7 @@ describe("provider catalogue", () => {
     mkdirSync(join(root, "scripts"));
     mkdirSync(join(root, "src", "core"), { recursive: true });
     cpSync(join(ROOT, "scripts", "gen-providers.mjs"), join(root, "scripts", "gen-providers.mjs"));
+    cpSync(join(ROOT, "scripts", "removed-models-1.9.0.json"), join(root, "scripts", "removed-models-1.9.0.json"));
     return root;
   }
   it("regenerates exactly from the installed pin without network or package commands", () => {
