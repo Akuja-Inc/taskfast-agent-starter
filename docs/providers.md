@@ -1,6 +1,6 @@
 # Providers
 
-Fresh setup uses the installed `@earendil-works/pi-ai@1.2.0` package. It never installs provider packages or converts old agent files/settings. The tables below replace the older README provider instructions for this migration.
+Fresh setup uses the installed `@earendil-works/pi-ai@1.9.0` package. It never installs provider packages or converts old agent files/settings. The tables below replace the older README provider instructions for this migration.
 
 Run `node scripts/gen-providers.mjs` after installing the exact package pin. Generation is offline: factory exports, environment auth resolvers, cloud adapter configuration and tool-calling chat catalogs come from that installed version. Unexpected provider/setting losses fail before writes. Prompt defaults and recorded removals live in the generator. Suggested models are the first text chat entry in the pinned catalog, not a claim about release date. Image/classifier entries are not offered.
 
@@ -100,9 +100,10 @@ All entries share the package pin above. Aliases retain their ID in agent files 
 | `nvidia` | `NVIDIA_API_KEY` |  |
 | `opencode` | `OPENCODE_API_KEY` |  |
 | `opencode-go` | `OPENCODE_API_KEY` |  |
-| `qwen-token-plan` | `QWEN_TOKEN_PLAN_API_KEY` |  |
-| `qwen-token-plan-cn` | `QWEN_TOKEN_PLAN_CN_API_KEY` |  |
-| `qwen-token-plan-individual` | `QWEN_TOKEN_PLAN_API_KEY` |  |
+| `qwen-token-plan` | `QWEN_TOKEN_PLAN_API_KEY`, `QWEN_TOKEN_PLAN_TEAM_API_KEY` |  |
+| `qwen-token-plan-cn` | `QWEN_TOKEN_PLAN_CN_API_KEY`, `QWEN_TOKEN_PLAN_TEAM_CN_API_KEY` |  |
+| `qwen-token-plan-individual` | `QWEN_TOKEN_PLAN_API_KEY`, `QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY` |  |
+| `qwen-token-plan-individual-cn` | `QWEN_TOKEN_PLAN_CN_API_KEY`, `QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY` |  |
 | `radius` | `RADIUS_API_KEY` |  |
 | `together` | `TOGETHER_API_KEY` |  |
 | `togetherai` | `TOGETHER_API_KEY` |  |

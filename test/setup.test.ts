@@ -244,7 +244,7 @@ describe("setup", () => {
   });
 
   it.each([
-    ["google", "GOOGLE_GENERATIVE_AI_API_KEY=old-key", "gemini-2.5-flash"],
+    ["google", "GOOGLE_GENERATIVE_AI_API_KEY=old-key", "gemini-3.5-flash"],
     ["azure", "AZURE_API_KEY=old-key", "my-deployment"],
     ["openai", "OPENAI_BASE_URL=http://localhost:8000/v1", "gpt-5-mini"],
     ["anthropic", "ANTHROPIC_BASE_URL=http://localhost:8000/v1", "claude-sonnet-5-5"],

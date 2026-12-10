@@ -37,7 +37,7 @@ function folders(...ids: string[]): string {
 }
 // A handle with the console's controls; records lifecycle calls by agent id.
 function handle(id: string, calls: string[]): AgentHandle {
-  return stubAgent({ closed: Promise.resolve({ reason: "closed" }), close: async () => void calls.push(`close ${id}`) });
+  return stubAgent({ closed: Promise.resolve({ kind: "closed" }), close: async () => void calls.push(`close ${id}`) });
 }
 // A handle whose policy actions and admitted events the test sets, announcing each change as a commit.
 function moving(id: string) {

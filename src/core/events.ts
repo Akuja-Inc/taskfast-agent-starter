@@ -1,4 +1,4 @@
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, type Conversation, type Harness, type SubmissionId } from "@earendil-works/pi-durable";
 import { createTimeout } from "retry";
 import { eventProblem } from "./event.js";
@@ -12,7 +12,7 @@ export type EventWork = { event: Json; attempt: number } & (
 // `retries` times, then abandoned. The due time is stored, so restarts keep it.
 export const EVENT_RETRY = { retries: 5, factor: 2, minTimeout: 30_000, maxTimeout: 10 * 60_000, randomize: true };
 const Events = defineDoc<{ events: Record<string, EventWork> }>({
-  kind: "taskfast.events", version: 1, scope: "session", initial: () => ({ events: {} }),
+  kind: "taskfast.events", version: 1, scope: "session", checkpointWhen: () => false, initial: () => ({ events: {} }),
 });
 
 export interface EventWorkHost {

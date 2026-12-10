@@ -13,7 +13,7 @@ const at = (hoursAgo: number) => new Date(NOW - hoursAgo * HOUR).toISOString();
 
 it("reads registry versions from the real bun.lock, trailing commas and all", () => {
   const ids = lockedVersions(readFileSync(join(import.meta.dirname, "..", "bun.lock"), "utf8"));
-  expect(ids.has("@earendil-works/pi-ai@1.2.0")).toBe(true);
+  expect(ids.has("@earendil-works/pi-ai@1.9.0")).toBe(true);
   expect(ids.has("retry@0.13.1")).toBe(true);
 });
 

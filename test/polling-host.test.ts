@@ -51,7 +51,7 @@ async function launch(dir: string, options: Partial<RunOptions> = {}) {
       const key = `${id}:${generation}`;
       calls.push(`open ${key}`);
       return stubAgent({
-        closed: Promise.resolve({ reason: "closed" }),
+        closed: Promise.resolve({ kind: "closed" }),
         ping: async () => { calls.push(`ping ${key}`); }, close: async () => { calls.push(`close ${key}`); },
       });
     },
@@ -89,7 +89,7 @@ it("waits for each ping to finish before starting its delay without blocking a s
   const pending = new Promise<void>((resolve) => { release = resolve; });
   const pings: string[] = [];
   const host = await launch(folders({ fast: 2, slow: 1 }), { openAgent: async ({ id }) => ({
-    ...stubAgent(), closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, close: async () => {},
+    ...stubAgent(), closed: Promise.resolve({ kind: "closed" }), deliver: async () => {}, close: async () => {},
     ping: async () => { pings.push(id); if (id === "slow") await pending; },
   }) });
   try {

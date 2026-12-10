@@ -38,7 +38,7 @@ it.each<Env>(["staging", "local", "prod"])("opens only %s agents and leaves excl
   const stop = new AbortController();
   const logs: string[] = [];
   const open = vi.fn(async () => ({
-    ...stubAgent(), closed: Promise.resolve({ reason: "closed" as const }), deliver: async () => {},
+    ...stubAgent(), closed: Promise.resolve({ kind: "closed" as const }), deliver: async () => {},
     ping: async () => { stop.abort(); }, close: async () => {},
   }));
   const listen = vi.fn(() => ({ close: async () => {} }));
@@ -92,7 +92,7 @@ it("accepts the CLI's production alias", async () => {
   const opened: string[] = [];
   await runAgents({ agentsDir: dir, env: "prod", signal: stop.signal, log: () => {}, listen: () => ({ close: async () => {} }), openAgent: async ({ id }) => {
     opened.push(id);
-    return { ...stubAgent(), closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, close: async () => {}, ping: async () => { stop.abort(); } };
+    return { ...stubAgent(), closed: Promise.resolve({ kind: "closed" }), deliver: async () => {}, close: async () => {}, ping: async () => { stop.abort(); } };
   } });
   expect(opened).toEqual(["alias"]);
 });

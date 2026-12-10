@@ -153,7 +153,7 @@ export class AgentSlot {
       this.host.opened();
     }
     void agent.closed.then((end) => {
-      if (end.reason !== "failed" || this.host.ended() || this.owned !== owned) return;
+      if (end.kind !== "failed" || this.host.ended() || this.owned !== owned) return;
       this.host.log(`${item.id}: session failed: ${message(end.error)}; stopping the agent`);
       this.stopped(end.error);
       owned.active = false;

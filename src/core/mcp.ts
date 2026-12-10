@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { McpAbortError, McpClient, McpTimeoutError, StdioTransport, StreamableHttpTransport, toLlmContent, type CallToolResult, type McpTransport, type Tool } from "@earendil-works/pi-mcp";
 import { mediaLine, AV_LIMIT } from "./artifacts.js";
 import { CleanupError } from "./cleanup-error.js";
-import type { TSchema } from "@earendil-works/pi-ai";
+import type { Schema } from "@earendil-works/pi-schema";
 import { defineTool, ROOT_CONVERSATION_ID, type ToolRegistration } from "@earendil-works/pi-durable";
 import { label, mcpToolName, redact, toolHash, type McpServer } from "./mcp-config.js";
 import type { Capability } from "./capability.js";
@@ -129,11 +129,11 @@ function transport(server: McpServer): McpTransport {
 }
 
 // A tool's input schema as Pi's validator takes it; anything but a bounded object schema is refused.
-function parameters(tool: Tool, where: string): TSchema {
+function parameters(tool: Tool, where: string): Schema {
   const schema = tool.inputSchema;
   if (schema?.type !== "object") throw new Error(`${where}: tool ${label(tool.name)}'s input schema must be an object schema`);
   if (JSON.stringify(schema).length > MAX_SCHEMA) throw new Error(`${where}: tool ${label(tool.name)}'s input schema is larger than ${MAX_SCHEMA} characters`);
-  return { ...schema, properties: schema.properties ?? {} } as unknown as TSchema;
+  return { ...schema, properties: schema.properties ?? {} } as unknown as Schema;
 }
 
 // Connecting and listing tools is a server's only network step, so every server runs it at once.
@@ -168,7 +168,7 @@ async function connectServer(server: McpServer, client: McpClient, close: () => 
   }
 }
 
-interface CheckedTool { tool: Tool; name: string; hash: string; blocked: boolean; parameters: TSchema; shown: string }
+interface CheckedTool { tool: Tool; name: string; hash: string; blocked: boolean; parameters: Schema; shown: string }
 
 // The one review of a server's listed tools, run by discovery and at every agent open. A tool
 // is bounded and named the same way on both paths, so what the owner reviewed is what runs.

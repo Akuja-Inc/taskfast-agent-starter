@@ -45,13 +45,10 @@ it("reopens the 1.1.0 store: migrates the interrupted write, keeps the policy an
   });
   opened.push(agent);
   await agent.waitForIdle();
-  // Opening migrated the live version 1 tool task to the version 2 tagged union and
-  // settled it; the already-complete version 1 tasks need no migration.
   const tools = await agent.conversation.commit((tx) => tx.scanTasks({ conversationId: agent.conversation.id, kind: "pi.tool" }, 10), context);
   expect(tools.items.map((task) => task.state.status)).toEqual(tools.items.map(() => "terminal"));
-  const [migrated] = tools.items.filter((task) => task.version === 2);
-  if (!migrated) throw new Error("no pi.tool task was migrated to version 2");
-  expect((migrated.input as { kind: string }).kind).toBe("model");
+  expect(tools.items.map((task) => task.version)).toEqual([1, 1, 4]);
+  expect((tools.items[2].input as { kind: string }).kind).toBe("model");
   // The interrupted reservation became uncertain; nothing re-dispatched, spend and notes survived.
   const settled = await agent.status();
   expect(settled.identity).toEqual({ env: "staging", agentId });

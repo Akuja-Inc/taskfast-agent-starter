@@ -33,7 +33,7 @@ it("opens agents in name order whatever order the directory listing comes back i
   try {
     await runAgents({ agentsDir: dir, env: "staging", signal: stop.signal, log: () => {}, listen: () => ({ close: async () => {} }), openAgent: async ({ id }) => {
       opened.push(id);
-      return { ...stubAgent(), closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, ping: async () => { stop.abort(); }, close: async () => {} };
+      return { ...stubAgent(), closed: Promise.resolve({ kind: "closed" }), deliver: async () => {}, ping: async () => { stop.abort(); }, close: async () => {} };
     } });
   } finally { vi.mocked(fs.readdirSync).mockImplementation(real); }
   expect(opened).toEqual(["alpha", "me", "two"]);

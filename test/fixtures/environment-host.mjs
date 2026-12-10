@@ -23,7 +23,7 @@ try {
     command: async () => ({ outcome: "failed", error: "offline evidence fixture" }),
     listen: () => ({ close: async () => {} }),
     openAgent: async () => ({
-      closed: Promise.resolve({ reason: "closed" }), deliver: async () => {}, ping: async () => {}, close: async () => {},
+      closed: Promise.resolve({ kind: "closed" }), deliver: async () => {}, ping: async () => {}, close: async () => {},
       quiesce: async () => async () => {}, releaseInitialHold: async () => {}, capabilityConnections: () => [],
       status: async () => ({ identity: { env: "local", agentId: "33333333-3333-4333-8333-333333333333" }, actions: {}, spend: {}, memory: [], memoryRevision: 0 }),
       transcript: async () => [], changes: () => () => {},
