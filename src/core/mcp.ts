@@ -225,6 +225,30 @@ export async function discoverMcp(server: McpServer, options: { signal?: AbortSi
   } finally { await close(); }
 }
 
+const TEST_IMAGE_LIMIT = 1024 * 1024;
+
+// One explicit owner-requested call to a reviewed tool; returns its first image block only.
+// It saves nothing and reaches no agent. A hash that differs from the reviewed one refuses the call.
+export async function callMcpImage(server: McpServer, tool: { name: string; hash: string }, args: Record<string, unknown>, options: { signal?: AbortSignal } = {}): Promise<{ mimeType: string; data: string }> {
+  const secrets = Object.values(server.credentials);
+  const client = new McpClient({ name: "taskfast-capability-review", version: "0.0.1", requestTimeoutMs: CALL_TIMEOUT_MS });
+  let closing: Promise<void> | undefined;
+  const close = () => closing ??= Promise.resolve().then(() => client.close());
+  try {
+    const listed = await connectServer(server, client, close, CONNECT_TIMEOUT_MS, options.signal);
+    const found = checkTools(server, listed).find((entry) => entry.tool.name === tool.name);
+    if (!found || found.hash !== tool.hash || found.blocked) throw new Error("tool is not the reviewed read");
+    const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(CALL_TIMEOUT_MS)]) : AbortSignal.timeout(CALL_TIMEOUT_MS);
+    const result = await client.callTool(tool.name, args, { signal, timeoutMs: CALL_TIMEOUT_MS });
+    const image = result.isError === true ? undefined : result.content.find((block) => block.type === "image");
+    if (!image || image.type !== "image") throw new Error("no image returned");
+    if (image.data.length > TEST_IMAGE_LIMIT) throw new Error("image too large to preview");
+    return { mimeType: image.mimeType, data: image.data };
+  } catch (error) {
+    throw new Error(redact(`mcp ${server.name}: test generation failed: ${message(error)}`, secrets));
+  } finally { await close(); }
+}
+
 // One connected server's approved tools, checked against the owner's fingerprints.
 function approvedTools(server: McpServer, client: McpClient, listed: Tool[], o: { log: (line: string) => void; taken: Set<string>; callTimeoutMs: number; agentDir?: string; close: () => Promise<void> }): ToolRegistration[] {
   const where = `mcp ${server.name}`;

@@ -494,3 +494,62 @@ it.skipIf(!browserPath)("restarts a generic server link at step 0 with a blank f
   expect(await page.evaluate("[...document.querySelectorAll('label')].find(n=>n.firstChild.textContent==='Server name').querySelector('input').value")).toBe("");
   expect(await page.evaluate("document.body.innerText.includes('Keep the name')")).toBe(false);
 });
+
+// A 1x1 PNG, so the canvas path decodes real bytes.
+const PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+it.skipIf(!browserPath)("AGENTS.md owner approves an MCP tool: the Generate test image button follows the approval checkbox at once, sends the approval, and draws one preview", async () => {
+  const view: CapabilityView = { ...initial("alpha"), presets: [imagePreset] };
+  const posts: { action: string; body: Record<string, unknown> }[] = [];
+  let failHeld: Promise<void> | undefined;
+  const server = createServer(async (req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (!req.url?.startsWith("/api/")) { res.setHeader("content-type", "text/html"); res.end(PAGE); return; }
+    if (req.url === "/api/agents") { res.end(JSON.stringify(roster({ id: "alpha", state: "stopped", reason: "held", generation: 1 }))); return; }
+    const route = /^\/api\/agents\/alpha\/capabilities(?:\/([a-z-]+))?$/.exec(req.url);
+    if (!route) { res.writeHead(404); res.end("{}"); return; }
+    if (req.method === "POST") {
+      let raw = ""; for await (const chunk of req) raw += String(chunk);
+      const body = JSON.parse(raw) as Record<string, unknown>; posts.push({ action: route[1]!, body });
+      if (route[1] === "generate-test" && failHeld) { const held = failHeld; failHeld = undefined; await held; res.writeHead(500); res.end(JSON.stringify({ error: "Test image failed" })); return; }
+      const tools = [{ name: "generate_image", description: "Generate one image.", inputSchema: { type: "object" }, hash: "image-hash", blocked: false }];
+      view.test = { testId: "test-image", name: "images", tools, ...(route[1] === "generate-test" ? { preview: { mimeType: "image/png", data: PNG_1X1 } } : {}) };
+    }
+    res.end(JSON.stringify(view));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  cleanup.push(async () => { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
+  const page = await browser("http://127.0.0.1:" + (server.address() as { port: number }).port + "/#token=" + "a".repeat(64));
+  const generate = "[...document.querySelectorAll('button')].find(n=>n.textContent==='Generate test image')";
+  await openCapabilities(page);
+  await page.until("[...document.querySelectorAll('button')].some(n=>n.textContent==='Add image generation (Cloudflare Workers AI)')");
+  await page.evaluate("[...document.querySelectorAll('button')].find(n=>n.textContent==='Add image generation (Cloudflare Workers AI)').click()");
+  await page.evaluate("[...document.querySelectorAll('input[type=password]')].forEach((n,i)=>{ n.value='sentinel-value-'+i; n.dispatchEvent(new Event('input',{bubbles:true})); }); [...document.querySelectorAll('button')].find(n=>n.textContent==='Continue to test and review tools').click();");
+  await page.evaluate("document.querySelector('.cap-check input').click(); [...document.querySelectorAll('button')].find(n=>n.textContent==='Test connection').click();");
+  await page.until("document.body.innerText.includes('Test passed; not active')");
+  expect(posts.map((post) => post.action)).toEqual(["test"]);
+  // Not approved yet: the button is there but cannot be used.
+  expect(await page.evaluate(generate + ".disabled")).toBe(true);
+  await page.evaluate("document.querySelector('fieldset .cap-check input').click()");
+  expect(await page.evaluate(generate + ".disabled")).toBe(false);
+  await page.evaluate("document.querySelector('fieldset .cap-check input').click()");
+  expect(await page.evaluate(generate + ".disabled")).toBe(true);
+  // This host's headless Chromium stalls on any canvas, so the page's decode and draw calls are stubbed; the test checks what the page asks them to do.
+  await page.evaluate("window.createImageBitmap = async () => ({ width: 40, height: 20 }); HTMLCanvasElement.prototype.getContext = () => ({ drawImage: (...args) => { window.drawn = args.slice(1); } });");
+  // A failure that lands after the owner withdrew approval must leave the button disabled.
+  let release!: () => void; failHeld = new Promise<void>((resolve) => { release = resolve; });
+  await page.evaluate("document.querySelector('fieldset .cap-check input').click(); " + generate + ".click()");
+  await page.until("window.__held = " + "document.body.innerText.includes('Generating one test image')");
+  await page.evaluate("document.querySelector('fieldset .cap-check input').click()");
+  release();
+  await page.until("document.body.innerText.includes('Test image failed')");
+  expect(await page.evaluate(generate + ".disabled")).toBe(true);
+  await page.evaluate("document.querySelector('fieldset .cap-check input').click(); " + generate + ".click()");
+  await page.until("document.body.innerText.includes('Test image generated')");
+  await page.until("window.drawn !== undefined");
+  expect(await page.evaluate("JSON.stringify([...document.querySelectorAll('canvas')].map(n=>[n.width,n.height,n.getAttribute('role')])) + JSON.stringify(window.drawn) + document.querySelectorAll('img').length")).toBe('[[40,20,"img"]][0,0,40,20]0');
+  // Layout order: the preview sits below the button, and the two boxes do not share any area.
+  expect(await page.evaluate("(() => { const b = " + generate + ".getBoundingClientRect(), c = document.querySelector('canvas').getBoundingClientRect(); return c.top >= b.bottom || c.bottom <= b.top || c.left >= b.right || c.right <= b.left ? (c.top >= b.bottom ? 'below' : 'beside') : 'overlap'; })()")).toBe("below");
+  expect(posts.map((post) => post.action)).toEqual(["test", "generate-test", "generate-test"]);
+  expect(posts[2]!.body).toMatchObject({ consent: true, testId: "test-image", approved: { name: "generate_image", hash: "image-hash", read: true } });
+  expect(await page.evaluate("document.body.innerText.includes('sentinel-value')")).toBe(false);
+}, 60_000);

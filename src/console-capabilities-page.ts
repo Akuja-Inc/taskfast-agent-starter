@@ -77,6 +77,7 @@ header nav { flex-wrap:wrap; max-width:100%; }
 .cap-page fieldset { margin:0; padding:16px; border:1px solid var(--hairline); min-width:0; }
 .cap-page legend { padding:0 6px; font-weight:600; }
 .cap-preview { max-height:400px; overflow:auto; }
+.cap-page canvas { display:block; margin-top:12px; max-width:100%; }
 .cap-pending { margin-top:24px; border:1px solid var(--hairline); background:var(--panel); padding:18px; display:flex; flex-direction:column; gap:12px; min-width:0; overflow-wrap:anywhere; }
 .cap-status { white-space:pre-wrap; overflow-wrap:anywhere; }
 .cap-status:empty, .cap-error:empty { display:none; }
@@ -213,7 +214,7 @@ export function capabilitiesPage(deps: {
     if (locked(s) && action !== "cancel") { s.error = "Capability apply is " + s.data.apply.state + ". Cancel a waiting request or wait for publication to finish before editing pending changes."; message(s); return null; }
     const epoch = s.epoch, revision = options.revision || s.revision || s.data.revision;
     s.readVersion++;
-    s.busy = true; s.error = ""; s.notice = action === "test" ? "Testing connection and discovering tools. No sample tools are called." : action === "preview-taskfast" ? "Reading the installed CLI bundle into temporary preview storage. No pending changes are being saved." : "Saving request…";
+    s.busy = true; s.error = ""; s.notice = action === "generate-test" ? "Generating one test image. This is one billable Cloudflare request." : action === "test" ? "Testing connection and discovering tools. No sample tools are called." : action === "preview-taskfast" ? "Reading the installed CLI bundle into temporary preview storage. No pending changes are being saved." : "Saving request…";
     message(s); pending(s);
     const refused = action === "stage-skill" ? rules.importProblem({ ...body, revision }) : null;
     if (refused) { s.error = refused; s.busy = false; s.notice = ""; message(s); pending(s); return null; }
@@ -222,7 +223,7 @@ export function capabilitiesPage(deps: {
       receive(s, data);
       // A result belongs only to this agent and this editor session.
       if (current !== s || s.epoch !== epoch) return null;
-      s.notice = action === "test" ? "Test passed; not active. Review tools individually." : action === "preview-taskfast" ? "Preview ready. No capability changes have been staged or activated." : "Request saved. Nothing changes until apply completes.";
+      s.notice = action === "generate-test" ? "Test image generated. Nothing is saved." : action === "test" ? "Test passed; not active. Review tools individually." : action === "preview-taskfast" ? "Preview ready. No capability changes have been staged or activated." : "Request saved. Nothing changes until apply completes.";
       s.busy = false; s.revision = data.revision;
       if (!options.stay) { abandon(s); s.screen = "overview"; s.revision = data.revision; draw(s); ((s.origin ? s.root.querySelector<HTMLElement>("#" + s.origin) : null) || s.root.querySelector<HTMLElement>("h1"))?.focus({ preventScroll: true }); navigate(s); }
       message(s);
@@ -233,7 +234,7 @@ export function capabilitiesPage(deps: {
         // Network/transport exceptions are never echoed, even if they contain a credential.
         const status = error instanceof Error && "status" in error ? error.status : undefined;
         const detail = error instanceof Error && "safeCapability" in error && error.safeCapability === true ? error.message : "";
-        s.error = status === 409 ? "Configuration changed. Return to capabilities, refresh and review this revision before trying again." + (detail ? " " + detail : "") : detail || (action === "test" ? "Connection test failed. Check the destination, executable and credential bindings, then retry. Credential values are never shown." : "Request not confirmed. Refresh to check the actual state before retrying.");
+        s.error = status === 409 ? "Configuration changed. Return to capabilities, refresh and review this revision before trying again." + (detail ? " " + detail : "") : detail || (action === "generate-test" ? "Test image failed. Credential values are never shown." : action === "test" ? "Connection test failed. Check the destination, executable and credential bindings, then retry. Credential values are never shown." : "Request not confirmed. Refresh to check the actual state before retrying.");
         message(s);
         if (action === "stage-skill") {
           const picker = s.body.querySelector<HTMLInputElement>('input[type="file"]');
@@ -501,7 +502,27 @@ export function capabilitiesPage(deps: {
         const panel = el("fieldset", {}, el("legend", { text: tool.name }), para(tool.description, ""),
           el("details", {}, el("summary", { text: "Review input and output schemas" }), el("pre", { text: JSON.stringify({ input: tool.inputSchema, output: tool.outputSchema }, null, 2) })),
           el("details", {}, el("summary", { text: "Server claims · not independently verified" }), el("pre", { text: JSON.stringify(tool.annotations ?? {}, null, 2) })), para("Definition fingerprint: " + tool.hash));
-        panel.append(tool.blocked ? para("Unavailable: known write or unsafe tool. It cannot be approved.", "error") : check("I reviewed this contract and approve " + tool.name + " as a read", editor.approved.has(tool.name), (value) => { if (value) editor.approved.add(tool.name); else editor.approved.delete(tool.name); s.dirty = true; }));
+        let run: HTMLElement | undefined;
+        panel.append(tool.blocked ? para("Unavailable: known write or unsafe tool. It cannot be approved.", "error") : check("I reviewed this contract and approve " + tool.name + " as a read", editor.approved.has(tool.name), (value) => { if (value) editor.approved.add(tool.name); else editor.approved.delete(tool.name); s.dirty = true; if (run) disable(run, !editor.approved.has(tool.name) || s.busy); }));
+        if (tool.name === "generate_image" && !tool.blocked) {
+          run = button("Generate test image", async () => {
+            if (s.busy) return;
+            const epoch = s.epoch; disable(run!, true);
+            const data = await command(s, "generate-test", { name: editor.name, config: configOf(editor), secrets: secretsOf(editor), consent: true, testId: editor.test!.testId, approved: { name: tool.name, hash: tool.hash, read: true } }, { stay: true, revision: editor.revision });
+            if (current !== s || epoch !== s.epoch) return;
+            if (data?.test?.preview) { editor.test = data.test; editor.revision = data.revision; s.revision = data.revision; draw(s); } else disable(run!, !editor.approved.has(tool.name));
+          }, { disabled: s.busy || !editor.approved.has(tool.name) });
+          panel.append(para("Generates one small image with your Cloudflare account. This is one request that counts toward your Cloudflare usage and may incur charges.", "note"), run);
+          if (editor.test.preview) {
+            // The page policy has no img-src, so decode the bytes and draw them; nothing is fetched.
+            const canvas = el("canvas", { role: "img", "aria-label": "Test image generated from a sample prompt" }) as HTMLCanvasElement; const { mimeType, data } = editor.test.preview;
+            void createImageBitmap(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: mimeType })).then((bitmap) => {
+              const scale = Math.min(1, 256 / Math.max(bitmap.width, bitmap.height)); canvas.width = Math.round(bitmap.width * scale); canvas.height = Math.round(bitmap.height * scale);
+              canvas.getContext("2d")?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+            }, () => canvas.replaceWith(para("The test image was generated but this browser could not show it.", "")));
+            panel.append(canvas);
+          }
+        }
         tools.append(panel);
       }
     }

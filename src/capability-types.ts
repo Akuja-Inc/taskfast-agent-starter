@@ -19,6 +19,8 @@ export interface CapabilityServer {
 }
 export interface CapabilityTest {
   testId: string; name: string; tools: CapabilityTool[];
+  // One owner-requested sample image, set only after "generate-test".
+  preview?: { mimeType: string; data: string };
 }
 export type CapabilityApply =
   | { state: "idle" }
@@ -54,6 +56,7 @@ export type CapabilityCommand = { revision: unknown } & (
   | { action: "skill"; name: string; operation: unknown }
   | { action: "remove-server" | "remove-credential"; name: string }
   | { action: "test"; name: string; config: CapabilityServerConfig; secrets: unknown; consent: unknown }
+  | { action: "generate-test"; name: string; config: CapabilityServerConfig; secrets: unknown; consent: unknown; testId: string; approved: unknown }
   | { action: "server"; name: string; config: CapabilityServerConfig; secrets: unknown; enabled: boolean; testId: string | undefined; approved: unknown }
 );
 export interface CapabilityManagerOptions {
