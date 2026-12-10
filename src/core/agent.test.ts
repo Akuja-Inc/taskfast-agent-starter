@@ -189,7 +189,7 @@ it("refuses version 1 policy stores without migrating or resetting their permane
     actions: { "post:legacy": { status: "done", at: "2026-06-20T12:00:00.000Z", amount: 3, day: "2026-06-20" } },
     spend: { "2026-06-20": 3 }, memory: ["Never repeat the old post."],
   };
-  const oldPolicy = defineDoc({ kind: "taskfast.policy", version: 1, scope: "session", initial: () => state });
+  const oldPolicy = defineDoc({ kind: "taskfast.policy", version: 1, scope: "session", checkpointWhen: () => false, initial: () => state });
   const legacy = createSession(await openAgentStorage(storePath));
   try { await legacy.commit(async (tx) => { await tx.doc(oldPolicy); }, context); }
   finally { await legacy.close(context); }
@@ -819,7 +819,7 @@ it.each([
     await expect.poll(() => summaryRequest).toEqual({ summary: true, maxTokens: 13107 });
     expect(continued).toBe(false);
     await kit.agent.conversation.commit(async (tx) => {
-      expect((await tx.doc(LiveDoc, kit.agent.conversation.id)).compactions).toEqual([expect.objectContaining({ reason: "threshold", blocking: true })]);
+      expect(JSON.parse(JSON.stringify((await tx.doc(LiveDoc, kit.agent.conversation.id)).compactions))).toEqual([expect.objectContaining({ trigger: "threshold", blocking: true })]);
     }, context);
     // Pause does not cancel a turn already running, nor its compaction.
     await kit.agent.operator.setPaused(true);
@@ -875,9 +875,9 @@ it("inherits Pi's background threshold without blocking the normal request", asy
   await run(kit.agent);
   expect(kit.faux.state.callCount).toBe(1);
   expect((await kit.agent.conversation.context(context)).head).toBeUndefined();
-  // Including faux cache-write usage, the previous request used about 53000
-  // tokens. These entries add about 36000: above 78848, below 111616.
-  for (let index = 0; index < 3; index++) await addContext(kit.agent, "x".repeat(42000), index);
+  // Pi 1.9 no longer counts the previous request's usage here: these entries cross
+  // the background threshold and stay below the blocking one.
+  for (let index = 0; index < 3; index++) await addContext(kit.agent, "x".repeat(62000), index);
   const summary = hold();
   let summaryStarted = false;
   let normalRequests = 0;
@@ -897,7 +897,7 @@ it("inherits Pi's background threshold without blocking the normal request", asy
     await expect.poll(() => normalRequests).toBe(1);
     await kit.agent.waitForIdle();
     await kit.agent.conversation.commit(async (tx) => {
-      expect((await tx.doc(LiveDoc, kit.agent.conversation.id)).compactions).toEqual([expect.objectContaining({ reason: "threshold", blocking: false })]);
+      expect(JSON.parse(JSON.stringify((await tx.doc(LiveDoc, kit.agent.conversation.id)).compactions))).toEqual([expect.objectContaining({ trigger: "threshold", blocking: false })]);
     }, context);
     expect((await kit.agent.conversation.context(context)).head).toBeUndefined();
   } finally { summary.release(); }
@@ -969,7 +969,7 @@ it("a storage error fails the session: nothing is admitted afterwards, closing s
   armed = true;
   // A new event key forces a real commit; the deduplicated resend above would not.
   await expect(kit.agent.deliver({ event_id: "evt-fail-2", event: "task.updated", task_id: task })).rejects.toThrow(/injected storage failure/);
-  expect(await kit.agent.closed).toMatchObject({ reason: "failed", error: expect.objectContaining({ message: expect.stringContaining("injected storage failure") }) });
+  expect(await kit.agent.closed).toMatchObject({ kind: "failed", error: expect.objectContaining({ message: expect.stringContaining("injected storage failure") }) });
   // Every later call refuses, so the pump can never ACK another event.
   await expect(kit.agent.deliver({ event_id: "evt-fail", event: "task.updated", task_id: task })).rejects.toThrow(/session/i);
   await expect(kit.agent.ping()).rejects.toThrow(/session/i);

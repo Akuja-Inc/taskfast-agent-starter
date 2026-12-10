@@ -81,7 +81,7 @@ it("AgentSlot retry waits for prior cleanup", async () => {
   const { slot, log } = fixture({ open: async () => {
     const id = ++n; log.push(`open ${id}`);
     return stubAgent({
-      closed: id === 1 ? failing.promise.then(() => ({ reason: "failed" as const, error: new Error("session failed") })) : new Promise(() => {}),
+      closed: id === 1 ? failing.promise.then(() => ({ kind: "failed" as const, error: new Error("session failed") })) : new Promise(() => {}),
       close: async () => { if (id === 1) await closing.promise; log.push(`close ${id}`); },
     });
   } });

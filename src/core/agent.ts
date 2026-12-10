@@ -1,5 +1,6 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { Type, StringEnum, type Message, type Models, type TSchema } from "@earendil-works/pi-ai";
+import { StringEnum, type Message, type Models } from "@earendil-works/pi-ai";
+import { arr, num, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import * as piDurable from "@earendil-works/pi-durable";
 import { parseWalletPasswordFile, taskfastBin } from "./cli.js";
 import { createRegistry, defineExtension, defineTool, section, ROOT_CONVERSATION_ID, type Conversation, type SessionEnd, type Storage, type ToolRegistration } from "@earendil-works/pi-durable";
@@ -61,8 +62,8 @@ export interface MarketplaceAgent {
   transcript(limit: number): Promise<Message[]>;
   // Calls `listener` after every commit to this agent's store; returns the unsubscribe.
   changes(listener: () => void): () => void;
-  // Resolves when the Pi session ends: { reason: "closed" } after close(), or
-  // { reason: "failed", error } when a storage error failed it. A failed session
+  // Resolves when the Pi session ends: { kind: "closed" } after close(), or
+  // { kind: "failed", error } when a storage error failed it. A failed session
   // has already closed its store, so the host must stop the agent without ACKing.
   closed: Promise<SessionEnd>;
   waitForIdle(): Promise<void>;
@@ -95,13 +96,13 @@ export interface OperatorControls {
   retryEvent(eventId: string): Promise<void>;
 }
 
-function parameters(schema: typeof TOOLS[string]["schema"]): TSchema {
-  const fields: Record<string, TSchema> = {};
+export function parameters(schema: typeof TOOLS[string]["schema"]): Schema {
+  const fields: Record<string, Schema | ReturnType<typeof opt>> = {};
   for (const [name, property] of Object.entries(schema.properties)) {
-    const value = property.items ? Type.Array(parameters(property.items)) : property.enum ? StringEnum(property.enum) : property.type === "number" ? Type.Number() : Type.String();
-    fields[name] = schema.required.includes(name) ? value : Type.Optional(value);
+    const value = property.items ? arr(parameters(property.items)) : property.enum ? StringEnum(property.enum) : property.type === "number" ? num() : str();
+    fields[name] = schema.required.includes(name) ? value : opt(value);
   }
-  return Type.Object(fields, { additionalProperties: false });
+  return obj(fields);
 }
 const revisionHolds = (current: number | undefined, wanted: number): boolean => (current ?? 0) === wanted;
 const listRevision = (revision: unknown): void => { if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) throw new Error("revision must be the list revision the caller rendered"); };
@@ -176,7 +177,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       conversationCreated: (_tx, conversation) => {
         if (conversation.id !== ROOT_CONVERSATION_ID) throw new Error("marketplace child conversations and forks are disabled");
       },
-      onReport: (error) => log(`Pi: ${error instanceof Error ? error.message : String(error)}`),
+      onReport: ({ error }) => log(`Pi: ${error instanceof Error ? error.message : String(error)}`),
     }, context);
     const owner = pi;
     const conversation = await owner.root(context, { agent: { model: splitModel(spec.model) } });
@@ -332,8 +333,8 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
     return {
       conversation, deliver, ping, recover, status: activePolicy.snapshot, operator, transcript, inputFiles, checkedCli,
       // Every commit, not viewState(): that view skips commits to session documents (operator, policy, events).
-      // A throwing listener is Pi's to report through onReport, which logs it.
-      changes: (listener) => owner.subscribeCommits(listener),
+      // A throwing listener is reported through onReport and detached; the stream then refreshes only on its ping.
+      changes: (listener) => owner.observeCommits({ advance: () => listener(), end: () => {} }).detach,
       closed: owner.closed,
       capabilityConnections: () => capabilities.flatMap((cap) => cap.status()),
       releaseInitialHold: gate.releaseInitial,

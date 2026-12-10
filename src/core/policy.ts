@@ -20,7 +20,7 @@ type PolicyState = Ledger & {
 // marketplace identity or daily commitments. Entries are never evicted.
 // No migration: a version 1 path-bound ledger must be rejected, never reset.
 export const Policy = defineDoc<PolicyState>({
-  kind: "taskfast.policy", version: 2, scope: "session",
+  kind: "taskfast.policy", version: 2, scope: "session", checkpointWhen: () => false,
   initial: () => ({ identity: null, actions: {}, spend: {}, memory: [] }),
 });
 export type { Command } from "./cli.js";

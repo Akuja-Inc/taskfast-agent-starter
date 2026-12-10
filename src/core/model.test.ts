@@ -55,7 +55,7 @@ describe("createAgentModels", () => {
   it.each<{ key: string; id: string; provider: string; modelId: string; settings: Record<string, string> }>([
     { key: "OPENAI_ORG_ID", id: "ollama:qwen3:8b", provider: "ollama", modelId: "qwen3:8b", settings: { OLLAMA_BASE_URL: "http://127.0.0.1:1/v1" } },
     { key: "OPENAI_CUSTOM_HEADERS", id: "ollama:qwen3:8b", provider: "ollama", modelId: "qwen3:8b", settings: { OLLAMA_BASE_URL: "http://127.0.0.1:1/v1" } },
-    { key: "GOOGLE_VERTEX_BASE_URL", id: "google-vertex:gemini-2.5-flash", provider: "google-vertex", modelId: "gemini-2.5-flash", settings: { GOOGLE_CLOUD_API_KEY: "private-key" } },
+    { key: "GOOGLE_VERTEX_BASE_URL", id: "google-vertex:gemini-3.5-flash", provider: "google-vertex", modelId: "gemini-3.5-flash", settings: { GOOGLE_CLOUD_API_KEY: "private-key" } },
   ])("refuses SDK-only ambient $key even if copied into scoped settings", async ({ key, id, provider, modelId, settings }) => {
     vi.stubEnv(key, "http://127.0.0.1:1");
     const models = await createAgentModels(id, { agentDir: "/tmp/agent", settings: { ...settings, [key]: "http://127.0.0.1:2" } });
@@ -70,7 +70,7 @@ describe("createAgentModels", () => {
   });
 
   it("refuses provider credential files outside the owning folder", async () => {
-    await expect(createAgentModels("google-vertex:gemini-2.5-flash", { agentDir: "/tmp/agent", settings: { GOOGLE_APPLICATION_CREDENTIALS: "/tmp/another-agent/key.json" } })).rejects.toThrow("inside the agent folder");
+    await expect(createAgentModels("google-vertex:gemini-3.5-flash", { agentDir: "/tmp/agent", settings: { GOOGLE_APPLICATION_CREDENTIALS: "/tmp/another-agent/key.json" } })).rejects.toThrow("inside the agent folder");
   });
 
   it("needs an explicit folder-local credential path for scoped Vertex, never a default file", async () => {
@@ -80,9 +80,9 @@ describe("createAgentModels", () => {
     writeFileSync(join(agentDir, ".config/gcloud/application_default_credentials.json"), "{}");
     const settings = { GOOGLE_CLOUD_PROJECT: "synthetic-project", GOOGLE_CLOUD_LOCATION: "us-central1" };
     try {
-      const implicit = await createAgentModels("google-vertex:gemini-2.5-flash", { agentDir, settings });
+      const implicit = await createAgentModels("google-vertex:gemini-3.5-flash", { agentDir, settings });
       expect(await implicit.getAuth("google-vertex")).toBeUndefined();
-      const explicit = await createAgentModels("google-vertex:gemini-2.5-flash", { agentDir, settings: { ...settings, GOOGLE_APPLICATION_CREDENTIALS: ".config/gcloud/application_default_credentials.json" } });
+      const explicit = await createAgentModels("google-vertex:gemini-3.5-flash", { agentDir, settings: { ...settings, GOOGLE_APPLICATION_CREDENTIALS: ".config/gcloud/application_default_credentials.json" } });
       expect(await explicit.getAuth("google-vertex")).toBeDefined();
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
@@ -98,7 +98,7 @@ describe("createAgentModels", () => {
     try {
       expect(() => credentialSetting({ agentDir, name: "GOOGLE_APPLICATION_CREDENTIALS", value: "key.json" })).toThrow(/symlink/);
       expect(() => providerSettings(agentDir)).toThrow(/symlink/);
-      await expect(createAgentModels("google-vertex:gemini-2.5-flash", { agentDir, settings: { GOOGLE_APPLICATION_CREDENTIALS: "key.json" } })).rejects.toThrow(/symlink/);
+      await expect(createAgentModels("google-vertex:gemini-3.5-flash", { agentDir, settings: { GOOGLE_APPLICATION_CREDENTIALS: "key.json" } })).rejects.toThrow(/symlink/);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

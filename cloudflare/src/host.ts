@@ -54,7 +54,7 @@ export function agentHost(o: HostOptions): AgentHost {
       const agent = await openMarketplaceAgent({ spec, models, runtime: { env, configPath }, storePath: join(o.folder, "state"), openStorage: () => o.storage(), command: o.command, log });
       failure = undefined;
       void agent.closed.then((end) => {
-        if (end.reason !== "failed") return;
+        if (end.kind !== "failed") return;
         failure = `session failed: ${end.error instanceof Error ? end.error.message : String(end.error)}`;
         log(failure);
         opening = undefined;

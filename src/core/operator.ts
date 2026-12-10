@@ -1,4 +1,4 @@
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, InboxDoc, type Conversation, type Harness, type InboxItem, type SubmissionId, type Tx } from "@earendil-works/pi-durable";
 
 export type QueuedOperatorMessage = { requestId: string; text: string; mode: "followUp" | "steer" };
@@ -31,7 +31,7 @@ export const initialOperator = (): OperatorState & { orderRevision: number } => 
 // How the conversation tells the user's words from the host's own inputs.
 export const MESSAGE_PREFIX = "Message from your operator:\n";
 export const Operator = defineDoc<OperatorState>({
-  kind: "taskfast.operator", version: 1, scope: "session", initial: initialOperator,
+  kind: "taskfast.operator", version: 1, scope: "session", checkpointWhen: () => false, initial: initialOperator,
 });
 export const FROZEN = "spending is frozen by your operator";
 
