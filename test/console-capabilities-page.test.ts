@@ -547,6 +547,8 @@ it.skipIf(!browserPath)("AGENTS.md owner approves an MCP tool: the Generate test
   await page.until("document.body.innerText.includes('Test image generated')");
   await page.until("window.drawn !== undefined");
   expect(await page.evaluate("JSON.stringify([...document.querySelectorAll('canvas')].map(n=>[n.width,n.height,n.getAttribute('role')])) + JSON.stringify(window.drawn) + document.querySelectorAll('img').length")).toBe('[[40,20,"img"]][0,0,40,20]0');
+  // Layout order: the preview sits below the button, and the two boxes do not share any area.
+  expect(await page.evaluate("(() => { const b = " + generate + ".getBoundingClientRect(), c = document.querySelector('canvas').getBoundingClientRect(); return c.top >= b.bottom || c.bottom <= b.top || c.left >= b.right || c.right <= b.left ? (c.top >= b.bottom ? 'below' : 'beside') : 'overlap'; })()")).toBe("below");
   expect(posts.map((post) => post.action)).toEqual(["test", "generate-test", "generate-test"]);
   expect(posts[2]!.body).toMatchObject({ consent: true, testId: "test-image", approved: { name: "generate_image", hash: "image-hash", read: true } });
   expect(await page.evaluate("document.body.innerText.includes('sentinel-value')")).toBe(false);
