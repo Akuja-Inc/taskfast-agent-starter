@@ -12,7 +12,7 @@ export type EventWork = { event: Json; attempt: number } & (
 // A failed event run is resubmitted after a jittered exponential delay, at most
 // `retries` times, then abandoned. The due time is stored, so restarts keep it.
 export const EVENT_RETRY = { retries: 5, factor: 2, minTimeout: 30_000, maxTimeout: 10 * 60_000, randomize: true };
-const Events = defineDoc<{ events: Record<string, EventWork> }>({
+export const Events = defineDoc<{ events: Record<string, EventWork> }>({
   kind: "taskfast.events", version: 1, scope: "session", checkpointWhen: () => false, initial: () => ({ events: {} }),
 });
 

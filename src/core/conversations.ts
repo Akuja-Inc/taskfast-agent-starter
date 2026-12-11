@@ -56,6 +56,8 @@ export async function setNeeds(tx: Tx, conversation: ConversationId, needs: Need
   const index = await tx.doc(Conversations);
   const row = index.open[String(conversation)];
   if (!row) return false;
+  // One slot: an unanswered question stays until the operator answers it, so a later note or question never replaces it.
+  if (row.needs?.kind === "question") return true;
   row.needs = needs;
   row.activityAt = needs.at;
   index.revision++;
@@ -159,7 +161,8 @@ export function openConversations(host: ConversationsHost) {
       const index = await tx.doc(Conversations);
       const row = index.open[String(id)];
       if (!row) return "not_found" as const;
-      if (row.kind !== "operator") return "not_archivable" as const;
+      // Until slice 5 routes events elsewhere, the earlier conversation is where every event, check-in and refusal runs.
+      if (row.kind !== "operator" || id === ROOT_CONVERSATION_ID) return "not_archivable" as const;
       const at = iso();
       (await tx.doc(Done, at.slice(0, 7), "")).items.push({ id, kind: row.kind, title: row.title, createdAt: row.createdAt, doneAt: at });
       delete index.open[String(id)];
