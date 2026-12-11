@@ -4,7 +4,7 @@ import { defineDocFamily, ROOT_CONVERSATION_ID, type Conversation, type Conversa
 import { oneLine } from "./notes.js";
 import { Conversations, Done, Route, type ConversationKind, type ConversationRow, type DoneRow, type Index, type Needs, type RunClass } from "./conversation-list.js";
 import type { CliResult } from "./cli.js";
-import type { EventWork } from "./events.js";
+import { Events, type EventWork } from "./events.js";
 import type { Action } from "./money.js";
 import { MESSAGE_PREFIX, Operator, type OperatorQueue } from "./operator.js";
 import type { RunCap } from "./run-cap.js";
@@ -76,8 +76,9 @@ export interface ConversationsHost {
 // Where a job came from, and how its last seen state reads in the list (plan 7.1).
 export type JobStart = { taskId: string; side: "work" | "hire"; state: string; title?: string; line: string };
 export type EventTarget = { cls: RunClass; submit: Conversation["submit"]; opening(): Promise<string> };
-export const CHECKIN = "Check-in";
 export const NO_REPLY = "no reply";
+export const BACKGROUND = "Background";
+export const DAY_RESET = "reset at 00:00 UTC";
 export const STALE_READS = 5;
 export const STALE_BID_MS = 7 * 24 * 3600_000;
 // The events that leave a task without a job conversation until a bid or an assignment gives it one.
@@ -190,32 +191,47 @@ export function openConversations(host: ConversationsHost) {
     }, context);
     return { id: made.id, created: true };
   }
-  // A short conversation for an event or check-in with no job, once per `key` however often it is asked.
-  async function openShort(key: string, title: string, first?: string): Promise<{ id: ConversationId; created: boolean }> {
-    const known = await harness.snapshot(Route, key, context);
-    if (known) {
-      // The conversation may have been archived between its creation and the event that names it reaching it.
-      await root.commit(async (tx) => {
+  const liveIds = async (): Promise<Set<number>> => {
+    const work = await harness.inspect(context);
+    return new Set<number>([...work.tasks.map((task) => task.record.conversationId as number), ...work.submissions.filter((item) => item.status === "placed" || item.status === "queued").map((item) => item.conversationId as number)]);
+  };
+  async function openBackground(): Promise<ConversationId> {
+    const today = iso().slice(0, 10);
+    const found = Object.entries((await read()).open).find(([, row]) => row.kind === "background");
+    if (found && found[1].createdAt.slice(0, 10) === today) return Number(found[0]) as ConversationId;
+    if (found) {
+      const [key, row] = found;
+      if (row.needs || row.first || row.pendingRun || (await liveIds()).has(Number(key))) return Number(key) as ConversationId;
+      const reset = await root.commit(async (tx) => {
         const index = await tx.doc(Conversations);
-        if (index.open[String(known.conversation)]) return;
+        const current = index.open[key];
+        if (!current || current.kind !== "background" || current.needs || current.first || current.pendingRun) return false;
+        const id = Number(key);
+        const pinned = Object.values((await tx.doc(Events)).events).some((work) => work.conversation === id && (work.kind === "admitted" || work.kind === "submitted"));
+        const operator = await tx.doc(Operator);
+        const queued = operator.messages.some((message) => message.conversation === id) || Object.values(operator.pendingSteers ?? {}).some((steer) => steer.conversation === id);
+        if (pinned || queued) return false;
         const at = iso();
-        index.open[String(known.conversation)] = { kind: "event", title: oneLine(title).slice(0, TITLE_MAX), createdAt: at, activityAt: at };
-        index.revision++;
+        (await tx.doc(Done, at.slice(0, 7), "")).items.push(finish(index, key, at, DAY_RESET));
+        return true;
       }, context);
-      return { id: known.conversation as ConversationId, created: false };
+      if (!reset) return Number(key) as ConversationId;
     }
+    const key = `background:${today}`;
+    const known = await harness.snapshot(Route, key, context);
+    if (known && (await read()).open[String(known.conversation)]) return known.conversation as ConversationId;
     const made = await harness.createConversation({
       ownership: ownerless, agent: { model: host.model },
       init: async (tx, id) => {
         const at = iso();
         const index = await tx.doc(Conversations);
-        index.open[String(id)] = { kind: "event", title: oneLine(title).slice(0, TITLE_MAX), createdAt: at, activityAt: at, ...(first === undefined ? {} : { first: { requestId: `first:${id}`, text: first } }) };
+        index.open[String(id)] = { kind: "background", title: BACKGROUND, createdAt: at, activityAt: at };
         index.revision++;
         const route = await tx.doc(Route, key, id);
         route.conversation = id; route.at = at;
       },
     }, context);
-    return { id: made.id, created: true };
+    return made.id;
   }
 
   const controls: ConversationControls = {
@@ -308,7 +324,7 @@ export function openConversations(host: ConversationsHost) {
       const shown = new Map(rows.map((row) => [row.id as number, row]));
       const waiting = line.flatMap((item) => shown.get(item.id as number) ?? []);
       return {
-        revision: index.revision, default: needs[0]?.id ?? active[0]?.id ?? (root.id as number),
+        revision: index.revision, default: needs[0]?.id ?? active.find((row) => row.kind !== "background")?.id ?? active[0]?.id ?? (root.id as number),
         counts: { needs: needs.length, active: active.length, doneToday, running: running.length, waiting: line.length }, byState,
         needs: needs.slice(0, PUSHED_ROWS).map(listRow), slots: { limit: host.cap.limit, running: running.map(listRow) },
         line: { total: line.length, rows: waiting.slice(0, PUSHED_ROWS).map(listRow) },
@@ -466,7 +482,8 @@ export function openConversations(host: ConversationsHost) {
       // A chat the run cap holds keeps its opening input, and the next pass offers it again.
       const body = row.kind === "operator" ? MESSAGE_PREFIX + row.first.text : row.first.text;
       // The earlier conversation has history already; it keeps the operator's words alone.
-      const content = Number(key) === root.id ? body : `${await summary()}\n\n${body}`;
+      const history = Number(key) === root.id || (row.kind === "background" && (await target.entries({ order: "ascending" }, 1, undefined, context)).items.length > 0);
+      const content = history ? body : `${await summary()}\n\n${body}`;
       const sent = await host.cap.start(Number(key) as ConversationId, CLASS[row.kind], () => target.submit({ type: "input", requestId: row.first!.requestId, content }, context));
       if (!sent.started) continue;
       await root.commit(async (tx) => {
@@ -504,8 +521,7 @@ export function openConversations(host: ConversationsHost) {
           return (await openJob({ taskId, side, state, title, line: "" })).id;
         }
       }
-      const name = event.event === "saved_search_match" ? "New job to consider" : `Event: ${event.event}`;
-      return (await openShort(`event:${event.event_id}`, name)).id;
+      return openBackground();
     }),
     // The conversation an event submits to: its run class, a submit, and the summary that opens a conversation with no history.
     target: async (id: ConversationId): Promise<EventTarget> => {
@@ -523,15 +539,20 @@ export function openConversations(host: ConversationsHost) {
       if (made.created) host.kick();
       return { ...made, own: made.id === from };
     }),
-    // One check-in conversation at most: none opens while one is open or waiting. One that asked a question still counts; one held open by an uncertain, refused or abandoned note does not, or one uncertain write would stop every later check-in.
     checkin: (text: string): Promise<ConversationId | undefined> => onLine(async () => {
-      if (Object.values((await read()).open).some((row) => row.kind === "event" && row.title === CHECKIN && (!row.needs || row.needs.kind === "question"))) return undefined;
-      const made = await openShort(`checkin:${randomUUID()}`, CHECKIN, text);
+      const id = await openBackground();
+      const row = (await read()).open[String(id)];
+      if (!row || row.first || row.pendingRun || (row.needs && row.needs.kind === "question") || (await liveIds()).has(id)) return undefined;
+      await root.commit(async (tx) => {
+        const index = await tx.doc(Conversations);
+        const current = index.open[String(id)];
+        if (!current || current.first) return;
+        current.first = { requestId: `checkin:${randomUUID()}`, text };
+        index.revision++;
+      }, context);
       host.kick();
-      return made.id;
+      return id;
     }),
-    // Archives the short conversations whose work ended: idle, nothing waiting on the operator, and no event of theirs
-    // still to run. A check-in or an event that wrote or asked nothing leaves the list at once.
     closeFinished: async (): Promise<void> => {
       const [work, state] = await Promise.all([harness.inspect(context), host.work()]);
       const live = new Set<number>([...work.tasks.map((task) => task.record.conversationId as number), ...work.submissions.filter((item) => item.status === "placed" || item.status === "queued").map((item) => item.conversationId as number)]);

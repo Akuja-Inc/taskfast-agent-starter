@@ -117,7 +117,7 @@ export function App(p: AppProps) {
   let polling = false;
   const [selectedId, setSelectedId] = createSignal<string>();
   const [startupBusy, setStartupBusy] = createSignal(new Set<string>());
-  const drafts = new Map<string, Pick<Ui, "messageText" | "newText" | "draft" | "draftLimits">>();
+  const drafts = new Map<string, Pick<Ui, "messageText" | "newText" | "draft" | "draftLimits"> & { conversation?: number }>();
   // The conversation each agent last showed, so switching agents and back returns to it; a message draft per
   // conversation, and the conversation whose draft is in the composer now.
   const chosen = new Map<string, number>();
@@ -263,7 +263,7 @@ export function App(p: AppProps) {
       }
       const before = agent();
       const next = listing.agents.find((entry) => entry.id === selectedId()) ?? listing.agents[0];
-      if (before && before.id !== next?.id) drafts.set(before.id, { messageText: ui().messageText, newText: ui().newText, draft: ui().draft, draftLimits: ui().draftLimits });
+      if (before && before.id !== next?.id) drafts.set(before.id, { messageText: ui().messageText, newText: ui().newText, draft: ui().draft, draftLimits: ui().draftLimits, conversation: textFor });
       setList(listing);
       if (next?.id !== selectedId()) { picks++; setNotice(""); }
       setSelectedId(next?.id);
@@ -392,7 +392,7 @@ export function App(p: AppProps) {
     // Admission belongs to this agent even if selection changed while awaiting ACK.
     // Keep the Settings draft, other agents' drafts and any newer message text.
     const saved = drafts.get(id);
-    if (saved?.messageText.trim() === attempt.text && textFor === conversation) drafts.set(id, { ...saved, messageText: "" });
+    if (saved?.messageText.trim() === attempt.text && saved.conversation === conversation) drafts.set(id, { ...saved, messageText: "" });
     if (texts.get(textKey(id, conversation))?.trim() === attempt.text) texts.delete(textKey(id, conversation));
     if (!closed && agentId() === id && textFor === conversation && ui().messageText.trim() === attempt.text) setUi({ ...ui(), editing: undefined, messageText: "" });
     if (gone || closed || selectedId() !== id || pick !== picks) return;
@@ -539,7 +539,7 @@ export function App(p: AppProps) {
   useKeyboard((event) => {
     const key = keyName(event);
     const id = agentId();
-    if (id) drafts.set(id, { messageText: ui().messageText, newText: ui().newText, draft: ui().draft, draftLimits: ui().draftLimits });
+    if (id) drafts.set(id, { messageText: ui().messageText, newText: ui().newText, draft: ui().draft, draftLimits: ui().draftLimits, conversation: textFor });
     if (ui().editing) {
       if (ui().editing === "message" && ui().tab === "timeline" && (key === "ctrl+s" || key === "enter")) {
         // Global listeners run before focused renderables. Consume the shortcut so

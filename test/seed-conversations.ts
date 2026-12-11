@@ -122,7 +122,7 @@ export async function seedConversations(o: { dir: string; spec?: AgentSpec }) {
     job("Convert PDF price list to CSV", "in review", 38, { taskId: TASKS.pdf, needs: { kind: "uncertain", at: ago(38), text: "submit: the command may have reached the server. Counted, never retried." } }),
   ];
   // The rest of the 243 Active rows, by job state, so the chips read as the mockup's (bid placed 168, assigned 21, ...).
-  const bulk: [string, number][] = [["bid placed", 164], ["assigned", 19], ["in review", 13], ["settling", 5], ["posted", 8], ["bid accepted", 19]];
+  const bulk: [string, number][] = [["bid placed", 163], ["assigned", 19], ["in review", 13], ["settling", 5], ["posted", 8], ["bid accepted", 19]];
   let n = 0;
   for (const [state, count] of bulk) for (let k = 0; k < count; k++, n++) named.push(job(`${pastedTitles[n % pastedTitles.length]} #${Math.floor(n / pastedTitles.length) + 1}`, state, 70 + n * 7));
   const ids: number[] = [];

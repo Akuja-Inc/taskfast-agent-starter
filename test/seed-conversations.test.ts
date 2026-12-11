@@ -34,7 +34,7 @@ it("plan 8 slice 7 seed: 3 Needs you, 243 Active with 3 running and 1 waiting at
   expect(view.conversations.needs.map((row) => row.needs!.kind).sort()).toEqual(["question", "refused", "uncertain"]);
   const page = await get<ListPage>("/conversations?section=active");
   expect(page.counts).toEqual({ needs: 3, active: 243, doneToday: 58, doneEarlier: 2914 });
-  expect(page.byState).toEqual({ "bid placed": 168, assigned: 21, "in review": 14, settling: 6, disputed: 1, posted: 9, paid: 1, "bid accepted": 19, chats: 4 });
+  expect(page.byState).toEqual({ "bid placed": 167, assigned: 21, "in review": 14, settling: 6, disputed: 1, posted: 9, paid: 1, "bid accepted": 19, chats: 4 });
   // Search "CRM" with the Assigned chip: one row.
   expect((await get<ListPage>("/conversations?section=active&state=assigned&q=CRM")).rows.map((row) => row.id)).toEqual([seed.ids.crm]);
 });
