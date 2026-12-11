@@ -937,10 +937,10 @@ it("a failed blocking compaction fails the run with model_error and resumes each
   expect(outcomes).toContain("Compaction failed");
   expect(outcomes).toContain("summary unavailable");
   // Three model requests in total, each a failed compaction summary: the ping run, then one run per kept event,
-  // each placed by its own resume (`resume:<head input>`). A resume places one kept input and leaves nothing queued,
+  // each placed by its own resume note (`resume-note:<head input>`). A note places one kept input and leaves nothing queued,
   // so the passes go quiet once the inbox is empty. Nothing spins afterwards.
   expect(kit.faux.state.callCount).toBe(3);
-  expect(submit.mock.calls.filter(([draft]) => draft.requestId?.startsWith("resume:"))).toHaveLength(2);
+  expect(submit.mock.calls.filter(([draft]) => draft.requestId?.startsWith("resume-note:"))).toHaveLength(2);
 });
 
 it("reports a throwing commit listener through onReport and the operation it ran in still succeeds", async () => {
