@@ -69,16 +69,17 @@ export function openRunCap(host: RunCapHost) {
     // and returns false. The caller keeps the work where it was, so the next pass offers it again.
     start: <S,>(id: ConversationId, cls: RunClass, submit: () => Promise<S>, wait = true): Promise<Started<S>> => onLine(async () => {
       const live = await running();
+      // A conversation that already runs takes the input as a busy one and needs no place: no list read.
+      // A row left waiting from before is cleared by the next reconcile.
+      if (live.has(id as number)) return { started: true, value: await submit() };
       const index = await open();
       const row = index[String(id)];
       const own = row?.pendingRun;
-      if (!live.has(id as number)) {
-        const now = host.now();
-        const line = lineOrder([...waitingOf(index).filter((item) => item.id !== id), { id, class: own && CLASS_RANK[own.class] < CLASS_RANK[cls] ? own.class : cls, since: own?.since ?? now.toISOString() }], now.getTime());
-        if (line.findIndex((item) => item.id === id) >= host.limit - live.size) {
-          if (wait && row && (!own || CLASS_RANK[cls] < CLASS_RANK[own.class])) await mark(id, { id, class: cls, since: own?.since ?? now.toISOString() });
-          return { started: false };
-        }
+      const now = host.now();
+      const line = lineOrder([...waitingOf(index).filter((item) => item.id !== id), { id, class: own && CLASS_RANK[own.class] < CLASS_RANK[cls] ? own.class : cls, since: own?.since ?? now.toISOString() }], now.getTime());
+      if (line.findIndex((item) => item.id === id) >= host.limit - live.size) {
+        if (wait && row && (!own || CLASS_RANK[cls] < CLASS_RANK[own.class])) await mark(id, { id, class: cls, since: own?.since ?? now.toISOString() });
+        return { started: false };
       }
       const submitted = await submit();
       if (own) await mark(id, undefined);

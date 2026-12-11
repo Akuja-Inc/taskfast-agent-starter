@@ -907,7 +907,7 @@ it("inherits Pi's background threshold without blocking the normal request", asy
   expect(kit.faux.state.callCount).toBe(3);
 });
 
-it("a failed blocking compaction fails the run with model_error and queues at most one resume input", async () => {
+it("a failed blocking compaction fails the run with model_error and resumes each kept input once", async () => {
   let at = Date.parse("2026-06-20T12:00:00Z");
   const kit = await open({ now: () => new Date(at), recoverEveryMs: 20 });
   // Past the faux model's 128000-token window, so every generation prepares a blocking compaction.
@@ -936,12 +936,11 @@ it("a failed blocking compaction fails the run with model_error and queues at mo
   const outcomes = JSON.stringify(generations.items);
   expect(outcomes).toContain("Compaction failed");
   expect(outcomes).toContain("summary unavailable");
-  // Two model requests in total, each a failed compaction summary: the ping run and the one input the single
-  // resume input places. Nothing spins afterwards. (Before slice 4 this test let the second event land after the
-  // run failed, which placed the first event by itself and made the count 3; with both queued first, the
-  // slice 3 build also gives 2.)
-  expect(kit.faux.state.callCount).toBe(2);
-  expect(submit.mock.calls.filter(([draft]) => draft.requestId?.startsWith("resume:"))).toHaveLength(1);
+  // Three model requests in total, each a failed compaction summary: the ping run, then one run per kept event,
+  // each placed by its own resume (`resume:<head input>`). A resume places one kept input and leaves nothing queued,
+  // so the passes go quiet once the inbox is empty. Nothing spins afterwards.
+  expect(kit.faux.state.callCount).toBe(3);
+  expect(submit.mock.calls.filter(([draft]) => draft.requestId?.startsWith("resume:"))).toHaveLength(2);
 });
 
 it("reports a throwing commit listener through onReport and the operation it ran in still succeeds", async () => {

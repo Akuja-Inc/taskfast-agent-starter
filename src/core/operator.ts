@@ -210,18 +210,23 @@ export function openOperatorQueue(host: OperatorQueueHost): OperatorQueue {
         if (state.queuedOrder) state.queuedOrder = state.queuedOrder.filter((id) => placed.has(id));
       }, context);
     }),
-    admit: ({ requestId, text, steer, conversation = ROOT_CONVERSATION_ID, alsoCommit }) => onLine(() => root.commit(async (tx) => {
+    admit: ({ requestId, text, steer, conversation = ROOT_CONVERSATION_ID, alsoCommit }) => onLine(async () => {
+      const ids = await host.ids();
+      return root.commit(async (tx) => {
       const state = await tx.doc(Operator);
       if (state.withdrawn && Object.hasOwn(state.withdrawn, requestId)) return;
-      if (await tx.submissionByRequest(conversation, `operator:${requestId}`)) return;
-      if (await tx.submissionByRequest(conversation, `operator-steer:${requestId}`)) return;
+      // Request IDs are unique across conversations: one already sent to any of them is the same message.
+      for (const id of ids) {
+        if (await tx.submissionByRequest(id, `operator:${requestId}`) || await tx.submissionByRequest(id, `operator-steer:${requestId}`)) return;
+      }
       if (!state.messages.some((item) => item.requestId === requestId)) {
         // A stored message with no conversation is the root's, so the root's own entries stay as they were.
         state.messages.push({ requestId, text, mode: steer ? "steer" : "followUp", ...(conversation === ROOT_CONVERSATION_ID ? {} : { conversation }) });
         state.queuedOrder = [...(state.queuedOrder ?? []), requestId];
         await alsoCommit?.(tx);
       }
-    }, context)),
+      }, context);
+    }),
     promote: (requestId) => onLine(async (): Promise<SteerResult> => {
       const ids = await host.ids();
       // Capture legacy inbox order before withdrawal replaces its oldest ID.

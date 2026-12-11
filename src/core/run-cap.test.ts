@@ -1,6 +1,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { InboxDoc } from "@earendil-works/pi-durable";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, expect, it, vi } from "vitest";
@@ -14,6 +16,7 @@ import { parseAgentSpec } from "./spec.js";
 
 // The run cap (plan 7.6) against real SQLite and Pi stores: at most `conversations.running` conversations run
 // at once, and the rest wait in a line that serves operator work first.
+const context = BACKGROUND_CONTEXT;
 const dirs: string[] = [];
 const agents: MarketplaceAgent[] = [];
 const opened: (() => void)[] = [];
@@ -215,7 +218,7 @@ it("run cap (plan 7.6): a job waiting 10 minutes beats new event work, and never
   expect(ids([{ id: 7 as never, class: "event", since: at(11) }, { id: 9 as never, class: "operator", since: at(0) }])).toEqual([9, 7]);
 });
 
-it("run cap (plan 7.9): a peer chat whose runs failed shows idle, and no resume input goes to the root", async () => {
+it("run cap (plan 7.9): a chat that stalls repeatedly still reaches every queued message, and its resume lands in that chat", async () => {
   const faux = fauxProvider({ models: [{ id: "test" }] });
   const models = createModels();
   models.setProvider(faux.provider);
@@ -228,22 +231,28 @@ it("run cap (plan 7.9): a peer chat whose runs failed shows idle, and no resume 
   });
   agents.push(agent);
   const seen: string[] = [];
-  const failing = (ctx: { messages: unknown }) => { seen.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage("", { stopReason: "error", errorMessage: "model unavailable" }); };
+  const outage = (ctx: { messages: unknown }) => { seen.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage("", { stopReason: "error", errorMessage: "model unavailable" }); };
+  const recovered = (ctx: { messages: unknown }) => { seen.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage("Handled."); };
   let fail = () => {};
   const failNow = new Promise<void>((resolve) => { fail = resolve; });
-  faux.setResponses([async (ctx: { messages: unknown }) => { seen.push(JSON.stringify(ctx.messages)); await failNow; return fauxAssistantMessage("", { stopReason: "error", errorMessage: "model unavailable" }); }, ...Array.from({ length: 8 }, () => failing)]);
+  const heldThenOutage = async (ctx: { messages: unknown }) => { await failNow; return outage(ctx); };
+  // A provider outage that outlasts the first recovery pass: the held run and the next four requests fail, then the model answers.
+  faux.setResponses([heldThenOutage, outage, outage, outage, outage, ...Array.from({ length: 10 }, () => recovered)]);
   const { id } = await agent.conversations.create({ requestId: "req-stall", text: "Look at today's bids." });
-  await expect.poll(() => seen.length, { timeout: 8000 }).toBe(1);
-  // A second message queues behind the running turn; the turn then fails and leaves it queued.
-  await agent.operator.message({ requestId: "more", text: "Also this.", conversation: id });
-  await agent.operator.message({ requestId: "more-2", text: "And this.", conversation: id });
+  await expect.poll(() => faux.state.callCount, { timeout: 8000 }).toBe(1);
+  await agent.operator.message({ requestId: "m-1", text: "Second words.", conversation: id });
+  await agent.operator.message({ requestId: "m-2", text: "Third words.", conversation: id });
+  const queued = () => agent.conversation.commit(async (tx) => (await tx.doc(InboxDoc, id as never)).items.length, context);
+  await expect.poll(queued, { timeout: 8000 }).toBe(2);
   fail();
-  await expect.poll(() => seen.length, { timeout: 4000 }).toBeGreaterThanOrEqual(2);
   await agent.waitForIdle();
-  const row = (await agent.conversations.list()).find((item) => item.id === id);
-  // A failed run leaves the chat's queued input behind: that is a stall, not a run.
-  expect(row?.state).toBe("idle");
-  // A resume input, if the stall needed one, went to the chat that stalled and never to the root.
+  await agent.operator.message({ requestId: "m-3", text: "Fourth words.", conversation: id });
+  await agent.waitForIdle();
+  await expect.poll(queued, { timeout: 8000 }).toBe(0);
+  const modelSaw = (words: string) => seen.some((context) => context.includes(words));
+  expect(["Look at today's bids.", "Second words.", "Third words.", "Fourth words."].map(modelSaw)).toEqual([true, true, true, true]);
+  // The resume went to the chat that stalled, never to the root.
   expect(JSON.stringify(await agent.transcript(50))).not.toContain("Resume your queued marketplace work");
+  expect(JSON.stringify(await agent.transcript(80, id as never))).toContain("Read current state before any write");
+  expect((await agent.conversations.list()).find((row) => row.id === id)?.state).toBe("idle");
 });
-

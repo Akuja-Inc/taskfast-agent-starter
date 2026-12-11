@@ -394,6 +394,8 @@ it("runs every transition in two conversations at once: admit, steer, withdraw, 
   await kit.queue.admit({ requestId: "p-2", text: "Peer two.", conversation: peer.id });
   // The same request ID retried in the other conversation is the same message.
   await kit.queue.admit({ requestId: "p-1", text: "Peer one.", conversation: peer.id });
+  // Retried with no conversation, once buffered, it stays one message.
+  await kit.queue.admit({ requestId: "p-1", text: "Peer one." });
   expect((await kit.queue.read()).map(({ requestId, conversation, mode }) => [requestId, conversation ?? "root", mode])).toEqual([["r-1", "root", "followUp"], ["p-1", peer.id, "followUp"], ["r-2", "root", "followUp"], ["p-2", peer.id, "followUp"]]);
   // Steer promotes the peer's message in the peer, and withdrawal removes the root's without touching the peer.
   expect(await kit.queue.promote("p-2")).toBe("steered");
@@ -416,4 +418,8 @@ it("runs every transition in two conversations at once: admit, steer, withdraw, 
   expect(await said(kit.conversation)).toEqual(["Root one."]);
   expect((await said(peer)).sort()).toEqual(["Peer one.", "Peer two."]);
   expect(await kit.queue.wanting()).toEqual(new Set());
+  // A request ID already sent to the peer, retried for the root, is not admitted again.
+  await kit.queue.admit({ requestId: "p-1", text: "Peer one." });
+  expect(await kit.queue.wanting()).toEqual(new Set());
+  expect(await said(kit.conversation)).toEqual(["Root one."]);
 });
