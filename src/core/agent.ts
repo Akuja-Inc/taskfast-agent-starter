@@ -3,8 +3,8 @@ import { StringEnum, type Message, type Models } from "@earendil-works/pi-ai";
 import { arr, num, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import * as piDurable from "@earendil-works/pi-durable";
 import { parseWalletPasswordFile, runCli, taskfastBin } from "./cli.js";
-import { ConversationBusy, createRegistry, defineExtension, defineTool, section, type Conversation, type ConversationId, type SessionEnd, type Storage, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
-import { CHECKIN, Conversations, openConversations, type ConversationControls, type RunClass } from "./conversations.js";
+import { createRegistry, defineExtension, defineTool, section, type Conversation, type ConversationId, type SessionEnd, type Storage, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
+import { Conversations, openConversations, type ConversationControls, type RunClass } from "./conversations.js";
 import { openEventWork, type EventWork } from "./events.js";
 import { openSchedulingGate } from "./gate.js";
 import { createAgentModels } from "./model.js";
@@ -227,17 +227,13 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         await opened.closeFinished();
         if (!(await gate.mayStart())) return;
         owner.resume();
-        // One resume per stalled conversation and head input, through the run cap. A `continue` places the oldest kept input and
-        // joins its run, and leaves nothing queued behind it, so a chat that fails again is resumed again, one input at a time.
+        // One resume note per stalled conversation and head input, through the run cap.
+        // The note is a model write: on an idle chat with kept inputs Pi queues it and runs a final boundary, which
+        // places the note and the oldest kept input and starts the run. Its request ID gives each head input one note.
         for (const { id, queued } of await stalled()) {
           if (!(await gate.mayStart())) return;
           const target = id === conversation.id ? conversation : await owner.conversation(id, context);
-          if (target) await cap.start(id, await classOf(id), async () => {
-            await target.submit({ type: "write", requestId: `resume-note:${queued}`, entry: { kind: "app.resume", model: [{ role: "user", content: "Resume your queued marketplace work after the failed run. Read current state before any write.", timestamp: now() }] } }, context);
-            // Pi may have placed the kept input itself since the stall was seen: the chat runs, and nothing needs resuming.
-            try { return await target.submit({ type: "continue", requestId: `resume:${queued}` }, context); }
-            catch (error) { if (error instanceof ConversationBusy) return undefined; throw error; }
-          }, false);
+          if (target) await cap.start(id, await classOf(id), () => target.submit({ type: "write", requestId: `resume-note:${queued}`, entry: { kind: "app.resume", model: [{ role: "user", content: "Resume your queued marketplace work after the failed run. Read current state before any write.", timestamp: now() }] } }, context), false);
         }
     }
     const operatorQueue = openOperatorQueue({

@@ -422,4 +422,14 @@ it("runs every transition in two conversations at once: admit, steer, withdraw, 
   await kit.queue.admit({ requestId: "p-1", text: "Peer one." });
   expect(await kit.queue.wanting()).toEqual(new Set());
   expect(await said(kit.conversation)).toEqual(["Root one."]);
+  // The same for a request ID that was promoted to a steer in the peer.
+  await kit.queue.admit({ requestId: "p-2", text: "Peer two." });
+  expect(await kit.queue.wanting()).toEqual(new Set());
+  // A promoted steer's replacement is sent as `operator-steer:<id>` and may be the only submission left under that ID,
+  // so the steer half of the check must stop its retry for the root on its own.
+  await peer.submit({ type: "input", requestId: "operator-steer:p-4", content: MESSAGE_PREFIX + "Peer four.", whenBusy: "steer" }, context);
+  await peer.waitForIdle(context);
+  await kit.queue.admit({ requestId: "p-4", text: "Peer four." });
+  expect(await kit.queue.wanting()).toEqual(new Set());
+  expect(await said(kit.conversation)).toEqual(["Root one."]);
 });
