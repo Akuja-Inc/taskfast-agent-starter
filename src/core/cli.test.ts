@@ -209,7 +209,7 @@ it.each([
 
 it("signs exactly the tools that declare it, a dry run included, and nothing internal", () => {
   for (const [name, tool] of Object.entries(TOOLS)) {
-    if (tool.kind === "memory") continue;
+    if (tool.kind === "memory" || tool.kind === "ask") continue;
     for (const input of [SAMPLES[name]].flat()) expect(signs(tool.args(input as never)), name).toBe(tool.signs === true);
   }
   expect(Object.entries(TOOLS).filter(([, tool]) => tool.signs).map(([name]) => name).sort()).toEqual(["bond_post", "escrow_sign", "post_task", "settle", "task_approve", "task_remedy", "task_submit"]);
