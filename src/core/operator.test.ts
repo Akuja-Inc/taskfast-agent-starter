@@ -182,7 +182,7 @@ it("puts standing orders in every system prompt, where the agent's own forget ca
   await kit.agent.operator.removeOrder(1, "Prefer workers with at least one review.", await rev(kit));
   const prompts: string[] = [];
   kit.faux.setResponses([
-    (ctx) => (prompts.push(JSON.stringify(ctx.messages)), fauxAssistantMessage([fauxToolCall("forget", { index: 0 })], { stopReason: "toolUse" })),
+    (ctx) => (prompts.push(JSON.stringify(ctx.messages)), fauxAssistantMessage([fauxToolCall("forget", { index: 0, text: "Keep every job under $15 this week." })], { stopReason: "toolUse" })),
     (ctx) => (prompts.push(JSON.stringify(ctx.messages)), fauxAssistantMessage("Noted.")),
   ]);
   await run(kit.agent);
@@ -544,7 +544,7 @@ it("keeps the notes revision when the agent forgets a note that does not exist",
   const kit = await open();
   await kit.agent.operator.changeNote(null, "Only note.");
   const before = (await kit.agent.status()).memoryRevision;
-  kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("forget", { index: 99 })], { stopReason: "toolUse" }), fauxAssistantMessage("Done.")]);
+  kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("forget", { index: 99, text: "Only note." })], { stopReason: "toolUse" }), fauxAssistantMessage("Done.")]);
   await run(kit.agent);
   expect((await kit.agent.status()).memoryRevision).toBe(before);
   expect(await kit.agent.operator.changeNote({ index: 0, expect: "Only note.", revision: before }, null)).toBe("done");

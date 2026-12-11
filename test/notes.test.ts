@@ -28,7 +28,7 @@ it("forget drops the note numbered 1, refuses 0, and the change survives a resta
   faux.setResponses([
     fauxAssistantMessage([fauxToolCall("remember", { note: "First" }), fauxToolCall("remember", { note: "Second" })], { stopReason: "toolUse" }),
     fauxAssistantMessage("Noted."),
-    (context) => { prompts.push(JSON.stringify(context)); return fauxAssistantMessage([fauxToolCall("forget", { index: 0 }), fauxToolCall("forget", { index: 1 })], { stopReason: "toolUse" }); },
+    (context) => { prompts.push(JSON.stringify(context)); return fauxAssistantMessage([fauxToolCall("forget", { index: 0, text: "First" }), fauxToolCall("forget", { index: 1, text: "First" })], { stopReason: "toolUse" }); },
     fauxAssistantMessage("Forgot."),
   ]);
   const options = {
@@ -103,7 +103,7 @@ it("applies the owner's changeNote by the prompt's numbers, refuses a stale expe
     fauxAssistantMessage([fauxToolCall("remember", { note: "Alpha" }), fauxToolCall("remember", { note: "Beta" })], { stopReason: "toolUse" }),
     fauxAssistantMessage("Noted."),
     (context) => { prompts.push(JSON.stringify(context)); return fauxAssistantMessage("Idle."); },
-    (context) => { prompts.push(JSON.stringify(context)); return fauxAssistantMessage([fauxToolCall("forget", { index: 2 })], { stopReason: "toolUse" }); },
+    (context) => { prompts.push(JSON.stringify(context)); return fauxAssistantMessage([fauxToolCall("forget", { index: 2, text: "Gamma" })], { stopReason: "toolUse" }); },
     (context) => { prompts.push(JSON.stringify(context)); return fauxAssistantMessage("Forgot."); },
   ]);
   const options = {

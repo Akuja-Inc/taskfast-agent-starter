@@ -417,9 +417,6 @@ async function changeList(kind, method, action, body, done, draftId) {
   // A conflicted editor has nothing to send: point the owner at the conflict box.
   if (draftId) { const request = writes.submit(draftId); if (!request) { if (writes.get("edit")?.id === draftId && writes.get("edit").state === "conflicted") { render(true); conflictBox(kind)?.focus({ preventScroll: true }); } return; } ({ method, path: action, body } = request); }
   let focus = null;
-  // A note write waits until the agent is idle: say so in place, without a rebuild.
-  const line = kind === "notes" && document.querySelector(".note-notice");
-  if (line) line.textContent = "Saves when the agent finishes its current turn.";
   const sentTo = ui.agent, sentAt = view ? revisionOf(kind) : undefined;
   let outcome = { ok: true };
   pending.set(held, draftId);

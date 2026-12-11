@@ -994,6 +994,30 @@ it("write lane (AGENTS.md, Reserve before dispatch): a tool call from a peer con
   expect(await kit.agent.conversation.commit(async (tx) => ({ ...(await tx.doc(Route, `action:bid:${task}`, 0)) }), context)).toMatchObject({ conversation: peer.id });
 });
 
+it("notes (AGENTS.md, Policy is permanent): an owner's note edit lands during a peer's running turn, and the peer's forget of the moved note is refused", async () => {
+  const kit = await open();
+  const peer = await peerOf(kit.agent);
+  const turn = hold();
+  const started = hold();
+  expect(await kit.agent.operator.changeNote(null, "Alpha")).toBe("done");
+  expect(await kit.agent.operator.changeNote(null, "Beta")).toBe("done");
+  kit.faux.setResponses([
+    // The peer read "1: Alpha, 2: Beta", then waits while the owner edits.
+    async () => { started.release(); await turn.held; return fauxAssistantMessage([fauxToolCall("forget", { index: 1, text: "Alpha" })], { stopReason: "toolUse" }); },
+    fauxAssistantMessage("Done."),
+  ]);
+  await peer.submit({ type: "input", content: "Tidy your notes." }, context);
+  await started.held;
+  // The turn is running: the edit must not wait for it.
+  const revision = (await kit.agent.status()).memoryRevision;
+  expect(await kit.agent.operator.changeNote({ index: 0, expect: "Alpha", revision }, null)).toBe("done");
+  expect((await kit.agent.status()).memory).toEqual(["Beta"]);
+  turn.release();
+  await peer.waitForIdle(context);
+  expect((await kit.agent.status()).memory).toEqual(["Beta"]);
+  expect(JSON.stringify(await peer.context(context))).toContain("no longer reads that");
+});
+
 it("a storage error fails the session: nothing is admitted afterwards, closing still finishes and ownership is released", async () => {
   let armed = false;
   const kit = await open({ openStorage: (file) => failingStorage(file, () => armed) });

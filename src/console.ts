@@ -265,8 +265,8 @@ export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleReques
     }
   }
   // The owner's writes to the agent's notes: PUT replaces and DELETE removes note N, and
-  // POST appends (Undo). Each waits until the agent is idle and holds new turns until it
-  // commits, so the numbering a turn's forget reads never moves under it.
+  // POST appends (Undo). Each commits at once against the revision the page rendered; the
+  // agent's forget names the note's text too, so a moved numbering is refused, not misapplied.
   if (action === "notes" && (req.method === "POST" ? arg === undefined : (req.method === "PUT" || req.method === "DELETE") && arg !== undefined)) {
     if (arg !== undefined && (!/^\d+$/.test(arg) || !Number.isSafeInteger(Number(arg)))) return reply(400, { error: "note index must be a whole number" });
     const body = await req.body();
