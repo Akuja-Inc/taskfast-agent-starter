@@ -55,7 +55,7 @@ const server = createServer(async (req, res) => {
   }
   if (!action) { json(200, view()); return; }
   if (action === '/orders' && req.method === 'POST') { state.orders = [...state.orders, body.text]; publish(); json(204); return; }
-  // Note writes wait as the real host does while a turn runs, long enough to capture the wait.
+  // A capture holds one note write so the page stays in its saving state long enough to photograph. The real host does not wait for a turn.
   if (action.startsWith('/notes') && req.headers['x-fixture-hold']) await new Promise((resolve) => setTimeout(resolve, 3000));
   if (action === '/notes' && req.method === 'POST') { state.notes = [...state.notes, body.text]; publish(); json(204); return; }
   const note = /^\/notes\/(\d+)$/.exec(action);

@@ -496,7 +496,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   remember: { kind: "memory", description: "Keep a note for later turns.", schema: obj({ note: s("the note") }, ["note"]), args: (i) => (text(i.note, "note"), []) },
   forget: {
     kind: "memory", description: "Drop one of your notes by its number and its text. Other conversations and your operator can change your notes, so a number alone could name a different note; if the note no longer reads that, nothing is dropped and you read your notes again.",
-    schema: obj({ index: { type: "number", description: "note number, from 1" }, text: s("the note's text, as your notes show it") }, ["index", "text"]),
+    schema: obj({ index: { type: "number", description: "note number, from 1" }, text: s("the note's own words, without its number or the colon after it") }, ["index", "text"]),
     args: (i) => (Number.isInteger(i.index) && (i.index as number) >= 1 ? (text(i.text, "text"), []) : bad("index must be a note number from 1")),
   },
 };
