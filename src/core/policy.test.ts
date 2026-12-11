@@ -7,13 +7,13 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { afterEach, expect, it, vi } from "vitest";
-import { cliOutcome, type CliResult, type Command } from "./cli.js";
+import { cliEnv, cliOutcome, type CliResult, type Command } from "./cli.js";
 import { view } from "../console.js";
 import { example } from "../../test/example.js";
 import { parseAgentSpec } from "./spec.js";
 import { Conversations } from "./conversations.js";
 import { FROZEN, Operator } from "./operator.js";
-import { marketplacePolicy, Policy, Route } from "./policy.js";
+import { marketplacePolicy, Policy, READ_LIMIT, Route } from "./policy.js";
 import { openAgentStorage } from "./storage.js";
 import { prepare } from "./tools.js";
 import { mediaDigest, saveMedia } from "./artifacts.js";
@@ -659,4 +659,84 @@ it("needs (plan 7.12: uncertain): a reserved action turned uncertain on reopen s
   const [key] = actions.filter(([name]) => name !== "orphan").map(([name]) => name);
   expect(await needsOf(reopened)).toMatchObject({ kind: "uncertain", keys: [key] });
   expect(await reopened.harness.snapshot(Route, "action:orphan", context)).toBeUndefined();
+});
+
+const isRead = (args: string[]) => args[0] === "task" && args[1] === "get";
+const hold = () => { let release = () => {}; const gate = new Promise<void>((resolve) => { release = resolve; }); return { gate, release }; };
+
+it("read lane (plan Q6): a slow read in one conversation does not delay a write in another", async () => {
+  const slow = hold();
+  const kit = await open({ respond: async (args) => { if (!isRead(args)) return { outcome: "ok" }; await slow.gate; return { outcome: "ok", data: { task: { id: task } } }; } });
+  await kit.policy.initialize();
+  const peer = await kit.peer();
+  const reading = kit.run("task_get", { task_id: task });
+  await vi.waitFor(() => expect(kit.calls.some(isRead)).toBe(true));
+  let settled = false;
+  const writing = peer.run("message_send", { task_id: task, content: "While a read waits" }).then((result) => { settled = true; return result; });
+  await vi.waitFor(() => expect(settled).toBe(true));
+  expect(await writing).toBeNull();
+  expect(kit.writes().map((args) => args.slice(0, 2).join(" "))).toEqual(["task get", "message send"]);
+  slow.release();
+  await reading;
+});
+
+it("read lane (plan Q6, AGENTS.md write lane): writes still run one at a time while reads run beside them", async () => {
+  let writing = 0, mostWriting = 0;
+  const kit = await open({ respond: async (args) => {
+    if (isRead(args)) { await new Promise((resolve) => setTimeout(resolve, 15)); return { outcome: "ok", data: { task: { id: task } } }; }
+    mostWriting = Math.max(mostWriting, ++writing);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    writing--;
+    return { outcome: "ok" };
+  } });
+  await kit.policy.initialize();
+  const peer = await kit.peer();
+  const results = await Promise.all([
+    kit.run("message_send", { task_id: task, content: "One" }), peer.run("message_send", { task_id: task, content: "Two" }), kit.run("bid_create", bid),
+    peer.run("task_get", { task_id: task }), kit.run("task_get", { task_id: task }),
+  ]);
+  expect(results.filter((result) => result === null)).toHaveLength(3);
+  expect(mostWriting).toBe(1);
+  expect(await statuses(kit)).toEqual(["done", "done", "done"]);
+});
+
+it("read lane (plan Q6): at most READ_LIMIT reads run at once, and the rest start as slots free", async () => {
+  let reading = 0, most = 0, started = 0;
+  const gate = hold();
+  const kit = await open({ respond: async (args) => {
+    if (!isRead(args)) return { outcome: "ok" };
+    started++;
+    most = Math.max(most, ++reading);
+    await gate.gate;
+    reading--;
+    return { outcome: "ok", data: { task: { id: task } } };
+  } });
+  await kit.policy.initialize();
+  const peer = await kit.peer();
+  const total = READ_LIMIT + 3;
+  const all = Array.from({ length: total }, (_, n) => (n % 2 ? peer : kit).run("task_get", { task_id: task }));
+  await vi.waitFor(() => expect(started).toBe(READ_LIMIT));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(started).toBe(READ_LIMIT);
+  gate.release();
+  const results = await Promise.all(all);
+  expect(results).toHaveLength(total);
+  expect(started).toBe(total);
+  expect(most).toBe(READ_LIMIT);
+});
+
+it("read lane (plan Q6): a kit read leaves the lane too, and a refused read still answers", async () => {
+  const slow = hold();
+  const kit = await open({ respond: async (args) => { if (isRead(args)) { await slow.gate; return { outcome: "failed", error: "not found" }; } return { outcome: "ok" }; } });
+  await kit.policy.initialize();
+  const reading = kit.policy.read(["task", "get", "--", task]);
+  await vi.waitFor(() => expect(kit.calls.some(isRead)).toBe(true));
+  expect(await kit.run("message_send", { task_id: task, content: "Beside a kit read" })).toBeNull();
+  slow.release();
+  expect(await reading).toEqual({ outcome: "failed", error: "not found" });
+  expect(await kit.run("task_get", { task_id: task })).toEqual({ error: "not found" });
+});
+
+it("read lane (AGENTS.md, One CLI child per command): the child environment is PATH, HOME and TASKFAST_CONFIG only", () => {
+  expect(Object.keys(cliEnv({ env: "staging", configPath: "/agents/x/.taskfast/config.json" })).sort()).toEqual(["HOME", "PATH", "TASKFAST_CONFIG"]);
 });
