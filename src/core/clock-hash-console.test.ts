@@ -9,6 +9,7 @@ import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import { cliOutcome, type CliResult } from "./cli.js";
 import { parseAgentSpec } from "./spec.js";
 import { buildTimeline } from "./timeline.js";
+import { workTranscript } from "../../test/work-conversation.js";
 
 const HASH = `0x${"ab".repeat(32)}`;
 const stdout = JSON.stringify({ ok: false, error: { code: "handed_in_clock_not_started", message: "work handed in, review clock not confirmed started", partial: { signed_tx_hash: HASH } } });
@@ -35,7 +36,7 @@ it("carries the review-clock hash of an unconfirmed hand-in into the stored tool
     ]);
     await agent.ping();
     await agent.waitForIdle();
-    const transcript = await agent.transcript(50);
+    const transcript = await workTranscript(agent, 50);
     const stored = transcript.find((message) => message.role === "toolResult" && message.toolCallId === "hand-in");
     expect(JSON.stringify(stored)).toContain(HASH);
     const call = buildTimeline(transcript).flatMap((turn) => turn.replies).flatMap((reply) => reply.calls).find((c) => c.id === "hand-in");

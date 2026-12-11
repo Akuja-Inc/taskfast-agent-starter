@@ -32,6 +32,13 @@ describe("parsers against captured CLI output", () => {
     expect(await amountOf("bondStake", { task_id: "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b" }, read)).toBe(2.5);
   });
 
+  it("finds the new task's ID in real `taskfast post` output (data.task_id, beside draft_id)", () => {
+    const posted = capture("gh252/post") as { ok: boolean; data: { task_id: string; draft_id: string; status: string } };
+    expect(posted.ok).toBe(true);
+    expect(posted.data.task_id).toMatch(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+    expect(posted.data.task_id).not.toBe(posted.data.draft_id);
+  });
+
   it("finds this agent's uploads in real `taskfast artifact list` output", () => {
     expect(ownUploads(capture("gh71/artifact-list").data, "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")).toEqual(["550e8400-e29b-41d4-a716-446655440001"]);
     // A task with no uploads still prints the list, so a first submit is not refused.

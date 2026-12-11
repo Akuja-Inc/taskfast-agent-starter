@@ -60,6 +60,9 @@ async function open({ contextWindow, dir, ...options }: Partial<Parameters<typeo
   return { agent, calls, ...selected, dir };
 }
 async function run(agent: MarketplaceAgent) { await agent.ping(); await agent.waitForIdle(); }
+// A plain operator message to the root conversation, which only the operator talks to now.
+let chats = 0;
+const chat = (agent: MarketplaceAgent, text = "Check the marketplace feed.") => agent.operator.message({ requestId: `chat-${++chats}`, text });
 async function addContext(agent: MarketplaceAgent, content: string, timestamp = 0) {
   await agent.conversation.submit({ type: "write", entry: { kind: "app.context", model: [{ role: "user", content, timestamp }] } }, context);
 }
@@ -114,6 +117,7 @@ it("moves a stopped agent folder without losing notes, spend or completed busine
   expect(Object.values(state.actions).map((action) => action.status)).toEqual(["done"]);
   expect(calls.filter((args) => args[0] === "post")).toHaveLength(1);
   expect(Object.values(state.spend)).toEqual([3]);
+  const firstWork = await workOf(kit.agent);
   await kit.agent.conversation.reset(undefined, context);
   await kit.agent.close();
   const moved = join(root, "relocated");
@@ -128,7 +132,7 @@ it("moves a stopped agent folder without losing notes, spend or completed busine
   opened.push(reopened);
   await run(reopened);
   expect(fresh.faux.state.callCount).toBe(2);
-  expect(JSON.stringify((await reopened.conversation.context(context)).messages)).toContain("already done");
+  expect(JSON.stringify((await (await workOf(reopened, firstWork.id)).context(context)).messages)).toContain("already done");
   expect(calls.filter((args) => args[0] === "post")).toHaveLength(1);
   expect(calls.filter((args) => args[0] === "me")).toEqual([["me"], ["me"]]);
   expect(await reopened.status()).toEqual(state);
@@ -250,10 +254,11 @@ it("does not reserve or dispatch a money tool aborted during its server read", a
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("post_task", post)], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
   await kit.agent.ping();
   await started;
-  const aborting = kit.agent.conversation.abort(context);
+  const work = await workOf(kit.agent);
+  const aborting = work.abort(context);
   try {
     // Observe Pi's public task lifecycle, not the application's SQLite tables.
-    await expect.poll(async () => (await kit.agent.conversation.commit((tx) => tx.scanTasks({ conversationId: kit.agent.conversation.id, kind: "pi.tool", abortRequested: true }, 1), context)).items.length).toBe(1);
+    await expect.poll(async () => (await work.commit((tx) => tx.scanTasks({ conversationId: work.id, kind: "pi.tool", abortRequested: true }, 1), context)).items.length).toBe(1);
   } finally { releaseRead(); }
   await aborting;
   expect(writes).toEqual([]);
@@ -274,9 +279,10 @@ it("keeps a dispatched write committed when its Pi tool is aborted", async () =>
   } });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("post_task", post)], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
   await kit.agent.ping(); await started;
-  const aborting = kit.agent.conversation.abort(context);
+  const work = await workOf(kit.agent);
+  const aborting = work.abort(context);
   try {
-    await expect.poll(async () => (await kit.agent.conversation.commit((tx) => tx.scanTasks({ conversationId: kit.agent.conversation.id, kind: "pi.tool", abortRequested: true }, 1), context)).items.length).toBe(1);
+    await expect.poll(async () => (await work.commit((tx) => tx.scanTasks({ conversationId: work.id, kind: "pi.tool", abortRequested: true }, 1), context)).items.length).toBe(1);
   } finally { release(); }
   await aborting;
   expect(Object.values((await kit.agent.status()).spend)).toEqual([3]);
@@ -295,7 +301,7 @@ it("serializes a multi-tool money round against its shared daily limit", async (
   await run(kit.agent);
   expect(kit.calls.filter((args) => args[0] === "post")).toHaveLength(1);
   expect(Object.values((await kit.agent.status()).spend)).toEqual([3]);
-  const messages = await kit.agent.conversation.context(context);
+  const messages = await (await workOf(kit.agent)).context(context);
   expect(JSON.stringify(messages.messages)).toContain("more than your $5 a day");
 });
 
@@ -399,7 +405,7 @@ it("counts a bond post that failed after its preflight as uncertain, and never r
   expect(Object.values(status.actions).map((action) => action.status)).toEqual(["uncertain"]);
   expect(Object.values(status.spend)).toEqual([2.5]);
   // The model reads uncertain, not refused, so it does not try a second post.
-  const messages = (await kit.agent.conversation.context(context)).messages;
+  const messages = (await (await workOf(kit.agent)).context(context)).messages;
   const results = messages.filter((message) => message.role === "toolResult").flatMap((message) => message.content).filter((part) => part.type === "text").map((part) => part.text);
   expect(results).toEqual(['{"uncertain":"validation [posting_disabled]: report refused"}']);
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("bond_post", { task_id: task }, { id: "post-again" })], { stopReason: "toolUse" }), fauxAssistantMessage("Skipped")]);
@@ -540,7 +546,15 @@ it("checks the default CLI again on every open attempt, so a retry never trusts 
 const results = { name: "results.json", content: '{"results":[1,2,3]}\n' };
 const mine = "550e8400-e29b-41d4-a716-446655440001";
 const theirs = "550e8400-e29b-41d4-a716-446655440002";
-const toolResults = async (agent: MarketplaceAgent) => (await agent.conversation.context(context)).messages.filter((message) => message.role === "toolResult").flatMap((message) => message.content).filter((part) => part.type === "text").map((part) => part.text);
+// The conversation a check-in or an event ran in: the lowest id after the root, which other records share the numbering of.
+const workOf = async (agent: MarketplaceAgent, after = 1) => {
+  for (let id = after + 1; id < 60; id++) {
+    const found = await agent.conversations.open(id as Parameters<MarketplaceAgent["conversations"]["open"]>[0]);
+    if (found) return found;
+  }
+  throw new Error("no conversation ran the work");
+};
+const toolResults = async (agent: MarketplaceAgent) => (await (await workOf(agent)).context(context)).messages.filter((message) => message.role === "toolResult").flatMap((message) => message.content).filter((part) => part.type === "text").map((part) => part.text);
 
 it("dispatches each artifact's resolved bytes to a byte-only command without writing them in the agent folder", async () => {
   let sent: ResolvedFile[] | undefined;
@@ -661,9 +675,10 @@ it.each(["list", "delete"])("does not dispatch cleanup writes after aborting dur
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
   await kit.agent.ping();
   await started.held;
-  const aborting = kit.agent.conversation.abort(context);
+  const work = await workOf(kit.agent);
+  const aborting = work.abort(context);
   try {
-    await expect.poll(async () => (await kit.agent.conversation.commit((tx) => tx.scanTasks({ conversationId: kit.agent.conversation.id, kind: "pi.tool", abortRequested: true }, 1), context)).items.length).toBe(1);
+    await expect.poll(async () => (await work.commit((tx) => tx.scanTasks({ conversationId: work.id, kind: "pi.tool", abortRequested: true }, 1), context)).items.length).toBe(1);
   } finally { gate.release(); }
   await aborting;
   // An already-dispatched delete may finish, but cancellation forbids the next write.
@@ -814,7 +829,7 @@ it.each([
     () => { continued = true; return fauxAssistantMessage("Continued after compaction."); },
   ]);
   let operator: OperatorState | undefined;
-  await kit.agent.ping();
+  await chat(kit.agent);
   try {
     // Pi 1.2.0: floor(0.8 * 16384), below this faux model's 16384 maxTokens.
     await expect.poll(() => summaryRequest).toEqual({ summary: true, maxTokens: 13107 });
@@ -860,7 +875,7 @@ it.each([
   // Small windows can still exceed the threshold after retaining 20000 recent
   // tokens. Bound requests explicitly so a repeat-compaction loop fails this test.
   reopened.faux.setResponses(Array.from({ length: 4 }, () => respond));
-  await run(reopened.agent);
+  await chat(reopened.agent); await reopened.agent.waitForIdle();
   expect(normalRequests).toBe(2);
   expect(summaries).toBeLessThanOrEqual(2);
   expect([...kit.calls, ...reopened.calls].filter((args) => args[0] === "post")).toHaveLength(1);
@@ -873,7 +888,7 @@ it("inherits Pi's background threshold without blocking the normal request", asy
   const kit = await open(); // Faux model: 128000-token window.
   for (let index = 0; index < 3; index++) await addContext(kit.agent, "x".repeat(35000), index);
   kit.faux.setResponses([fauxAssistantMessage("Below the background threshold.")]);
-  await run(kit.agent);
+  await chat(kit.agent); await kit.agent.waitForIdle();
   expect(kit.faux.state.callCount).toBe(1);
   expect((await kit.agent.conversation.context(context)).head).toBeUndefined();
   // Pi 1.9 no longer counts the previous request's usage here: these entries cross
@@ -892,7 +907,7 @@ it("inherits Pi's background threshold without blocking the normal request", asy
     return fauxAssistantMessage("Continued while the summary was pending.");
   };
   kit.faux.setResponses([respond, respond]);
-  await kit.agent.ping();
+  await chat(kit.agent);
   try {
     await expect.poll(() => summaryStarted).toBe(true);
     await expect.poll(() => normalRequests).toBe(1);
@@ -921,12 +936,12 @@ it("a failed blocking compaction fails the run with model_error and resumes each
   let summaryAsked = () => {};
   const asked = new Promise<void>((done) => { summaryAsked = done; });
   kit.faux.setResponses([async () => { summaryAsked(); await gate; return fauxAssistantMessage("", { stopReason: "error", errorMessage: "summary unavailable" }); }]);
-  await kit.agent.ping();
+  await chat(kit.agent);
   await asked; // The doomed generation is held by its blocking compaction's summary request.
-  for (const id of ["evt-compaction-a", "evt-compaction-b"]) await kit.agent.deliver({ event_id: id, event: "task.updated", task_id: task });
-  await kit.agent.recover(); // Both events queue behind the busy conversation.
-  // Pin it: whether the second event lands before or after the run fails changes what Pi places, so wait for both.
-  await expect.poll(async () => Object.values(await kit.agent.operator.events()).filter((work) => work.kind === "submitted").length).toBe(2);
+  for (const text of ["first follow-up", "second follow-up"]) await chat(kit.agent, text);
+  await kit.agent.recover(); // Both messages queue behind the busy conversation.
+  // Pin it: whether the second message lands before or after the run fails changes what Pi places, so wait for both.
+  await expect.poll(async () => (await kit.agent.operator.queued()).length).toBe(2);
   release();
   await kit.agent.waitForIdle();
   // The queued inputs drain one doomed generation each, then the passes go quiet.
@@ -936,7 +951,7 @@ it("a failed blocking compaction fails the run with model_error and resumes each
   const outcomes = JSON.stringify(generations.items);
   expect(outcomes).toContain("Compaction failed");
   expect(outcomes).toContain("summary unavailable");
-  // Three model requests in total, each a failed compaction summary: the ping run, then one run per kept event,
+  // Three model requests in total, each a failed compaction summary: the first run, then one run per kept message,
   // each placed by its own resume (`resume:<head input>`). A resume places one kept input and leaves nothing queued,
   // so the passes go quiet once the inbox is empty. Nothing spins afterwards.
   expect(kit.faux.state.callCount).toBe(3);
@@ -958,8 +973,9 @@ it("does not allow forks to create separate marketplace policy owners", async ()
   const kit = await open();
   kit.faux.setResponses([fauxAssistantMessage("Done")]);
   await run(kit.agent);
-  const entries = await kit.agent.conversation.entries({}, 1, undefined, context);
-  await expect(kit.agent.conversation.fork(entries.items[0].id, { ownership: { kind: "ownerless" } }, context)).rejects.toThrow(/forks are disabled/);
+  const work = await workOf(kit.agent);
+  const entries = await work.entries({}, 1, undefined, context);
+  await expect(work.fork(entries.items[0].id, { ownership: { kind: "ownerless" } }, context)).rejects.toThrow(/forks are disabled/);
 });
 
 // A peer the kit does not create yet: ownerless, as the creation hook allows, with the agent's model.
@@ -977,7 +993,8 @@ it("write lane (AGENTS.md, Pi owns conversation, model and tool tasks): an owner
   await run(kit.agent);
   const peer = await peerOf(kit.agent);
   expect(peer.id).not.toBe(kit.agent.conversation.id);
-  const tasks = await kit.agent.conversation.commit((tx) => tx.scanTasks({ conversationId: kit.agent.conversation.id }, 1), context);
+  const workId = (await workOf(kit.agent)).id;
+  const tasks = await kit.agent.conversation.commit((tx) => tx.scanTasks({ conversationId: workId }, 1), context);
   const owner = tasks.items[0]!.id;
   await expect(kit.agent.conversation.commit((tx) => tx.createConversation({ ownership: { kind: "task", taskId: owner } }), context)).rejects.toThrow(/child conversations are disabled/);
 });
@@ -1264,7 +1281,7 @@ it("abandons an MCP call a restart interrupted instead of running it again", asy
   const first = await open({ dir });
   first.faux.setResponses([fauxAssistantMessage([fauxToolCall("mcp_docs_slow", { ms: 60_000 })], { stopReason: "toolUse" })]);
   await first.agent.ping();
-  await vi.waitFor(async () => expect(JSON.stringify((await first.agent.conversation.entries({ order: "descending" }, 5, undefined, context)).items)).toContain("mcp_docs_slow"), { timeout: 2000, interval: 20 });
+  await vi.waitFor(async () => expect(JSON.stringify((await (await workOf(first.agent)).entries({ order: "descending" }, 5, undefined, context)).items)).toContain("mcp_docs_slow"), { timeout: 2000, interval: 20 });
   await first.agent.close();
   const second = await open({ dir });
   const requests: string[] = [];

@@ -45,7 +45,7 @@ async function open(options: {
   const work = await openEventWork({
     conversation: options.wrap?.(conversation) ?? conversation, read: harness, context,
     now: () => clock.at, log: (line) => logs.push(line), maySchedule: options.maySchedule ?? (async () => true),
-    start: async (submit) => ({ started: true, value: await submit() }),
+    start: async (_id, _cls, submit) => ({ started: true, value: await submit() }),
   });
   return { dir, faux, harness, conversation, clock, logs, work };
 }
@@ -197,7 +197,7 @@ it("refuses retry for missing, admitted, submitted and done events", async () =>
 
 it("dedupes the request after interruption between submit and saving its ID", async () => {
   const kit = await open({ wrap: (conversation) => ({
-    commit: conversation.commit.bind(conversation),
+    id: conversation.id, commit: conversation.commit.bind(conversation),
     submit: async (...args) => {
       await conversation.submit(...args);
       throw new Error("interrupted after submit");

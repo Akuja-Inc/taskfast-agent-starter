@@ -28,6 +28,8 @@ commands. `gh70/README.md` says how to re-capture them.
 `task remedy --artifact` and `taskfast artifact list|delete` print, with the stand-in server,
 its request logs and the exact commands. `gh71/README.md` says how to re-capture them.
 
+`gh252/` holds the `post` capture for issue #252: the task ID a posted task prints (`data.task_id`), with the stand-in server and its request log. `gh252/README.md` says how to re-capture it.
+
 `surface.json` is the `--help` text of every `taskfast` 0.24.0 command, by command path (`""` is the root), with `taskfast --version`. `node scripts/capture-cli-surface.mjs [path to taskfast]` writes it, running each command with only PATH, an empty HOME and an absent config, because help prints the value of every env var an option reads. It uses `--help`, not `-h`: short help drops the possible values of an option that has only long help, such as `discover --status`. `test/cli-parity.test.ts` (in `bun run test`) parses it offline and fails when a tool passes a flag or value the CLI refuses, or when a command has neither a tool nor a reason in `EXCLUDED` (`test/cli-parity.ts`). Re-capture it whenever the contract test's pinned CLI tag moves.
 
 `skills/taskfast-agent/` is the bundle `taskfast` 0.24.0 writes with `taskfast --env local --config=<empty

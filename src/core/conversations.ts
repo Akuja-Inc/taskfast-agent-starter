@@ -1,9 +1,14 @@
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, defineDocFamily, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type Tx } from "@earendil-works/pi-durable";
 import { oneLine } from "./notes.js";
-import { Conversations, type ConversationKind, type ConversationRow, type Index, type Needs } from "./conversation-list.js";
+import { Conversations, Route, type ConversationKind, type ConversationRow, type Index, type Needs, type RunClass } from "./conversation-list.js";
+import type { CliResult } from "./cli.js";
+import type { EventWork } from "./events.js";
+import type { Action } from "./money.js";
 import { MESSAGE_PREFIX, type OperatorQueue } from "./operator.js";
 import type { RunCap } from "./run-cap.js";
+import { openWorkSummary } from "./summary.js";
+import type { Limits, MarketEvent } from "./types.js";
 
 // The agent's conversations as the operator sees them. Pi stores the conversations; this
 // list adds what Pi does not know: a title, a kind, what waits on the operator, and the
@@ -18,7 +23,7 @@ const CreateRequest = defineDocFamily<{ conversation: number }, number>({
   kind: "taskfast.create", version: 1, scope: "session", family: true, checkpointWhen: () => false,
   initial: (conversation) => ({ conversation }),
 });
-type DoneRow = { id: number; kind: ConversationKind; title: string; createdAt: string; doneAt: string };
+type DoneRow = { id: number; kind: ConversationKind; title: string; createdAt: string; doneAt: string; reason?: string; taskId?: string };
 // Finished conversations by UTC month, written once each and never touched after the month ends.
 const Done = defineDocFamily<{ items: DoneRow[] }, string>({
   kind: "taskfast.done", version: 1, scope: "session", family: true,
@@ -58,7 +63,30 @@ export interface ConversationsHost {
   queue: Pick<OperatorQueue, "admit">;
   // Starts the opening input of a chat only when the run cap allows it.
   cap: Pick<RunCap, "start">;
+  // The ledger and event documents the open-work summary reads, and the owner's limits. Local documents only.
+  work(): Promise<{ actions: Record<string, Action>; spend: Record<string, number>; events: Record<string, EventWork> }>;
+  limits?: Limits;
+  // Starts a gate pass without waiting for it: a job link runs inside a tool call and must not wait on a pass.
+  kick(): void;
+  // One read of a task, for closing a bid nobody answered; and this agent's own account ID.
+  readTask(taskId: string): Promise<CliResult>;
+  agentId(): Promise<string | undefined>;
 }
+
+// Where a job came from, and how its last seen state reads in the list (plan 7.1).
+export type JobStart = { taskId: string; side: "work" | "hire"; state: string; title?: string; line: string };
+export type EventTarget = { cls: RunClass; submit: Conversation["submit"]; opening(): Promise<string> };
+export const CHECKIN = "Check-in";
+export const NO_REPLY = "no reply";
+export const STALE_BID_MS = 7 * 24 * 3600_000;
+// The events that leave a task without a job conversation until a bid or an assignment gives it one.
+const NO_JOB = new Set(["match_blocked", "match_unavailable"]);
+// The last seen state each event leaves a job in; an event not listed leaves it as it was.
+const STATE_AFTER: Record<string, string> = {
+  bid_accepted: "bid accepted", task_assigned: "assigned", payment_held: "settling", payment_released: "settling", payment_signature_required: "settling",
+  payout_approval_required: "settling", payment_disbursed: "paid", task_disputed: "disputed", dispute_resolved: "closed", bid_rejected: "closed",
+  review_clock_started_early: "in review", complete: "delivered",
+};
 
 export interface ConversationControls {
   list(): Promise<ConversationListing[]>;
@@ -106,6 +134,65 @@ export function openConversations(host: ConversationsHost) {
     }
   }
 
+  const taskRoute = (taskId: string) => harness.snapshot(Route, `task:${taskId}`, context);
+  const ownerless = { kind: "ownerless" } as const;
+  // Makes a done job conversation listed again under its old name, or records the state it was last seen in.
+  async function touch(taskId: string, conversation: number, seed: { title: string; side: "work" | "hire"; state?: string }): Promise<void> {
+    await root.commit(async (tx) => {
+      const index = await tx.doc(Conversations);
+      const at = iso();
+      const row = index.open[String(conversation)] ?? (index.open[String(conversation)] = { kind: "job", title: seed.title, taskId, side: seed.side, createdAt: at, activityAt: at });
+      if (seed.state) { row.jobState = seed.state; row.jobStateAt = at; }
+      row.activityAt = at;
+      index.revision++;
+    }, context);
+  }
+  // A conversation for one job. Its row and its `task:` route commit together, so a task never has one without the other.
+  async function openJob(job: JobStart & { first?: boolean }): Promise<{ id: ConversationId; created: boolean }> {
+    const known = await taskRoute(job.taskId);
+    const title = oneLine(job.title ?? `Task ${job.taskId.slice(0, 8)}`).trim().slice(0, TITLE_MAX) || "Job";
+    if (known) { await touch(job.taskId, known.conversation, { title: known.title ?? title, side: job.side, state: job.state }); return { id: known.conversation as ConversationId, created: false }; }
+    const made = await harness.createConversation({
+      ownership: ownerless, agent: { model: host.model },
+      init: async (tx, id) => {
+        const at = iso();
+        const index = await tx.doc(Conversations);
+        index.open[String(id)] = { kind: "job", title, taskId: job.taskId, side: job.side, jobState: job.state, jobStateAt: at, createdAt: at, activityAt: at, ...(job.first ? { first: { requestId: `first:${id}`, text: job.line } } : {}) };
+        index.revision++;
+        const route = await tx.doc(Route, `task:${job.taskId}`, id);
+        route.conversation = id; route.at = at; route.title = title;
+      },
+    }, context);
+    return { id: made.id, created: true };
+  }
+  // A short conversation for an event or check-in with no job, once per `key` however often it is asked.
+  async function openShort(key: string, title: string, first?: string): Promise<{ id: ConversationId; created: boolean }> {
+    const known = await harness.snapshot(Route, key, context);
+    if (known) {
+      // The conversation may have been archived between its creation and the event that names it reaching it.
+      await root.commit(async (tx) => {
+        const index = await tx.doc(Conversations);
+        if (index.open[String(known.conversation)]) return;
+        const at = iso();
+        index.open[String(known.conversation)] = { kind: "event", title: oneLine(title).slice(0, TITLE_MAX), createdAt: at, activityAt: at };
+        index.revision++;
+      }, context);
+      return { id: known.conversation as ConversationId, created: false };
+    }
+    const made = await harness.createConversation({
+      ownership: ownerless, agent: { model: host.model },
+      init: async (tx, id) => {
+        const at = iso();
+        const index = await tx.doc(Conversations);
+        index.open[String(id)] = { kind: "event", title: oneLine(title).slice(0, TITLE_MAX), createdAt: at, activityAt: at, ...(first === undefined ? {} : { first: { requestId: `first:${id}`, text: first } }) };
+        index.revision++;
+        const route = await tx.doc(Route, key, id);
+        route.conversation = id; route.at = at;
+      },
+    }, context);
+    return { id: made.id, created: true };
+  }
+
   const controls: ConversationControls = {
     list: async () => {
       const [index, work] = await Promise.all([read(), harness.inspect(context)]);
@@ -142,7 +229,7 @@ export function openConversations(host: ConversationsHost) {
       const index = await tx.doc(Conversations);
       const row = index.open[String(id)];
       if (!row) return "not_found" as const;
-      // Until slice 5 routes events elsewhere, the earlier conversation is where every event, check-in and refusal runs.
+      // The earlier conversation holds the store's own commit line and the history from before conversations were routed; it stays listed.
       if (row.kind !== "operator" || id === ROOT_CONVERSATION_ID) return "not_archivable" as const;
       const at = iso();
       (await tx.doc(Done, at.slice(0, 7), "")).items.push({ id, kind: row.kind, title: row.title, createdAt: row.createdAt, doneAt: at });
@@ -171,7 +258,14 @@ export function openConversations(host: ConversationsHost) {
     },
   };
 
-  // Hands every conversation its opening input once the gate allows model work. Pi keeps one
+  const summary = async (): Promise<string> => {
+    const [index, work] = await Promise.all([read(), host.work()]);
+    return openWorkSummary({ now: host.now(), open: index.open, actions: work.actions, spend: work.spend, limits: host.limits, events: work.events });
+  };
+  const CLASS: Record<ConversationKind, RunClass> = { operator: "operator", job: "job", event: "event", background: "background" };
+
+  // Hands every conversation its opening input once the gate allows model work. The input starts with the open-work
+  // summary, which names no operator and no event, so it reads as the kit's own. Pi keeps one
   // submission per request ID, so a pass that repeats after a restart adds nothing.
   async function advance(): Promise<void> {
     for (const [key, row] of Object.entries((await read()).open)) {
@@ -180,7 +274,10 @@ export function openConversations(host: ConversationsHost) {
       const target = await harness.conversation(Number(key) as ConversationId, context);
       if (!target) throw new Error(`conversation ${key} is listed but the store does not have it`);
       // A chat the run cap holds keeps its opening input, and the next pass offers it again.
-      const sent = await host.cap.start(Number(key) as ConversationId, "operator", () => target.submit({ type: "input", requestId: row.first!.requestId, content: MESSAGE_PREFIX + row.first!.text }, context));
+      const body = row.kind === "operator" ? MESSAGE_PREFIX + row.first.text : row.first.text;
+      // The earlier conversation has history already; it keeps the operator's words alone.
+      const content = Number(key) === root.id ? body : `${await summary()}\n\n${body}`;
+      const sent = await host.cap.start(Number(key) as ConversationId, CLASS[row.kind], () => target.submit({ type: "input", requestId: row.first!.requestId, content }, context));
       if (!sent.started) continue;
       await root.commit(async (tx) => {
         const current = (await tx.doc(Conversations)).open[key];
@@ -189,9 +286,97 @@ export function openConversations(host: ConversationsHost) {
     }
   }
 
-  // The chats whose opening input has not gone yet: they want a run as soon as one may start.
-  const wanting = async (): Promise<number[]> => Object.entries((await read()).open).flatMap(([key, row]) => row.first ? [Number(key)] : []);
-  return { controls, initialize, advance, wanting };
+  // The conversations that want a run as soon as one may start, with the class of work each carries.
+  const wanting = async (): Promise<[number, RunClass][]> => Object.entries((await read()).open).flatMap(([key, row]): [number, RunClass][] => row.first ? [[Number(key), CLASS[row.kind]]] : []);
+
+  // Moves a conversation from the list to the month's archive, in one commit.
+  const finish = (index: Index, key: string, at: string, reason?: string): DoneRow => {
+    const row = index.open[key]!;
+    delete index.open[key];
+    index.revision++;
+    return { id: Number(key), kind: row.kind, title: row.title, createdAt: row.createdAt, doneAt: at, ...(reason ? { reason } : {}), ...(row.taskId ? { taskId: row.taskId } : {}) };
+  };
+
+  const routing = {
+    // Where one event goes, and nothing else: the caller pins the answer on the event record before it submits (plan 7.5).
+    // Every route is committed with its conversation, so asking twice for the same event or task answers the same ID.
+    route: (event: MarketEvent): Promise<ConversationId> => onLine(async () => {
+      // Only the top-level task_id counts: a saved search match names its task in `data`, and that is a task to consider, not a job.
+      const taskId = typeof event.task_id === "string" && event.task_id ? event.task_id : undefined;
+      const data = typeof event.data === "object" && event.data !== null && !Array.isArray(event.data) ? event.data : {};
+      const title = typeof data.title === "string" && data.title.trim() ? data.title : undefined;
+      if (taskId) {
+        const known = await taskRoute(taskId);
+        if (known || !NO_JOB.has(event.event)) {
+          const side = event.event === "bid_received" ? "hire" : "work";
+          return (await openJob({ taskId, side, state: STATE_AFTER[event.event] ?? (side === "hire" ? "posted" : "assigned"), title, line: "" })).id;
+        }
+      }
+      const name = event.event === "saved_search_match" ? "New job to consider" : `Event: ${event.event}`;
+      return (await openShort(`event:${event.event_id}`, name)).id;
+    }),
+    // The conversation an event submits to: its run class, a submit, and the summary that opens a conversation with no history.
+    target: async (id: ConversationId): Promise<EventTarget> => {
+      const conversation = await harness.conversation(id, context);
+      if (!conversation) throw new Error(`conversation ${String(id)} is listed but the store does not have it`);
+      const kind = (await read()).open[String(id)]?.kind ?? "event";
+      return {
+        cls: CLASS[kind], submit: (draft, ctx) => conversation.submit(draft, ctx),
+        opening: async () => (await conversation.entries({ order: "ascending" }, 1, undefined, context)).items.length ? "" : `${await summary()}\n\n`,
+      };
+    },
+    // A job started inside a conversation: it gets its own conversation unless it has one. Never waits on a gate pass.
+    link: (job: JobStart, from: ConversationId): Promise<{ id: ConversationId; created: boolean; own: boolean }> => onLine(async () => {
+      const made = await openJob({ ...job, first: true });
+      if (made.created) host.kick();
+      return { ...made, own: made.id === from };
+    }),
+    // One check-in conversation at most: none opens while one is open or waiting.
+    checkin: (text: string): Promise<ConversationId | undefined> => onLine(async () => {
+      if (Object.values((await read()).open).some((row) => row.kind === "event" && row.title === CHECKIN)) return undefined;
+      const made = await openShort(`checkin:${iso()}`, CHECKIN, text);
+      host.kick();
+      return made.id;
+    }),
+    // Archives the short conversations whose work ended: idle, nothing waiting on the operator, and no event of theirs
+    // still to run. A check-in or an event that wrote or asked nothing leaves the list at once.
+    closeFinished: async (): Promise<void> => {
+      const [work, state] = await Promise.all([harness.inspect(context), host.work()]);
+      const live = new Set<number>([...work.tasks.map((task) => task.record.conversationId as number), ...work.submissions.filter((item) => item.status === "placed" || item.status === "queued").map((item) => item.conversationId as number)]);
+      const busy = new Set(Object.values(state.events).filter((item) => item.kind !== "done" && item.conversation !== undefined).map((item) => item.conversation as number));
+      await root.commit(async (tx) => {
+        const index = await tx.doc(Conversations);
+        const at = iso();
+        for (const [key, row] of Object.entries(index.open)) {
+          if (row.kind !== "event" || row.first || row.needs || row.pendingRun || live.has(Number(key)) || busy.has(Number(key))) continue;
+          (await tx.doc(Done, at.slice(0, 7), "")).items.push(finish(index, key, at));
+        }
+      }, context);
+    },
+    // A bid with no answer for 7 days is read once; if the server shows nothing for us, it is done as "no reply".
+    closeStale: async (): Promise<void> => {
+      const cutoff = host.now().getTime() - STALE_BID_MS;
+      const stale = Object.entries((await read()).open).filter(([, row]) => row.kind === "job" && row.jobState === "bid placed" && !row.needs && !row.first && Date.parse(row.activityAt) < cutoff);
+      if (!stale.length) return;
+      const me = await host.agentId();
+      for (const [key, row] of stale) {
+        const result = await host.readTask(row.taskId!);
+        const task = typeof result.data === "object" && result.data !== null && !Array.isArray(result.data) ? (result.data as Record<string, unknown>) : {};
+        // A failed read changes nothing; the next check-in reads again.
+        if (result.outcome !== "ok") continue;
+        const mine = me !== undefined && task.assigned_account_id === me;
+        await root.commit(async (tx) => {
+          const index = await tx.doc(Conversations);
+          const current = index.open[key];
+          if (!current || current.jobState !== "bid placed" || Date.parse(current.activityAt) >= cutoff) return;
+          const at = iso();
+          if (mine) { current.jobState = "assigned"; current.jobStateAt = at; current.activityAt = at; index.revision++; return; }
+          (await tx.doc(Done, at.slice(0, 7), "")).items.push(finish(index, key, at, NO_REPLY));
+        }, context);
+      }
+    },
+  };
+  return { controls, initialize, advance, wanting, ...routing };
 }
 
-export { Conversations, type ConversationKind, type ConversationRow, type Needs, type RunClass } from "./conversation-list.js";
+export { Conversations, Route, type ConversationKind, type ConversationRow, type Needs, type RunClass } from "./conversation-list.js";
