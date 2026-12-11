@@ -543,3 +543,49 @@ it("write lane (AGENTS.md, Reserve before dispatch): a reservation records the c
   expect(await kit.run("post_task", post("Over the limit"))).toEqual({ refused: expect.stringMatching(/a day/) });
   expect(await routeOf(kit, prepare("post_task", post("Over the limit")).key!)).toBeUndefined();
 });
+
+const notes = async (kit: Awaited<ReturnType<typeof open>>) => (await kit.policy.snapshot()).memory;
+
+it("notes (AGENTS.md, Policy is permanent): forget drops a note only when its number still names that text, and a refusal changes nothing", async () => {
+  const kit = await open();
+  await kit.policy.initialize();
+  for (const note of ["Alpha", "Beta", "Gamma"]) expect(await kit.run("remember", { note })).toEqual({ ok: true });
+  const before = (await kit.policy.snapshot()).memoryRevision;
+  const refused = { refused: expect.stringMatching(/no longer reads that.*read them again/) };
+  // A passing example first, then one precondition broken at a time.
+  expect(await kit.run("forget", { index: 2, text: "Beta" })).toEqual({ ok: true });
+  expect(await notes(kit)).toEqual(["Alpha", "Gamma"]);
+  expect((await kit.policy.snapshot()).memoryRevision).toBe(before + 1);
+  for (const [index, text] of [[2, "Beta"], [1, "Gamma"], [3, "Gamma"], [9, "Gamma"]] as const) {
+    expect(await kit.run("forget", { index, text })).toEqual(refused);
+  }
+  expect(await notes(kit)).toEqual(["Alpha", "Gamma"]);
+  expect((await kit.policy.snapshot()).memoryRevision).toBe(before + 1);
+  // The text compares as the prompt shows the note: one line, trimmed.
+  expect(await kit.run("remember", { note: "Two\nlines" })).toEqual({ ok: true });
+  expect(await kit.run("forget", { index: 3, text: " Two lines " })).toEqual({ ok: true });
+  expect(await notes(kit)).toEqual(["Alpha", "Gamma"]);
+  expect(kit.writes()).toEqual([]);
+});
+
+it("notes (AGENTS.md, Policy is permanent): a peer's forget with stale text is refused after another conversation moved the numbering", async () => {
+  const kit = await open();
+  await kit.policy.initialize();
+  const peer = await kit.peer();
+  await kit.run("remember", { note: "Alpha" });
+  await kit.run("remember", { note: "Beta" });
+  // The peer's turn read "1: Alpha, 2: Beta". The root then drops Alpha, so Beta is number 1.
+  expect(await kit.run("forget", { index: 1, text: "Alpha" })).toEqual({ ok: true });
+  expect(await peer.run("forget", { index: 1, text: "Alpha" })).toEqual({ refused: expect.stringMatching(/no longer reads that/) });
+  expect(await notes(kit)).toEqual(["Beta"]);
+});
+
+it("notes (AGENTS.md, Model values never become CLI flags): forget requires the note's text", async () => {
+  const kit = await open();
+  await kit.policy.initialize();
+  await kit.run("remember", { note: "Alpha" });
+  for (const input of [{ index: 1 }, { index: 1, text: "" }, { index: 1, text: "   " }, { index: 0, text: "Alpha" }, { index: 1.5, text: "Alpha" }, { index: 1, text: "Alpha", extra: 1 }]) {
+    await expect(kit.run("forget", input)).rejects.toThrow();
+  }
+  expect(await notes(kit)).toEqual(["Alpha"]);
+});
