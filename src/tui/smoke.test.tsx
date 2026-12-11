@@ -28,10 +28,13 @@ async function startHost() {
 const { link } = await startHost();
 const token = link.hash.slice("#token=".length);
 
-async function draw(width: number, height: number, origin = link.origin, key = token) {
+// Most tests read the root conversation, as the first TUI did: `start` opens it by ID, as a link's `c` would. A test that
+// wants the default the view names passes `start: undefined`.
+const ROOT_CONVERSATION = 1;
+async function draw(width: number, height: number, origin = link.origin, key = token, start: number | undefined = ROOT_CONVERSATION) {
   const opened: string[] = [];
   let quits = 0;
-  const setup = await testRender(() => <App origin={origin} token={key} open={(url) => opened.push(url)} quit={() => { quits++; }} />, { width, height });
+  const setup = await testRender(() => <App origin={origin} token={key} start={start} open={(url) => opened.push(url)} quit={() => { quits++; }} />, { width, height });
   // Renders until `seen` holds for the frame; network replies arrive between passes.
   async function until(seen: (frame: string) => boolean): Promise<string> {
     for (let tries = 0; tries < 200; tries++) {
