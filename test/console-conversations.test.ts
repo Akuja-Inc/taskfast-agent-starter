@@ -227,6 +227,19 @@ it("console conversations (contract: archive carries revision): a stale revision
   expect(k.unexpected).toEqual([]);
 });
 
+it("console conversations (contract: archive carries revision): the view marks only an open operator chat other than the root archivable", async () => {
+  const k = await kit();
+  const id = await chat(k.agent, "archivable-chat", "Archive me later.");
+  const [work] = await seed(k.agent, [job(1, "assigned")]);
+  expect((await k.view(`?c=${id}`)).selected).toMatchObject({ id, archivable: true });
+  // Broken preconditions: the root, a job, and the same chat once it is done.
+  expect((await k.view()).selected).toMatchObject({ id: ROOT, kind: "operator", archivable: false });
+  expect((await k.view(`?c=${work}`)).selected).toMatchObject({ id: work, archivable: false });
+  expect((await k.post(`/conversations/${id}`, { action: "archive", revision: await k.revision() })).status).toBe(204);
+  expect((await k.view(`?c=${id}`)).selected).toMatchObject({ id, state: "done", archivable: false });
+  expect(k.unexpected).toEqual([]);
+});
+
 it("console conversations (contract: answer carries revision): a stale revision buffers no message and keeps the question; the current one answers", async () => {
   const k = await kit();
   const id = await chat(k.agent, "answer-chat", "Ask me.");

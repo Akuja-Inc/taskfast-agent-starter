@@ -145,7 +145,9 @@ export type ConsoleView = Awaited<ReturnType<typeof view>>;
 export async function view(env: Env, { id, spec, agent, host }: ConsoleAgent, at?: Selected) {
   const chosen = (at?.id ?? ROOT_CONVERSATION_ID) as ConversationId;
   const [policy, operator, events, transcript, queued, overview, current] = await Promise.all([agent.status(), agent.operator.state(), agent.operator.events(), agent.transcript(TRANSCRIPT_ENTRIES, chosen), agent.operator.queued(), agent.conversations.overview(), agent.conversations.find(chosen, { recent: true })]);
-  const selected = current ?? at;
+  const found = current ?? at;
+  // Archive is offered only where the host would do it: an open operator chat other than the root.
+  const selected = found && { ...found, archivable: found.kind === "operator" && found.id !== ROOT_CONVERSATION_ID && found.state !== "done" };
   // A queued message with no conversation is the root's.
   const queuedMessages = queued.filter((message) => (message.conversation ?? ROOT_CONVERSATION_ID) === chosen);
   const timeline = buildTimeline(transcript);

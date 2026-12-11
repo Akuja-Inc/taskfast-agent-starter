@@ -1007,7 +1007,7 @@ function convHeader() {
     el("span", { class: "titleline" }, el("h1", { text: s.title }), pillOf(s)),
     el("span", { class: "acts" },
       href ? el("a", { href, ...AWAY }, "Open on TaskFast") : null,
-      s.kind === "operator" && s.state !== "done" ? el("button", { type: "button", "data-focus": "archive", onclick: () => changeConversation(s.id, { action: "archive", revision }), text: "Archive" }) : null),
+      s.archivable ? el("button", { type: "button", "data-focus": "archive", onclick: () => changeConversation(s.id, { action: "archive", revision }), text: "Archive" }) : null),
     el("div", { class: "facts" },
       el("span", { text: kind + (s.side === "work" ? " · you work" : s.side === "hire" ? " · you hire" : "") }),
       s.taskId ? el("span", {}, "task ", el("span", { class: "mono", text: shortTask(s.taskId) })) : null,
@@ -1048,11 +1048,11 @@ function stoppedCard(row, revision) {
         el("button", { type: "button", "data-focus": "checked:" + row.id, onclick: () => changeConversation(row.id, { action: "checked", revision }), text: "Mark checked" }))),
     el("div", { text: row.needs.text }));
 }
-// What waits on you: the selected conversation's question, and every stopped write, uncertain action or abandoned event in Needs you.
+// What waits on you in the selected conversation: its question, or its stopped write, uncertain action or abandoned event. The list rows carry the others.
 function needsCards() {
   const s = view.selected, c = view.conversations, revision = c.revision;
   return [s && s.needs && s.needs.kind === "question" && s.state !== "done" ? askCard(s, revision) : null,
-    ...c.needs.filter((row) => row.needs.kind !== "question").map((row) => stoppedCard(row, revision))];
+    ...c.needs.filter((row) => row.needs.kind !== "question" && s && row.id === s.id).map((row) => stoppedCard(row, revision))];
 }
 function waitingNotice() {
   const s = view.selected, slots = view.conversations.slots;

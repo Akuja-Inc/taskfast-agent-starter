@@ -2843,12 +2843,12 @@ it("a touch release with no click stops holding the redraw after the timeout", a
 // the rule allows and records any other, and each test asserts that record is empty.
 describe("console page with many conversations", () => {
   const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
-  type Row = { id: number; kind: string; title: string; state: string; createdAt: string; activityAt: string; taskId?: string; side?: string; jobState?: string; jobStateAt?: string; needs?: { kind: string; text: string; options?: string[]; at: string }; place?: number; done?: { at: string; reason?: string } };
+  type Row = { id: number; kind: string; title: string; state: string; createdAt: string; activityAt: string; taskId?: string; side?: string; jobState?: string; jobStateAt?: string; needs?: { kind: string; text: string; options?: string[]; at: string }; place?: number; done?: { at: string; reason?: string }; archivable?: boolean };
   const row = (id: number, over: Partial<Row> = {}): Row => ({ id, kind: "job", title: "Job " + id, state: "idle", createdAt: at(600), activityAt: at(id), taskId: "3a7f9c02-0000-4000-8000-00000000000" + (id % 10), side: "work", jobState: "assigned", jobStateAt: at(12), ...over });
   const asked = row(7, { title: "Translate restaurant menu EN to ES", state: "needs-you", needs: { kind: "question", text: "Translate the names only, or ask the poster?", options: ["Names only", "Ask the poster"], at: at(4) } });
   const stopped = row(8, { title: "Fact-check newsletter issue 48", state: "needs-you", needs: { kind: "refused", text: "Escrow refused: $12.00 more would pass your $50.00 daily limit.", at: at(11) } });
   const uncertain = row(9, { title: "Convert PDF price list to CSV", state: "needs-you", needs: { kind: "uncertain", text: "submit: the command may have reached the server.", at: at(38) } });
-  const chat = row(20, { kind: "operator", title: "Why so many bids on copyediting today?", state: "running", taskId: undefined, side: undefined, jobState: undefined, jobStateAt: undefined });
+  const chat = row(20, { kind: "operator", title: "Why so many bids on copyediting today?", state: "running", archivable: true, taskId: undefined, side: undefined, jobState: undefined, jobStateAt: undefined });
   const crm = row(21, { title: "Clean 2,000-row CRM export", state: "running" });
   const grant = row(22, { title: "Proofread 40-page grant report", state: "running", jobState: "in review" });
   const transcribe = row(23, { title: "Transcribe 22-minute interview", state: "waiting", place: 1, jobState: "bid placed" });
@@ -3086,7 +3086,7 @@ describe("console page with many conversations", () => {
   it.each([
     ["Archive", () => listView(chat), (root: FakeNode) => buttonNamed(root, "Archive")!, { action: "archive", revision: 12 }, 20],
     ["an answer option", () => listView(asked), (root: FakeNode) => buttonNamed(root, "Names only")!, { action: "answer", text: "Names only", revision: 12 }, 7],
-    ["Mark checked", () => listView(asked), (root: FakeNode) => root.querySelector('[data-focus="checked:8"]')!, { action: "checked", revision: 12 }, 8],
+    ["Mark checked", () => listView(stopped), (root: FakeNode) => root.querySelector('[data-focus="checked:8"]')!, { action: "checked", revision: 12 }, 8],
   ])("AGENTS.md console API: %s sends the revision the page rendered, and a stale one (409) shows the refresh notice", async (_name, made, control, body, id) => {
     const sent: Req[] = [];
     const fake = host((req) => {
@@ -3111,6 +3111,19 @@ describe("console page with many conversations", () => {
     expect(sent[1].body).toMatchObject({ ...body, revision: 13 });
     expect(page.app.querySelector(".action-error")!.textContent).toContain("The conversation list changed first");
     expect(fake.unexpected).toEqual([]);
+  });
+
+  it("console API contract (archive answers 409 for the root): Archive shows only when the view marks the selected conversation archivable", () => {
+    const page = bootPage();
+    page.setView(listView(chat)); page.render();
+    expect(buttonNamed(page.app, "Archive")).toBeTruthy();
+    // Broken precondition: the root is an operator conversation the host never archives.
+    page.setView(listView(root)); page.render();
+    expect(page.app.querySelector(".convhead")).not.toBeNull();
+    expect(buttonNamed(page.app, "Archive")).toBeFalsy();
+    // Broken precondition: an operator chat the view does not mark archivable.
+    page.setView(listView({ ...chat, archivable: false })); page.render();
+    expect(buttonNamed(page.app, "Archive")).toBeFalsy();
   });
 
   it("AGENTS.md console readiness: a message names the selected conversation, and Steer now and Withdraw are tracked under it", async () => {
@@ -3166,10 +3179,16 @@ describe("console page with many conversations", () => {
     expect(ask.querySelector(".q")!.textContent).toBe(asked.needs!.text);
     expect(nodes(ask).filter((node) => node.tagName === "BUTTON").map((node) => [node.textContent, node.getAttribute("class")])).toEqual([["Names only", "primary"], ["Ask the poster", "primary"], ["Write my own answer…", null]]);
     expect(page.app.querySelector("form.composer textarea")!.getAttribute("placeholder")).toBe("Answer the agent");
+    // Another conversation's stopped write shows on its own conversation, not here.
+    expect(page.app.querySelectorAll("section.card.attn")).toHaveLength(0);
+    page.setView(listView(stopped)); page.render();
     const cards = page.app.querySelectorAll("section.card.attn");
-    expect(cards.map((card) => card.querySelector(".tag")!.textContent)).toEqual(["Rule stopped it", "Uncertain"]);
+    expect(cards.map((card) => card.querySelector(".tag")!.textContent)).toEqual(["Rule stopped it"]);
     expect(cards[0].querySelector(".tag")!.getAttribute("class")).toBe("tag bad");
-    expect(nodes(cards[0]).filter((node) => node.tagName === "BUTTON").map((node) => [node.textContent, node.getAttribute("class")])).toEqual([["Open", "primary"], ["Mark checked", null]]);
+    expect(nodes(cards[0]).filter((node) => node.tagName === "BUTTON").map((node) => [node.textContent, node.getAttribute("class")])).toEqual([["Mark checked", null]]);
+    page.setView(listView(uncertain)); page.render();
+    expect(page.app.querySelectorAll("section.card.attn").map((card) => card.querySelector(".tag")!.textContent)).toEqual(["Uncertain"]);
+    page.setView(listView(stopped)); page.render();
     expect(cards[0].textContent).toContain(stopped.needs!.text);
     // Broken precondition: a conversation without a question has no Asked you card.
     page.setView(listView(crm)); page.render();
