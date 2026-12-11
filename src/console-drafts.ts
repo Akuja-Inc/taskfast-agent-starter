@@ -18,7 +18,11 @@ export type DraftOutcome = { ok: true } | { ok: false; status?: number; message:
 export type DraftAck = { closed: boolean; conflicted: boolean; unsure: boolean; message: string };
 
 export function consoleDrafts(deps: { id(): string; confirmUnsure?: boolean }) {
+  // One draft per slot per conversation. Without a conversation a slot is the agent-wide one it always was;
+  // the NUL cannot occur in a slot name, so the two never meet.
   const slots: Record<string, Draft> = Object.create(null);
+  const key = (slot: DraftSlot, conversation?: number) => conversation === undefined ? slot : conversation + "\u0000" + slot;
+  const inScope = (name: string, conversation: number) => name.startsWith(conversation + "\u0000");
   const all = () => Object.keys(slots).map((slot) => slots[slot]);
   const slotOf = (id: string) => Object.keys(slots).find((slot) => slots[slot].id === id);
   // A conflicted draft is unsaved only when the owner typed something other than the row's text.
@@ -28,9 +32,10 @@ export function consoleDrafts(deps: { id(): string; confirmUnsure?: boolean }) {
   const conflict = (outcome: DraftOutcome) => !outcome.ok && outcome.status === 409 && /^(orders|notes) changed; refresh$/.test(outcome.message);
 
   return {
-    get: (slot: DraftSlot): Draft | undefined => slots[slot],
+    get: (slot: DraftSlot, conversation?: number): Draft | undefined => slots[key(slot, conversation)],
     changed: dirtyDraft,
-    dirty: () => all().some(dirtyDraft),
+    // Whether any draft, or only those of one conversation, holds unsaved words.
+    dirty: (conversation?: number) => Object.keys(slots).some((name) => (conversation === undefined || inScope(name, conversation)) && dirtyDraft(slots[name])),
     clear() { for (const slot of Object.keys(slots)) delete slots[slot]; for (const list of Object.keys(refused)) delete refused[list]; },
     conflict,
     newer: (prev: { orders: number; notes: number }, next: { orders: number; notes: number }) => next.orders >= prev.orders && next.notes >= prev.notes,
@@ -40,7 +45,8 @@ export function consoleDrafts(deps: { id(): string; confirmUnsure?: boolean }) {
     viewed(list: DraftList, rows: number) {
       for (const draft of all()) if (draft.kind === "edit" && draft.list === list && draft.state === "open" && draft.target!.index >= rows) draft.state = "conflicted";
     },
-    open(slot: DraftSlot, init: DraftInit, confirm: () => boolean): Draft | null {
+    open(place: DraftSlot, init: DraftInit, confirm: () => boolean, conversation?: number): Draft | null {
+      const slot = key(place, conversation);
       const held = slots[slot];
       if (held && held.state !== "conflicted" && held.list === init.list && held.kind === init.kind && held.target?.index === init.target?.index) return held;
       if (held && dirtyDraft(held) && !confirm()) return null;

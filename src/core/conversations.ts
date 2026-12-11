@@ -1,13 +1,16 @@
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, defineDocFamily, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type Tx } from "@earendil-works/pi-durable";
 import { oneLine } from "./notes.js";
-import { MESSAGE_PREFIX } from "./operator.js";
+import { MESSAGE_PREFIX, type OperatorQueue } from "./operator.js";
+import type { RunCap } from "./run-cap.js";
 
 // The agent's conversations as the operator sees them. Pi stores the conversations; this
 // list adds what Pi does not know: a title, a kind, what waits on the operator, and the
 // first input a new conversation has not received yet. Session-scoped, so reset and
 // compaction keep it, and bounded by open work: a finished conversation moves to `Done`.
 export type ConversationKind = "operator" | "job" | "event" | "background";
+// What kind of work waits for a model run; the waiting line serves operator work first (run-cap.ts).
+export type RunClass = ConversationKind;
 export type Needs = { kind: "question" | "refused" | "uncertain" | "abandoned"; text: string; options?: string[]; at: string };
 export type ConversationRow = {
   kind: ConversationKind;
@@ -15,6 +18,8 @@ export type ConversationRow = {
   createdAt: string;
   activityAt: string;
   needs?: Needs;
+  // Set while the conversation has work the run cap has not let start; the waiting line.
+  pendingRun?: { class: RunClass; since: string };
   // The opening input, kept until the gate pass has handed it to Pi.
   first?: { requestId: string; text: string };
 };
@@ -41,7 +46,7 @@ const Done = defineDocFamily<{ items: DoneRow[] }, string>({
   initial: () => ({ items: [] }),
 });
 
-export type ConversationState = "running" | "idle" | "needs-you";
+export type ConversationState = "running" | "waiting" | "idle" | "needs-you";
 export type ConversationListing = ConversationRow & { id: ConversationId; state: ConversationState };
 export type CreateResult = { id: ConversationId };
 
@@ -67,6 +72,10 @@ export interface ConversationsHost {
   maySchedule(): Promise<boolean>;
   // Runs a gate pass that sees the caller's change.
   fresh(): Promise<void>;
+  // An operator's answer is an ordinary operator message, so it waits its turn in the operator queue.
+  queue: Pick<OperatorQueue, "admit">;
+  // Starts the opening input of a chat only when the run cap allows it.
+  cap: Pick<RunCap, "start">;
 }
 
 export interface ConversationControls {
@@ -76,8 +85,9 @@ export interface ConversationControls {
   // Creates an operator chat. The same requestId is created once and answers the same ID.
   create(request: { requestId: string; text: string; title?: string }): Promise<CreateResult>;
   archive(id: ConversationId): Promise<"done" | "not_found" | "not_archivable">;
-  // Sends the operator's answer to a conversation and clears what it waited on.
-  answer(id: ConversationId, request: { requestId: string; text: string }): Promise<"done" | "not_found" | "not ready">;
+  // Queues the operator's answer as an operator message to that conversation and clears what it waited on,
+  // in one commit. The message goes when the agent is not paused and the run cap lets the chat start.
+  answer(id: ConversationId, request: { requestId: string; text: string }): Promise<"done" | "not_found">;
 }
 
 const bad = (why: string): never => { throw new Error(why); };
@@ -106,7 +116,11 @@ export function openConversations(host: ConversationsHost) {
       index.revision++;
     }, context);
     for (const key of Object.keys((await read()).open)) {
-      if (!(await harness.conversation(Number(key) as ConversationId, context))) throw new Error(`conversation ${key} is listed but the store does not have it`);
+      const listed = await harness.conversation(Number(key) as ConversationId, context);
+      if (!listed) throw new Error(`conversation ${key} is listed but the store does not have it`);
+      // A model change in agent.json reaches every open conversation, not only the root.
+      const model = (await listed.agent(context)).model;
+      if (model?.provider !== host.model.provider || model.modelId !== host.model.modelId) await listed.configure({ model: host.model }, context);
     }
   }
 
@@ -115,7 +129,7 @@ export function openConversations(host: ConversationsHost) {
       const [index, work] = await Promise.all([read(), harness.inspect(context)]);
       const live = new Set<number>([...work.tasks.map((task) => task.record.conversationId as number), ...work.submissions.map((submission) => submission.conversationId as number)]);
       return Object.entries(index.open)
-        .map(([key, row]): ConversationListing => ({ ...row, id: Number(key) as ConversationId, state: row.needs ? "needs-you" : live.has(Number(key)) ? "running" : "idle" }))
+        .map(([key, row]): ConversationListing => ({ ...row, id: Number(key) as ConversationId, state: row.needs ? "needs-you" : live.has(Number(key)) ? "running" : row.pendingRun ? "waiting" : "idle" }))
         .sort((a, b) => (a.activityAt < b.activityAt ? 1 : a.activityAt > b.activityAt ? -1 : b.id - a.id));
     },
     open: (id) => harness.conversation(id, context),
@@ -155,22 +169,21 @@ export function openConversations(host: ConversationsHost) {
     answer: async (id, { requestId, text }) => {
       if (typeof requestId !== "string" || !requestId || requestId.length > 200) bad("requestId must be 1 to 200 characters");
       if (typeof text !== "string" || !text.trim() || text.length > FIRST_MAX) bad(`text must be 1 to ${FIRST_MAX} characters`);
-      if (!(await host.maySchedule())) return "not ready";
-      const target = await harness.conversation(id, context);
-      if (!target) return "not_found";
-      const result = await target.commit(async (tx) => {
-        const index = await tx.doc(Conversations);
-        const row = index.open[String(id)];
-        if (!row) return "not_found" as const;
-        // An admission comes before the commit's first table write; document writes follow it.
-        await target.admit(tx, { type: "input", requestId: `answer:${requestId}`, content: MESSAGE_PREFIX + text });
-        delete row.needs;
-        row.activityAt = iso();
-        index.revision++;
-        return "done" as const;
-      }, context);
-      if (result === "done") await host.fresh();
-      return result;
+      if (!(await read()).open[String(id)]) return "not_found";
+      // The same commit buffers the message and clears the question, so neither happens alone.
+      await host.queue.admit({
+        requestId: `answer:${requestId}`, text, conversation: id,
+        alsoCommit: async (tx) => {
+          const index = await tx.doc(Conversations);
+          const row = index.open[String(id)];
+          if (!row) return;
+          delete row.needs;
+          row.activityAt = iso();
+          index.revision++;
+        },
+      });
+      await host.fresh();
+      return "done";
     },
   };
 
@@ -182,7 +195,9 @@ export function openConversations(host: ConversationsHost) {
       if (!(await host.maySchedule())) return;
       const target = await harness.conversation(Number(key) as ConversationId, context);
       if (!target) throw new Error(`conversation ${key} is listed but the store does not have it`);
-      await target.submit({ type: "input", requestId: row.first.requestId, content: MESSAGE_PREFIX + row.first.text }, context);
+      // A chat the run cap holds keeps its opening input, and the next pass offers it again.
+      const sent = await host.cap.start(Number(key) as ConversationId, "operator", () => target.submit({ type: "input", requestId: row.first!.requestId, content: MESSAGE_PREFIX + row.first!.text }, context));
+      if (!sent.started) continue;
       await root.commit(async (tx) => {
         const current = (await tx.doc(Conversations)).open[key];
         if (current?.first?.requestId === row.first!.requestId) delete current.first;
@@ -190,5 +205,7 @@ export function openConversations(host: ConversationsHost) {
     }
   }
 
-  return { controls, initialize, advance };
+  // The chats whose opening input has not gone yet: they want a run as soon as one may start.
+  const wanting = async (): Promise<number[]> => Object.entries((await read()).open).flatMap(([key, row]) => row.first ? [Number(key)] : []);
+  return { controls, initialize, advance, wanting };
 }

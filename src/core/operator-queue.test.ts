@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { createRegistry, Harness, type Conversation } from "@earendil-works/pi-durable";
 import { afterEach, expect, it } from "vitest";
 import { MESSAGE_PREFIX, openOperatorQueue, Operator, type OperatorQueue, type OperatorQueueHost } from "./operator.js";
 import { openAgentStorage } from "./storage.js";
@@ -31,7 +31,7 @@ async function open(options: {
   dir?: string;
   faux?: ReturnType<typeof fauxProvider>;
   allow?: { value: boolean };
-  wrap?: (conversation: OperatorQueueHost["conversation"]) => OperatorQueueHost["conversation"];
+  wrap?: (conversation: Conversation) => OperatorQueueHost["root"] & Pick<Conversation, "submit">;
 } = {}) {
   const dir = options.dir ?? mkdtempSync(join(tmpdir(), "operator-queue-"));
   if (!dirs.includes(dir)) dirs.push(dir);
@@ -45,9 +45,11 @@ async function open(options: {
   const conversation = await harness.root(context, { agent: { model: { provider: "faux", modelId: "test" } } });
   const allow = options.allow ?? { value: true };
   const logs: string[] = [];
+  const root = options.wrap?.(conversation) ?? conversation;
   const queue = openOperatorQueue({
-    conversation: options.wrap?.(conversation) ?? conversation, read: harness, context,
-    maySchedule: async () => allow.value, log: (line) => logs.push(line),
+    root, conversation: async (id) => id === conversation.id ? root : harness.conversation(id, context), ids: async () => [conversation.id],
+    start: async (_id, submit) => ({ started: true, value: await submit() }),
+    read: harness, context, maySchedule: async () => allow.value, log: (line) => logs.push(line),
   });
   return { harness, conversation, queue, faux, allow, dir, logs };
 }

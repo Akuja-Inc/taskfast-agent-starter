@@ -151,12 +151,15 @@ it("conversations (plan 7.12): ask_operator puts a question with its options on 
   const asked = (await agent.conversations.list())[0]!;
   expect(asked).toMatchObject({ state: "needs-you", needs: { kind: "question", text: "Translate the names only?", options: ["Names only", "Ask the poster"] } });
   expect(JSON.stringify(await agent.transcript(20))).toContain("Your operator has been asked");
+  // While paused the answer is buffered with the question cleared in one commit, and nothing reaches the model.
   await agent.operator.setPaused(true);
-  expect(await agent.conversations.answer(asked.id, { requestId: "ans-1", text: "Names only." })).toBe("not ready");
-  expect((await rowOf(agent, asked.id))?.needs).toBeDefined();
-  await agent.operator.setPaused(false);
+  const asks = faux.state.callCount;
   faux.setResponses([fauxAssistantMessage("Names only, then.")]);
   expect(await agent.conversations.answer(asked.id, { requestId: "ans-1", text: "Names only." })).toBe("done");
+  expect((await rowOf(agent, asked.id))?.needs).toBeUndefined();
+  expect(faux.state.callCount).toBe(asks);
+  expect(await agent.operator.queued()).toMatchObject([{ requestId: "answer:ans-1", text: "Names only." }]);
+  await agent.operator.setPaused(false);
   expect(await agent.conversations.answer(asked.id, { requestId: "ans-1", text: "Names only." })).toBe("done");
   await agent.waitForIdle();
   expect((await rowOf(agent, asked.id))?.needs).toBeUndefined();

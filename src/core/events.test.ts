@@ -45,6 +45,7 @@ async function open(options: {
   const work = await openEventWork({
     conversation: options.wrap?.(conversation) ?? conversation, read: harness, context,
     now: () => clock.at, log: (line) => logs.push(line), maySchedule: options.maySchedule ?? (async () => true),
+    start: async (submit) => ({ started: true, value: await submit() }),
   });
   return { dir, faux, harness, conversation, clock, logs, work };
 }

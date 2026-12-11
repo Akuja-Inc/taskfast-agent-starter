@@ -2,6 +2,7 @@ import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, type Conversation, type Harness, type SubmissionId } from "@earendil-works/pi-durable";
 import { createTimeout } from "retry";
 import { eventProblem } from "./event.js";
+import type { Started } from "./run-cap.js";
 import type { Json, MarketEvent } from "./types.js";
 
 export type EventWork = { event: Json; attempt: number } & (
@@ -22,6 +23,8 @@ export interface EventWorkHost {
   now(): number;
   log(line: string): void;
   maySchedule(): Promise<boolean>;
+  // Submits when the run cap lets the conversation start a run (or it already runs), as event-class work.
+  start<S>(submit: () => Promise<S>): Promise<Started<S>>;
 }
 
 // Admission is durable before ACK. The host serializes advance passes through
@@ -64,8 +67,11 @@ export async function openEventWork(host: EventWorkHost) {
         }
         if (current.kind !== "admitted" || (current.notBefore ?? 0) > now()) continue;
         if (!(await host.maySchedule())) continue;
-        // Request dedupe covers death between submit() and saving its ID here.
-        const submission = await conversation.submit({ type: "input", requestId: `event:${id}:${current.attempt}`, content: `Marketplace event:\n${JSON.stringify(current.event)}` }, context);
+        // Request dedupe covers death between submit() and saving its ID here. An event the run cap holds
+        // stays admitted, and the next pass offers it again.
+        const sent = await host.start(() => conversation.submit({ type: "input", requestId: `event:${id}:${current.attempt}`, content: `Marketplace event:\n${JSON.stringify(current.event)}` }, context));
+        if (!sent.started) continue;
+        const submission = sent.value;
         await conversation.commit(async (tx) => { (await tx.doc(Events)).events[id] = { kind: "submitted", event: current.event, attempt: current.attempt, submission: submission.id }; }, context);
       }
     },
@@ -78,6 +84,8 @@ export async function openEventWork(host: EventWorkHost) {
         state.events[`event:${eventId}`] = { kind: "admitted", event: work.event, attempt: work.attempt + 1 };
       }, context);
     },
+    // True while an admitted event is due and still has no run.
+    due: async (): Promise<boolean> => Object.values((await read.snapshot(Events, context))?.events ?? {}).some((work) => work.kind === "admitted" && (work.notBefore ?? 0) <= now()),
     read: async (): Promise<Record<string, EventWork>> => (await read.snapshot(Events, context))?.events ?? {},
   };
 }
