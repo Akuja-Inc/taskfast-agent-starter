@@ -14,6 +14,7 @@ import { FROZEN, Operator } from "./operator.js";
 import { marketplacePolicy, Policy, Route } from "./policy.js";
 import { openAgentStorage } from "./storage.js";
 import { prepare } from "./tools.js";
+import { mediaDigest, saveMedia } from "./artifacts.js";
 import type { Limits, Runtime } from "./types.js";
 
 // marketplacePolicy against real Pi submissions and persistent SQLite, with a fake CLI.
@@ -427,10 +428,11 @@ it("runs model turns of two ownerless conversations at once on one real store (p
   let arrived = 0;
   let release = () => {};
   const both = new Promise<void>((resolve) => { release = resolve; });
-  // Each turn waits for the other to start. A serialized Pi never starts the second turn.
+  // Each turn waits for the other to start. A serialized Pi never starts the second turn, and
+  // the test then fails by the test timeout; no clock decides the outcome.
   const turn = async () => {
     if (++arrived === 2) release();
-    await Promise.race([both, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("the second conversation did not start while the first ran")), 3000))]);
+    await both;
     return fauxAssistantMessage("Done");
   };
   faux.setResponses([turn, turn]);
@@ -450,8 +452,41 @@ it("write lane (AGENTS.md, Reserve before dispatch): two conversations bidding o
   await kit.policy.initialize();
   const peer = await kit.peer();
   const results = await Promise.all([kit.run("bid_create", bid), peer.run("bid_create", bid)]);
-  expect(kit.writes().filter((args) => args[0] === "bid")).toHaveLength(1);
+  // The whole request list: the fake records every command, so a duplicate that reached the CLI shows here.
+  expect(kit.calls).toEqual([["me"], prepare("bid_create", bid).args]);
   expect(results.filter((result) => result !== null && typeof result === "object" && "skipped" in result)).toHaveLength(1);
+  expect(await statuses(kit)).toEqual(["done"]);
+});
+
+it("write lane (AGENTS.md, Reserve before dispatch): writes with different keys from two conversations never have two commands in flight", async () => {
+  let inFlight = 0, most = 0;
+  const kit = await open({ respond: async () => {
+    most = Math.max(most, ++inFlight);
+    // A real child takes time; yield so an overlapping command would be counted.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    inFlight--;
+    return { outcome: "ok" };
+  } });
+  await kit.policy.initialize();
+  const peer = await kit.peer();
+  const results = await Promise.all([kit.run("message_send", { task_id: task, content: "From the root" }), peer.run("message_send", { task_id: task, content: "From the peer" }), kit.run("bid_create", bid)]);
+  expect(results).toEqual([null, null, null]);
+  expect(kit.writes().map((args) => args.slice(0, 2).join(" ")).sort()).toEqual(["bid create", "message send", "message send"]);
+  expect(most).toBe(1);
+});
+
+it("write lane (AGENTS.md, Reserve before dispatch): a duplicate task_submit with an artifact from another conversation makes no CLI call at all", async () => {
+  const uploadId = "550e8400-e29b-41d4-a716-446655440001";
+  const bytes = Buffer.from("%PDF-test delivery");
+  const input = { task_id: task, summary: "Done", artifacts: [{ name: "report.pdf", media: `media:${mediaDigest(bytes)}.pdf` }] };
+  const kit = await open({ respond: (args): CliResult => (args[0] === "artifact" && args[1] === "list" ? { outcome: "ok", data: { artifacts: [{ id: uploadId, uploaded_by_id: mine }] } } : { outcome: "ok", data: { accepted: true } }) });
+  saveMedia(kit.dir, "application/pdf", bytes.toString("base64"));
+  await kit.policy.initialize();
+  const peer = await kit.peer();
+  const results = await Promise.all([kit.run("task_submit", input), peer.run("task_submit", input)]);
+  expect(results.filter((result) => result !== null && typeof result === "object" && "skipped" in result)).toHaveLength(1);
+  // Cleanup deletes the agent's own uploads before a submit; a duplicate must not reach it.
+  expect(kit.calls.map((args) => args.slice(0, 2).join(" "))).toEqual(["me", "artifact list", "artifact delete", "task submit"]);
   expect(await statuses(kit)).toEqual(["done"]);
 });
 
@@ -462,7 +497,7 @@ it("write lane (AGENTS.md, Code sets every amount): a daily budget race between 
   const [first, second] = await Promise.all([kit.run("post_task", post("First")), peer.run("post_task", post("Second"))]);
   expect([first, second].filter((result) => result === null)).toHaveLength(1);
   expect([first, second].filter((result) => result !== null && typeof result === "object" && "refused" in result)).toHaveLength(1);
-  expect(kit.writes().filter((args) => args[0] === "post")).toHaveLength(1);
+  expect(kit.calls.map((args) => args.slice(0, 2).join(" "))).toEqual(["me", "platform config", "post --title=First", "platform config"]);
   expect((await kit.policy.snapshot()).spend).toEqual({ "2026-06-20": 3 });
   expect(await statuses(kit)).toEqual(["done"]);
 });

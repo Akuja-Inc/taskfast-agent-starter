@@ -179,11 +179,11 @@ it("skillCapability installs nothing without skills and the skill_read tool with
   const cap = skillCapability(skills);
   expect(cap.tools.map((tool) => tool.name)).toEqual(["skill_read"]);
   expect(cap.prompt).toBe(skillsPrompt(skills));
-    const result = await cap.tools[0]!.execute({ skill: "taskfast-agent", file: "reference/WORKER.md" } as never, { conversationId: ROOT_CONVERSATION_ID } as never, {} as never);
+  const result = await cap.tools[0]!.execute({ skill: "taskfast-agent", file: "reference/WORKER.md" } as never, { conversationId: ROOT_CONVERSATION_ID } as never, {} as never);
   expect(result.output?.[0]).toEqual({ type: "text", text: readSkill(skills, { skill: "taskfast-agent", file: "reference/WORKER.md" }) });
-// Any conversation may read a skill: skills are guidance, never a permission.
-const peer = await cap.tools[0]!.execute({ skill: "taskfast-agent", file: "reference/WORKER.md" } as never, { conversationId: 2 } as never, {} as never);
-expect(peer.output?.[0]).toEqual(result.output?.[0]);
+  // Any conversation may read a skill: skills are guidance, never a permission.
+  const peer = await cap.tools[0]!.execute({ skill: "taskfast-agent", file: "reference/WORKER.md" } as never, { conversationId: 2 } as never, {} as never);
+  expect(peer.output?.[0]).toEqual(result.output?.[0]);
 });
 
 it("names the first symlink in name order, not creation order, when counting skill folders", () => {

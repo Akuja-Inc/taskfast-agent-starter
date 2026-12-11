@@ -262,11 +262,18 @@ function approvedTools(server: McpServer, client: McpClient, listed: Tool[], o: 
   // several conversations the calls behind it must run after the close and see it, never overlap it.
   let tail: Promise<unknown> = Promise.resolve();
   let busy = 0;
-  const oneAtATime = <T>(work: (queued: boolean) => Promise<T>): Promise<T> => {
+  const oneAtATime = <T>(signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> => {
     const queued = busy++ > 0;
-    const next = tail.then(() => work(queued)).finally(() => { busy--; });
+    // A call aborted while it waits its turn rejects at once and never reaches, or closes, the server.
+    const next = tail.then(() => { if (queued) signal?.throwIfAborted(); return work(); }).finally(() => { busy--; });
     tail = next.catch(() => {});
-    return next;
+    if (!queued || !signal) return next;
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => reject(signal.reason);
+      signal.addEventListener("abort", onAbort, { once: true });
+      if (signal.aborted) onAbort();
+      next.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+    });
   };
   for (const { tool, name, hash, blocked, parameters: schema, shown } of checked) {
     const approved = server.tools[tool.name];
@@ -287,9 +294,7 @@ function approvedTools(server: McpServer, client: McpClient, listed: Tool[], o: 
       parameters: schema,
       // An external read can cost money or change over time, so an interrupted call is never rerun.
       replay: "unsafe", executionMode: "sequential",
-      execute: (args, _api, ctx) => oneAtATime(async (queued) => {
-        // A call aborted while it waited its turn must not touch, or close, the server.
-        if (queued) ctx.abortSignal?.throwIfAborted();
+      execute: (args, _api, ctx) => oneAtATime(ctx.abortSignal, async () => {
         if (client.connectionState === "closed") throw new Error(`${where}: the server disconnected; restart the agent to reconnect`);
         const timeout = AbortSignal.timeout(callTimeoutMs);
         const signal = ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, timeout]) : timeout;
