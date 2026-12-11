@@ -1,7 +1,7 @@
 import { stubConversations } from "../../test/agent-stub.js";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
@@ -739,4 +739,62 @@ it("read lane (plan Q6): a kit read leaves the lane too, and a refused read stil
 
 it("read lane (AGENTS.md, One CLI child per command): the child environment is PATH, HOME and TASKFAST_CONFIG only", () => {
   expect(Object.keys(cliEnv({ env: "staging", configPath: "/agents/x/.taskfast/config.json" })).sort()).toEqual(["HOME", "PATH", "TASKFAST_CONFIG"]);
+});
+
+it("read lane (plan Q6): two conversations reading the same input file at once both get it, because task_file_read writes files and stays in the lane", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "marketplace-input-"));
+  dirs.push(dir);
+  const file = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+  const csv = "sku,price\nA1,4.00\n";
+  const firstDone = hold();
+  let downloads = 0;
+  const kit = await open({ dir, respond: async (args) => {
+    if (args[0] !== "task" || args[1] !== "file") return { outcome: "ok" };
+    const turn = ++downloads;
+    const out = args.find((arg) => arg.startsWith("--out="))!.slice(6);
+    const target = join(dir, out);
+    if (turn > 1) await firstDone.gate;
+    if (!existsSync(dirname(target))) return { outcome: "failed", error: "No such file or directory" };
+    writeFileSync(target, csv);
+    return { outcome: "ok", data: { path: out, content_type: "text/csv" } };
+  } });
+  await kit.policy.initialize();
+  const peer = await kit.peer();
+  const first = kit.run("task_file_read", { task_id: task, file_id: file }).then((result) => { firstDone.release(); return result; });
+  const second = peer.run("task_file_read", { task_id: task, file_id: file });
+  const [a, b] = await Promise.all([first, second]);
+  expect(a).toMatchObject({ preview: csv });
+  expect(b).toMatchObject({ preview: csv });
+  expect(downloads).toBe(2);
+});
+
+it("read lane (plan Q6): reads that throw give their slots back, so a later read still runs", async () => {
+  let failures = 0;
+  const kit = await open({ respond: async (args) => {
+    if (!isRead(args)) return { outcome: "ok" };
+    if (++failures <= READ_LIMIT) throw new Error("child failed");
+    return { outcome: "ok", data: { task: { id: task } } };
+  } });
+  await kit.policy.initialize();
+  const thrown = await Promise.allSettled(Array.from({ length: READ_LIMIT }, () => kit.run("task_get", { task_id: task })));
+  expect(thrown.map((result) => result.status)).toEqual(Array(READ_LIMIT).fill("rejected"));
+  const later = await Promise.race([kit.run("task_get", { task_id: task }), new Promise((resolve) => setTimeout(() => resolve("hung"), 1000))]);
+  expect(later).toEqual({ task: { id: task } });
+});
+
+it("read lane (plan Q6): reads aborted while they wait give their slots back, so a later read still runs", async () => {
+  const gate = hold();
+  const kit = await open({ respond: async (args) => { if (isRead(args)) await gate.gate; return isRead(args) ? { outcome: "ok", data: { task: { id: task } } } : { outcome: "ok" }; } });
+  await kit.policy.initialize();
+  const running = Array.from({ length: READ_LIMIT }, () => kit.run("task_get", { task_id: task }));
+  await vi.waitFor(() => expect(kit.calls.filter(isRead)).toHaveLength(READ_LIMIT));
+  const controller = new AbortController();
+  const waiting = Array.from({ length: READ_LIMIT }, () => kit.run("task_get", { task_id: task }, undefined, controller.signal));
+  controller.abort();
+  gate.release();
+  const settled = await Promise.allSettled([...running, ...waiting]);
+  expect(settled.slice(0, READ_LIMIT).map((result) => result.status)).toEqual(Array(READ_LIMIT).fill("fulfilled"));
+  expect(settled.slice(READ_LIMIT).map((result) => result.status)).toEqual(Array(READ_LIMIT).fill("rejected"));
+  const later = await Promise.race([kit.run("task_get", { task_id: task }), new Promise((resolve) => setTimeout(() => resolve("hung"), 1000))]);
+  expect(later).toEqual({ task: { id: task } });
 });

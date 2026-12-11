@@ -266,7 +266,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       } catch (error) { o.log?.(`could not open a conversation for task ${job.taskId}: ${error instanceof Error ? error.message : String(error)}`); }
       return result.data ?? null;
     };
-    return prepared.spec.kind === "read" ? limited(run) : serialized(run);
+    return prepared.spec.kind === "read" && !prepared.spec.via ? limited(run) : serialized(run);
   }
   const read = (args: string[]): Promise<CliResult> => limited(() => command(o.runtime, args));
   return { initialize, execute, snapshot, read };

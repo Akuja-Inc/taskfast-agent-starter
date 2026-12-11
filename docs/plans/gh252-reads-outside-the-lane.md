@@ -1,6 +1,6 @@
 # Reads outside the write lane (starter#252, slice 6)
 
-Read tools and the kit's own reads run outside the write lane, at most `READ_LIMIT` (4) at once for the whole agent. Writes, money, notes and questions stay in the lane. The check below is the evidence that concurrent reads on one config are safe.
+Read tools and the kit's own reads run outside the write lane, at most `READ_LIMIT` (4) model and kit reads at once. A write's own preflight reads and the console's host-fact reads are not counted. Writes, money, notes and questions stay in the lane, and so does `task_file_read`, which writes and deletes a folder per task and file. The check below is the evidence that concurrent reads on one config are safe.
 
 ## Staging check: concurrent CLI reads on one config
 
@@ -34,7 +34,7 @@ Run on 2026-12-11 against https://staging.taskfast.app, with `taskfast` 2.0.0 an
 
 ## What this does not show
 
-- **Traces were not written.** Every run printed `warning: trace not written: refusing .../.taskfast/traces: directory is writable by group (mode 0775)`, so the CLI skipped its trace files. Concurrent trace writes are not covered. The kit's folder setup keeps that directory owner-only.
+- **Traces were not written.** Every run printed `warning: trace not written: refusing .../.taskfast/traces: directory is writable by group (mode 0775)`, so the CLI skipped its trace files. Concurrent trace writes are not covered. The CLI creates `traces/` as 0700 and skips a group-writable one, and it appends each trace line with one append-mode write, so the folder is a CLI concern and the kit does not set it up.
 - **A token refresh was not exercised.** The config never changed, so no refresh happened. If the CLI ever refreshes a token into the config, two readers could race on it. The pinned CLI 2.0.0 showed no sign of it in 75 runs.
 - **One agent, one machine.** The run covers 15 concurrent children against staging. It is not a load test, and it does not cover a second process holding the owner lock on the state store.
 
