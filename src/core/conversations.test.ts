@@ -9,6 +9,7 @@ import { example } from "../../test/example.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import type { CliResult } from "./cli.js";
 import { Conversations, type ConversationRow } from "./conversations.js";
+import { Events } from "./events.js";
 import { FROZEN, Operator } from "./operator.js";
 import { Policy, Route } from "./policy.js";
 import { parseAgentSpec } from "./spec.js";
@@ -101,6 +102,7 @@ it("conversations (AGENTS.md, Policy is permanent): the new documents leave the 
   await agent.ping();
   await agent.waitForIdle();
   expect([Policy.definition.kind, Policy.definition.version, Operator.definition.kind, Operator.definition.version]).toEqual(["taskfast.policy", 2, "taskfast.operator", 1]);
+  expect([Events.definition.kind, Events.definition.version]).toEqual(["taskfast.events", 1]);
   expect(Object.keys(await agent.status()).sort()).toEqual(["actions", "identity", "memory", "memoryRevision", "spend"]);
   expect(Object.keys(await agent.operator.state()).sort()).toEqual(["checked", "frozen", "messages", "orderRevision", "orders", "paused"]);
   expect(Object.values(await agent.operator.events())).toEqual([]);
@@ -112,14 +114,16 @@ it("conversations (plan 7.10): archiving the earlier conversation keeps it out o
   const { id } = await first.agent.conversations.create({ requestId: "req-4", text: "Chat." });
   await first.agent.operator.setPaused(true);
   const rootId = (await first.agent.conversations.list()).find((row) => row.title === "Earlier conversation")!.id;
-  expect(await first.agent.conversations.archive(rootId)).toBe("done");
-  expect(await first.agent.conversations.archive(rootId)).toBe("not_found");
+  // The earlier conversation runs every event until slice 5, so it cannot be archived.
+  expect(await first.agent.conversations.archive(rootId)).toBe("not_archivable");
+  expect(await first.agent.conversations.archive(id)).toBe("done");
+  expect(await first.agent.conversations.archive(id)).toBe("not_found");
   await first.agent.conversation.commit(async (tx) => { (await tx.doc(Conversations)).open["7"] = { kind: "job", title: "A job", createdAt: "2026-06-20T00:00:00.000Z", activityAt: "2026-06-20T00:00:00.000Z" }; }, context);
   expect(await first.agent.conversations.archive(7 as never)).toBe("not_archivable");
   await first.agent.conversation.commit(async (tx) => { delete (await tx.doc(Conversations)).open["7"]; }, context);
   await first.agent.close();
   const second = await kit({ dir: first.dir });
-  expect((await second.agent.conversations.list()).map((row) => row.id)).toEqual([id]);
+  expect((await second.agent.conversations.list()).map((row) => row.id)).toEqual([rootId]);
 });
 
 it("conversations (plan 7.12): a refused money write puts a refusal on the calling conversation, and a frozen one says why", async () => {
@@ -224,4 +228,48 @@ it("conversations (plan 7.2): a store holding many route documents reopens and c
   expect(Object.values((await second.agent.status()).actions).map((action) => action.status)).toEqual(["done"]);
   expect((await second.agent.operator.state()).orders).toEqual(["Still works."]);
   expect((await second.agent.conversations.list()).map((row) => row.title)).toEqual(["Earlier conversation"]);
+});
+
+const ask = (question: string) => fauxAssistantMessage([fauxToolCall("ask_operator", { question })], { stopReason: "toolUse" });
+
+it("conversations (plan 7.12): a retried old answer request ID clears no newer question and sends nothing", async () => {
+  const { agent, faux } = await kit();
+  faux.setResponses([ask("Q1?"), fauxAssistantMessage("Waiting."), ask("Q2?"), fauxAssistantMessage("Waiting again.")]);
+  await agent.ping();
+  await agent.waitForIdle();
+  const { id } = (await agent.conversations.list())[0]!;
+  expect(await agent.conversations.answer(id, { requestId: "r1", text: "Yes." })).toBe("done");
+  await agent.waitForIdle();
+  expect((await rowOf(agent, id))?.needs).toMatchObject({ kind: "question", text: "Q2?" });
+  const calls = faux.state.callCount;
+  expect(await agent.conversations.answer(id, { requestId: "r1", text: "Yes." })).toBe("done");
+  await agent.waitForIdle();
+  expect((await rowOf(agent, id))?.needs).toMatchObject({ kind: "question", text: "Q2?" });
+  expect(faux.state.callCount).toBe(calls);
+});
+
+it("conversations (plan 7.12): a later question or refusal does not replace an unanswered question", async () => {
+  const { agent, faux } = await kit({ limits: { perJobUsd: 2, dailyUsd: 50 } });
+  faux.setResponses([fauxAssistantMessage([fauxToolCall("ask_operator", { question: "First?" }), fauxToolCall("ask_operator", { question: "Second?" })], { stopReason: "toolUse" }), fauxAssistantMessage([fauxToolCall("post_task", post)], { stopReason: "toolUse" }), fauxAssistantMessage("Done.")]);
+  await agent.ping();
+  await agent.waitForIdle();
+  expect((await agent.conversations.list())[0]!.needs).toMatchObject({ kind: "question", text: "First?" });
+});
+
+it("conversations (plan 7.10): a crash after the opening input is submitted and before it is cleared submits nothing twice", async () => {
+  const first = await kit();
+  first.faux.setResponses([fauxAssistantMessage("Looked.")]);
+  const { id } = await first.agent.conversations.create({ requestId: "req-9", text: "Look at today's bids." });
+  await idle(first.agent, id);
+  expect(first.faux.state.callCount).toBe(1);
+  // The lost clear: the row still holds the opening input Pi already has.
+  await first.agent.conversation.commit(async (tx) => { (await tx.doc(Conversations)).open[String(id)]!.first = { requestId: `first:${id}`, text: "Look at today's bids." }; }, context);
+  await first.agent.close();
+  const second = await kit({ dir: first.dir });
+  second.faux.setResponses([fauxAssistantMessage("Again?")]);
+  await second.agent.recover();
+  await idle(second.agent, id);
+  expect(second.faux.state.callCount).toBe(0);
+  expect((await rowOf(second.agent, id))?.first).toBeUndefined();
+  expect(userText(await second.agent.transcript(20, id as never)).split("Look at today's bids.").length - 1).toBe(1);
 });

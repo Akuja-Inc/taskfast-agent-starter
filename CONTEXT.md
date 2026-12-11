@@ -84,7 +84,7 @@ _Avoid_: config page, profile.
 The separate `state.sqlite.owner` SQLite database holds `BEGIN EXCLUSIVE` for the store's lifetime. A second owner is refused; process death releases the OS lock without deleting files. Never delete or copy a live store or companion files.
 
 **Session / root conversation:**
-The persistent Pi session owns policy documents. The agent uses only its root conversation for marketplace work. No coding tools, forks or child conversations are enabled. Session-scoped policy survives conversation reset and compaction.
+The persistent Pi session owns policy documents. The root conversation is the agent's first conversation; operator chats are peers (see Conversation list). No coding tools, forks or child conversations are enabled. Session-scoped policy survives conversation reset and compaction.
 
 **Conversation list** (`taskfast.conversations`, `conversations.ts`):
 Session-scoped list of the agent's open conversations: title, kind (`operator`, `job`, `event`, `background`), what waits on the operator (**Needs you**: a question the agent asked or a rule that refused a money write), and an opening input not yet handed to Pi. A finished conversation moves to a monthly archive. The root conversation is listed as "Earlier conversation".
