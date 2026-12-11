@@ -14,6 +14,28 @@ nc-main Enter
 nc-main /
 nc-main Escape
 nc-main /
+nc-main C-u
+nc-main "Translate restaurant"
+nc-main Enter
+nc-main l
+nc-main j
+nc-main Enter
+nc-main A
+nc-main 1
+nc-main Escape
+nc-main /
+nc-main C-u
+nc-main "Why so many bids"
+nc-main Enter
+nc-main l
+nc-main j
+nc-main Enter
+nc-main X
+nc-main n
+nc-main /
+nc-main Escape
+nc-main /
+nc-main C-u
 nc-main "CRM"
 nc-main Enter
 nc-main t

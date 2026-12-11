@@ -150,11 +150,11 @@ export function chips(view: ConsoleView): { key: string; label: string; n: numbe
   return [{ key: "", label: "All", n: c.counts.needs + c.counts.active }, ...states.map(([key, n]) => ({ key, label: key.charAt(0).toUpperCase() + key.slice(1), n }))];
 }
 // The filter line: the chosen chip first and marked, then the rest, cut to the column.
-export function filterLine(view: ConsoleView, state: string): string {
+export function filterLine(view: ConsoleView, state: string, width = COLUMN): string {
   const all = chips(view);
   const chosen = all.find((chip) => chip.key === state);
   const ordered = chosen && state ? [chosen, ...all.filter((chip) => chip !== chosen)] : all;
-  return fit(`t ${ordered.map((chip, at) => `${at === 0 && state ? "▸" : ""}${chip.label} ${num(chip.n)}`).join(" · ")}`, INNER);
+  return fit(`t ${ordered.map((chip, at) => `${at === 0 && state ? "▸" : ""}${chip.label} ${num(chip.n)}`).join(" · ")}`, width - 4);
 }
 
 export type ListItem =
@@ -162,8 +162,8 @@ export type ListItem =
   | { kind: "note"; text: string }
   | { kind: "fold"; key: string; open: boolean; text: string; cursor: boolean }
   | { kind: "more"; key: string; text: string; cursor: boolean }
-  | { kind: "row"; key: string; id: number; open: boolean; cursor: boolean; lead: string; bang?: "warn" | "bad"; needs?: string; title: string; gap: string; right: string; live: boolean; sub: string };
-export type ListInput = { pages: Pages; q: string; state: string; folds: Folds; open?: number; cursor?: string; focused: boolean; now?: Date };
+  | { kind: "row"; key: string; id: number; open: boolean; cursor: boolean; lead: string; bang?: "warn" | "bad"; needs?: string; options?: string[]; title: string; gap: string; right: string; live: boolean; sub: string };
+export type ListInput = { pages: Pages; q: string; state: string; folds: Folds; open?: number; cursor?: string; focused: boolean; now?: Date; width?: number };
 
 // One list row as two lines: the title with its place or age, then what it is and what it waits for.
 function row(view: ConsoleView, band: string, item: ListRow, input: ListInput, now: Date): ListItem {
@@ -174,15 +174,16 @@ function row(view: ConsoleView, band: string, item: ListRow, input: ListInput, n
   const right = running ? "● run" : place ? `wait #${place}` : ago(item.done?.at ?? item.activityAt, now);
   const key = `${band}:${item.id}`;
   const cursor = input.focused && input.cursor === key;
+  const inner = (input.width ?? COLUMN) - 4;
   const bang = item.needs ? needsOf(item.needs)[1] : undefined;
   const lead = `${cursor ? "▶" : item.id === input.open ? "›" : " "} ${bang ? "! " : ""}`;
-  const room = INNER - lead.length - right.length - 1;
+  const room = inner - lead.length - right.length - 1;
   const title = fit(clean(item.title), room);
   const kind = KIND[item.kind] ?? "EVENT";
   const sub = item.needs
     ? `${needsOf(item.needs)[0]} · ${clean(item.needs.text)}`
     : [kind, item.state === "done" ? "DONE" : item.jobState ? item.jobState.toUpperCase() : undefined, item.taskId ? `task ${shortTask(item.taskId)}` : undefined, item.done?.reason].filter(Boolean).join(" · ");
-  return { kind: "row", key, id: item.id, open: item.id === input.open, cursor, lead, bang, needs: item.needs?.kind, title, gap: " ".repeat(Math.max(1, room - title.length + 1)), right, live: running, sub: fit(`  ${sub}`, INNER) };
+  return { kind: "row", key, id: item.id, open: item.id === input.open, cursor, lead, bang, needs: item.needs?.kind, options: item.needs?.options, title, gap: " ".repeat(Math.max(1, room - title.length + 1)), right, live: running, sub: fit(`  ${sub}`, inner) };
 }
 
 // Everything the column draws, top to bottom. The needs rows and the slots and waiting line come from the pushed
@@ -234,8 +235,8 @@ export const visibleIds = (items: ListItem[]): number[] => [...new Set(items.fla
 
 // The selected conversation's box title and facts. The pill is the job's last seen state, else what waits on the
 // operator, else DONE; the words after it say what the conversation is doing now.
-export function heading(selected: ConsoleView["selected"], width: number, now = new Date()) {
-  if (!selected) return { title: "Loading conversation…", facts: [] as string[], pill: undefined };
+export function heading(selected: ConsoleView["selected"], width: number, now = new Date(), missing = false) {
+  if (!selected) return { title: missing ? "Conversation not on this agent's list" : "Loading conversation…", facts: [] as string[], note: undefined as string | undefined, pill: undefined };
   const pill = selected.jobState ? selected.jobState.toUpperCase() : selected.needs ? needsOf(selected.needs)[0] : selected.state === "done" ? "DONE" : undefined;
   const live = selected.state === "running" ? "● running" : selected.state === "waiting" ? `waiting${selected.place ? ` #${selected.place}` : ""}` : selected.state === "done" ? (selected.kind === "job" ? "job finished" : "finished") : selected.state === "needs-you" ? "needs you" : "idle";
   const tail = ` · ${live}`, badge = pill ? ` [${pill}]` : "";
@@ -246,7 +247,8 @@ export function heading(selected: ConsoleView["selected"], width: number, now = 
     [kind, side, selected.taskId ? `task ${shortTask(selected.taskId)}` : undefined, selected.kind === "operator" ? `started ${since(selected.createdAt, now)}` : undefined, selected.kind === "operator" && !selected.taskId ? "no job linked" : undefined,
       selected.jobStateAt ? `last seen ${since(selected.jobStateAt, now)}` : undefined, selected.done ? `done ${since(selected.done.at, now)}${selected.done.reason ? ` · ${clean(selected.done.reason)}` : ""} · read-only` : undefined].filter(Boolean).join(" · "),
   ];
-  if (selected.needs) facts.push(`${needsOf(selected.needs)[0]} · ${clean(selected.needs.text)}${selected.needs.options?.length ? ` · options: ${selected.needs.options.map(clean).join(" | ")}` : ""}`);
+  // What waits on the operator is the one line that must be read whole, so it wraps instead of being cut.
+  const note = selected.needs ? `${needsOf(selected.needs)[0]} · ${clean(selected.needs.text)}${selected.needs.options?.length ? ` · options: ${selected.needs.options.map((option, n) => `${n + 1} ${clean(option)}`).join(" | ")}` : ""}` : undefined;
   if (selected.startedWith) facts.push(`Started fresh with shared memory and open work · ${(selected.startedWith.bytes / 1024).toFixed(1)} KB of ${(selected.startedWith.max / 1024).toFixed(0)} KB`);
-  return { title, facts, pill };
+  return { title, facts, note, pill };
 }

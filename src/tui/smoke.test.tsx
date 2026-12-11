@@ -2673,3 +2673,262 @@ test("plan 7.12 TUI: search and the state filter send q and state to the list an
     await d.until(() => lists().some((query) => query.get("state") === "assigned" && query.get("q") === "Task" && query.get("section") === "active"));
   } finally { spy.restore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
 }, 45_000);
+
+// ---- plan 7.12 / decision 10 TUI: answer a question, archive a chat, keep a draft with its conversation ----
+// Starts a chat from its first message (n, text, Enter) and waits until the frame shows `seen`.
+async function startChat(d: Awaited<ReturnType<typeof draw>>, text: string, seen: string) {
+  d.keys.pressKey("n");
+  await d.until((frame) => frame.includes("New conversation · Enter start"));
+  await d.keys.typeText(text);
+  d.keys.pressEnter();
+  return d.until((frame) => frame.includes(seen) && !frame.includes("New conversation · Enter start"));
+}
+const conversationPosts = (spy: { sent: { method: string; url: string; body?: any }[] }) =>
+  spy.sent.filter((request) => request.method === "POST" && /\/api\/agents\/shop\/conversations\/\d+$/.test(request.url));
+
+test("plan 7.12 TUI: A answers the question the open chat asks with a picked option, and the row leaves Needs you", async () => {
+  const own = await startHost();
+  const spy = spyFetch();
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length));
+  try {
+    await d.until((frame) => frame.includes("Earlier conversation [UNCERTAIN]"));
+    await startChat(d, "Translate the menu [ask]", "Translate the names only");
+    const asked = await d.until((frame) => frame.includes("ASKED YOU · Translate the names only") && /NEEDS YOU · \d/.test(frame));
+    const needs = (frame: string) => Number(/NEEDS YOU · (\d+)/.exec(frame)![1]);
+    const before = needs(asked);
+    d.keys.pressKey("A");
+    const line = await d.until((frame) => frame.includes(" Answer"));
+    expect(line).toContain("1-2 pick");
+    d.keys.pressKey("2");
+    await d.until((frame) => frame.includes("Ask the poster"));
+    expect(conversationPosts(spy)).toEqual([]); // picking sends nothing
+    d.keys.pressEnter();
+    await d.until((frame) => frame.includes("Answered."));
+    const posts = conversationPosts(spy);
+    expect(posts).toHaveLength(1);
+    expect(posts[0].url).toMatch(/\/conversations\/\d+$/);
+    expect(posts[0].body).toEqual({ action: "answer", requestId: expect.any(String), text: "Ask the poster", revision: expect.any(Number) });
+    const after = await d.until((frame) => !frame.includes("ASKED YOU · Translate the names only") && /NEEDS YOU · \d/.test(frame));
+    expect(needs(after)).toBe(before - 1);
+  } finally { spy.restore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("plan 7.12 TUI: A on a chat with no question says so and sends nothing", async () => {
+  const own = await startHost();
+  const spy = spyFetch();
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length));
+  try {
+    await d.until((frame) => frame.includes("Earlier conversation [UNCERTAIN]"));
+    await startChat(d, "Plan the weekend launch", "Understood. I will follow that from my next action.");
+    d.keys.pressKey("A");
+    await d.until((frame) => frame.includes("No question to answer here."));
+    expect(d.setup.renderer.currentFocusedEditor).toBeNull();
+    expect(conversationPosts(spy)).toEqual([]);
+  } finally { spy.restore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("plan 7.12 TUI: a 409 on an answer shows the host's reason and is not sent again", async () => {
+  const own = await startHost();
+  const fetchReal = globalThis.fetch;
+  const answers: unknown[] = [];
+  const spy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    if (init?.method === "POST" && body?.action === "answer") {
+      answers.push(body);
+      return new Response(JSON.stringify({ error: "conversations changed; refresh" }), { status: 409, headers: { "content-type": "application/json" } });
+    }
+    return fetchReal(input, init);
+  }, { preconnect: fetchReal.preconnect }));
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length));
+  try {
+    await d.until((frame) => frame.includes("Earlier conversation [UNCERTAIN]"));
+    await startChat(d, "Translate the menu [ask]", "ASKED YOU · Translate the names only");
+    d.keys.pressKey("A");
+    await d.until((frame) => frame.includes(" Answer"));
+    d.keys.pressKey("1");
+    await d.until((frame) => frame.includes("Names only"));
+    d.keys.pressEnter();
+    await d.until((frame) => frame.includes("conversations changed"));
+    await Bun.sleep(300);
+    expect(answers).toHaveLength(1);
+  } finally { spy.mockRestore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("plan 7.12 TUI: X archives the open chat after y, and n cancels without a request", async () => {
+  const own = await startHost();
+  const spy = spyFetch();
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length));
+  try {
+    await d.until((frame) => frame.includes("Earlier conversation [UNCERTAIN]"));
+    await startChat(d, "Plan the weekend launch", "Understood. I will follow that from my next action.");
+    d.keys.pressKey("X");
+    const confirm = await d.until((frame) => frame.includes("Archive \"Plan the weekend launch\"?") && frame.includes("read-only"));
+    expect(confirm).toContain("Archive");
+    d.keys.pressKey("n");
+    await d.until((frame) => !frame.includes("read-only"));
+    await Bun.sleep(200);
+    expect(conversationPosts(spy)).toEqual([]);
+    d.keys.pressKey("X");
+    await d.until((frame) => frame.includes("Archive \"Plan the weekend launch\"?"));
+    d.keys.pressKey("y");
+    await d.until(() => conversationPosts(spy).length === 1);
+    expect(conversationPosts(spy)[0].body).toEqual({ action: "archive", revision: expect.any(Number) });
+    await d.until((frame) => !frame.includes("read-only"));
+    await d.until((frame) => !frame.includes("› Plan weekend")); // the chat left the list
+    await Bun.sleep(300);
+    expect(conversationPosts(spy)).toHaveLength(1);
+  } finally { spy.restore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("plan 7.12 TUI: X on the root conversation says it cannot be archived and sends nothing", async () => {
+  const own = await startHost();
+  const spy = spyFetch();
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length));
+  try {
+    await d.until((frame) => frame.includes("Earlier conversation [UNCERTAIN]"));
+    d.keys.pressKey("X");
+    await d.until((frame) => frame.includes("This conversation cannot be archived."));
+    await Bun.sleep(200);
+    expect(conversationPosts(spy)).toEqual([]);
+  } finally { spy.restore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("plan 7.12 TUI: a draft typed in a conversation opened by start stays with it across an agent switch", async () => {
+  const own = await startHost();
+  const { job } = await conversationsOf(own);
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length), job.id);
+  try {
+    await d.until((frame) => frame.includes("[ASSIGNED]") && frame.includes(JOB_REPLY));
+    d.keys.pressKey("m");
+    await d.until((frame) => frame.includes("Your message to the agent"));
+    await d.keys.typeText("Job only draft");
+    await closeLine(d);
+    d.keys.pressKey(">");
+    await d.until((frame) => !frame.includes("[ASSIGNED]"));
+    d.keys.pressKey("<");
+    // The agent shows again, and the conversation it showed (the job) comes back, not the default.
+    const back = await d.until((frame) => frame.includes("[ASSIGNED]") && frame.includes(JOB_REPLY) && !frame.includes("Loading conversation"));
+    await Bun.sleep(400);
+    d.keys.pressKey("m");
+    const composer = await d.until((frame) => frame.includes("Job only draft"));
+    expect(composer).toContain("JOB · you work · task 22222222");
+    expect(back).not.toContain("Earlier conversation [UNCERTAIN] ·");
+    // Precondition broken: another conversation never shows the draft.
+    await closeLine(d);
+    d.keys.pressKey("[");
+    await d.until((frame) => !frame.includes("[ASSIGNED]") || frame.includes("Earlier conversation [UNCERTAIN] ·"));
+    d.keys.pressKey("m");
+    const other = await d.until((frame) => frame.includes("Your message to the agent"));
+    expect(other).not.toContain("Job only draft");
+  } finally { d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("plan 7.12 TUI: an unlisted start keeps the list, shows no other conversation, and Enter on a row opens it", async () => {
+  const own = await startHost();
+  await conversationsOf(own);
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length), 999999);
+  try {
+    const frame = await d.until((text) => text.includes("Conversation 999999 is not on this agent's list") && text.includes("Task 22222222"));
+    expect(frame).toContain("Conversation not on this agent's list");
+    expect(frame).not.toContain("[seed:checkin]");
+    expect(frame).not.toContain("A new bid arrived");
+    d.keys.pressKey("l");
+    await moveTo(d, "Task 22222222");
+    d.keys.pressEnter();
+    const opened = await d.until((text) => text.includes("[ASSIGNED]") && text.includes(JOB_REPLY));
+    expect(opened).not.toContain("is not on this agent's list");
+  } finally { d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("plan 7.12 TUI: m with no conversation on screen opens no editor, so a draft never follows the operator to another conversation", async () => {
+  const own = await startHost();
+  await conversationsOf(own);
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length), 999999);
+  try {
+    await d.until((text) => text.includes("Conversation 999999 is not on this agent's list"));
+    d.keys.pressKey("m");
+    const notice = await d.until((text) => text.includes("Wait for the conversation to load, or pick one"));
+    expect(notice).not.toContain("Your message to the agent");
+    expect(d.setup.renderer.currentFocusedEditor).toBeNull();
+    d.keys.pressKey(">");
+    await Bun.sleep(300);
+    d.keys.pressKey("<");
+    await d.until((text) => text.includes("Task 22222222"));
+    d.keys.pressKey("l");
+    await moveTo(d, "Task 22222222");
+    d.keys.pressEnter();
+    await d.until((text) => text.includes("[ASSIGNED]") && text.includes(JOB_REPLY));
+    d.keys.pressKey("m");
+    const composer = await d.until((text) => text.includes("Your message to the agent"));
+    expect(composer).not.toContain("Ghost draft");
+  } finally { d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("plan 7.12 TUI: a draft typed in the default conversation stays out of a newer default after an agent switch", async () => {
+  const own = await startHost();
+  await conversationsOf(own);
+  const key = own.link.hash.slice("#token=".length);
+  const d = await draw(130, 44, own.link.origin, key, undefined);
+  // The conversation box's own title carries "[PILL] ·"; the header panel beside the list does not.
+  const boxOf = (text: string) => text.split("\n").find((line) => /\[[A-Z ]+\] · /.test(line)) ?? "";
+  try {
+    const first = boxOf(await d.until((text) => boxOf(text) !== "" && !text.includes("Loading conversation")));
+    expect(first).toContain("Earlier conversation [UNCERTAIN]");
+    d.keys.pressKey("m");
+    await d.until((text) => text.includes("Your message to the agent"));
+    await d.keys.typeText("Default draft");
+    await closeLine(d);
+    d.keys.pressKey(">");
+    await Bun.sleep(300);
+    const made = await (await fetch(`${own.link.origin}/api/agents/shop/conversations`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ requestId: crypto.randomUUID(), text: "Menu job [ask]" }) })).json() as { id: number };
+    let isDefault = false;
+    for (let i = 0; i < 100 && !isDefault; i++) {
+      const view = await (await fetch(`${own.link.origin}/api/agents/shop`, { headers: { authorization: `Bearer ${key}` } })).json() as { conversations: { default: number } };
+      isDefault = view.conversations.default === made.id;
+      if (!isDefault) await Bun.sleep(100);
+    }
+    expect(isDefault).toBe(true);
+    d.keys.pressKey("<");
+    await Bun.sleep(1500);
+    // The TUI returns to the conversation the operator was on, not to the newer default.
+    const back = await d.until((text) => boxOf(text) !== "" && !text.includes("Loading conversation"));
+    expect(boxOf(back)).toContain("Earlier conversation [UNCERTAIN]");
+    await Bun.sleep(400);
+    d.keys.pressKey("m");
+    await d.until(() => d.setup.renderer.currentFocusedEditor !== null);
+    // A draft shows only in the conversation it was typed in: it is here, and the new default never shows it.
+    const composer = await d.until((text) => text.includes("Default draft"));
+    expect(boxOf(composer)).toContain("Earlier conversation [UNCERTAIN]");
+    await closeLine(d);
+    d.keys.pressKey("]");
+    await d.until((text) => text.includes("[ASSIGNED]") && !text.includes("Loading conversation"));
+    await Bun.sleep(400);
+    d.keys.pressKey("m");
+    expect(await d.until(() => d.setup.renderer.currentFocusedEditor !== null)).not.toContain("Default draft");
+  } finally { d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("plan 7.12 TUI: a 409 on an archive shows the host's reason and is not sent again", async () => {
+  const own = await startHost();
+  const fetchReal = globalThis.fetch;
+  const archives: unknown[] = [];
+  const spy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    if (init?.method === "POST" && body?.action === "archive") {
+      archives.push(body);
+      return new Response(JSON.stringify({ error: "conversations changed; refresh" }), { status: 409, headers: { "content-type": "application/json" } });
+    }
+    return fetchReal(input, init);
+  }, { preconnect: fetchReal.preconnect }));
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length));
+  try {
+    await d.until((frame) => frame.includes("Earlier conversation [UNCERTAIN]"));
+    await startChat(d, "Plan the weekend launch", "Understood. I will follow that from my next action.");
+    d.keys.pressKey("X");
+    await d.until((frame) => frame.includes("Archive \"Plan the weekend launch\"?"));
+    d.keys.pressKey("y");
+    await d.until((frame) => frame.includes("conversations changed"));
+    await Bun.sleep(300);
+    expect(archives).toHaveLength(1);
+  } finally { spy.mockRestore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);

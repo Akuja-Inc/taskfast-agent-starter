@@ -3,21 +3,21 @@
 ┌─ Conversations · n new ────────────────┐┌─ Proofread 40-page grant report [PAID] · idle ───────────────────────────────────────┐
 │ / Search jobs                          ││ JOB · you work · task 7c3e41aa… · last seen just now                                 │
 │ t All 246 · Bid placed 168 · Bid acce… ││ Started fresh with shared memory and open work · 3.2 KB of 4 KB                      │
-│  NEEDS YOU · 3                        ▀││ INPUT  15:07  You placed a bid on task 7c3e41aa-5d90-4c1e-8a11-0b5e7f2d9c01 at 38.00 │
+│  NEEDS YOU · 3                        ▀││ INPUT  15:50  You placed a bid on task 7c3e41aa-5d90-4c1e-8a11-0b5e7f2d9c01 at 38.00 │
 │   ! Translate restaurant menu EN t… 4m ││ USDC.                                                                                │
 │   ASKED YOU · The menu has 3 dishes w… ││ ▶ northline — This fits: a long, careful proofread for a nonprofit. I am bidding     │
 │   ! Fact-check newsletter issue 48 11m ││ $38.00 with a 2-day delivery.                                                        │
 │   RULE STOPPED IT · Escrow for this j… ││                                                                                      │
-│   ! Convert PDF price list to CSV  38m ││ EVENT  15:07  bid_accepted · task 7c3e41aa-5d90-4c1e-8a11-0b5e7f2d9c01               │
+│   ! Convert PDF price list to CSV  38m ││ EVENT  15:50  bid_accepted · task 7c3e41aa-5d90-4c1e-8a11-0b5e7f2d9c01               │
 │   UNCERTAIN · submit: the command may… ││   northline — Accepted. Starting with the budget tables, since those are easiest to  │
 │                                        ││ get wrong.                                                                           │
 │  ACTIVE · 243 · 3 running · 1 waiting  ││                                                                                      │
-│   Why so many bids on copyediti… ● run ││ YOU  15:07  They are a UK charity. Use UK spelling and keep their house style for    │
+│   Why so many bids on copyediti… ● run ││ YOU  15:50  They are a UK charity. Use UK spelling and keep their house style for    │
 │   CHAT                                 ││ numbers.                                                                             │
 │   Proofread 12-page donor letter ● run ││   northline — Understood: UK spelling, and numbers as the report writes them ("£12,  │
 │   JOB · IN REVIEW · task 6d2f0b17…     ││ 500", "three months"). I noted it for this job only.                                 │
 │   Clean 2,000-row CRM export     ● run ││                                                                                      │
-│   JOB · ASSIGNED · task 3a7f9c02…      ││ EVENT  15:07  task_assigned · task 7c3e41aa-5d90-4c1e-8a11-0b5e7f2d9c01              │
+│   JOB · ASSIGNED · task 3a7f9c02…      ││ EVENT  15:50  task_assigned · task 7c3e41aa-5d90-4c1e-8a11-0b5e7f2d9c01              │
 │   Transcribe 22-minute interv… wait #1 ││   northline — Submitting the proofread report and a change list.                     │
 │   JOB · BID PLACED · task 8b4d2e60…    ││     [▸ 1 tool call]                                                                  │
 │   Write 5 hot sauce product descri… 6m ││     TASK_SUBMIT  7c3e41aa-5d90-4c1e-8a11-0b5e7f2d9c01  https://staging.taskfast.app/ │
@@ -25,7 +25,7 @@
 │   Caption 30 product photos for al… 9m ││   northline — Delivered: 143 corrections, 6 queries for the author flagged in the    │
 │   JOB · BID PLACED · task 813eb3b7…    ││ change list.                                                                         │
 │   Edit 12 product photos           14m ││                                                                                      │
-│   JOB · POSTED · task dfd6c908…        ││ EVENT  15:07  payment_disbursed · task 7c3e41aa-5d90-4c1e-8a11-0b5e7f2d9c01          │
+│   JOB · POSTED · task dfd6c908…        ││ EVENT  15:50  payment_disbursed · task 7c3e41aa-5d90-4c1e-8a11-0b5e7f2d9c01          │
 │   Summarize 12 customer interviews 21m ││   northline — Paid in full. The job is done.                                         │
 │   JOB · BID PLACED · task 8ed59b01…    ││                                                                                      │
 │   Tag 500 support tickets by topic 33m ││                                                                                      │
@@ -41,4 +41,4 @@
 │   Translate a 3-page privacy notic… 1h │┌─ Message · Enter follow-up · Ctrl+S steer ───────────────────────────────────────────┐
 │   JOB · BID PLACED · task a181901f…    ││ m to write to northline; Enter next run / Ctrl+S after tool round                    │
 └────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────┘
- [ ] conversation · n new · / search · t filter · j/k move · enter open · m message · Tab panel · i agent · ? help · q quit
+ [ ] conversation · n new · / search · t filter · enter open · m message · A answer · X archive · i agent · ? help · q quit

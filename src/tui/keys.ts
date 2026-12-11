@@ -4,7 +4,7 @@
 import type { AgentRosterEntry, StartupAction } from "../console-lifecycle.js";
 import type { ConsoleView } from "../console.js";
 import type { AgentSpec } from "../core/types.js";
-import { chips, listing, projection, screen, stops, taskLink, visibleIds, type Folds, type ListItem, type Pages } from "./screen.js";
+import { chips, clean, listing, projection, screen, stops, taskLink, visibleIds, type Folds, type ListItem, type Pages } from "./screen.js";
 
 export interface Ui {
   tab: "timeline" | "settings";
@@ -19,7 +19,7 @@ export interface Ui {
   open: string[];
   raw: string[];
   // A question waiting for y or n.
-  confirm?: { kind: "freeze" } | { kind: "save"; lines: string[] };
+  confirm?: { kind: "freeze" } | { kind: "save"; lines: string[] } | { kind: "archive"; id: number; title: string };
   help: boolean;
   // Narrow terminals fold these away: the agent panel, the conversation list and the alerts. Wide ones always show the list.
   sidebar: boolean;
@@ -33,9 +33,11 @@ export interface Ui {
   state: string;
   folds: Folds;
   // Which line has the keyboard. The message composer also handles Ctrl+S.
-  editing?: "message" | "new" | "search" | "order" | "orderEdit" | Field;
+  editing?: "message" | "new" | "search" | "answer" | "order" | "orderEdit" | Field;
   messageText: string;
   newText: string;
+  // The question being answered: its conversation, the options it offers, and the text typed so far.
+  answer?: { id: number; options: string[]; text: string };
   // Settings: selected order and field, and the agent file being edited.
   order: { index: number; revision: number };
   field: number;
@@ -55,6 +57,7 @@ export type Effect =
   | { kind: "list"; reset: boolean }
   | { kind: "more"; section: "active" | "done" }
   | { kind: "create"; text: string }
+  | { kind: "answer"; id: number; text: string; revision: number }
   | { kind: "startup"; intent: StartupAction }
   | { kind: "retry" }
   | { kind: "quit" };
@@ -105,6 +108,8 @@ export function selectedOrder(ui: Ui, view: ConsoleView): OrderRow | undefined {
 // Tab steps through these; the list has its own key (`l`) and Tab or Escape leaves it.
 const PANELS: Ui["panel"][] = ["timeline", "attention", "queue"];
 
+// The offered answer a digit picks on the answer line: only while the line is empty and an option has that number; any other digit is typed text.
+export const answerPick = (ui: Ui, key: string): string | undefined => (ui.editing === "answer" && ui.answer && /^[1-9]$/.test(key) && !ui.answer.text ? ui.answer.options[Number(key) - 1] : undefined);
 // What `press` also needs to know: whether the terminal is narrow, and the list pages the app has loaded.
 export type Context = { narrow?: boolean; pages?: Pages; now?: Date };
 // The stop key of the first row drawn for a conversation.
@@ -131,7 +136,9 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
   const call = (method: "POST" | "PUT" | "DELETE", action: string, body?: unknown): Effect => ({ kind: "call", method, action, ...(body === undefined ? {} : { body }) });
   if (ui.confirm) {
     if (key === "y") {
-      const effect = ui.confirm.kind === "freeze" ? call("POST", "frozen", { value: true }) : call("PUT", "spec", ui.draft && projection.specBody(ui.draft, ui.draftLimits));
+      const effect = ui.confirm.kind === "freeze" ? call("POST", "frozen", { value: true })
+        : ui.confirm.kind === "archive" ? call("POST", `conversations/${ui.confirm.id}`, { action: "archive", revision: view.conversations.revision })
+        : call("PUT", "spec", ui.draft && projection.specBody(ui.draft, ui.draftLimits));
       return { ui: { ...ui, confirm: undefined }, effect };
     }
     return { ui: key === "n" || key === "escape" ? { ...ui, confirm: undefined } : ui };
@@ -147,6 +154,14 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
     if (key === "escape") return { ui: { ...ui, editing: undefined } };
     const text = ui.newText.trim();
     return { ui, effect: text && key === "enter" ? { kind: "create", text } : undefined };
+  }
+  if (ui.editing === "answer" && ui.answer) {
+    const { id, options, text } = ui.answer;
+    if (key === "escape") return { ui: { ...ui, editing: undefined } };
+    // 1 to 4 pick an offered answer while the line is empty; Enter sends what the line holds.
+    const pick = answerPick(ui, key);
+    if (pick !== undefined) return { ui: { ...ui, answer: { id, options, text: clean(pick) } } };
+    return { ui, effect: key === "enter" && text.trim() ? { kind: "answer", id, text: text.trim(), revision: view.conversations.revision } : undefined };
   }
   if (ui.editing === "search") {
     if (key === "escape") return { ui: { ...ui, editing: undefined, q: "" }, effect: ui.q ? { kind: "list", reset: true } : undefined };
@@ -195,7 +210,8 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
     case "G": return { ui: move(Infinity) };
     case "p": return { ui, effect: call("POST", "paused", { value: !view.operator.paused }) };
     case "f": return view.operator.frozen ? { ui, effect: call("POST", "frozen", { value: false }) } : { ui: { ...ui, confirm: { kind: "freeze" } } };
-    case "m": return { ui: { ...ui, tab: "timeline", editing: "message" } };
+    // No conversation on screen (one the host did not list, or still loading): a draft here would follow the operator to another one.
+    case "m": return view.selected ? { ui: { ...ui, tab: "timeline", editing: "message" } } : { ui, effect: { kind: "notice", text: "Wait for the conversation to load, or pick one (l, then Enter)." } };
     case "escape": if (ui.panel === "list") return { ui: { ...ui, panel: "timeline" } };
       return { ui: { ...ui, editing: undefined, draft: ui.tab === "settings" ? undefined : ui.draft, draftLimits: ui.tab === "settings" ? undefined : ui.draftLimits } };
   }
@@ -232,6 +248,18 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
       const keys = chips(view).map((chip) => chip.key);
       return { ui: { ...ui, state: keys[(keys.indexOf(ui.state) + 1) % keys.length] ?? "" }, effect: { kind: "list", reset: true } };
     }
+    case "A": case "X": {
+      // The conversation the key acts on: the list's cursor row, else the one on screen.
+      const row = ui.panel === "list" ? rows.find((item) => item.key === ui.cursor) : undefined;
+      const here = view.selected;
+      if (key === "A") {
+        const asked = row ? (row.needs === "question" ? { id: row.id, options: row.options ?? [] } : undefined)
+          : here?.needs?.kind === "question" && here.state !== "done" ? { id: here.id, options: here.needs.options ?? [] } : undefined;
+        return asked ? { ui: { ...ui, editing: "answer", answer: { ...asked, text: ui.answer?.id === asked.id ? ui.answer.text : "" } } } : { ui, effect: { kind: "notice", text: "No question to answer here." } };
+      }
+      if (row && row.id !== here?.id) return { ui, effect: { kind: "notice", text: "Open the conversation first, then press X." } };
+      return here?.archivable ? { ui: { ...ui, confirm: { kind: "archive", id: here.id, title: here.title } } } : { ui, effect: { kind: "notice", text: "This conversation cannot be archived." } };
+    }
     case "[": case "]": {
       const ids = visibleIds(listed);
       const at = current === undefined ? -1 : ids.indexOf(current);
@@ -250,7 +278,7 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
       if (ui.panel === "list") {
         const row = rows.find((item) => item.key === ui.cursor);
         if (!row?.needs) return { ui, effect: { kind: "notice", text: "Select a row under Needs you first." } };
-        if (row.needs === "question") return { ui, effect: { kind: "notice", text: "This conversation asked you a question. Answer it in the console; the TUI cannot yet." } };
+        if (row.needs === "question") return { ui, effect: { kind: "notice", text: "This conversation asked you a question. A answers it." } };
         return { ui, effect: call("POST", `conversations/${row.id}`, { action: "checked", revision: view.conversations.revision }) };
       }
       return alert && alert.kind !== "abandoned" ? { ui, effect: call("POST", "checked", { id: alert.id }) } : { ui };
