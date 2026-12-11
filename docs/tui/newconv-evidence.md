@@ -44,4 +44,4 @@ The new chat text matches one of the seed's scripted replies ("Today: 31 bids pl
 
 The seed has no openable finished job. Its Done rows (ids from 100000) are list rows only: opening one makes the TUI show "Can't reach the console ... no conversation 100000". The grant job ends PAID and idle ("Paid in full. The job is done." is only the model's text), so `newconv-job` shows `[PAID] · idle`, not `job finished`.
 
-Note: the working tree had uncommitted edits in `src/tui/keys.ts` (another agent) when the hashes above were taken, so the captures may differ from HEAD in that file.
+Note: the captures were taken from the working tree at c9c1eaa, before two later `src/tui` edits: one line in `keys.ts` (a picked answer option goes through `clean()`) and one in `app.tsx` (a 500 "no conversation" takes the missing-conversation path). Round 3 changed `keys.ts` and `app.tsx` again (`m` with no conversation, digits on the answer line, two notice words). None of these changes what the captured screens draw, and `screen.ts` is unchanged since the capture (its hash above is current). The `app.tsx` and `keys.ts` hashes above are those of the capture, not of HEAD.

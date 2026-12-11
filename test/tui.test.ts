@@ -8,7 +8,7 @@ import { initialOperator, MESSAGE_PREFIX } from "../src/core/operator.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import { buildTimeline } from "../src/core/timeline.js";
 import type { ListRow } from "../src/core/conversations.js";
-import { initialUi, press, setField, specError, type Context, type Effect, type Ui } from "../src/tui/keys.js";
+import { answerPick, initialUi, press, setField, specError, type Context, type Effect, type Ui } from "../src/tui/keys.js";
 import { parseLink } from "../src/tui/link.js";
 import { consoleSession } from "../src/console-session.js";
 import { clean, filterLine, heading, listing, screen, startupScreen, visibleIds, type ListItem, type Pages } from "../src/tui/screen.js";
@@ -738,4 +738,26 @@ it("plan 7.12 TUI: a long question wraps as a note and narrow rows use the whole
   expect(sub(90).length).toBeGreaterThan(38);
   expect(sub(90)).toContain("already spent today");
   expect(heading(undefined, 60, NOW, true).title).toBe("Conversation not on this agent's list");
+});
+
+it("plan 7.12 TUI: m opens no editor while no conversation is on screen, and a digit is a pick only when that option exists", () => {
+  const ctx: Context = { pages: PAGES, now: NOW };
+  const open = listView();
+  // Passing example: a conversation is on screen, so m opens the message line.
+  expect(press(initialUi(), "m", open, 1, undefined, false, ctx).ui.editing).toBe("message");
+  // Break one precondition: nothing is selected (a conversation the host does not list), so no editor and a notice.
+  const none = { ...open, selected: undefined } as ConsoleView;
+  const held = press(initialUi(), "m", none, 1, undefined, false, ctx);
+  expect(held.ui.editing).toBeUndefined();
+  expect(held.effect).toEqual({ kind: "notice", text: "Wait for the conversation to load, or pick one (l, then Enter)." });
+  // The answer line: 1 picks an offered answer; with one option, 3 is text, so "30" stays "30"; an empty line sends nothing.
+  const line = (text: string): Ui => ({ ...initialUi(), editing: "answer", answer: { id: 3, options: ["Yes"], text } });
+  expect(press(line(""), "1", open, 1, undefined, false, ctx).ui.answer?.text).toBe("Yes");
+  expect(press(line(""), "3", open, 1, undefined, false, ctx).ui.answer?.text).toBe("");
+  expect(answerPick(line(""), "1")).toBe("Yes");
+  expect(answerPick(line(""), "3")).toBeUndefined();
+  expect(answerPick(line("3"), "1")).toBeUndefined();
+  expect(press(line("3"), "0", open, 1, undefined, false, ctx).ui.answer?.text).toBe("3");
+  // Enter trims what the line holds.
+  expect(press(line("  go ahead  "), "enter", open, 1, undefined, false, ctx).effect).toEqual({ kind: "answer", id: 3, text: "go ahead", revision: 9 });
 });

@@ -108,6 +108,8 @@ export function selectedOrder(ui: Ui, view: ConsoleView): OrderRow | undefined {
 // Tab steps through these; the list has its own key (`l`) and Tab or Escape leaves it.
 const PANELS: Ui["panel"][] = ["timeline", "attention", "queue"];
 
+// The offered answer a digit picks on the answer line: only while the line is empty and an option has that number; any other digit is typed text.
+export const answerPick = (ui: Ui, key: string): string | undefined => (ui.editing === "answer" && ui.answer && /^[1-9]$/.test(key) && !ui.answer.text ? ui.answer.options[Number(key) - 1] : undefined);
 // What `press` also needs to know: whether the terminal is narrow, and the list pages the app has loaded.
 export type Context = { narrow?: boolean; pages?: Pages; now?: Date };
 // The stop key of the first row drawn for a conversation.
@@ -157,7 +159,7 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
     const { id, options, text } = ui.answer;
     if (key === "escape") return { ui: { ...ui, editing: undefined } };
     // 1 to 4 pick an offered answer while the line is empty; Enter sends what the line holds.
-    const pick = /^[1-9]$/.test(key) && !text ? options[Number(key) - 1] : undefined;
+    const pick = answerPick(ui, key);
     if (pick !== undefined) return { ui: { ...ui, answer: { id, options, text: clean(pick) } } };
     return { ui, effect: key === "enter" && text.trim() ? { kind: "answer", id, text: text.trim(), revision: view.conversations.revision } : undefined };
   }
@@ -208,7 +210,8 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
     case "G": return { ui: move(Infinity) };
     case "p": return { ui, effect: call("POST", "paused", { value: !view.operator.paused }) };
     case "f": return view.operator.frozen ? { ui, effect: call("POST", "frozen", { value: false }) } : { ui: { ...ui, confirm: { kind: "freeze" } } };
-    case "m": return { ui: { ...ui, tab: "timeline", editing: "message" } };
+    // No conversation on screen (one the host did not list, or still loading): a draft here would follow the operator to another one.
+    case "m": return view.selected ? { ui: { ...ui, tab: "timeline", editing: "message" } } : { ui, effect: { kind: "notice", text: "Wait for the conversation to load, or pick one (l, then Enter)." } };
     case "escape": if (ui.panel === "list") return { ui: { ...ui, panel: "timeline" } };
       return { ui: { ...ui, editing: undefined, draft: ui.tab === "settings" ? undefined : ui.draft, draftLimits: ui.tab === "settings" ? undefined : ui.draftLimits } };
   }

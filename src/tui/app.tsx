@@ -10,7 +10,7 @@ import { consoleDrafts, type DraftOutcome } from "../console-drafts.js";
 import { follow } from "../console-live.js";
 import { markdown, type Block, type List, type Run } from "../console-markdown.js";
 import { consoleSession, type Listing } from "../console-session.js";
-import { FIELDS, fieldValue, initialUi, press, selectedOrder, setField, specError, type Effect, type Field, type MessageMode, type OrderRow, type Ui } from "./keys.js";
+import { answerPick, FIELDS, fieldValue, initialUi, press, selectedOrder, setField, specError, type Effect, type Field, type MessageMode, type OrderRow, type Ui } from "./keys.js";
 import { clean, COLUMN, environmentBanner, filterLine, heading, listing, projection, screen, startupScreen, type Pages, type Screen } from "./screen.js";
 
 const TONE = { development: "#1d4ed8", staging: "#b45309", production: "#b91c1c" };
@@ -31,7 +31,7 @@ export const HELP: [string, string][] = [
   ["f", "freeze spending (asks y/n) / unfreeze"], ["c", "mark the alert checked"], ["R", "ready: run an abandoned event again; stopped: retry startup"], ["x", "starting: cancel startup (not a running agent)"],
   ["a", "show alerts (Settings: add a standing order)"], ["d", "Settings: delete the standing order"], ["e", "Settings: use the kept order edit on the selected order"],
   ["ctrl+s", "Timeline composer: steer; Settings: save and reopen (asks y/n)"], ["esc", "discard the draft, close a line"],
-  ["A", "answer the question the list cursor or the open conversation asks (1-4 pick an offered answer, Enter sends)"], ["X", "archive the open chat (asks y/n)"],
+  ["A", "answer the question the list cursor or the open conversation asks (1-4 pick an offered answer, Enter sends)"], ["X", "archive the open conversation (asks y/n)"],
   ["[ / ]", "previous / next conversation in the list"], ["n", "new conversation: type its first message, Enter starts it"], ["/", "search conversations by title or task (Enter keeps it, esc clears it)"],
   ["t", "next job-state filter (All, then each state with rows)"], ["l", "focus the conversation list: j/k move, Enter opens, c marks a Needs you row checked"],
   ["i", "agent panel (narrow: list, then agent panel, then neither)"], ["?", "this help"], ["q", "quit the TUI; the agents keep running"],
@@ -439,7 +439,7 @@ export function App(p: AppProps) {
       if (closed || agentId() !== id) return;
       if (ui().answer?.id === conversation && ui().answer?.text.trim() === text) setUi({ ...ui(), editing: undefined, answer: undefined });
       setNotice("Answered. The agent reads it on its next run.");
-    } catch (error) { if (!closed && agentId() === id) setNotice(error instanceof ApiError && error.status === 409 ? `Not sent: ${error.message}. Press A to answer again.` : `Not sent: ${message(error)}. Your answer is kept.`); }
+    } catch (error) { if (!closed && agentId() === id) setNotice(error instanceof ApiError && error.status === 409 ? `Not sent: ${error.message}. Enter sends it again.` : `Not sent: ${message(error)}. Your answer is kept.`); }
     finally { answering.delete(attempt); }
   }
   // The list's pages, one request per section; a newer request for a section, or another agent, drops an older answer.
@@ -547,7 +547,7 @@ export function App(p: AppProps) {
         event.preventDefault();
         const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy(), { narrow: narrow(), pages: pages() });
         if (next.effect) void run(next.effect);
-      } else if ((ui().editing === "new" || ui().editing === "search" || ui().editing === "answer") && view() && (key === "enter" || key === "escape" || (ui().editing === "answer" && /^[1-9]$/.test(key) && !ui().answer?.text))) {
+      } else if ((ui().editing === "new" || ui().editing === "search" || ui().editing === "answer") && view() && (key === "enter" || key === "escape" || answerPick(ui(), key) !== undefined)) {
         event.preventDefault();
         const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy(), { narrow: narrow(), pages: pages() });
         setUi(next.ui);
