@@ -251,8 +251,8 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
     });
     await opened.initialize();
     const conversations = opened.controls;
-    // A run that ends frees a slot: offer the waiting work then, not at the next poll.
-    owner.observeCommits({ advance: () => { if (holding) void gate.runLogged("run cap"); }, end: () => {} });
+    // A run that ends frees a slot: offer the waiting work then, not at the next poll. `fresh` reruns after a pass already in flight, which may have read the run as still live.
+    owner.observeCommits({ advance: () => { if (holding) void gate.fresh(); }, end: () => {} });
     const recover = gate.run;
     async function deliver(event: MarketEvent): Promise<void> {
       // Commit durable admission only. The event pump can ACK immediately; a slow
