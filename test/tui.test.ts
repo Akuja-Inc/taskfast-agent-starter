@@ -697,6 +697,9 @@ it("plan decision 10: A answers a question with a stable body and 1 to 4 pick an
   expect(go(onList("needs:4"), "A").effects).toEqual([{ kind: "notice", text: "No question to answer here." }]);
   expect(go(onList("active:7"), "A").effects).toEqual([{ kind: "notice", text: "No question to answer here." }]);
   expect(go(onList("needs:3"), "A", "3").ui.answer?.text).toBe("");
+  // An offered answer is model text: a picked one never carries a terminal escape into the line.
+  const hostile = { ...view, conversations: { ...view.conversations, needs: [{ ...needs(3, "question", "q"), needs: { kind: "question" as const, text: "q", options: ["Yes\x1b]0;pwned\x07"], at: at(0) } }] } };
+  expect(press(press(onList("needs:3"), "A", hostile, 1, undefined, false, ctx).ui, "1", hostile, 1, undefined, false, ctx).ui.answer?.text).toBe("Yes");
   expect(go({ ...onList("needs:3"), editing: "answer", answer: { id: 3, options: ["a"], text: "x" } }, "1").ui.answer?.text).toBe("x");
   expect(go(go(onList("needs:3"), "A").ui, "enter").effects.at(-1)).toBeUndefined();
   expect(go(picked.ui, "escape").ui).toMatchObject({ editing: undefined, answer: { text: "Ask the poster" } });

@@ -1,32 +1,32 @@
  STAGING · testnet funds
  ‹ northline (both) › [1 Timeline] 2 Settings    ● running · 3 of 3 · 1 waiting   spend $0.00 of $50.00   ? help
-┌─ Conversations · n new ────────────────┐┌─ Proofread 40-page grant report [PAID] · idle ───────────────────────────────────────┐
-│ / CRM                                  ││ JOB · you work · task 7c3e41aa… · last seen just now                                 │
-│ t ▸Assigned 21 · All 246 · Bid placed… ││ Started fresh with shared memory and open work · 3.2 KB of 4 KB                      │
-│  NEEDS YOU · matching                  ││ INPUT  15:07  You placed a bid on task 7c3e41aa-5d90-4c1e-8a11-0b5e7f2d9c01 at 38.00 │
-│   No match needs you.                  ││ USDC.                                                                                │
-│                                        ││ ▶ northline — This fits: a long, careful proofread for a nonprofit. I am bidding     │
-│  ACTIVE · matching                     ││ $38.00 with a 2-day delivery.                                                        │
-│   Clean 2,000-row CRM export     ● run ││                                                                                      │
-│   JOB · ASSIGNED · task 3a7f9c02…      ││ EVENT  15:07  bid_accepted · task 7c3e41aa-5d90-4c1e-8a11-0b5e7f2d9c01               │
-│                                        ││   northline — Accepted. Starting with the budget tables, since those are easiest to  │
-│   ▸ DONE TODAY                         ││ get wrong.                                                                           │
-│   ▸ DONE EARLIER · search to find      ││                                                                                      │
-│                                        ││ YOU  15:07  They are a UK charity. Use UK spelling and keep their house style for    │
-│                                        ││ numbers.                                                                             │
-│                                        ││   northline — Understood: UK spelling, and numbers as the report writes them ("£12,  │
-│                                        ││ 500", "three months"). I noted it for this job only.                                 │
-│                                        ││                                                                                      │
-│                                        ││ EVENT  15:07  task_assigned · task 7c3e41aa-5d90-4c1e-8a11-0b5e7f2d9c01              │
-│                                        ││   northline — Submitting the proofread report and a change list.                     │
+┌─ Conversations · n new ────────────────┐┌─ Why so many bids on copyediting today? · ● running ─────────────────────────────────┐
+│ / CRM                                  ││ CHAT · started just now · no job linked                                              │
+│ t ▸Assigned 21 · All 246 · Bid placed… ││ Started fresh with shared memory and open work · 3.4 KB of 4 KB                      │
+│  NEEDS YOU · matching                  ││ YOU  15:50  Why did you bid on so many copyediting jobs today? Keep it to the ones   │
+│   No match needs you.                  ││ under 3,000 words for now.                                                           │
+│                                        ││ ▶ northline — I placed 31 copyediting bids since midnight, because 12 new ones       │
+│  ACTIVE · matching                     ││ matched your instructions and most were under 2 hours of work. I will skip anything  │
+│   Clean 2,000-row CRM export     ● run ││ over 3,000 words from now on. Do you want this as a standing order, so every         │
+│   JOB · ASSIGNED · task 3a7f9c02…      ││ conversation follows it?                                                             │
 │                                        ││     [▸ 1 tool call]                                                                  │
-│                                        ││     TASK_SUBMIT  7c3e41aa-5d90-4c1e-8a11-0b5e7f2d9c01  https://staging.taskfast.app/ │
-│                                        ││ tasks/7c3e41aa-5d90-4c1e-8a11-0b5e7f2d9c01                                           │
-│                                        ││   northline — Delivered: 143 corrections, 6 queries for the author flagged in the    │
-│                                        ││ change list.                                                                         │
+│   ▸ DONE TODAY                         ││                                                                                      │
+│   ▸ DONE EARLIER · search to find      ││                                                                                      │
 │                                        ││                                                                                      │
-│                                        ││ EVENT  15:07  payment_disbursed · task 7c3e41aa-5d90-4c1e-8a11-0b5e7f2d9c01          │
-│                                        ││   northline — Paid in full. The job is done.                                         │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
 │                                        ││                                                                                      │
 │                                        ││                                                                                      │
 │                                        ││                                                                                      │
@@ -41,4 +41,4 @@
 │                                        │┌─ Message · Enter follow-up · Ctrl+S steer ───────────────────────────────────────────┐
 │                                        ││ m to write to northline; Enter next run / Ctrl+S after tool round                    │
 └────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────┘
- [ ] conversation · n new · / search · t filter · j/k move · enter open · m message · Tab panel · i agent · ? help · q quit
+ [ ] conversation · n new · / search · t filter · enter open · m message · A answer · X archive · i agent · ? help · q quit

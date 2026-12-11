@@ -220,8 +220,8 @@ export function App(p: AppProps) {
     };
     const fail = (error: unknown) => {
       if (!live()) return;
-      // A conversation this agent's list does not name: drop the pick and ask again for the default.
-      if (error instanceof ApiError && error.status === 404 && error.message.startsWith("no conversation") && picked !== undefined) {
+      // A conversation this agent cannot show (the list does not name it: 404; the host has its row but no transcript: 500): drop the pick and keep the list.
+      if (error instanceof ApiError && (error.status === 404 || error.status === 500) && error.message.startsWith("no conversation") && picked !== undefined) {
         chosen.delete(entry.id);
         // The draft belongs to the conversation that is gone: keep it there, and leave the composer empty.
         if (textFor !== undefined) texts.set(textKey(entry.id, textFor), ui().messageText);

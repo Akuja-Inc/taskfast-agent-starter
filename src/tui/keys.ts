@@ -4,7 +4,7 @@
 import type { AgentRosterEntry, StartupAction } from "../console-lifecycle.js";
 import type { ConsoleView } from "../console.js";
 import type { AgentSpec } from "../core/types.js";
-import { chips, listing, projection, screen, stops, taskLink, visibleIds, type Folds, type ListItem, type Pages } from "./screen.js";
+import { chips, clean, listing, projection, screen, stops, taskLink, visibleIds, type Folds, type ListItem, type Pages } from "./screen.js";
 
 export interface Ui {
   tab: "timeline" | "settings";
@@ -158,7 +158,7 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
     if (key === "escape") return { ui: { ...ui, editing: undefined } };
     // 1 to 4 pick an offered answer while the line is empty; Enter sends what the line holds.
     const pick = /^[1-9]$/.test(key) && !text ? options[Number(key) - 1] : undefined;
-    if (pick !== undefined) return { ui: { ...ui, answer: { id, options, text: pick } } };
+    if (pick !== undefined) return { ui: { ...ui, answer: { id, options, text: clean(pick) } } };
     return { ui, effect: key === "enter" && text.trim() ? { kind: "answer", id, text: text.trim(), revision: view.conversations.revision } : undefined };
   }
   if (ui.editing === "search") {

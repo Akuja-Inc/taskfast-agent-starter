@@ -11,7 +11,8 @@ from pathlib import Path
 
 OUT = Path(__file__).resolve().parent
 ROOT = OUT.parents[1]
-HOST, BEFORE = sys.argv[1], Path(sys.argv[2]).resolve()
+HOST = sys.argv[1]
+BEFORE = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None  # omit to keep the existing newconv-before
 host = subprocess.Popen(["bun", HOST], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, cwd=ROOT)
 for line in host.stdout:
     m = re.search(r"console: (\S+)", line)
@@ -86,8 +87,9 @@ def session(s, cols, rows, root):
 names = []
 try:
     # newconv-before: today's TUI (slice 7) on the same host
-    session("nc-before", 130, 44, BEFORE); wait("nc-before", "spend"); time.sleep(3)
-    shot("nc-before", "newconv-before", 130, 44); tmux("kill-session", "-t", "nc-before")
+    if BEFORE:
+        session("nc-before", 130, 44, BEFORE); wait("nc-before", "spend"); time.sleep(3)
+        shot("nc-before", "newconv-before", 130, 44); tmux("kill-session", "-t", "nc-before")
     # list, job, search, new chat in one 130 by 44 session
     s = "nc-main"; session(s, 130, 44, ROOT); wait(s, "Conversations"); wait(s, "NEEDS YOU"); time.sleep(2)
     goto(s, "Clean 2,000-row CRM export"); keys(s, "Enter"); wait(s, "Clean 2,000-row CRM export [")
@@ -96,7 +98,18 @@ try:
     goto(s, "Proofread 40-page grant report"); keys(s, "Enter"); wait(s, "[PAID]")
     keys(s, "/"); keys(s, "Escape"); time.sleep(1)
     shot(s, "newconv-job", 130, 44)
-    keys(s, "/"); keys(s, "CRM", literal=True); keys(s, "Enter")
+    # answer: the asked-you chat, A, then 1 picks the first option into the line; not sent
+    keys(s, "/"); keys(s, "C-u"); keys(s, "Translate restaurant", literal=True); keys(s, "Enter"); goto(s, "Translate restaurant menu"); keys(s, "Enter"); wait(s, "ASKED YOU")
+    keys(s, "A"); keys(s, "1"); time.sleep(1)
+    shot(s, "newconv-answer", 130, 44)
+    keys(s, "Escape")
+    # archive: an archivable chat, X, confirm box captured; n cancels
+    keys(s, "/"); keys(s, "C-u"); keys(s, "Why so many bids", literal=True); keys(s, "Enter")
+    goto(s, "Why so many bids"); keys(s, "Enter"); time.sleep(2)
+    keys(s, "X"); wait(s, "Archive \"", 10); time.sleep(1)
+    shot(s, "newconv-archive", 130, 44)
+    keys(s, "n"); keys(s, "/"); keys(s, "Escape")
+    keys(s, "/"); keys(s, "C-u"); keys(s, "CRM", literal=True); keys(s, "Enter")
     for _ in range(12):  # t cycles the chips; stop on Assigned, the CRM job's state
         keys(s, "t")
         if "\u25b8Assigned" in cap(s).splitlines()[4][:42]:
