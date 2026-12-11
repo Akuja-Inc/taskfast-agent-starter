@@ -71,3 +71,11 @@ export async function setNeeds(tx: Tx, conversation: ConversationId, needs: Need
   index.revision++;
   return true;
 }
+
+export async function stampBackground(tx: Tx, conversation: ConversationId, at: string): Promise<void> {
+  const index = await tx.doc(Conversations);
+  const row = index.open[String(conversation)];
+  if (row?.kind !== "background") return;
+  row.activityAt = at;
+  index.revision++;
+}

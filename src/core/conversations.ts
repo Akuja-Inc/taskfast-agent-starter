@@ -539,7 +539,6 @@ export function openConversations(host: ConversationsHost) {
       if (made.created) host.kick();
       return { ...made, own: made.id === from };
     }),
-    // One check-in conversation at most: none opens while one is open or waiting. One that asked a question still counts; one held open by an uncertain, refused or abandoned note does not, or one uncertain write would stop every later check-in.
     checkin: (text: string): Promise<ConversationId | undefined> => onLine(async () => {
       const id = await openBackground();
       const row = (await read()).open[String(id)];
@@ -554,8 +553,6 @@ export function openConversations(host: ConversationsHost) {
       host.kick();
       return id;
     }),
-    // Archives the short conversations whose work ended: idle, nothing waiting on the operator, and no event of theirs
-    // still to run. A check-in or an event that wrote or asked nothing leaves the list at once.
     closeFinished: async (): Promise<void> => {
       const [work, state] = await Promise.all([harness.inspect(context), host.work()]);
       const live = new Set<number>([...work.tasks.map((task) => task.record.conversationId as number), ...work.submissions.filter((item) => item.status === "placed" || item.status === "queued").map((item) => item.conversationId as number)]);

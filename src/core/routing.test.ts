@@ -9,7 +9,7 @@ import { example } from "../../test/example.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import type { CliResult } from "./cli.js";
 import { Conversations } from "./conversations.js";
-import { Events } from "./events.js";
+import { Operator } from "./operator.js";
 import { Route } from "./policy.js";
 import { parseAgentSpec } from "./spec.js";
 import { openWorkSummary, SUMMARY_MAX_BYTES, SUMMARY_OPENING } from "./summary.js";
@@ -374,12 +374,87 @@ describe("one Background conversation takes every check-in and every event with 
   });
 
   it("an event that failed before midnight and retries after it holds the reset, and the retry's question reaches the listed row", async () => {
-    const { k, clock, id } = await afterFirstCheckin();
-    const work = { event: { event_id: "late", event: "match_blocked" }, attempt: 1, conversation: id, kind: "admitted" as const, notBefore: next + 600_000 };
-    await k.agent.conversation.commit(async (tx) => { (await tx.doc(Events)).events["event:late"] = work as never; }, context);
-    expect(await resets(k, clock, id)).toBe(false);
-    await k.agent.conversation.commit(async (tx) => { (await tx.doc(Events)).events["event:late"] = { ...work, kind: "done", submission: "s" } as never; }, context);
-    expect(await resets(k, clock, id)).toBe(true);
+    const clock = { at: Date.parse("2026-06-10T23:59:50Z") };
+    const k = await kit({ clock });
+    k.faux.setResponses([fauxAssistantMessage("", { stopReason: "error", errorMessage: "scripted failure" })]);
+    await k.agent.deliver({ event_id: "late", event: "match_blocked" });
+    await k.agent.recover();
+    await k.agent.waitForIdle();
+    await k.agent.recover();
+    await k.agent.waitForIdle();
+    const failed = (await k.agent.operator.events())["event:late"]!;
+    expect(failed.kind).toBe("admitted");
+    const id = failed.conversation as number;
+    clock.at = Date.parse("2026-06-11T00:00:05Z");
+    k.faux.setResponses([fauxAssistantMessage("New day.")]);
+    await k.agent.ping();
+    await k.agent.waitForIdle();
+    expect((await backgrounds(k)).map((row) => row.id)).toEqual([id]);
+    clock.at = Date.parse("2026-06-11T00:15:00Z");
+    k.faux.setResponses([fauxAssistantMessage([fauxToolCall("ask_operator", { question: "Which one?" })], { stopReason: "toolUse" }), fauxAssistantMessage("Waiting.")]);
+    for (let pass = 0; pass < 3; pass++) { await k.agent.recover(); await k.agent.waitForIdle(); }
+    expect((await k.agent.operator.events())["event:late"]!.kind).toBe("done");
+    const listed = await backgrounds(k);
+    expect(listed.map((row) => row.id)).toEqual([id]);
+    expect(listed[0]!.needs).toMatchObject({ kind: "question", text: "Which one?" });
+  });
+
+  it("an answer the operator queue admitted before any pass holds the reset", async () => {
+    const clock = { at: day };
+    let inject: (() => Promise<void>) | undefined;
+    const k = await kit({
+      clock,
+      command: async (args) => {
+        if (args[0] === "task" && args[1] === "get" && inject) { const run = inject; inject = undefined; await run(); }
+        return { outcome: "ok", data: { task: { ...taskRead, status: "open", worker_agent_id: "someone-else" } } };
+      },
+    });
+    await pingAt(k, clock, day);
+    const id = (await backgrounds(k))[0]!.id as number;
+    await placeBid(k);
+    await k.agent.conversation.commit(async (tx) => {
+      const index = await tx.doc(Conversations);
+      const job = Object.values(index.open).find((row) => row.kind === "job")!;
+      job.activityAt = "2026-06-01T00:00:00.000Z";
+      job.jobState = "bid placed";
+      index.open[String(id)]!.needs = { kind: "question", text: "Which?", at: new Date(day).toISOString() };
+      index.revision++;
+    }, context);
+    inject = () => k.agent.conversation.commit(async (tx) => {
+      (await tx.doc(Operator)).messages.push({ requestId: "answer:late", text: "Names only.", conversation: id } as never);
+      const index = await tx.doc(Conversations);
+      delete index.open[String(id)]!.needs;
+      index.revision++;
+    }, context);
+    clock.at = next;
+    k.faux.setResponses([fauxAssistantMessage("Thanks."), fauxAssistantMessage("Checked.")]);
+    await k.agent.ping();
+    expect((await backgrounds(k)).map((row) => row.id)).toEqual([id]);
+    expect(await k.agent.conversations.find(id as never)).toMatchObject({ state: expect.not.stringMatching(/^done$/) });
+  });
+
+  it("a run in the Background conversation that writes a note or reserves a write moves the row, and a check-in that does nothing does not", async () => {
+    const clock = { at: day };
+    const k = await kit({ clock });
+    await pingAt(k, clock, day);
+    const row = async () => (await backgrounds(k))[0]!;
+    const created = (await row()).activityAt;
+    clock.at = day + 60 * 60_000;
+    await pingAt(k, clock, day + 60 * 60_000);
+    expect((await row()).activityAt).toBe(created);
+    clock.at = day + 2 * 60 * 60_000;
+    k.faux.setResponses([fauxAssistantMessage([fauxToolCall("remember", { note: "Blocked once." })], { stopReason: "toolUse" }), fauxAssistantMessage("Noted.")]);
+    await k.agent.deliver({ event_id: "mb", event: "match_blocked" });
+    await k.agent.recover();
+    await k.agent.waitForIdle();
+    const noted = (await row()).activityAt;
+    expect(noted).toBe(new Date(day + 2 * 60 * 60_000).toISOString());
+    clock.at = day + 3 * 60 * 60_000;
+    k.faux.setResponses([fauxAssistantMessage([fauxToolCall("bid_create", { task_id: TASK, price: "40.00" })], { stopReason: "toolUse" }), fauxAssistantMessage("Bid placed.")]);
+    await k.agent.deliver({ event_id: "mb2", event: "match_blocked" });
+    await k.agent.recover();
+    await k.agent.waitForIdle();
+    expect((await row()).activityAt).toBe(new Date(day + 3 * 60 * 60_000).toISOString());
   });
 
   it("a restart across midnight resets on the first check-in, and the notes stay", async () => {

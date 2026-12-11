@@ -5,7 +5,7 @@ import { agentDirectory } from "./folder.js";
 import { clearOwnUploads, resolveArtifacts, type ResolvedFile } from "./artifacts.js";
 import { moneyPreflight, withOptions, reserve, recheck, settle, today, type Action, type Ledger, type Sample } from "./money.js";
 import { addNote, noteReads, removeNote } from "./notes.js";
-import { Route, setNeeds } from "./conversation-list.js";
+import { Route, setNeeds, stampBackground } from "./conversation-list.js";
 import type { JobStart } from "./conversations.js";
 import { FROZEN, Operator } from "./operator.js";
 import { askOptions, prepare, UUID } from "./tools.js";
@@ -131,7 +131,7 @@ export function marketplacePolicy(o: PolicyOptions) {
           // have moved the numbering since this turn read it, so the text must still match.
           else if (!noteReads(state.memory, input.index as number, input.text as string)) return { refused: `note ${input.index} no longer reads that, so nothing was forgotten. Your notes changed; read them again before you forget one.` };
           else removeNote(state.memory, input.index as number);
-          if (state.memory.length !== before) state.memoryRevision = (state.memoryRevision ?? 0) + 1;
+          if (state.memory.length !== before) { state.memoryRevision = (state.memoryRevision ?? 0) + 1; await stampBackground(tx, conversation, now().toISOString()); }
           return { ok: true };
         });
       }
@@ -202,6 +202,7 @@ export function marketplacePolicy(o: PolicyOptions) {
         const route = await tx.doc(Route, `action:${key}`, conversation);
         route.conversation = conversation;
         route.at = at.toISOString();
+        await stampBackground(tx, conversation, at.toISOString());
         return null;
       });
       if (refusal !== null) return refusal;

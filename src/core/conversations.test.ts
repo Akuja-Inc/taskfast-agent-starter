@@ -152,7 +152,6 @@ it("conversations (plan 7.12): a refused money write puts a refusal on the calli
   faux.setResponses([fauxAssistantMessage([fauxToolCall("post_task", { ...post, title: "Another guide" })], { stopReason: "toolUse" }), fauxAssistantMessage("Frozen.")]);
   await agent.ping();
   await agent.waitForIdle();
-
   expect((await agent.conversations.list()).find((row) => row.kind === "background")?.needs).toMatchObject({ kind: "refused", text: FROZEN });
 });
 
