@@ -49,9 +49,18 @@ async function draw(width: number, height: number, origin = link.origin, key = t
   return { setup, until, opened, quits: () => quits, keys: setup.mockInput };
 }
 
+async function settled(d: { until: (seen: (frame: string) => boolean) => Promise<string> }) {
+  let last = "";
+  let same = 0;
+  await d.until((frame) => {
+    same = frame === last ? same + 1 : 0;
+    last = frame;
+    return same >= 3;
+  });
+}
 async function openRoot(d: { until: (seen: (frame: string) => boolean) => Promise<string>; keys: { pressKey: (key: string) => void; pressEnter: () => void } }) {
   await d.until((frame) => frame.includes("Earlier conversation") && frame.includes("Background") && !frame.includes("Loading conversation"));
-  await Bun.sleep(300);
+  await settled(d);
   const shown = await d.until(() => true);
   if (shown.includes("┐┌─ Earlier conversation") || shown.includes("┌─ Earlier conversation")) return shown;
   d.keys.pressKey("l");
@@ -156,9 +165,9 @@ test("clears only the accepted agent draft on a late send ACK and keeps newer te
     returned++;
     return response;
   }, { preconnect: fetchReal.preconnect }));
-  const { setup, until, keys } = await draw(130, 48, other.link.origin, key);
+  const { setup, until, keys } = await draw(130, 48, other.link.origin, key, undefined);
   try {
-    await openRoot({ until, keys });
+    await until((frame) => frame.includes("┌─ Earlier conversation") && !frame.includes("Loading conversation"));
     keys.pressKey("m");
     await until((frame) => frame.includes("Your message to the agent"));
     await keys.typeText("Accepted text.");
@@ -168,7 +177,9 @@ test("clears only the accepted agent draft on a late send ACK and keeps newer te
     await until(() => setup.renderer.currentFocusedEditor === null);
     keys.pressKey(">");
     await until((frame) => frame.includes("worker") && frame.includes("Timeline"));
-    await openRoot({ until, keys });
+    await until((frame) => frame.includes("worker") && frame.includes("ACTIVE ·") && !frame.includes("Loading conversation"));
+    keys.pressKey("[");
+    await until((frame) => frame.includes("┌─ Background") && !frame.includes("Loading conversation"));
     keys.pressKey("m");
     await until((frame) => frame.includes("Your message to the agent"));
     await keys.typeText("Other agent draft.");
@@ -178,7 +189,7 @@ test("clears only the accepted agent draft on a late send ACK and keeps newer te
     keys.pressEscape();
     await until(() => setup.renderer.currentFocusedEditor === null);
     keys.pressKey("<");
-    await openRoot({ until, keys });
+    await until((frame) => frame.includes("┌─ Earlier conversation") && !frame.includes("Loading conversation"));
     keys.pressKey("m");
     await until((frame) => frame.includes("Your message to the agent")); // Accepted draft is gone.
     await keys.typeText("Accepted text.");
@@ -190,7 +201,7 @@ test("clears only the accepted agent draft on a late send ACK and keeps newer te
     await until(() => setup.renderer.currentFocusedEditor === null);
     keys.pressKey(">");
     await until((frame) => frame.includes("worker") && frame.includes("Timeline"));
-    await openRoot({ until, keys });
+    await until((frame) => frame.includes("worker") && frame.includes("ACTIVE ·") && !frame.includes("Loading conversation"));
     keys.pressKey("m");
     await until((frame) => frame.includes("Other agent draft."));
     release();
@@ -199,7 +210,7 @@ test("clears only the accepted agent draft on a late send ACK and keeps newer te
     keys.pressEscape();
     await until(() => setup.renderer.currentFocusedEditor === null);
     keys.pressKey("<");
-    await openRoot({ until, keys });
+    await until((frame) => frame.includes("┌─ Earlier conversation") && !frame.includes("Loading conversation"));
     keys.pressKey("m");
     await until((frame) => frame.includes("Accepted text. Newer unsent text."));
   } finally { release(); requests.mockRestore(); setup.renderer.destroy(); other.host.kill("SIGTERM"); }
@@ -2835,7 +2846,7 @@ test("plan 7.12 TUI: a draft typed in a conversation opened by start stays with 
     d.keys.pressKey("<");
     // The agent shows again, and the conversation it showed (the job) comes back, not the default.
     const back = await d.until((frame) => frame.includes("[ASSIGNED]") && frame.includes(JOB_REPLY) && !frame.includes("Loading conversation"));
-    await Bun.sleep(400);
+    await settled(d);
     d.keys.pressKey("m");
     const composer = await d.until((frame) => frame.includes("Job only draft"));
     expect(composer).toContain("JOB · you work · task 22222222");
@@ -2844,7 +2855,7 @@ test("plan 7.12 TUI: a draft typed in a conversation opened by start stays with 
     await closeLine(d);
     d.keys.pressKey("[");
     await d.until((frame) => frame.includes("Earlier conversation [UNCERTAIN] ·") && !frame.includes("Loading conversation"));
-    await Bun.sleep(400);
+    await settled(d);
     d.keys.pressKey("m");
     const other = await d.until((frame) => frame.includes("Your message to the agent"));
     expect(other).not.toContain("Job only draft");
@@ -2921,7 +2932,7 @@ test("plan 7.12 TUI: a draft typed in the default conversation stays out of a ne
     // The TUI returns to the conversation the operator was on, not to the newer default.
     const back = await d.until((text) => boxOf(text) !== "" && !text.includes("Loading conversation"));
     expect(boxOf(back)).toContain("Earlier conversation [UNCERTAIN]");
-    await Bun.sleep(400);
+    await settled(d);
     d.keys.pressKey("m");
     await d.until(() => d.setup.renderer.currentFocusedEditor !== null);
     // A draft shows only in the conversation it was typed in: it is here, and the new default never shows it.
@@ -2930,7 +2941,7 @@ test("plan 7.12 TUI: a draft typed in the default conversation stays out of a ne
     await closeLine(d);
     d.keys.pressKey("]");
     await d.until((text) => text.includes("[ASSIGNED]") && !text.includes("Loading conversation"));
-    await Bun.sleep(400);
+    await settled(d);
     d.keys.pressKey("m");
     expect(await d.until(() => d.setup.renderer.currentFocusedEditor !== null)).not.toContain("Default draft");
   } finally { d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }

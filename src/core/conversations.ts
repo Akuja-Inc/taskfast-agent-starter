@@ -4,7 +4,7 @@ import { defineDocFamily, ROOT_CONVERSATION_ID, type Conversation, type Conversa
 import { oneLine } from "./notes.js";
 import { Conversations, Done, Route, type ConversationKind, type ConversationRow, type DoneRow, type Index, type Needs, type RunClass } from "./conversation-list.js";
 import type { CliResult } from "./cli.js";
-import type { EventWork } from "./events.js";
+import { Events, type EventWork } from "./events.js";
 import type { Action } from "./money.js";
 import { MESSAGE_PREFIX, Operator, type OperatorQueue } from "./operator.js";
 import type { RunCap } from "./run-cap.js";
@@ -76,7 +76,6 @@ export interface ConversationsHost {
 // Where a job came from, and how its last seen state reads in the list (plan 7.1).
 export type JobStart = { taskId: string; side: "work" | "hire"; state: string; title?: string; line: string };
 export type EventTarget = { cls: RunClass; submit: Conversation["submit"]; opening(): Promise<string> };
-export const CHECKIN = "Check-in";
 export const NO_REPLY = "no reply";
 export const BACKGROUND = "Background";
 export const DAY_RESET = "reset at 00:00 UTC";
@@ -203,13 +202,20 @@ export function openConversations(host: ConversationsHost) {
     if (found) {
       const [key, row] = found;
       if (row.needs || row.first || row.pendingRun || (await liveIds()).has(Number(key))) return Number(key) as ConversationId;
-      await root.commit(async (tx) => {
+      const reset = await root.commit(async (tx) => {
         const index = await tx.doc(Conversations);
         const current = index.open[key];
-        if (!current || current.kind !== "background" || current.needs || current.first || current.pendingRun) return;
+        if (!current || current.kind !== "background" || current.needs || current.first || current.pendingRun) return false;
+        const id = Number(key);
+        const pinned = Object.values((await tx.doc(Events)).events).some((work) => work.conversation === id && (work.kind === "admitted" || work.kind === "submitted"));
+        const operator = await tx.doc(Operator);
+        const queued = operator.messages.some((message) => message.conversation === id) || Object.values(operator.pendingSteers ?? {}).some((steer) => steer.conversation === id);
+        if (pinned || queued) return false;
         const at = iso();
         (await tx.doc(Done, at.slice(0, 7), "")).items.push(finish(index, key, at, DAY_RESET));
+        return true;
       }, context);
+      if (!reset) return Number(key) as ConversationId;
     }
     const key = `background:${today}`;
     const known = await harness.snapshot(Route, key, context);
@@ -318,7 +324,7 @@ export function openConversations(host: ConversationsHost) {
       const shown = new Map(rows.map((row) => [row.id as number, row]));
       const waiting = line.flatMap((item) => shown.get(item.id as number) ?? []);
       return {
-        revision: index.revision, default: needs[0]?.id ?? active[0]?.id ?? (root.id as number),
+        revision: index.revision, default: needs[0]?.id ?? active.find((row) => row.kind !== "background")?.id ?? active[0]?.id ?? (root.id as number),
         counts: { needs: needs.length, active: active.length, doneToday, running: running.length, waiting: line.length }, byState,
         needs: needs.slice(0, PUSHED_ROWS).map(listRow), slots: { limit: host.cap.limit, running: running.map(listRow) },
         line: { total: line.length, rows: waiting.slice(0, PUSHED_ROWS).map(listRow) },
@@ -543,7 +549,6 @@ export function openConversations(host: ConversationsHost) {
         const current = index.open[String(id)];
         if (!current || current.first) return;
         current.first = { requestId: `checkin:${randomUUID()}`, text };
-        current.activityAt = iso();
         index.revision++;
       }, context);
       host.kick();
