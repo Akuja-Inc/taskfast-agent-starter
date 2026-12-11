@@ -178,7 +178,12 @@ test("clears only the accepted agent draft on a late send ACK and keeps newer te
     keys.pressKey(">");
     await until((frame) => frame.includes("worker") && frame.includes("Timeline"));
     await until((frame) => frame.includes("worker") && frame.includes("ACTIVE ·") && !frame.includes("Loading conversation"));
-    keys.pressKey("[");
+    await until((frame) => frame.includes("Background") && frame.includes("Task 22222222") && !frame.includes("Loading conversation"));
+    await settled({ until });
+    keys.pressKey("l");
+    keys.pressKey("g");
+    await moveTo({ until, keys, setup } as Awaited<ReturnType<typeof draw>>, "Background");
+    keys.pressEnter();
     await until((frame) => frame.includes("┌─ Background") && !frame.includes("Loading conversation"));
     keys.pressKey("m");
     await until((frame) => frame.includes("Your message to the agent"));
