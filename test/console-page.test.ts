@@ -236,18 +236,6 @@ it("tracks every panel toggle, page and agent switch in browser history", () => 
   expect(page.ui.open.has('stable-turn:call-1')).toBe(true);
 });
 
-it("routes the Standing orders Settings link through browser history", () => {
-  const page = bootPage(); page.setView(demoView()); page.render();
-  const link = nodes(page.app).find((node) => node.tagName === 'A' && node.textContent.includes('Edit in Settings'))!;
-  expect(link.getAttribute('href')).toBe('/agents/shop?tab=settings');
-  link.listeners.click[0]({ preventDefault() {} });
-  expect(page.ui.tab).toBe('settings');
-  expect(page.location.search).toBe('?tab=settings');
-  expect(page.history.length).toBe(2);
-  page.history.back();
-  expect(page.ui.tab).toBe('timeline');
-});
-
 it("cancels configuration navigation and history traversal without changing URL, draft or screen", () => {
   const page = bootPage(); page.setView(demoView()); page.render();
   page.selectTab('settings');
@@ -1377,16 +1365,100 @@ it("shows the saved limits in an enforced Limits card that ignores unsaved edits
   expect(card().querySelector('.note')!.textContent).toBe("Nothing caps what this agent commits. Standing orders can't do it. Set both limits with their pencils.");
 });
 
-it("shows one muted line instead of an empty orders card on the timeline", () => {
-  const page = bootPage(); page.setView(demoView()); page.render();
-  const section = page.app.querySelectorAll('aside .section').find((node) => node.textContent.includes('Standing orders'))!;
-  expect(section.querySelector('.card')).toBeNull();
-  expect(section.querySelector('.small')!.textContent).toBe('None yet.');
-  page.setView({ ...demoView(), operator: { ...demoView().operator, orders: ['Skip phone jobs'] } }); page.render();
-  const filled = page.app.querySelectorAll('aside .section').find((node) => node.textContent.includes('Standing orders'))!;
-  expect(filled.querySelector('.card')!.textContent).toContain('Skip phone jobs');
+// starter#262: the right column stays on screen and holds no Budget card or Standing orders band.
+describe("right column (starter#262)", () => {
+  const ruleOf = (selector: string) => new RegExp("\\n" + selector.replace(/[.>]/g, "\\$&") + " \\{([^}]*)\\}").exec(PAGE)![1]!;
+  const asideRule = () => ruleOf(".page.three > aside");
+  const asideCss = (css: string) => /position: sticky;/.test(css) && /top: 0;/.test(css) && /max-height: 100vh;/.test(css) && /overflow-y: auto;/.test(css);
+  it("issue #262: the three-column aside rule keeps it sticky with its own scroll, and each dropped declaration fails the check", () => {
+    expect(asideCss(asideRule())).toBe(true);
+    for (const part of ["position: sticky;", "top: 0;", "max-height: 100vh;", "overflow-y: auto;"]) expect(asideCss(asideRule().replace(part, ""))).toBe(false);
+  });
+  it("issue #262: other asides (Settings, one-column page) stay as before, and the sticky rule resets under 1,100 px", () => {
+    const plain = ruleOf("aside");
+    expect(plain).not.toMatch(/sticky|overflow|max-height|overscroll/);
+    expect(plain.replace("gap: 16px;", "gap: 16px; position: sticky;")).toMatch(/sticky/);
+    const reset = /@media \(max-width: 1099px\) \{[^\n]*\.page\.three > aside \{([^}]*)\}/.exec(PAGE)![1]!;
+    expect(reset).toContain("position: static;");
+    expect(reset).toContain("max-height: none;");
+    expect(reset).toContain("overflow-y: visible;");
+    expect(reset.replace("overflow-y: visible;", "")).not.toContain("overflow-y: visible;");
+  });
+  it("issue #262: the page stylesheet keeps its braces balanced, so the aside rule is never swallowed by an open block", () => {
+    const css = /<style>([\s\S]*?)<\/style>/.exec(PAGE)![1]!;
+    expect(css.split("{").length).toBe(css.split("}").length);
+    const depth = (text: string) => text.split("{").length - text.split("}").length;
+    expect(depth(css.slice(0, css.indexOf("\n.page.three > aside {")))).toBe(0);
+  });
+  it("issue #262: the three-column page stays three columns at 1,100 px wide", () => {
+    expect(PAGE).toContain("@media (max-width: 1099px) { .page.three");
+    expect(PAGE).not.toContain("@media (max-width: 1100px) { .page.three");
+  });
+  it("issue #262: the right column has no Budget card and no Standing orders band", () => {
+    const page = bootPage(); page.setView({ ...demoView(), operator: { ...demoView().operator, orders: ['Skip phone jobs'] } }); page.render();
+    const aside = page.app.querySelector('aside')!;
+    expect(aside.textContent).not.toContain('Budget');
+    expect(aside.textContent).not.toContain('Standing orders');
+    expect(aside.textContent).not.toContain('Skip phone jobs');
+    expect(aside.querySelector('.card.budget')).toBeNull();
+    expect(PAGE).not.toContain('.card.budget');
+  });
+  it("issue #262: Settings still lists and edits standing orders and limits, and drops each once its control is gone", () => {
+    const page = bootPage(); page.setView({ ...demoView(), operator: { ...demoView().operator, orders: ['Skip phone jobs'] } }); page.ui.tab = 'settings'; page.render();
+    expect(page.app.querySelector('#order-input')).not.toBeNull();
+    expect(page.app.textContent).toContain('Skip phone jobs');
+    expect(page.app.textContent).toContain('Limits');
+    expect(page.app.querySelectorAll('.limit button, .limit .sq').length).toBeGreaterThan(0);
+    page.setView({ ...demoView(), operator: { ...demoView().operator, orders: [] } }); page.render();
+    expect(page.app.textContent).not.toContain('Skip phone jobs');
+  });
+  it("issue #262: Settings Limits shows today's spend (UTC) with its limit and uncertain part, and no 'of' without a limit", () => {
+    // Pin the clock so a run across UTC midnight cannot move "today" between the seed and the render.
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-06-15T12:00:00Z'));
+    try {
+    const day = '2026-06-15';
+    const base = demoView();
+    const view = { ...base, spend: { [day]: 12.5, '2001-01-01': 99 }, actions: { u1: { status: 'uncertain', day, amount: 2 }, old: { status: 'uncertain', day: '2001-01-01', amount: 7 } }, spec: { ...base.spec, limits: { perJobUsd: 45, dailyUsd: 50 } } };
+    const page = bootPage(); page.setView(view as never); page.ui.tab = 'settings'; page.render();
+    const line = () => page.app.querySelector('.spent-today')!.textContent;
+    expect(line()).toBe('Spent today (UTC): $12.50 of $50.00 · includes $2.00 uncertain');
+    page.setView({ ...view, spec: { ...view.spec, limits: { perJobUsd: 45 } } } as never); page.render();
+    expect(line()).toBe('Spent today (UTC): $12.50 · includes $2.00 uncertain');
+    page.setView({ ...view, spend: {}, actions: {} } as never); page.render();
+    expect(line()).toBe('Spent today (UTC): $0.00 of $50.00');
+    page.ui.tab = 'timeline'; page.render();
+    expect(page.app.textContent).not.toContain('Spent today');
+    } finally { vi.useRealTimers(); }
+  });
+  it("issue #262: Freeze sends one POST to the agent's frozen path with value true, Unfreeze value false, and nothing else is requested", async () => {
+    for (const frozen of [false, true]) {
+      const seen: [string, string, string][] = [];
+      const page = bootPage(async (path: unknown, init?: unknown) => {
+        const { method = 'GET', body } = (init ?? {}) as RequestInit;
+        seen.push([method, String(path), String(body ?? '')]);
+        if (path === '/api/agents') return new Response(JSON.stringify(rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 })));
+        if (method === 'POST') return new Response(null, { status: 204 });
+        return new Response(JSON.stringify({ ...demoView(), operator: { ...demoView().operator, frozen: !frozen } }));
+      });
+      page.setView({ ...demoView(), operator: { ...demoView().operator, frozen } }); page.render();
+      const label = frozen ? 'Unfreeze spending' : 'Freeze spending';
+      void nodes(page.app).find((node) => node.getAttribute('aria-label') === label)!.listeners.click[0]({});
+      await settle();
+      const writes = seen.filter(([method]) => method !== 'GET');
+      expect(writes).toEqual([['POST', '/api/agents/shop/frozen', JSON.stringify({ value: !frozen })]]);
+      const unexpected = seen.filter(([method, path]) => method === 'GET' ? !path.startsWith('/api/agents') : !(method === 'POST' && path === '/api/agents/shop/frozen'));
+      expect(unexpected).toEqual([]);
+    }
+  });
+  it("issue #262: the top band keeps the freeze control the Budget card used to hold", () => {
+    const page = bootPage(); page.setView(demoView()); page.render();
+    const freeze = nodes(page.app).find((node) => node.getAttribute('aria-label') === 'Freeze spending')!;
+    expect(freeze.tagName).toBe('BUTTON');
+    expect(page.app.querySelector('aside')!.querySelectorAll('button').some((node) => node.getAttribute('aria-label') === 'Freeze spending')).toBe(false);
+    page.setView({ ...demoView(), operator: { ...demoView().operator, frozen: true } }); page.render();
+    expect(nodes(page.app).some((node) => node.getAttribute('aria-label') === 'Unfreeze spending')).toBe(true);
+  });
 });
-
 it("marks each queued row with a muted sentence-case Queued that screen readers skip and text never runs under", () => {
   expect(PAGE).toMatch(/\.queue-row \{[^}]*background: var\(--ground\); border-style: dashed; color: var\(--soft\);/);
   expect(PAGE).toMatch(/\.queue-row::before \{ content: "Queued"; content: "Queued" \/ ""; grid-column: 1; grid-row: 1; justify-self: end;[^}]*font-size: 24px;/);

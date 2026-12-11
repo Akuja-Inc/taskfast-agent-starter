@@ -80,6 +80,52 @@ const instructionsLabel = "Instructions (INSTRUCTIONS.md): who the agent is, its
 const cap = (screen = "", item = "", step = 0) => "/agents/alpha?" + new URLSearchParams({ tab: "capabilities", ...(screen ? { screen } : {}), ...(item ? { item } : {}), ...(step ? { step: String(step) } : {}) }).toString();
 
 describe.skipIf(!browserPath)("console URL navigation in Chromium", () => {
+  // starter#262: scroll a long timeline to the bottom; the right column stays inside the window at both widths.
+  it("issue #262: keeps the right column in view after scrolling a long timeline at 1440x900 and 1100 px wide", async () => {
+    const f = await fixture();
+    const page = await browser(f.base + "/agents/alpha#token=" + token, cleanup);
+    await page.until("document.querySelectorAll('article.turn').length === 12");
+    const column = "(() => { const r = document.querySelector('aside').getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: innerHeight, scrollable: document.documentElement.scrollHeight - innerHeight }; })()";
+    for (const width of [1440, 1100]) {
+      await page.protocol("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      await page.evaluate("scrollTo(0, document.documentElement.scrollHeight)");
+      const at = await page.evaluate(column) as { top: number; bottom: number; height: number; scrollable: number };
+      expect(at.scrollable).toBeGreaterThan(300);
+      expect(at.top).toBeGreaterThanOrEqual(0);
+      expect(at.top).toBeLessThan(at.height);
+      expect(at.bottom).toBeLessThanOrEqual(at.height);
+      // Break the one precondition: without sticky the column scrolls away, so the check above can fail.
+      await page.evaluate("document.querySelector('aside').style.position = 'static'");
+      expect((await page.evaluate(column) as { top: number }).top).toBeLessThan(0);
+      await page.evaluate("document.querySelector('aside').style.position = ''");
+    }
+    expect(page.errors).toEqual([]);
+  }, 60_000);
+
+  it("issue #262: the right column scrolls on its own when taller than the window, and drops back to the page flow under 1,100 px", async () => {
+    const f = await fixture();
+    const page = await browser(f.base + "/agents/alpha#token=" + token, cleanup);
+    await page.until("document.querySelectorAll('article.turn').length === 12");
+    const column = "(() => { const a = document.querySelector('aside'), r = a.getBoundingClientRect(); return { bottom: r.bottom, height: innerHeight, scrollHeight: a.scrollHeight, clientHeight: a.clientHeight, position: getComputedStyle(a).position }; })()";
+    type Column = { bottom: number; height: number; scrollHeight: number; clientHeight: number; position: string };
+    await page.protocol("Emulation.setDeviceMetricsOverride", { width: 1440, height: 500, deviceScaleFactor: 1, mobile: false });
+    await page.evaluate("scrollTo(0, document.documentElement.scrollHeight)");
+    const tall = await page.evaluate(column) as Column;
+    expect(tall.scrollHeight).toBeGreaterThan(tall.clientHeight);
+    expect(tall.bottom).toBeLessThanOrEqual(tall.height);
+    expect(await page.evaluate("(() => { const a = document.querySelector('aside'); a.scrollTop = 1e6; return a.scrollTop; })()")).toBeGreaterThan(0);
+    // Break one precondition: with overflow visible the column no longer scrolls on its own, so the check above can fail.
+    await page.evaluate("document.querySelector('aside').scrollTop = 0; document.querySelector('aside').style.overflowY = 'visible'");
+    expect(await page.evaluate("(() => { const a = document.querySelector('aside'); a.scrollTop = 1e6; return a.scrollTop; })()")).toBe(0);
+    await page.evaluate("document.querySelector('aside').style.overflowY = ''");
+    // Under 1,100 px the grid is one column and the aside is plain page flow.
+    await page.protocol("Emulation.setDeviceMetricsOverride", { width: 1000, height: 500, deviceScaleFactor: 1, mobile: false });
+    const narrow = await page.evaluate("(() => { const a = document.querySelector('aside'), s = getComputedStyle(a); return { position: s.position, overflowY: s.overflowY, maxHeight: s.maxHeight }; })()");
+    expect(narrow).toEqual({ position: "static", overflowY: "visible", maxHeight: "none" });
+    expect(page.errors).toEqual([]);
+  }, 60_000);
+
+
   it("pushes every agent, page and panel change and restores older panels after copy, reload and live commits", async () => {
     const f = await fixture();
     const page = await browser(f.base + "/agents/alpha#token=" + token, cleanup);
@@ -208,9 +254,8 @@ describe.skipIf(!browserPath)("console URL navigation in Chromium", () => {
   it("keeps dirty capability config on cancelled Back across a reload boundary and discards only after accepted Back", async () => {
     const f = await fixture();
     const page = await browser(f.base + "/agents/alpha#token=" + token, cleanup);
-    await page.until("[...document.querySelectorAll('aside a')].some(node => node.textContent === 'Edit in Settings')");
-    expect(await page.evaluate("[...document.querySelectorAll('aside a')].find(node => node.textContent === 'Edit in Settings').getAttribute('href')")).toBe("/agents/alpha?tab=settings");
-    await page.push("navTest.click('Edit in Settings')", "/agents/alpha?tab=settings");
+    await page.until("document.querySelectorAll('article.turn').length > 0");
+    await page.push("navTest.click('Settings')", "/agents/alpha?tab=settings");
     await page.until("document.querySelector('#poll-interval') !== null");
     await page.push("navTest.click('Capabilities')", cap());
     await page.until("document.querySelector('[data-cap-name=catalog]') !== null");

@@ -60,26 +60,6 @@ header button.theme { padding: 0; width: 44px; justify-content: center; }
 nav { display: flex; align-items: center; }
 nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; color: var(--chrome-text); text-decoration: none; }
 nav a[aria-current="page"] { background: var(--yellow); color: #0B0B0B; font-weight: 700; }
-.tufte { display: flex; height: 7px; border: 1px solid var(--hairline); background: var(--panel); }
-.tufte-spent { background: var(--ink); }
-.tufte-uncertain { background: var(--warn); }
-.tufte-scale { display: flex; justify-content: space-between; }
-.spark-row { display: flex; gap: 2px; align-items: flex-end; height: 24px; }
-.spark { width: 9px; background: var(--hairline); }
-.spark.today { background: var(--ink); }
-.card.budget { --ink: var(--code-ink); --hairline: var(--chrome-line); --panel: var(--chrome-well); --muted: #A3A298; background: var(--square); border-color: var(--square); color: var(--code-ink); padding: calc(16px * 1.4) calc(18px * 1.4); }
-.card.budget.frozen .num { color: var(--bad); }
-.card.budget.frozen .tufte-spent { background: var(--bad); }
-.card.budget.frozen .spark.today { background: var(--bad); }
-.lvtoggle { position: relative; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; border: 1px solid var(--chrome-line); border-radius: 4px; background: var(--chrome-well); cursor: pointer; font: 700 14px/1 var(--sans); letter-spacing: .04em; color: var(--code-ink); padding: 0 16px; }
-.lvtoggle .track { position: relative; flex: none; width: 64px; height: 32px; border-radius: 999px; border: 1px solid var(--chrome-line); background: var(--chrome-well); }
-.lvtoggle .knob { display: block; width: 26px; height: 26px; border-radius: 50%; background: var(--chrome-ok); transform: translateX(0); transition: transform .3s cubic-bezier(.16, 1, .3, 1), background .2s; }
-.lvtoggle .state-word { flex: 1; text-align: right; color: var(--chrome-ok); }
-.lvtoggle.frozen { border-color: var(--bad); }
-.lvtoggle.frozen .track { background: #3D0E0C; border-color: var(--bad); }
-.lvtoggle.frozen .knob { background: var(--chrome-bad); transform: translateX(32px); }
-.lvtoggle.frozen .state-word { color: var(--chrome-bad); }
-@media (prefers-reduced-motion: reduce) { .lvtoggle .knob { transition: none; } }
 .spacer { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .frozen { background: var(--bad); color: #FFF; padding: 10px 24px; font-size: 14px; }
 .page { padding: 24px; align-items: flex-start; gap: 24px; }
@@ -252,7 +232,8 @@ header .row { max-width: 1600px; }
 .page.three { max-width: 1600px; display: grid; grid-template-columns: 360px minmax(0, 1fr) 300px; align-items: start; gap: 24px; }
 .page.three > main, .page.three > aside { min-width: 0; }
 .page.three > aside .band { position: static; }
-@media (max-width: 1100px) { .page.three { grid-template-columns: minmax(0, 1fr); } }
+.page.three > aside { position: sticky; top: 0; max-height: 100vh; overflow-y: auto; overscroll-behavior: contain; }
+@media (max-width: 1099px) { .page.three { grid-template-columns: minmax(0, 1fr); } .page.three > aside { position: static; max-height: none; overflow-y: visible; } }
 .convs { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .convs-list { display: flex; flex-direction: column; gap: 12px; }
 .convs .band { position: static; padding: 6px 14px; min-height: 44px; }
@@ -859,7 +840,8 @@ function header() {
           try { localStorage.setItem("tf-theme", next); } catch {}
           render();
         } }, icon(dark ? GLYPH.sun : GLYPH.moon, 18)),
-        op ? el("button", { "aria-pressed": String(op.paused), onclick: () => act("POST", "paused", { value: !op.paused }), text: op.paused ? "Resume" : "Pause" }) : null))),
+        op ? el("button", { "aria-pressed": String(op.paused), onclick: () => act("POST", "paused", { value: !op.paused }), text: op.paused ? "Resume" : "Pause" }) : null,
+        op ? el("button", { "aria-pressed": String(op.frozen), "aria-label": op.frozen ? "Unfreeze spending" : "Freeze spending", title: op.frozen ? "Unfreeze spending" : "Freeze spending", onclick: () => act("POST", "frozen", { value: !op.frozen }), text: op.frozen ? "Unfreeze" : "Freeze" }) : null))),
     op && op.frozen ? el("div", { class: "frozen", role: "alert" }, el("strong", { text: "Spending is frozen. " }), projection.frozen.banner) : null,
   ];
 }
@@ -1385,34 +1367,6 @@ function tasksPanel() {
       el("div", { class: "small", style: "font-weight:600", text: name + " · " + refs.length }),
       refs.map((ref) => taskCard({ id: ref.id, via: "" }))))));
 }
-function spendPanel() {
-  const { spent, limit, uncertain } = projection.spend(view, today());
-  const op = view.operator;
-  const safe = limit > 0 ? limit : Math.max(spent, 0.01);
-  const bar = (w, cls) => el("span", { class: cls, style: "width:" + Math.min(100, (w / safe) * 100) + "%" });
-  const sparkDays = [...Array(7)].map((_, i) => {
-    const d = new Date();
-    d.setUTCDate(d.getUTCDate() - (6 - i));
-    const k = d.toISOString().slice(0, 10);
-    return { k, v: view.spend[k] || 0, today: i === 6 };
-  });
-  const sparkMax = Math.max(limit || 0, ...sparkDays.map((d) => d.v), 0.01);
-  return el("section", { class: "section" },
-    band("Budget", "UTC · resets midnight"),
-    el("div", { class: "card budget" + (op.frozen ? " frozen" : "") },
-      el("div", { class: "monu num" }, money(spent)),
-      limit !== undefined ? el("div", { class: "tufte", role: "img", "aria-label": money(spent) + " of " + money(limit) + " spent today, " + money(uncertain) + " uncertain" },
-        bar(spent - uncertain, "tufte-spent"),
-        bar(uncertain, "tufte-uncertain")) : null,
-      limit !== undefined ? el("div", { class: "tufte-scale small" }, el("span", { text: "$0" }), el("span", { text: money(limit) + " daily limit" })) : el("div", { class: "small", text: "No daily limit: nothing caps commitments" }),
-      el("div", { class: "spark-row", role: "img", "aria-label": "Daily spend, last 7 days UTC" },
-        sparkDays.map((d) => el("span", { class: "spark" + (d.today ? " today" : ""), style: "height:" + Math.max(2, Math.round((d.v / sparkMax) * 24)) + "px", title: d.k + " · " + money(d.v) }))),
-      uncertain ? el("div", { class: "small", text: "Includes " + money(uncertain) + " uncertain" }) : null,
-      el("button", { class: "lvtoggle" + (op.frozen ? " frozen" : ""), "aria-pressed": String(op.frozen), "aria-label": op.frozen ? "Unfreeze spending" : "Freeze spending", title: op.frozen ? "Unfreeze spending" : "Freeze spending", onclick: () => act("POST", "frozen", { value: !op.frozen }) },
-        el("span", { class: "track" }, el("span", { class: "knob" })),
-        el("span", { class: "state-word", text: op.frozen ? "FROZEN" : "READY" }))));
-}
-
 async function submitMessage(mode) {
   if (!ready() || !view || view.switching) { ui.messageError = "Not sent. Waiting for this agent to be ready."; updateMessageStatus(); return; }
   if (!ui.draft.trim()) return;
@@ -1552,11 +1506,10 @@ function timelineTab() {
   const op = view.operator;
   const waiting = projection.waiting(view);
   const n = view.timeline.length, rows = timelineRows(), groups = rows.filter((row) => row.kind === "unchanged").length;
-  const edit = el("a", { href: destinations.href(destinationAt({ tab: "settings" })), style: "display:inline-flex;gap:6px;align-items:center", onclick: (e) => followTab(e, "settings") }, "Edit in Settings", pict("arrow", 14));
   // With a conversation list: three columns, the list on the left. A view without one keeps today's page.
   const many = !!view.conversations, s = many ? view.selected : null;
   if (view.switching) return el("div", { class: "page three" }, convsColumn(), el("main", {}, el("div", { class: "card small", role: "status", text: "Opening the conversation…" })),
-    el("aside", {}, readiness(), modelPanel(), tasksPanel(), spendPanel()));
+    el("aside", {}, readiness(), modelPanel(), tasksPanel()));
   const asked = !!(s && s.needs && s.needs.kind === "question" && s.state !== "done");
   const placeholder = asked ? "Answer the agent" : s && s.kind === "operator" ? "Reply in this chat" : s && s.kind === "job" ? "Message this job's conversation" : 'e.g. "Post one copy-editing job under $15."';
   return el("div", { class: many ? "page three" : "page" },
@@ -1594,10 +1547,7 @@ function timelineTab() {
       el("div", { class: "small send-note" },
         el("div", { class: "message-status", role: "status", "aria-live": "polite" }),
         "Each send carries its own ID and mode, so a double click or a retry queues it only once.")),
-    el("aside", {}, readiness(), many ? modelPanel() : null, tasksPanel(), spendPanel(),
-      el("section", { class: "section" },
-        band("Standing orders", "· " + op.orders.length),
-        op.orders.length ? el("div", { class: "card" }, op.orders.map((order) => el("div", { text: order })), edit) : [el("div", { class: "small", text: "None yet." }), edit])));
+    el("aside", {}, readiness(), many ? modelPanel() : null, tasksPanel()));
 }
 
 function settingsTab() {
@@ -1802,6 +1752,8 @@ function settingsTab() {
             } })
             : [el("span", { class: "num", text: limits[key] === undefined ? "No limit" : money(limits[key]) }),
               el("span", { class: "row-actions" }, el("button", { class: "sq", "data-focus": "limit-edit:" + key, "aria-label": "Edit " + name.toLowerCase(), title: "Edit " + name.toLowerCase(), onclick: () => editLimit(key) }, pict("pencil", 13)))])),
+        (() => { const { spent, limit, uncertain } = projection.spend(view, today());
+          return el("div", { class: "small spent-today", text: "Spent today (UTC): " + money(spent) + (limit !== undefined ? " of " + money(limit) : "") + (uncertain ? " · includes " + money(uncertain) + " uncertain" : "") }); })(),
         limits.perJobUsd === undefined && limits.dailyUsd === undefined ? el("div", { class: "note", text: "Nothing caps what this agent commits. Standing orders can't do it. Set both limits with their pencils." }) : null,
         el("div", { id: "limit-confirm" }, limitNote()),
         ui.limitsDraft ? [el("div", { style: "display:flex;gap:10px;flex-wrap:wrap" },
