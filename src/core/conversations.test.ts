@@ -117,7 +117,7 @@ it("conversations (AGENTS.md, Policy is permanent): the new documents leave the 
   expect(Object.keys(await agent.status()).sort()).toEqual(["actions", "identity", "memory", "memoryRevision", "spend"]);
   expect(Object.keys(await agent.operator.state()).sort()).toEqual(["checked", "frozen", "messages", "orderRevision", "orders", "paused"]);
   expect(Object.values(await agent.operator.events())).toEqual([]);
-  expect((await agent.conversations.list()).map((row) => [row.title, row.kind, row.state])).toEqual([["Earlier conversation", "operator", "idle"]]);
+  expect((await agent.conversations.list()).map((row) => [row.title, row.kind, row.state])).toEqual([["Background", "background", "idle"], ["Earlier conversation", "operator", "idle"]]);
 });
 
 it("conversations (plan 7.10): archiving the earlier conversation keeps it out of the list across reopens; a job is not archivable", async () => {
@@ -142,7 +142,7 @@ it("conversations (plan 7.12): a refused money write puts a refusal on the calli
   faux.setResponses([fauxAssistantMessage([fauxToolCall("post_task", post)], { stopReason: "toolUse" }), fauxAssistantMessage("Refused.")]);
   await agent.ping();
   await agent.waitForIdle();
-  const refused = (await agent.conversations.list()).find((row) => row.title === "Check-in")!;
+  const refused = (await agent.conversations.list()).find((row) => row.kind === "background")!;
   expect(refused.state).toBe("needs-you");
   expect(refused.needs).toMatchObject({ kind: "refused", text: expect.stringMatching(/\$3 is more than your \$2 per job/) });
   expect(await agent.conversations.answer(refused.id, { requestId: "ack-1", text: "Raise nothing; skip it." })).toBe("done");
@@ -152,8 +152,8 @@ it("conversations (plan 7.12): a refused money write puts a refusal on the calli
   faux.setResponses([fauxAssistantMessage([fauxToolCall("post_task", { ...post, title: "Another guide" })], { stopReason: "toolUse" }), fauxAssistantMessage("Frozen.")]);
   await agent.ping();
   await agent.waitForIdle();
-  // The answered check-in finished and left the list, so the frozen refusal sits on the check-in that ping opened.
-  expect((await agent.conversations.list()).find((row) => row.title === "Check-in")?.needs).toMatchObject({ kind: "refused", text: FROZEN });
+
+  expect((await agent.conversations.list()).find((row) => row.kind === "background")?.needs).toMatchObject({ kind: "refused", text: FROZEN });
 });
 
 it("conversations (plan 7.12): ask_operator puts a question with its options on the conversation, and the answer clears it and reaches the model once", async () => {
@@ -164,7 +164,7 @@ it("conversations (plan 7.12): ask_operator puts a question with its options on 
   ]);
   await agent.ping();
   await agent.waitForIdle();
-  const asked = (await agent.conversations.list()).find((row) => row.title === "Check-in")!;
+  const asked = (await agent.conversations.list()).find((row) => row.kind === "background")!;
   expect(asked).toMatchObject({ state: "needs-you", needs: { kind: "question", text: "Translate the names only?", options: ["Names only", "Ask the poster"] } });
   expect(JSON.stringify(await agent.transcript(20, asked.id as never))).toContain("Your operator has been asked");
   // While paused the answer is buffered with the question cleared in one commit, and nothing reaches the model.
@@ -243,7 +243,7 @@ it("conversations (plan 7.2): a store holding many route documents reopens and c
   console.info(`routes=${total} open=${Math.round(opened - began)}ms commit=${Math.round(committed - opened)}ms turn-with-reservation=${Math.round(reserved - committed)}ms`);
   expect(Object.values((await second.agent.status()).actions).map((action) => action.status)).toEqual(["done"]);
   expect((await second.agent.operator.state()).orders).toEqual(["Still works."]);
-  expect((await second.agent.conversations.list()).map((row) => row.title).sort()).toEqual(["Check-in", "Earlier conversation", "Task 11111111"]);
+  expect((await second.agent.conversations.list()).map((row) => row.title).sort()).toEqual(["Background", "Earlier conversation", "Task 11111111"]);
 });
 
 const ask = (question: string) => fauxAssistantMessage([fauxToolCall("ask_operator", { question })], { stopReason: "toolUse" });

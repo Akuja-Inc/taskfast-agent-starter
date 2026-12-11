@@ -132,7 +132,7 @@ it("moves a stopped agent folder without losing notes, spend or completed busine
   opened.push(reopened);
   await run(reopened);
   expect(fresh.faux.state.callCount).toBe(2);
-  expect(JSON.stringify((await (await workOf(reopened, firstWork.id)).context(context)).messages)).toContain("already done");
+  expect(JSON.stringify((await (await workOf(reopened)).context(context)).messages)).toContain("already done");
   expect(calls.filter((args) => args[0] === "post")).toHaveLength(1);
   expect(calls.filter((args) => args[0] === "me")).toEqual([["me"], ["me"]]);
   expect(await reopened.status()).toEqual(state);

@@ -172,14 +172,14 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     await k.agent.waitForIdle();
     await k.agent.ping();
     await k.agent.waitForIdle();
-    expect((await rows(k)).filter((row) => row.title === CHECKIN)).toHaveLength(1);
+    expect((await rows(k)).filter((row) => row.kind === "background")).toHaveLength(1);
     expect(k.faux.state.callCount).toBe(2);
     // One that does nothing leaves the list at once, and the next poll opens a new one.
     const k2 = await kit();
     k2.faux.setResponses([fauxAssistantMessage("Nothing to do."), fauxAssistantMessage("Still nothing.")]);
     await k2.agent.ping();
     await k2.agent.waitForIdle();
-    expect((await rows(k2)).filter((row) => row.title === CHECKIN)).toEqual([]);
+    expect((await rows(k2)).filter((row) => row.kind === "background")).toHaveLength(1);
     await k2.agent.ping();
     await k2.agent.waitForIdle();
     expect(k2.faux.state.callCount).toBe(2);
@@ -191,7 +191,7 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     k.faux.setResponses([fauxAssistantMessage([fauxToolCall("message_send", { task_id: TASK, content: "Hello" })], { stopReason: "toolUse" }), fauxAssistantMessage("Sent.")]);
     await k.agent.ping();
     await k.agent.waitForIdle();
-    const held = (await rows(k)).filter((row) => row.title === CHECKIN);
+    const held = (await rows(k)).filter((row) => row.kind === "background");
     expect(held).toHaveLength(1);
     expect(held[0]!.needs?.kind).toBe("uncertain");
     expect(k.faux.state.callCount).toBe(2);
@@ -219,11 +219,11 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     await k.agent.conversations.create({ requestId: `slot-${++serial}`, text: "Look around." });
     await vi.waitFor(() => expect(k.faux.state.callCount).toBe(1));
     await k.agent.ping();
-    const waiting = (await rows(k)).filter((row) => row.title === CHECKIN);
+    const waiting = (await rows(k)).filter((row) => row.kind === "background");
     expect(waiting).toHaveLength(1);
     expect(waiting[0]!.state).toBe("waiting");
     await k.agent.ping();
-    expect((await rows(k)).filter((row) => row.title === CHECKIN)).toHaveLength(1);
+    expect((await rows(k)).filter((row) => row.kind === "background")).toHaveLength(1);
     free();
     await k.agent.waitForIdle();
     expect(k.faux.state.callCount).toBe(2);
@@ -242,6 +242,86 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(events["event:a"]?.conversation).toBeDefined();
     expect(events["event:a"]?.conversation).toBe(events["event:b"]?.conversation);
     expect((await rows(k)).filter((row) => row.taskId === TASK)).toHaveLength(1);
+  });
+});
+
+describe("one Background conversation takes every check-in and every event with no job (plan 7.5, Q1)", () => {
+  const backgrounds = async (k: Kit) => (await rows(k)).filter((row) => row.kind === "background");
+
+  it("routes events with no job and every check-in to one Background conversation, and a job event still goes to its job", async () => {
+    const k = await kit();
+    const searched = await send(k, { event: "saved_search_match", data: { task_id: TASK, title: "A new job" } });
+    const other = await send(k, { event: "match_blocked" });
+    k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
+    await k.agent.ping();
+    await k.agent.waitForIdle();
+    const [background] = await backgrounds(k);
+    expect(background).toMatchObject({ title: "Background", kind: "background", id: searched });
+    expect(other).toBe(searched);
+    expect(await backgrounds(k)).toHaveLength(1);
+    expect((await rows(k)).filter((row) => row.kind === "event")).toEqual([]);
+    expect(await transcript(k, searched!)).toContain("Check your marketplace work");
+    expect((await rows(k)).map((row) => row.title).sort()).toEqual(["Background", "Earlier conversation"]);
+    const job = await send(k, { event: "bid_accepted", task_id: TASK });
+    expect(job).not.toBe(searched);
+    expect(await jobRow(k)).toMatchObject({ id: job, kind: "job" });
+    expect(await backgrounds(k)).toHaveLength(1);
+  });
+
+  it("a check-in that writes nothing and asks nothing adds no row, however many polls run", async () => {
+    const k = await kit();
+    k.faux.setResponses([fauxAssistantMessage("Nothing one."), fauxAssistantMessage("Nothing two."), fauxAssistantMessage("Nothing three.")]);
+    for (let n = 0; n < 3; n++) { await k.agent.ping(); await k.agent.waitForIdle(); }
+    expect(k.faux.state.callCount).toBe(3);
+    expect((await rows(k)).map((row) => row.title).sort()).toEqual(["Background", "Earlier conversation"]);
+    expect((await backgrounds(k))[0]!.needs).toBeUndefined();
+    expect((await transcript(k, (await backgrounds(k))[0]!.id)).split(SUMMARY_OPENING).length - 1).toBe(1);
+  });
+
+  const day = Date.parse("2026-06-10T09:00:00Z");
+
+  it("at 00:00 UTC the next check-in starts a fresh Background conversation from the open-work summary, and the ledger, spend and notes stay", async () => {
+    const clock = { at: day };
+    const k = await kit({ clock });
+    k.faux.setResponses([fauxAssistantMessage([fauxToolCall("remember", { note: "Keep it short." }), fauxToolCall("bid_create", { task_id: TASK, price: "40.00" })], { stopReason: "toolUse" }), fauxAssistantMessage("Bid placed.")]);
+    await k.agent.ping();
+    await k.agent.waitForIdle();
+    const before = (await backgrounds(k))[0]!;
+    const state = await k.agent.status();
+    expect(Object.values(state.actions).map((action) => action.status)).toEqual(["done"]);
+    clock.at = day + 3 * 3600_000;
+    k.faux.setResponses([fauxAssistantMessage("Same day.")]);
+    await k.agent.ping();
+    await k.agent.waitForIdle();
+    expect((await backgrounds(k))[0]!.id).toBe(before.id);
+    clock.at = Date.parse("2026-06-11T00:00:05Z");
+    k.faux.setResponses([fauxAssistantMessage("New day.")]);
+    await k.agent.ping();
+    await k.agent.waitForIdle();
+    const [fresh] = await backgrounds(k);
+    expect(fresh!.id).not.toBe(before.id);
+    expect(await backgrounds(k)).toHaveLength(1);
+    expect(await transcript(k, fresh!.id)).toContain(SUMMARY_OPENING);
+    expect(await transcript(k, fresh!.id)).not.toContain("Same day.");
+    const found = await k.agent.conversations.find(before.id);
+    expect(found).toMatchObject({ state: "done", done: { reason: "reset at 00:00 UTC" } });
+    expect(await k.agent.status()).toEqual({ ...state, spend: state.spend });
+    expect((await k.agent.status()).memory).toEqual(["Keep it short."]);
+    expect(Object.values((await k.agent.status()).actions).map((action) => action.status)).toEqual(["done"]);
+  });
+
+  it("a question the Background conversation asked holds the reset until it is answered", async () => {
+    const clock = { at: day };
+    const k = await kit({ clock });
+    k.faux.setResponses([fauxAssistantMessage([fauxToolCall("ask_operator", { question: "Which?" })], { stopReason: "toolUse" }), fauxAssistantMessage("Waiting.")]);
+    await k.agent.ping();
+    await k.agent.waitForIdle();
+    const [asked] = await backgrounds(k);
+    expect(asked!.needs?.kind).toBe("question");
+    clock.at = Date.parse("2026-06-11T00:00:05Z");
+    k.faux.setResponses([fauxAssistantMessage("Event seen.")]);
+    await send(k, { event: "match_blocked" });
+    expect((await backgrounds(k)).map((row) => row.id)).toEqual([asked!.id]);
   });
 });
 

@@ -40,11 +40,10 @@ it("forget drops the note numbered 1, refuses 0, and the change survives a resta
   opened.push(agent);
   await agent.ping(); await agent.waitForIdle();
   expect((await agent.status()).memory).toEqual(["First", "Second"]);
-  const firstCheckin = await workId(agent);
   await agent.ping(); await agent.waitForIdle();
   expect(prompts[0]).toContain("1: First\\n2: Second");
   expect((await agent.status()).memory).toEqual(["Second"]);
-  expect(JSON.stringify(await workTranscript(agent, 100, firstCheckin))).toContain("index must be a note number from 1");
+  expect(JSON.stringify(await workTranscript(agent))).toContain("index must be a note number from 1");
   await opened.pop()!.close();
   const reopened = await openMarketplaceAgent(options);
   opened.push(reopened);
