@@ -2893,6 +2893,7 @@ test("plan 7.12 TUI: a draft typed in the default conversation stays out of a ne
     // The TUI returns to the conversation the operator was on, not to the newer default.
     const back = await d.until((text) => boxOf(text) !== "" && !text.includes("Loading conversation"));
     expect(boxOf(back)).toContain("Earlier conversation [UNCERTAIN]");
+    await Bun.sleep(400);
     d.keys.pressKey("m");
     await d.until(() => d.setup.renderer.currentFocusedEditor !== null);
     // A draft shows only in the conversation it was typed in: it is here, and the new default never shows it.
@@ -2900,7 +2901,8 @@ test("plan 7.12 TUI: a draft typed in the default conversation stays out of a ne
     expect(boxOf(composer)).toContain("Earlier conversation [UNCERTAIN]");
     await closeLine(d);
     d.keys.pressKey("]");
-    await d.until((text) => !text.includes("Earlier conversation [UNCERTAIN] ·"));
+    await d.until((text) => text.includes("[ASSIGNED]") && !text.includes("Loading conversation"));
+    await Bun.sleep(400);
     d.keys.pressKey("m");
     expect(await d.until(() => d.setup.renderer.currentFocusedEditor !== null)).not.toContain("Default draft");
   } finally { d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
