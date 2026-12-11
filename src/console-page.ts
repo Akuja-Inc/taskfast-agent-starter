@@ -64,7 +64,7 @@ nav a[aria-current="page"] { background: var(--yellow); color: #0B0B0B; font-wei
 .frozen { background: var(--bad); color: #FFF; padding: 10px 24px; font-size: 14px; }
 .page { padding: 24px; align-items: flex-start; gap: 24px; }
 main { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
-aside { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 16px; position: sticky; top: 0; max-height: 100vh; overflow-y: auto; overscroll-behavior: contain; }
+aside { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
 .section { display: flex; flex-direction: column; gap: 12px; }
 [hidden] { display: none !important; }
 .card { background: var(--panel); border: 1px solid var(--hairline); border-radius: 2px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; }
@@ -232,7 +232,8 @@ header .row { max-width: 1600px; }
 .page.three { max-width: 1600px; display: grid; grid-template-columns: 360px minmax(0, 1fr) 300px; align-items: start; gap: 24px; }
 .page.three > main, .page.three > aside { min-width: 0; }
 .page.three > aside .band { position: static; }
-@media (max-width: 1099px) { .page.three { grid-template-columns: minmax(0, 1fr); } }
+.page.three > aside { position: sticky; top: 0; max-height: 100vh; overflow-y: auto; overscroll-behavior: contain; }
+@media (max-width: 1099px) { .page.three { grid-template-columns: minmax(0, 1fr); } .page.three > aside { position: static; max-height: none; overflow-y: visible; } }
 .convs { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .convs-list { display: flex; flex-direction: column; gap: 12px; }
 .convs .band { position: static; padding: 6px 14px; min-height: 44px; }
@@ -1751,6 +1752,8 @@ function settingsTab() {
             } })
             : [el("span", { class: "num", text: limits[key] === undefined ? "No limit" : money(limits[key]) }),
               el("span", { class: "row-actions" }, el("button", { class: "sq", "data-focus": "limit-edit:" + key, "aria-label": "Edit " + name.toLowerCase(), title: "Edit " + name.toLowerCase(), onclick: () => editLimit(key) }, pict("pencil", 13)))])),
+        (() => { const { spent, limit, uncertain } = projection.spend(view, today());
+          return el("div", { class: "small spent-today", text: "Spent today (UTC): " + money(spent) + (limit !== undefined ? " of " + money(limit) : "") + (uncertain ? " · includes " + money(uncertain) + " uncertain" : "") }); })(),
         limits.perJobUsd === undefined && limits.dailyUsd === undefined ? el("div", { class: "note", text: "Nothing caps what this agent commits. Standing orders can't do it. Set both limits with their pencils." }) : null,
         el("div", { id: "limit-confirm" }, limitNote()),
         ui.limitsDraft ? [el("div", { style: "display:flex;gap:10px;flex-wrap:wrap" },

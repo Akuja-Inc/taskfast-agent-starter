@@ -38,21 +38,26 @@ const server = await startConsole({ port: 0, token, env: "staging", agents: () =
 const browser = await firefox.launch();
 const { ids } = seed;
 
-async function shoot(label, width, height, before) {
+async function shoot(label, width, height, before, o = {}) {
   const context = await browser.newContext({ viewport: { width, height } });
   const page = await context.newPage();
   if (before) await page.route((url) => url.pathname.startsWith("/agents/"), (route) => route.fulfill({ contentType: "text/html", body: BEFORE }));
   await page.goto(`http://127.0.0.1:${server.port}/agents/northline?c=${ids.crm}#token=${token}`);
   await page.waitForSelector("form.composer");
   await page.waitForTimeout(500);
+  // Clone turns until the timeline column itself (main), not the conversation list, is three windows tall.
   await page.evaluate((h) => {
-    const turns = document.querySelector(".turns") || document.querySelector("main");
-    const turn = document.querySelector("article.turn");
-    while (turn && document.documentElement.scrollHeight < h * 3) turns.appendChild(turn.cloneNode(true));
-    window.scrollTo(0, document.documentElement.scrollHeight);
+    const main = document.querySelector("main"), turns = document.querySelector(".turns") || main, turn = document.querySelector("article.turn");
+    while (turn && main.getBoundingClientRect().height < h * 3) turns.appendChild(turn.cloneNode(true));
   }, height);
+  if (o.freeze) {
+    await page.click('button[aria-label="Freeze spending"]');
+    await page.waitForSelector('.frozen[role="alert"]');
+  }
+  // Scroll into the middle of the timeline, where the sticky composer is still in view.
+  await page.evaluate((top) => window.scrollTo(0, top ? 0 : document.querySelector("main").offsetTop + document.querySelector("main").getBoundingClientRect().height / 2), o.top);
   await page.waitForTimeout(300);
-  const box = await page.evaluate(() => { const a = document.querySelector("aside"); const r = a && a.getBoundingClientRect(); return r && { top: Math.round(r.top), bottom: Math.round(r.bottom), scrollY: Math.round(scrollY) }; });
+  const box = await page.evaluate(() => { const a = document.querySelector("aside"), c = document.querySelector("form.composer"), r = a.getBoundingClientRect(), k = c.getBoundingClientRect(); return { aside: [Math.round(r.top), Math.round(r.bottom)], composer: [Math.round(k.top), Math.round(k.bottom)], scrollY: Math.round(scrollY) }; });
   const file = join(root, "docs/console", `right-column-${before ? "before" : "after"}-${label}.png`);
   await page.screenshot({ path: file });
   console.log(before ? "before" : "after", label, JSON.stringify(box), file);
@@ -64,6 +69,8 @@ try {
     await shoot("1440x900", 1440, 900, before);
     await shoot("1100w", 1100, 900, before);
   }
+  await shoot("top-1440x900", 1440, 900, false, { top: true });
+  await shoot("frozen-top-1440x900", 1440, 900, false, { top: true, freeze: true });
 } finally {
   await browser.close();
   await server.close();

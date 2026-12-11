@@ -102,6 +102,30 @@ describe.skipIf(!browserPath)("console URL navigation in Chromium", () => {
     expect(page.errors).toEqual([]);
   }, 60_000);
 
+  it("issue #262: the right column scrolls on its own when taller than the window, and drops back to the page flow under 1,100 px", async () => {
+    const f = await fixture();
+    const page = await browser(f.base + "/agents/alpha#token=" + token, cleanup);
+    await page.until("document.querySelectorAll('article.turn').length === 12");
+    const column = "(() => { const a = document.querySelector('aside'), r = a.getBoundingClientRect(); return { bottom: r.bottom, height: innerHeight, scrollHeight: a.scrollHeight, clientHeight: a.clientHeight, position: getComputedStyle(a).position }; })()";
+    type Column = { bottom: number; height: number; scrollHeight: number; clientHeight: number; position: string };
+    await page.protocol("Emulation.setDeviceMetricsOverride", { width: 1440, height: 500, deviceScaleFactor: 1, mobile: false });
+    await page.evaluate("scrollTo(0, document.documentElement.scrollHeight)");
+    const tall = await page.evaluate(column) as Column;
+    expect(tall.scrollHeight).toBeGreaterThan(tall.clientHeight);
+    expect(tall.bottom).toBeLessThanOrEqual(tall.height);
+    expect(await page.evaluate("(() => { const a = document.querySelector('aside'); a.scrollTop = 1e6; return a.scrollTop; })()")).toBeGreaterThan(0);
+    // Break one precondition: with overflow visible the column no longer scrolls on its own, so the check above can fail.
+    await page.evaluate("document.querySelector('aside').scrollTop = 0; document.querySelector('aside').style.overflowY = 'visible'");
+    expect(await page.evaluate("(() => { const a = document.querySelector('aside'); a.scrollTop = 1e6; return a.scrollTop; })()")).toBe(0);
+    await page.evaluate("document.querySelector('aside').style.overflowY = ''");
+    // Under 1,100 px the grid is one column and the aside is plain page flow.
+    await page.protocol("Emulation.setDeviceMetricsOverride", { width: 1000, height: 500, deviceScaleFactor: 1, mobile: false });
+    const narrow = await page.evaluate("(() => { const a = document.querySelector('aside'), s = getComputedStyle(a); return { position: s.position, overflowY: s.overflowY, maxHeight: s.maxHeight }; })()");
+    expect(narrow).toEqual({ position: "static", overflowY: "visible", maxHeight: "none" });
+    expect(page.errors).toEqual([]);
+  }, 60_000);
+
+
   it("pushes every agent, page and panel change and restores older panels after copy, reload and live commits", async () => {
     const f = await fixture();
     const page = await browser(f.base + "/agents/alpha#token=" + token, cleanup);
