@@ -15,6 +15,7 @@ import { createSession, defineDoc, LiveDoc } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { failingStorage } from "../../test/failing-storage.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
+import { Route } from "./policy.js";
 import { runCli, type CliResult } from "./cli.js";
 import { MEDIA_TYPES, mediaDigest, type ResolvedFile } from "./artifacts.js";
 import type { OperatorState } from "./operator.js";
@@ -956,6 +957,41 @@ it("does not allow forks to create separate marketplace policy owners", async ()
   await run(kit.agent);
   const entries = await kit.agent.conversation.entries({}, 1, undefined, context);
   await expect(kit.agent.conversation.fork(entries.items[0].id, { ownership: { kind: "ownerless" } }, context)).rejects.toThrow(/forks are disabled/);
+});
+
+// A peer the kit does not create yet: ownerless, as the creation hook allows, with the agent's model.
+async function peerOf(agent: MarketplaceAgent) {
+  const record = await agent.conversation.commit((tx) => tx.createConversation({ ownership: { kind: "ownerless" } }), context);
+  const peer = await agent.openConversation(record.id);
+  if (!peer) throw new Error("the peer conversation is missing");
+  await peer.configure({ model: { provider: "faux", modelId: "test" } }, context);
+  return peer;
+}
+
+it("write lane (AGENTS.md, Pi owns conversation, model and tool tasks): an ownerless peer is allowed, a task-owned child is refused", async () => {
+  const kit = await open();
+  kit.faux.setResponses([fauxAssistantMessage("Done")]);
+  await run(kit.agent);
+  const peer = await peerOf(kit.agent);
+  expect(peer.id).not.toBe(kit.agent.conversation.id);
+  const tasks = await kit.agent.conversation.commit((tx) => tx.scanTasks({ conversationId: kit.agent.conversation.id }, 1), context);
+  const owner = tasks.items[0]!.id;
+  await expect(kit.agent.conversation.commit((tx) => tx.createConversation({ ownership: { kind: "task", taskId: owner } }), context)).rejects.toThrow(/child conversations are disabled/);
+});
+
+it("write lane (AGENTS.md, Reserve before dispatch): a tool call from a peer conversation passes the lane, reserves once and records the peer", async () => {
+  const kit = await open();
+  const peer = await peerOf(kit.agent);
+  kit.faux.setResponses([
+    fauxAssistantMessage([fauxToolCall("bid_create", { task_id: task, price: "40.00" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage("Bid placed."),
+  ]);
+  await peer.submit({ type: "input", content: "Bid on the task." }, context);
+  await peer.waitForIdle(context);
+  expect(kit.calls.map((args) => args.slice(0, 2).join(" "))).toEqual(["me", "bid create"]);
+  const state = await kit.agent.status();
+  expect(Object.entries(state.actions).map(([key, action]) => [key, action.status])).toEqual([[`bid:${task}`, "done"]]);
+  expect(await kit.agent.conversation.commit(async (tx) => ({ ...(await tx.doc(Route, `action:bid:${task}`, 0)) }), context)).toMatchObject({ conversation: peer.id });
 });
 
 it("a storage error fails the session: nothing is admitted afterwards, closing still finishes and ownership is released", async () => {

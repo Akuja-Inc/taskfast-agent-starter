@@ -1,5 +1,5 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { defineDoc, ROOT_CONVERSATION_ID, type Conversation, type DocumentReader, type Tx } from "@earendil-works/pi-durable";
+import { defineDoc, defineDocFamily, type Conversation, type ConversationId, type DocumentReader, type Tx } from "@earendil-works/pi-durable";
 import { runCli, stageArtifacts, type CliResult, type Command, type Outcome } from "./cli.js";
 import { agentDirectory } from "./folder.js";
 import { clearOwnUploads, resolveArtifacts, type ResolvedFile } from "./artifacts.js";
@@ -16,16 +16,24 @@ type PolicyState = Ledger & {
   memoryRevision?: number;
 };
 
-// Session-scoped: neither resets nor compaction nor a new conversation can rewind
+// Session-scoped: neither resets nor compaction nor another conversation can rewind
 // marketplace identity or daily commitments. Entries are never evicted.
 // No migration: a version 1 path-bound ledger must be rejected, never reset.
 export const Policy = defineDoc<PolicyState>({
   kind: "taskfast.policy", version: 2, scope: "session", checkpointWhen: () => false,
   initial: () => ({ identity: null, actions: {}, spend: {}, memory: [] }),
 });
+// Which conversation reserved a ledger action, one small document per `action:<key>`, so a
+// reservation write touches only its own key. Session-scoped and never evicted, like the ledger.
+export const Route = defineDocFamily<{ conversation: number; at: string }, number>({
+  kind: "taskfast.route", version: 1, scope: "session", family: true, checkpointWhen: () => false,
+  initial: (conversation) => ({ conversation, at: "" }),
+});
 export type { Command } from "./cli.js";
 const context = BACKGROUND_CONTEXT;
 export interface PolicyOptions {
+  // The Session commit for the policy's own writes (identity, settling an interrupted action).
+  // Any conversation may call `execute`; this one only supplies the commit line.
   conversation: Conversation;
   read: DocumentReader;
   limits?: Limits;
@@ -53,8 +61,8 @@ export function marketplacePolicy(o: PolicyOptions) {
   const command: Command = o.command ?? runCli;
   const now = o.now ?? (() => new Date());
   const commit = <T>(change: (tx: Tx) => Promise<T>) => o.conversation.commit(change, context);
-  // Pi serializes a tool round, not all conversations. Keep admission and dispatch
-  // together within this store too, including callers outside the model.
+  // The write lane: Pi serializes a tool round, not all conversations. Every conversation's
+  // calls queue here, so admission and dispatch stay together for the whole store.
   let tail: Promise<unknown> = Promise.resolve();
   function serialized<T>(work: () => Promise<T>): Promise<T> {
     const next = tail.then(work);
@@ -86,13 +94,14 @@ export function marketplacePolicy(o: PolicyOptions) {
   async function execute(call: {
     tool: string;
     input: unknown;
+    // The conversation making the call; a reservation records it.
+    conversation: ConversationId;
     commit<T>(change: (tx: Tx) => Promise<T>): Promise<T>;
     signal?: AbortSignal;
   }): Promise<Json> {
-    const { tool, input: value, commit, signal } = call;
+    const { tool, input: value, conversation, commit, signal } = call;
     return serialized(async () => {
       signal?.throwIfAborted();
-      if (o.conversation.id !== ROOT_CONVERSATION_ID) throw new Error("only the root marketplace conversation may act");
       const { spec, args, key, files, input } = prepare(tool, value);
       if (spec.kind === "memory") {
         return commit(async (tx): Promise<Json> => {
@@ -159,7 +168,12 @@ export function marketplacePolicy(o: PolicyOptions) {
         if (spec.kind === "money" && (await tx.doc(Operator)).frozen) return { refused: FROZEN };
         const at = now();
         const over = reserve(state, key, { amount, limits, day: today(at), at: at.toISOString() });
-        return over ? { refused: over } : null;
+        if (over) return { refused: over };
+        // The route commits with the reservation, so a reservation never lacks its conversation.
+        const route = await tx.doc(Route, `action:${key}`, conversation);
+        route.conversation = conversation;
+        route.at = at.toISOString();
+        return null;
       });
       if (refusal !== null) return refusal;
       // From here the amount is counted. Any exit before dispatch, such as an abort or a
