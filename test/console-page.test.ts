@@ -236,18 +236,6 @@ it("tracks every panel toggle, page and agent switch in browser history", () => 
   expect(page.ui.open.has('stable-turn:call-1')).toBe(true);
 });
 
-it("routes the Standing orders Settings link through browser history", () => {
-  const page = bootPage(); page.setView(demoView()); page.render();
-  const link = nodes(page.app).find((node) => node.tagName === 'A' && node.textContent.includes('Edit in Settings'))!;
-  expect(link.getAttribute('href')).toBe('/agents/shop?tab=settings');
-  link.listeners.click[0]({ preventDefault() {} });
-  expect(page.ui.tab).toBe('settings');
-  expect(page.location.search).toBe('?tab=settings');
-  expect(page.history.length).toBe(2);
-  page.history.back();
-  expect(page.ui.tab).toBe('timeline');
-});
-
 it("cancels configuration navigation and history traversal without changing URL, draft or screen", () => {
   const page = bootPage(); page.setView(demoView()); page.render();
   page.selectTab('settings');
@@ -1377,16 +1365,53 @@ it("shows the saved limits in an enforced Limits card that ignores unsaved edits
   expect(card().querySelector('.note')!.textContent).toBe("Nothing caps what this agent commits. Standing orders can't do it. Set both limits with their pencils.");
 });
 
-it("shows one muted line instead of an empty orders card on the timeline", () => {
-  const page = bootPage(); page.setView(demoView()); page.render();
-  const section = page.app.querySelectorAll('aside .section').find((node) => node.textContent.includes('Standing orders'))!;
-  expect(section.querySelector('.card')).toBeNull();
-  expect(section.querySelector('.small')!.textContent).toBe('None yet.');
-  page.setView({ ...demoView(), operator: { ...demoView().operator, orders: ['Skip phone jobs'] } }); page.render();
-  const filled = page.app.querySelectorAll('aside .section').find((node) => node.textContent.includes('Standing orders'))!;
-  expect(filled.querySelector('.card')!.textContent).toContain('Skip phone jobs');
+// starter#262: the right column stays on screen and holds no Budget card or Standing orders band.
+describe("right column (starter#262)", () => {
+  const asideRule = () => /\naside \{([^}]*)\}/.exec(PAGE)![1]!;
+  const asideCss = (css: string) => /position: sticky;/.test(css) && /top: 0;/.test(css) && /max-height: 100vh;/.test(css) && /overflow-y: auto;/.test(css);
+  it("issue #262: the aside rule keeps it sticky with its own scroll, and each dropped declaration fails the check", () => {
+    expect(asideCss(asideRule())).toBe(true);
+    for (const part of ["position: sticky;", "top: 0;", "max-height: 100vh;", "overflow-y: auto;"]) expect(asideCss(asideRule().replace(part, ""))).toBe(false);
+  });
+  it("issue #262: the page stylesheet keeps its braces balanced, so the aside rule is never swallowed by an open block", () => {
+    const css = /<style>([\s\S]*?)<\/style>/.exec(PAGE)![1]!;
+    expect(css.split("{").length).toBe(css.split("}").length);
+    expect(asideRule()).toContain("position: sticky;");
+    expect(asideCss(asideRule())).toBe(true);
+    const depth = (text: string) => text.split("{").length - text.split("}").length;
+    expect(depth(css.slice(0, css.indexOf("\naside {")))).toBe(0);
+  });
+  it("issue #262: the three-column page stays three columns at 1,100 px wide", () => {
+    expect(PAGE).toContain("@media (max-width: 1099px) { .page.three");
+    expect(PAGE).not.toContain("@media (max-width: 1100px) { .page.three");
+  });
+  it("issue #262: the right column has no Budget card and no Standing orders band", () => {
+    const page = bootPage(); page.setView({ ...demoView(), operator: { ...demoView().operator, orders: ['Skip phone jobs'] } }); page.render();
+    const aside = page.app.querySelector('aside')!;
+    expect(aside.textContent).not.toContain('Budget');
+    expect(aside.textContent).not.toContain('Standing orders');
+    expect(aside.textContent).not.toContain('Skip phone jobs');
+    expect(aside.querySelector('.card.budget')).toBeNull();
+    expect(PAGE).not.toContain('.card.budget');
+  });
+  it("issue #262: Settings still lists and edits standing orders and limits, and drops each once its control is gone", () => {
+    const page = bootPage(); page.setView({ ...demoView(), operator: { ...demoView().operator, orders: ['Skip phone jobs'] } }); page.ui.tab = 'settings'; page.render();
+    expect(page.app.querySelector('#order-input')).not.toBeNull();
+    expect(page.app.textContent).toContain('Skip phone jobs');
+    expect(page.app.textContent).toContain('Limits');
+    expect(page.app.querySelectorAll('.limit button, .limit .sq').length).toBeGreaterThan(0);
+    page.setView({ ...demoView(), operator: { ...demoView().operator, orders: [] } }); page.render();
+    expect(page.app.textContent).not.toContain('Skip phone jobs');
+  });
+  it("issue #262: the top band keeps the freeze control the Budget card used to hold", () => {
+    const page = bootPage(); page.setView(demoView()); page.render();
+    const freeze = nodes(page.app).find((node) => node.getAttribute('aria-label') === 'Freeze spending')!;
+    expect(freeze.tagName).toBe('BUTTON');
+    expect(page.app.querySelector('aside')!.querySelectorAll('button').some((node) => node.getAttribute('aria-label') === 'Freeze spending')).toBe(false);
+    page.setView({ ...demoView(), operator: { ...demoView().operator, frozen: true } }); page.render();
+    expect(nodes(page.app).some((node) => node.getAttribute('aria-label') === 'Unfreeze spending')).toBe(true);
+  });
 });
-
 it("marks each queued row with a muted sentence-case Queued that screen readers skip and text never runs under", () => {
   expect(PAGE).toMatch(/\.queue-row \{[^}]*background: var\(--ground\); border-style: dashed; color: var\(--soft\);/);
   expect(PAGE).toMatch(/\.queue-row::before \{ content: "Queued"; content: "Queued" \/ ""; grid-column: 1; grid-row: 1; justify-self: end;[^}]*font-size: 24px;/);
