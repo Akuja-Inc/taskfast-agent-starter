@@ -598,6 +598,10 @@ it("streams a real store's commits, and closes its streams before the store at r
   expect(order).toEqual(["open me", "unwatch me", "close me", "open me", "unwatch me", "close me"]);
 });
 
+async function sendMessage(link: URL, requestId: string, text: string) {
+  return fetch(new URL("/api/agents/me/messages", link), { method: "POST", body: JSON.stringify({ requestId, text }), headers: { authorization: `Bearer ${link.hash.slice(7)}`, "content-type": "application/json" } });
+}
+
 // AGENTS.md, Policy is permanent: an owner's note write lands at once, even in a running turn,
 // the turn's forget then names a note that moved and is refused, and an edit survives a reopen.
 it("applies an owner's note removal during a running turn, refuses the turn's forget of the moved note, and keeps an edit across a reopen", async () => {
@@ -619,10 +623,9 @@ it("applies an owner's note removal during a running turn, refuses the turn's fo
     // The ping after the reopen reads the edited note.
     (context) => { prompts.push(JSON.stringify(context)); return fauxAssistantMessage("Read."); },
   ]);
-  let deliver: ((event: MarketEvent) => Promise<void>) | undefined;
   await host({
     agentsDir: dir, console: { port: 0 },
-    listen: (options) => { deliver = options.deliver; return { close: async () => {} }; },
+    listen: () => ({ close: async () => {} }),
     openAgent: async ({ spec, runtime, storePath }) => openMarketplaceAgent({
       spec: { ...spec, model: "faux:test" }, runtime, storePath, models, recoverEveryMs: 60_000,
       command: async () => ({ outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } }),
@@ -632,7 +635,8 @@ it("applies an owner's note removal during a running turn, refuses the turn's fo
     const notes = async () => ((await (await get(link!, "/api/agents/me")).json()) as { notes: string[] }).notes;
     const send = (method: string, path: string, body: unknown) => fetch(new URL(path, link), { method, body: JSON.stringify(body), headers: { authorization: `Bearer ${link!.hash.slice(7)}`, "content-type": "application/json" } });
     await expect.poll(notes).toEqual(["Alpha", "Beta"]);
-    await deliver!({ event_id: "hold-1", event: "message_received" });
+    // The turn runs in the root conversation, the one the view shows: an event would run in a conversation of its own.
+    await sendMessage(link!, "hold-1", "Review your notes.");
     await inTurn;
     // The prompt numbered Alpha 1. The owner removes it while the turn runs, and it lands at once.
     const rendered = await revision();
@@ -707,10 +711,9 @@ it("reopens with limits saved from the Limits card in force and refuses a stale 
     fauxAssistantMessage("Could not post."),
   ]);
   const calls: string[][] = [];
-  let deliver: ((event: MarketEvent) => Promise<void>) | undefined;
   await host({
     agentsDir: dir, console: { port: 0 },
-    listen: (options) => { deliver = options.deliver; return { close: async () => {} }; },
+    listen: () => ({ close: async () => {} }),
     openAgent: async ({ spec, runtime, storePath }) => openMarketplaceAgent({
       spec: { ...spec, model: "faux:test" }, runtime, storePath, models, recoverEveryMs: 60_000,
       command: async (_rt, args): Promise<CliResult> => {
@@ -732,7 +735,7 @@ it("reopens with limits saved from the Limits card in force and refuses a stale 
     expect(JSON.parse(readFileSync(join(dir, "me", "agent.json"), "utf8")).limits).toEqual({ perJobUsd: 2, dailyUsd: 50 });
     await expect.poll(async () => (await roster(link!))[0]?.state).toBe("ready");
     // The reopened agent's policy refuses a $3 post over the new $2 per-job limit, before any CLI write.
-    await deliver!({ event_id: "post-1", event: "message_received" });
+    await sendMessage(link!, "post-1", "Post the guide.");
     await expect.poll(async () => JSON.stringify(await (await get(link!, "/api/agents/me")).json()), { timeout: 10_000 }).toContain("Could not post.");
     const view = JSON.stringify(await (await get(link!, "/api/agents/me")).json());
     expect(view).toMatch(/\$3 is more than your \$2 per job/);

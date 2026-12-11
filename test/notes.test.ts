@@ -8,6 +8,7 @@ import { afterEach, expect, it } from "vitest";
 import { openMarketplaceAgent, type MarketplaceAgent } from "../src/core/agent.js";
 import type { CliResult } from "../src/core/cli.js";
 import { parseAgentSpec } from "../src/core/spec.js";
+import { workId, workTranscript } from "./work-conversation.js";
 import { example } from "./example.js";
 
 const dirs: string[] = [];
@@ -39,10 +40,11 @@ it("forget drops the note numbered 1, refuses 0, and the change survives a resta
   opened.push(agent);
   await agent.ping(); await agent.waitForIdle();
   expect((await agent.status()).memory).toEqual(["First", "Second"]);
+  const firstCheckin = await workId(agent);
   await agent.ping(); await agent.waitForIdle();
   expect(prompts[0]).toContain("1: First\\n2: Second");
   expect((await agent.status()).memory).toEqual(["Second"]);
-  expect(JSON.stringify(await agent.conversation.context(BACKGROUND_CONTEXT))).toContain("index must be a note number from 1");
+  expect(JSON.stringify(await workTranscript(agent, 100, firstCheckin))).toContain("index must be a note number from 1");
   await opened.pop()!.close();
   const reopened = await openMarketplaceAgent(options);
   opened.push(reopened);

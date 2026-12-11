@@ -64,10 +64,11 @@ function selectedModels(responses: FauxResponseStep[] = []) {
   faux.setResponses(responses);
   return { faux, models };
 }
-function spec(name = "careful-worker") {
+function spec(name = "careful-worker", running?: number) {
   return parseAgentSpec({
     ...example(name),
     model: "faux:test",
+    ...(running === undefined ? {} : { conversations: { running } }),
   });
 }
 const event = (id: string): MarketEvent => ({ event_id: id, event: "task.updated", task_id: "11111111-1111-4111-8111-111111111111" });
@@ -75,8 +76,8 @@ const identityCommand: Command = async (_runtime, args) => {
   if (JSON.stringify(args) !== JSON.stringify(["me"])) throw new Error("event lifecycle fixture permits only the identity read");
   return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
 };
-async function open({ dir, selected, example, recoverEveryMs = 20, runtime = { env: "staging", configPath: join(dir, "config.json") }, command = identityCommand, now, log, openStorage }: { dir: string; selected: ReturnType<typeof selectedModels>; example?: string; recoverEveryMs?: number; runtime?: Runtime; command?: Command; now?: () => Date; log?: (line: string) => void; openStorage?: (file: string) => Promise<Storage> }) {
-  const agent = await openMarketplaceAgent({ storePath: join(dir, "state.sqlite"), spec: spec(example), runtime, models: selected.models, recoverEveryMs, command, now, log, openStorage });
+async function open({ dir, selected, example, recoverEveryMs = 20, runtime = { env: "staging", configPath: join(dir, "config.json") }, command = identityCommand, now, log, openStorage, running }: { dir: string; selected: ReturnType<typeof selectedModels>; example?: string; recoverEveryMs?: number; runtime?: Runtime; command?: Command; now?: () => Date; log?: (line: string) => void; openStorage?: (file: string) => Promise<Storage>; running?: number }) {
+  const agent = await openMarketplaceAgent({ storePath: join(dir, "state.sqlite"), spec: spec(example, running), runtime, models: selected.models, recoverEveryMs, command, now, log, openStorage });
   agents.push(agent);
   return agent;
 }
@@ -103,11 +104,13 @@ function records(path: string): { kind: string; pid: number; cwd: string; id?: s
 async function waitForRecord({ path, kind, count = 1 }: { path: string; kind: string; count?: number }) {
   await expect.poll(() => records(path).filter((item) => item.kind === kind).length, { timeout: 4000 }).toBeGreaterThanOrEqual(count);
 }
+// Every event input the model received, read from the conversations routing sent the events to (not the root).
 async function eventInputs(agent: MarketplaceAgent) {
-  const transcript = await agent.conversation.context(context);
-  return transcript.messages.filter((message) => message.role === "user").flatMap((message) => {
+  const ids = new Set(Object.values(await agent.operator.events()).flatMap((work) => work.conversation === undefined ? [] : [work.conversation]));
+  const transcripts = await Promise.all([...ids].map((id) => agent.transcript(200, id)));
+  return transcripts.flat().filter((message) => message.role === "user").flatMap((message) => {
     const content = typeof message.content === "string" ? message.content : message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
-    return content.startsWith("Marketplace event:\n") ? [content] : [];
+    return content.includes("Marketplace event:\n") ? [content] : [];
   });
 }
 function expectChildrenStopped(journal: string) {
@@ -121,7 +124,8 @@ it("the real pump ACKs durable admission, not a blocked model, and the admitted 
   const modelStarted = marker();
   const modelRelease = marker();
   const selected = selectedModels([async () => { modelStarted.resolve(); await modelRelease.promise; return fauxAssistantMessage("Poll complete"); }, fauxAssistantMessage("Event complete")]);
-  const agent = await open({ dir, selected });
+  // One slot, so the event waits behind the blocked check-in and the provider count shows the model still blocked.
+  const agent = await open({ dir, selected, running: 1 });
   await agent.ping();
   await modelStarted.promise;
   const fixture = streamFixture({ dir, incoming: event("ack-after-admission") });
@@ -206,7 +210,8 @@ it("automatically drains queued follow-up events after a model failure, without 
     ...Array.from({ length: 8 }, () => complete),
   ]);
   const agent = await open({ dir, selected });
-  await agent.ping();
+  // The blocked, failing run belongs to the conversation the queued events join: the task's job conversation.
+  await agent.deliver(event("blocker"));
   await started.promise;
   await agent.deliver(event("queued-one"));
   await agent.deliver(event("queued-two"));
@@ -354,8 +359,9 @@ it("resumes each kept input once however many recovery passes see the same stall
   ]);
   const at = Date.parse("2026-06-20T12:00:00Z");
   const agent = await open({ dir, selected, now: () => new Date(at) }); // Frozen time: no event retry comes due.
-  const submit = vi.spyOn(agent.conversation, "submit");
-  await agent.ping();
+  // Resumes go to the job conversation the events share, so watch every conversation's submit.
+  const submit = vi.spyOn(Object.getPrototypeOf(agent.conversation) as typeof agent.conversation, "submit");
+  await agent.deliver(event("stalled-blocker"));
   await started.promise;
   for (const id of ["stalled-one", "stalled-two", "stalled-three"]) await agent.deliver(event(id));
   await agent.recover(); // Persist the queued submissions while the first run is blocked.

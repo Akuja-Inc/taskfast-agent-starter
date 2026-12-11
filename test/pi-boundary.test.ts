@@ -10,6 +10,7 @@ import type { CliResult } from "../src/core/cli.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import { openAgentStorage } from "../src/core/storage.js";
 import type { AgentSpec } from "../src/core/types.js";
+import { workTranscript } from "./work-conversation.js";
 import { example } from "./example.js";
 
 // The fixture beside this suite is a real 1.1.0 store killed mid-write; see its
@@ -69,7 +70,7 @@ it("reopens the 1.1.0 store: migrates the interrupted write, keeps the policy an
   const after = await agent.status();
   expect(Object.values(after.actions).map((action) => action.status).sort()).toEqual(["done", "uncertain"]);
   expect(Object.values(after.spend)).toEqual([6]);
-  const transcript = JSON.stringify(await agent.conversation.context(context));
+  const transcript = JSON.stringify(await workTranscript(agent));
   expect(transcript).toContain("already done");
   expect(transcript).toContain("outcome unknown");
 });

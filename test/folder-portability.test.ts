@@ -18,8 +18,11 @@ function bundleFiles(folder: string): string[] {
   return readdirSync(folder, { withFileTypes: true }).flatMap((entry) => entry.isDirectory()
     ? bundleFiles(join(folder, entry.name)).map((name) => join(entry.name, name)) : [entry.name]).sort();
 }
-function eventCount(transcript: Awaited<ReturnType<MarketplaceAgent["conversation"]["context"]>>): number {
-  return transcript.messages.filter((message) => message.role === "user" && JSON.stringify(message.content).includes("portable-event")).length;
+// How often the event's input reached the conversation routing sent it to, which is a job conversation, not the root.
+async function eventCount(agent: MarketplaceAgent): Promise<number> {
+  const id = (await agent.operator.events())["event:portable-event"]?.conversation;
+  if (id === undefined) return 0;
+  return (await agent.transcript(200, id)).filter((message) => message.role === "user" && JSON.stringify(message.content).includes("portable-event")).length;
 }
 
 it("restores a stopped complete agent archive with private resources, event history and duplicate protection intact", async () => {
@@ -89,7 +92,7 @@ it("restores a stopped complete agent archive with private resources, event hist
     await first.recover();
     const before = await first.status();
     expect(before).toMatchObject({ identity: { env: "local", agentId }, memory: ["Keep the guide short.", "The event was handled."], spend: { "2026-06-20": 3 } });
-    expect(eventCount(await first.conversation.context(context))).toBe(1);
+    expect(await eventCount(first)).toBe(1);
     stop.abort();
     await running;
     owned = undefined;
@@ -103,10 +106,12 @@ it("restores a stopped complete agent archive with private resources, event hist
     execFileSync("unzip", ["-q", archive, "-d", join(destination, "..")]);
     expect(bundleFiles(destination)).toEqual(inventory);
     const restored = await start(destination);
+    // The check-in from before the archive is still open, so no new one repeats the post; the operator's message drives the restored model.
+    await restored.operator.message({ requestId: "after-restore", text: "Check the marketplace." });
     await expect.poll(() => headers.length, { timeout: 4000 }).toBe(6);
     await restored.waitForIdle();
     expect(await restored.status()).toEqual(before);
-    expect(eventCount(await restored.conversation.context(context))).toBe(1);
+    expect(await eventCount(restored)).toBe(1);
     await restored.deliver(event);
     await restored.recover();
     await restored.waitForIdle();
