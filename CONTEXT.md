@@ -86,6 +86,9 @@ The separate `state.sqlite.owner` SQLite database holds `BEGIN EXCLUSIVE` for th
 **Session / root conversation:**
 The persistent Pi session owns policy documents. The agent uses only its root conversation for marketplace work. No coding tools, forks or child conversations are enabled. Session-scoped policy survives conversation reset and compaction.
 
+**Conversation list** (`taskfast.conversations`, `conversations.ts`):
+Session-scoped list of the agent's open conversations: title, kind (`operator`, `job`, `event`, `background`), what waits on the operator (**Needs you**: a question the agent asked or a rule that refused a money write), and an opening input not yet handed to Pi. A finished conversation moves to a monthly archive. The root conversation is listed as "Earlier conversation".
+
 **Compaction:**
 Pi summarizes older entries to reduce the model context while keeping recent entries. Older history stays in the store; session-scoped Policy and operator controls stay intact. The kit inherits the pinned Pi defaults, including the fixed token reserve before the context window fills. See [Conversation compaction](README.md#conversation-compaction) for current values and small-window limits.
 
@@ -112,6 +115,7 @@ An entry in `tools.ts`:
 - **write:** changes server state; registered unsafe to replay and guarded by an action key.
 - **money:** a write that commits funds, with an amount from the server.
 - **memory:** changes only notes; also registered unsafe to replay.
+- **ask:** puts a question to the operator (`ask_operator`); no CLI command, no money; also registered unsafe to replay.
 
 **Artifact:**
 A file the kit writes: captured media with its issued `media:` handle, or a text file the model wrote in a tool call. `artifacts.ts` owns capture, handles, validation, content-addressed file plans, in-memory resolution, the disk write the local adapter uses and upload cleanup. Policy resolves files in memory and verifies media digests before reservation, then passes the resolved `{ path, bytes }` files explicitly through `Command`.

@@ -10,8 +10,9 @@ import { artifacts, MAX_ARTIFACTS, MAX_ARTIFACT_BYTES, MEDIA_FILES, NAMES, AV_LI
 //
 // kind: read (safe to repeat), write (runs at most once per actionKey), money (a
 // write that commits funds; its amount is fixed by code and counted against the
-// agent's limits), memory (changes only the agent's notes).
-export type ToolKind = "read" | "write" | "money" | "memory";
+// agent's limits), memory (changes only the agent's notes), ask (puts a question to the
+// operator; no command, no money).
+export type ToolKind = "read" | "write" | "money" | "memory" | "ask";
 // A money tool must name where its amount comes from: the type will not compile without
 // one, so a charged command cannot be added without being counted. bidPrice and
 // submissionFee are prices the server publishes; bondStake is the bond a task's quote
@@ -32,6 +33,7 @@ type Runs = { command?: string; signs?: true };
 export type ToolSpec =
   | (ToolBase & Runs & { kind: "read"; amount?: never; key?: never })
   | (ToolBase & { kind: "memory"; command?: never; signs?: never; amount?: never; key?: never })
+  | (ToolBase & { kind: "ask"; command?: never; signs?: never; amount?: never; key?: never })
   | (ToolBase & Runs & { kind: "write"; amount?: never; key(input: Record<string, unknown>): string })
   // For a money tool, where its amount comes from, always read from the server: the
   // bid's price, the platform's submission fee, or a task's quoted performance bond.
@@ -494,12 +496,25 @@ export const TOOLS: Record<string, ToolSpec> = {
   },
 
   remember: { kind: "memory", description: "Keep a note for later turns.", schema: obj({ note: s("the note") }, ["note"]), args: (i) => (text(i.note, "note"), []) },
+  ask_operator: {
+    kind: "ask", description: "Ask your operator a question you cannot settle yourself. Your operator sees it, and their answer reaches you as a message. Ask once, then carry on with other work.",
+    schema: obj({ question: s("the question, in your own words"), options: s("optional answers to offer, separated by |, at most 4") }, ["question"]),
+    args: (i) => (text(i.question, "question", 1000), askOptions(i), []),
+  },
   forget: {
     kind: "memory", description: "Drop one of your notes by its number and its text. Other conversations and your operator can change your notes, so a number alone could name a different note; if the note no longer reads that, nothing is dropped and you read your notes again.",
     schema: obj({ index: { type: "number", description: "note number, from 1" }, text: s("the note's text, as your notes show it") }, ["index", "text"]),
     args: (i) => (Number.isInteger(i.index) && (i.index as number) >= 1 ? (text(i.text, "text"), []) : bad("index must be a note number from 1")),
   },
 };
+
+// The answers a question offers: up to four short options, written as one text separated by |.
+export function askOptions(input: Record<string, unknown>): string[] {
+  if (input.options === undefined) return [];
+  const options = text(input.options, "options", 400).split("|").map((option) => option.replace(/[\r\n]+/g, " ").trim()).filter(Boolean);
+  if (options.length > 4 || options.some((option) => option.length > 80)) bad("options are at most 4 answers of 80 characters each, separated by |");
+  return options;
+}
 
 // Validates a tool call from the model. Returns the command args and action key, or
 // throws with a message the model can read and correct.

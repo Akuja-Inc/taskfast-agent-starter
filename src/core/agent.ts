@@ -4,6 +4,7 @@ import { arr, num, obj, opt, str, type Schema } from "@earendil-works/pi-schema"
 import * as piDurable from "@earendil-works/pi-durable";
 import { parseWalletPasswordFile, taskfastBin } from "./cli.js";
 import { createRegistry, defineExtension, defineTool, section, type Conversation, type ConversationId, type SessionEnd, type Storage, type ToolRegistration } from "@earendil-works/pi-durable";
+import { openConversations, type ConversationControls } from "./conversations.js";
 import { openEventWork, type EventWork } from "./events.js";
 import { openSchedulingGate } from "./gate.js";
 import { createAgentModels } from "./model.js";
@@ -58,8 +59,8 @@ export interface MarketplaceAgent {
   inputFiles: boolean;
   checkedCli: CheckedCli | undefined;
   operator: OperatorControls;
-  // The newest `limit` stored entries' messages, oldest first.
-  transcript(limit: number): Promise<Message[]>;
+  // The newest `limit` stored entries' messages of one conversation, oldest first; the root by default.
+  transcript(limit: number, conversationId?: ConversationId): Promise<Message[]>;
   // Calls `listener` after every commit to this agent's store; returns the unsubscribe.
   changes(listener: () => void): () => void;
   // Resolves when the Pi session ends: { kind: "closed" } after close(), or
@@ -70,8 +71,8 @@ export interface MarketplaceAgent {
   // Hold host admissions to Pi while the current work finishes, without changing the
   // owner's durable Pause choice. Cancellation releases the hold, never aborts a write.
   quiesce(signal: AbortSignal): Promise<() => Promise<void>>;
-  // Reacquires an existing conversation by ID; the kit creates none besides the root yet.
-  openConversation(id: ConversationId): Promise<Conversation | undefined>;
+  // The conversations the operator sees: list, open, create, archive and answer.
+  conversations: ConversationControls;
   releaseInitialHold(): Promise<void>;
   // Live transport health is separate from configured tool access and test results.
   capabilityConnections(): { name: string; state: "connected" | "disconnected" }[];
@@ -197,6 +198,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         await eventWork.advance();
         // Withdrawal may finish while paused; its replacement must wait for resume.
         await operatorQueue.drain();
+        await opened.advance();
         if (!(await gate.mayStart())) return;
         owner.resume();
         const stalled = await owner.inspect(context);
@@ -209,6 +211,9 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
     });
     const operatorQueue = openOperatorQueue({ conversation, read: owner, context, log, maySchedule: gate.mayStart });
     const eventWork = await openEventWork({ conversation, read: owner, context, now, log, maySchedule: gate.mayStart });
+    const opened = openConversations({ harness: owner, root: conversation, context, model: splitModel(spec.model), now: () => new Date(now()), maySchedule: gate.mayStart, fresh: gate.fresh });
+    await opened.initialize();
+    const conversations = opened.controls;
     const recover = gate.run;
     async function deliver(event: MarketEvent): Promise<void> {
       // Commit durable admission only. The event pump can ACK immediately; a slow
@@ -328,8 +333,10 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       markChecked: async (id) => { await conversation.commit(async (tx) => { (await tx.doc(Operator)).checked[id] = new Date(now()).toISOString(); }, context); },
     };
     // Stored entries, not the model's context, so turns from before a reset still show.
-    async function transcript(limit: number): Promise<Message[]> {
-      const page = await conversation.entries({ order: "descending" }, limit, undefined, context);
+    async function transcript(limit: number, id: ConversationId = conversation.id): Promise<Message[]> {
+      const target = id === conversation.id ? conversation : await owner.conversation(id, context);
+      if (!target) throw new Error(`no conversation ${String(id)}`);
+      const page = await target.entries({ order: "descending" }, limit, undefined, context);
       return [...page.items].reverse().flatMap((entry) => entry.model ?? []);
     }
     let closing: Promise<void> | undefined;
@@ -344,7 +351,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       releaseInitialHold: gate.releaseInitial,
       waitForIdle: () => conversation.waitForIdle(context),
       quiesce,
-      openConversation: (id) => owner.conversation(id, context),
+      conversations,
       close: async () => {
         if (closed) return;
         closing ??= (async () => {
