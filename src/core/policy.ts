@@ -4,7 +4,7 @@ import { runCli, stageArtifacts, type CliResult, type Command, type Outcome } fr
 import { agentDirectory } from "./folder.js";
 import { clearOwnUploads, resolveArtifacts, type ResolvedFile } from "./artifacts.js";
 import { moneyPreflight, withOptions, reserve, recheck, settle, today, type Action, type Ledger, type Sample } from "./money.js";
-import { addNote, removeNote } from "./notes.js";
+import { addNote, noteReads, removeNote } from "./notes.js";
 import { FROZEN, Operator } from "./operator.js";
 import { prepare, UUID } from "./tools.js";
 import type { Json, Limits, Runtime } from "./types.js";
@@ -108,7 +108,9 @@ export function marketplacePolicy(o: PolicyOptions) {
           const state = await tx.doc(Policy);
           const before = state.memory.length;
           if (tool === "remember") addNote(state.memory, input.note as string);
-          // Notes number from 1, as the prompt shows them.
+          // Notes number from 1, as the prompt shows them. Another conversation or the owner may
+          // have moved the numbering since this turn read it, so the text must still match.
+          else if (!noteReads(state.memory, input.index as number, input.text as string)) return { refused: `note ${input.index} no longer reads that, so nothing was forgotten. Your notes changed; read them again before you forget one.` };
           else removeNote(state.memory, input.index as number);
           if (state.memory.length !== before) state.memoryRevision = (state.memoryRevision ?? 0) + 1;
           return { ok: true };

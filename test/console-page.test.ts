@@ -1876,7 +1876,7 @@ const notesPage = (notes: string[], answer: () => Promise<Response>) => {
   return { page, calls, block, notice: () => block().querySelector('.note-notice')! };
 };
 
-it("edits a note in place, saying it waits for the agent's turn to end", async () => {
+it("edits a note in place and shows no waiting notice, because the write lands at once", async () => {
   let answer = (_: Response) => {};
   const { page, calls, block, notice } = notesPage(['Use US spelling'], () => new Promise((resolve) => { answer = resolve; }));
   expect(block().textContent).toContain('the agent adds these, you can edit or remove them');
@@ -1886,7 +1886,7 @@ it("edits a note in place, saying it waits for the agent's turn to end", async (
   expect(editor.getAttribute('value')).toBe('Use US spelling');
   editor.listeners.input[0]({ target: { value: 'Use US spelling everywhere' } });
   editor.closest('form')!.listeners.submit[0]({ preventDefault() {} });
-  expect(notice().textContent).toBe('Saves when the agent finishes its current turn.');
+  expect(notice().textContent).toBe('');
   answer(new Response(null, { status: 204 }));
   await settle();
   expect(calls).toEqual([['PUT', '/api/agents/shop/notes/0', { expect: 'Use US spelling', text: 'Use US spelling everywhere', revision: 4 }]]);

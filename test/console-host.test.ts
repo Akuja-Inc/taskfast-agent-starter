@@ -598,9 +598,9 @@ it("streams a real store's commits, and closes its streams before the store at r
   expect(order).toEqual(["open me", "unwatch me", "close me", "open me", "unwatch me", "close me"]);
 });
 
-// gh#125: an owner's note write waits for the agent's turn to end, then checks what the
-// agent changed in that turn, and an edited note survives a reopen into the next prompt.
-it("holds an owner's note removal until the turn ends, refuses it when the turn changed the notes, and keeps an edit across a reopen", async () => {
+// AGENTS.md, Policy is permanent: an owner's note write lands at once, even in a running turn,
+// the turn's forget then names a note that moved and is refused, and an edit survives a reopen.
+it("applies an owner's note removal during a running turn, refuses the turn's forget of the moved note, and keeps an edit across a reopen", async () => {
   const dir = folders("me");
   const faux = fauxProvider({ models: [{ id: "test" }] });
   const models = createModels();
@@ -613,8 +613,8 @@ it("holds an owner's note removal until the turn ends, refuses it when the turn 
     // The opening ping: the agent writes two notes.
     fauxAssistantMessage([fauxToolCall("remember", { note: "Alpha" }), fauxToolCall("remember", { note: "Beta" })], { stopReason: "toolUse" }),
     fauxAssistantMessage("Noted."),
-    // An event's turn holds here, then forgets note 1, which moves Beta to number 1.
-    async () => { entered(); await gate; return fauxAssistantMessage([fauxToolCall("forget", { index: 1 })], { stopReason: "toolUse" }); },
+    // An event's turn holds here, then forgets note 1 as "Alpha", after the owner removed Alpha and moved Beta to number 1.
+    async () => { entered(); await gate; return fauxAssistantMessage([fauxToolCall("forget", { index: 1, text: "Alpha" })], { stopReason: "toolUse" }); },
     fauxAssistantMessage("Forgot."),
     // The ping after the reopen reads the edited note.
     (context) => { prompts.push(JSON.stringify(context)); return fauxAssistantMessage("Read."); },
@@ -634,19 +634,16 @@ it("holds an owner's note removal until the turn ends, refuses it when the turn 
     await expect.poll(notes).toEqual(["Alpha", "Beta"]);
     await deliver!({ event_id: "hold-1", event: "message_received" });
     await inTurn;
-    // The prompt numbered Beta 2. The owner removes it while the turn runs.
-    let answered = false;
+    // The prompt numbered Alpha 1. The owner removes it while the turn runs, and it lands at once.
     const rendered = await revision();
-    const removal = send("DELETE", "/api/agents/me/notes/1", { expect: "Beta", revision: rendered }).then((response) => { answered = true; return response; });
-    // A failure here must still end the held turn, or the host never closes.
     try {
-      await sleep(200);
-      expect(answered).toBe(false);
-      expect(await notes()).toEqual(["Alpha", "Beta"]);
+      const removal = await send("DELETE", "/api/agents/me/notes/0", { expect: "Alpha", revision: rendered });
+      expect(removal.status).toBe(204);
+      expect(await notes()).toEqual(["Beta"]);
     } finally { release(); }
-    const refused = await removal;
-    expect(refused.status).toBe(409);
-    expect(await refused.json()).toEqual({ error: "notes changed; refresh" });
+    // The turn's forget still names note 1 as "Alpha": Beta now sits there, so nothing is dropped.
+    await expect.poll(() => faux.state.callCount).toBe(4);
+    await expect.poll(() => JSON.stringify(prompts)).toBeDefined();
     expect(await notes()).toEqual(["Beta"]);
     expect((await send("PUT", "/api/agents/me/notes/0", { expect: "Beta", revision: await revision(), text: "Beta,\nedited" })).status).toBe(204);
     expect(await notes()).toEqual(["Beta, edited"]);

@@ -13,6 +13,13 @@ export function replaceNote(notes: string[], number: number, text: string): void
   if (number >= 1 && number <= notes.length) notes[number - 1] = oneLine(text);
 }
 
+// Whether note `number` reads `text` now, as the prompt would show it. A number alone names
+// whatever note sits there at that moment, and any conversation or the owner can move it.
+export function noteReads(notes: readonly string[], number: number, text: string): boolean {
+  const note = notes[number - 1];
+  return note !== undefined && oneLine(note).trim() === oneLine(text).trim();
+}
+
 export function removeNote(notes: string[], number: number): void {
   if (number >= 1 && number <= notes.length) notes.splice(number - 1, 1);
 }

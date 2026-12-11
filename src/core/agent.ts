@@ -304,21 +304,21 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
           if (!Number.isSafeInteger(at.index) || at.index < 0) throw new Error("note index must be a nonnegative whole number");
           if (typeof at.expect !== "string") throw new Error("expect must be the current note text");
         }
-        const release = await quiesce(o.signal ?? new AbortController().signal);
-        try {
-          return await conversation.commit(async (tx) => {
-            const state = await tx.doc(Policy);
-            o.signal?.throwIfAborted();
-            if (o.ready && !o.ready()) return "not ready" as const;
-            if (at && (state.memory[at.index] !== at.expect || !revisionHolds(state.memoryRevision, at.revision))) return "changed" as const;
-            // The console counts notes from 0; the prompt numbers them from 1.
-            if (!at) addNote(state.memory, text as string);
-            else if (text === null) removeNote(state.memory, at.index + 1);
-            else replaceNote(state.memory, at.index + 1, text);
-            state.memoryRevision = (state.memoryRevision ?? 0) + 1;
-            return "done" as const;
-          }, context);
-        } finally { await release(); }
+        o.signal?.throwIfAborted();
+        // One commit checks readiness, the shown text and the notes revision, so no wait for idle:
+        // with several conversations the agent may never be idle, and forget checks its own text.
+        return conversation.commit(async (tx) => {
+          const state = await tx.doc(Policy);
+          o.signal?.throwIfAborted();
+          if (o.ready && !o.ready()) return "not ready" as const;
+          if (at && (state.memory[at.index] !== at.expect || !revisionHolds(state.memoryRevision, at.revision))) return "changed" as const;
+          // The console counts notes from 0; the prompt numbers them from 1.
+          if (!at) addNote(state.memory, text as string);
+          else if (text === null) removeNote(state.memory, at.index + 1);
+          else replaceNote(state.memory, at.index + 1, text);
+          state.memoryRevision = (state.memoryRevision ?? 0) + 1;
+          return "done" as const;
+        }, context);
       },
       events: eventWork.read,
       retryEvent: async (eventId) => {
