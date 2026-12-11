@@ -957,6 +957,8 @@ function listBody() {
   const chips = [["", "All", counts.needs + counts.active], ...Object.entries(c.byState).filter(([, n]) => n > 0).sort(([a], [b]) => stateRank(a) - stateRank(b) || (a < b ? -1 : 1)).map(([key, n]) => [key, key === "chats" ? "Chats" : stateLabel(key), n])];
   const needs = picked ? convList.needs : { rows: c.needs };
   const active = convList.active, done = convList.done;
+  // Any loaded section carries the same overview counts, so the fold shows its number without opening.
+  const earlierCounts = [done, active, needs].map((s) => s && s.counts).find((n) => n && n.doneEarlier !== undefined);
   const since = Date.now() - 86400000;
   const doneRows = (today) => done ? done.rows.filter((row) => (Date.parse(row.done ? row.done.at : row.activityAt) >= since) === today) : [];
   const fold = (which, title, msg, n) => el("details", { class: "fold", open: convList.open[which], ontoggle: (e) => {
@@ -973,7 +975,7 @@ function listBody() {
     convList.error ? el("div", { class: "error", role: "status", text: convList.error }) : null,
     listBand("Needs you", "holds until you answer", picked ? undefined : counts.needs),
     needs ? rowsOf(needs.rows, "needs", picked ? "No match needs you." : "Nothing waits on you.") : el("div", { class: "small", text: "Loading…" }),
-    !picked && counts.waiting > 0 ? [
+    !picked && c.line.total >= c.slots.limit ? [
       listBand("Model slots", c.slots.running.length + " of " + c.slots.limit + " running"), rowsOf(c.slots.running, "slots", "No conversation is running."),
       listBand("Waiting line", "starts as a slot frees", c.line.total), rowsOf(c.line.rows, "line", "Nobody waits.")] : null,
     listBand("Active", picked ? "matching rows" : counts.running + " running · " + counts.waiting + " waiting", picked ? undefined : counts.active),
@@ -981,7 +983,7 @@ function listBody() {
       el("div", { class: "more" }, el("span", { class: "num", text: "Showing " + active.rows.length.toLocaleString() + (picked ? "" : " of " + counts.active.toLocaleString()) + " · newest activity first" }), active.next ? moreButton("active", "active") : null))
       : el("div", { class: "small", text: "Loading…" }),
     fold("today", "Done today", "paid, rejected or closed · folds after a day", picked ? undefined : counts.doneToday),
-    fold("earlier", "Done earlier", "search to find", done && !picked ? done.counts.doneEarlier : undefined),
+    fold("earlier", "Done earlier", "search to find", !picked && earlierCounts ? earlierCounts.doneEarlier : undefined),
   ];
 }
 function convsColumn() {

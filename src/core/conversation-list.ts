@@ -1,10 +1,12 @@
-import { defineDoc, defineDocFamily } from "@earendil-works/pi-durable";
+import { defineDoc, defineDocFamily, type ConversationId, type Tx } from "@earendil-works/pi-durable";
 
 // The conversation list document and its row types, apart from conversations.ts so the run cap can read it.
 export type ConversationKind = "operator" | "job" | "event" | "background";
 // What kind of work waits for a model run; the waiting line serves operator work first (run-cap.ts).
 export type RunClass = ConversationKind;
-export type Needs = { kind: "question" | "refused" | "uncertain" | "abandoned"; text: string; options?: string[]; at: string };
+// `keys` are the `operator.checked` keys the note stands for (a ledger action key, or `event:<id>`): checking the
+// row marks them all checked, and checking one of them from the agent-level list clears the row.
+export type Needs = { kind: "question" | "refused" | "uncertain" | "abandoned"; text: string; options?: string[]; at: string; keys?: string[] };
 export type ConversationRow = {
   kind: ConversationKind;
   title: string;
@@ -49,3 +51,19 @@ export const Done = defineDocFamily<{ items: DoneRow[] }, string>({
   checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 50,
   initial: () => ({ items: [] }),
 });
+
+// Records what waits on the operator, in the caller's commit. A conversation the list does not name
+// has nobody to show it to, so nothing is written and the caller hears false.
+export async function setNeeds(tx: Tx, conversation: ConversationId, needs: Needs): Promise<boolean> {
+  const index = await tx.doc(Conversations);
+  const row = index.open[String(conversation)];
+  if (!row) return false;
+  // One slot: an unanswered question stays until the operator answers it, so a later note or question never replaces it.
+  if (row.needs?.kind === "question") return true;
+  // A note it replaces keeps its keys, so checking the row still checks what the earlier note stood for.
+  const keys = [...new Set([...(row.needs?.keys ?? []), ...(needs.keys ?? [])])];
+  row.needs = { ...needs, ...(keys.length ? { keys } : {}) };
+  row.activityAt = needs.at;
+  index.revision++;
+  return true;
+}

@@ -6,7 +6,7 @@ import { Conversations, Done, Route, type ConversationKind, type ConversationRow
 import type { CliResult } from "./cli.js";
 import type { EventWork } from "./events.js";
 import type { Action } from "./money.js";
-import { MESSAGE_PREFIX, type OperatorQueue } from "./operator.js";
+import { MESSAGE_PREFIX, Operator, type OperatorQueue } from "./operator.js";
 import type { RunCap } from "./run-cap.js";
 import { openWorkSummary, SUMMARY_MAX_BYTES, SUMMARY_OPENING } from "./summary.js";
 import type { Limits, MarketEvent } from "./types.js";
@@ -47,20 +47,6 @@ export const PUSHED_ROWS = 20;
 export const PAGE_MONTHS = 12;
 const DAY_MS = 24 * 3600_000;
 export type CreateResult = { id: ConversationId };
-
-// Records what waits on the operator, in the caller's commit. A conversation the list does not name
-// has nobody to show it to, so nothing is written and the caller hears false.
-export async function setNeeds(tx: Tx, conversation: ConversationId, needs: Needs): Promise<boolean> {
-  const index = await tx.doc(Conversations);
-  const row = index.open[String(conversation)];
-  if (!row) return false;
-  // One slot: an unanswered question stays until the operator answers it, so a later note or question never replaces it.
-  if (row.needs?.kind === "question") return true;
-  row.needs = needs;
-  row.activityAt = needs.at;
-  index.revision++;
-  return true;
-}
 
 export interface ConversationsHost {
   harness: Pick<Harness, "conversation" | "createConversation" | "inspect" | "snapshot">;
@@ -120,7 +106,8 @@ export interface ConversationControls {
   clear(id: ConversationId, o: { revision: number }): Promise<"done" | "not_found" | "changed" | "question">;
   // What the console pushes with every view: counts, the newest Needs-you rows, the run slots and the waiting line.
   // Reads the list and at most the two month archives that hold the last 24 hours.
-  overview(): Promise<Overview>;
+  // `find` also answers that conversation, from the same list read, as `found`.
+  overview(o?: { find: ConversationId }): Promise<Overview & { found?: Selected }>;
   // One page of a section, filtered by job state (or "chats") and by text in the title or task ID.
   page(query: PageQuery): Promise<ListPage>;
   // An open conversation, else the newest archived row with that ID; undefined when neither names it.
@@ -298,13 +285,17 @@ export function openConversations(host: ConversationsHost) {
       if (revision !== index.revision) return "changed" as const;
       if (row.needs?.kind === "question") return "question" as const;
       if (!row.needs) return "done" as const;
+      // The row and the agent-level checked list change together: checking the one is checking the other.
+      const checked = (await tx.doc(Operator)).checked;
+      for (const key of row.needs.keys ?? []) checked[key] = iso();
       delete row.needs;
       row.activityAt = iso();
       index.revision++;
       return "done" as const;
     }, context),
-    overview: async () => {
-      const { index, rows, line } = await current();
+    overview: async (o) => {
+      const read = await current();
+      const { index, rows, line } = read;
       const since = host.now().getTime() - DAY_MS;
       const { needs, active, byState } = sections(rows);
       const doneToday = (await doneRows(recentMonths())).filter((row) => Date.parse(row.doneAt) >= since).length;
@@ -316,6 +307,7 @@ export function openConversations(host: ConversationsHost) {
         counts: { needs: needs.length, active: active.length, doneToday, running: running.length, waiting: line.length }, byState,
         needs: needs.slice(0, PUSHED_ROWS).map(listRow), slots: { limit: host.cap.limit, running: running.map(listRow) },
         line: { total: line.length, rows: waiting.slice(0, PUSHED_ROWS).map(listRow) },
+        ...(o ? { found: await findIn(rows, o.find, { recent: true }) } : {}),
       };
     },
     page: async ({ section, state, q, cursor }) => {
@@ -323,54 +315,62 @@ export function openConversations(host: ConversationsHost) {
       const since = host.now().getTime() - DAY_MS;
       const { needs, active, byState } = sections(rows);
       const all = await allMonths();
-      // Counting Done earlier reads every month once; nothing else does.
-      const archived = await doneRows(all);
-      const doneToday = archived.filter((row) => Date.parse(row.doneAt) >= since).length;
-      const counts = { needs: needs.length, active: active.length, doneToday, doneEarlier: archived.length - doneToday };
+      // Counting reads this and last month every time; an older month never changes, so it is read once and its count kept.
+      const latest = pageMonths();
+      const recent = await doneRows(latest);
+      const missing = all.filter((key) => !latest.includes(key) && !pastCounts.has(key));
+      await Promise.all(missing.map(async (key) => { pastCounts.set(key, (await doneRows([key])).length); }));
+      const older = all.reduce((sum, key) => sum + (latest.includes(key) ? 0 : pastCounts.get(key)!), 0);
+      const doneToday = recent.filter((row) => Date.parse(row.doneAt) >= since).length;
+      const counts = { needs: needs.length, active: active.length, doneToday, doneEarlier: older + recent.length - doneToday };
       const text = q?.toLowerCase();
       const match = (row: { kind: ConversationKind; title: string; taskId?: string; jobState?: string }) =>
         (!state || (state === "chats" ? row.kind === "operator" : row.jobState === state))
         && (!text || row.title.toLowerCase().includes(text) || (row.taskId?.toLowerCase().includes(text) ?? false));
+      // A cursor is the sort key of the last row given, `<time>|<id>`: the next page starts strictly after it, so a row
+      // that moves or leaves between pages cannot repeat or skip another.
+      const key = cursor === undefined ? undefined : /^(\d{4}-\d{2}-\d{2}T[\d:.]{8,12}Z)\|(\d{1,9})$/.exec(cursor);
+      if (cursor !== undefined && !key) throw new RangeError("cursor is not one this list gave");
+      const after = (time: string, id: number) => !key || time < key[1]! || (time === key[1] && id < Number(key[2]));
       if (section !== "done") {
-        const offset = cursor === undefined ? 0 : Number(cursor);
-        if (!Number.isSafeInteger(offset) || offset < 0) throw new RangeError("cursor is not one this list gave");
-        const found = (section === "needs" ? needs : active).filter(match);
-        const next = offset + PAGE_ROWS < found.length ? String(offset + PAGE_ROWS) : undefined;
-        return { rows: found.slice(offset, offset + PAGE_ROWS).map(listRow), ...(next ? { next } : {}), counts, byState };
+        const stamp = (row: { activityAt: string; needs?: Needs }) => (section === "needs" ? row.needs!.at : row.activityAt);
+        const found = (section === "needs" ? needs : active).filter((row) => match(row) && after(stamp(row), row.id as number));
+        const shown = found.slice(0, PAGE_ROWS).map(listRow);
+        const last = shown.at(-1);
+        return { rows: shown, ...(found.length > PAGE_ROWS && last ? { next: `${stamp(last)}|${last.id}` } : {}), counts, byState };
       }
-      // A Done cursor is `<month>:<rows of that month already passed>`; months go newest first, at most 12 a request.
-      const at = /^(\d{4}-\d{2}):(\d{1,9})$/.exec(cursor ?? `${all[0]}:0`);
-      const start = at ? all.indexOf(at[1]) : -1;
-      if (!at || start < 0) throw new RangeError("cursor is not one this list gave");
+      // Done goes newest month first, newest row first, at most 12 months a request.
+      const start = key ? all.indexOf(key[1]!.slice(0, 7)) : 0;
+      if (start < 0) throw new RangeError("cursor is not one this list gave");
       const found: ListRow[] = [];
-      let skip = Number(at[2]);
-      for (const month of all.slice(start, start + PAGE_MONTHS)) {
-        const items = [...((await harness.snapshot(Done, month, context))?.items ?? [])].reverse();
-        for (let n = skip; n < items.length; n++) {
-          if (!match(items[n])) continue;
-          if (found.length === PAGE_ROWS) return { rows: found, next: `${month}:${n}`, counts, byState };
-          found.push(doneRow(items[n]));
+      for (const key of all.slice(start, start + PAGE_MONTHS)) {
+        const items = [...((await harness.snapshot(Done, key, context))?.items ?? [])].sort((a, b) => (a.doneAt < b.doneAt ? 1 : a.doneAt > b.doneAt ? -1 : b.id - a.id));
+        for (const item of items) {
+          if (!match(item) || !after(item.doneAt, item.id)) continue;
+          if (found.length === PAGE_ROWS) return { rows: found, next: `${found.at(-1)!.done!.at}|${found.at(-1)!.id}`, counts, byState };
+          found.push(doneRow(item));
         }
-        skip = 0;
       }
-      const after = all[start + PAGE_MONTHS];
-      return { rows: found, ...(after ? { next: `${after}:0` } : {}), counts, byState };
+      // Twelve months passed with room left: resume at the end of the next month, which is after nothing in it but before every older row.
+      const more = all[start + PAGE_MONTHS];
+      return { rows: found, ...(more ? { next: `${more}-31T23:59:59.999Z|999999999` } : {}), counts, byState };
     },
-    find: async (id, o = {}) => {
-      const listed = (await current()).rows.find((row) => row.id === id);
-      let found: ListRow | undefined = listed && listRow(listed);
-      // A job listed again keeps its old archive row, so the open row wins, then the newest archived one.
-      for (const month of found ? [] : o.recent ? recentMonths() : await allMonths()) {
-        const item = [...((await harness.snapshot(Done, month, context))?.items ?? [])].reverse().find((row) => row.id === id);
-        if (item) { found = doneRow(item); break; }
-      }
-      if (!found) return undefined;
-      const bytes = await startedWith(id);
-      return { ...found, ...(bytes === undefined ? {} : { startedWith: { bytes, max: SUMMARY_MAX_BYTES } }) };
-    },
+    find: async (id, o = {}) => findIn((await current()).rows, id, o),
     ofAction: async (key) => (await harness.snapshot(Route, `action:${key}`, context))?.conversation,
   };
 
+  async function findIn(rows: ConversationListing[], id: ConversationId, o: { recent?: boolean }): Promise<Selected | undefined> {
+    const listed = rows.find((row) => row.id === id);
+    let found: ListRow | undefined = listed && listRow(listed);
+    // A job listed again keeps its old archive row, so the open row wins, then the newest archived one.
+    for (const month of found ? [] : o.recent ? recentMonths() : await allMonths()) {
+      const item = [...((await harness.snapshot(Done, month, context))?.items ?? [])].reverse().find((row) => row.id === id);
+      if (item) { found = doneRow(item); break; }
+    }
+    if (!found) return undefined;
+    const bytes = await startedWith(id);
+    return { ...found, ...(bytes === undefined ? {} : { startedWith: { bytes, max: SUMMARY_MAX_BYTES } }) };
+  }
   // The list with each row's state, newest activity first. Running means a live task or a placed input; a queued input
   // left by a failed run is a stall, not a run.
   async function current() {
@@ -420,6 +420,9 @@ export function openConversations(host: ConversationsHost) {
     }
   }
   // The month archives that can hold a row finished in the last 24 hours: this month, and the last one early on its first day.
+  const pastCounts = new Map<string, number>();
+  // This month and the one before it, always: the only months a page reads again.
+  const pageMonths = (): string[] => [month(host.now().getTime()), month(Date.UTC(host.now().getUTCFullYear(), host.now().getUTCMonth() - 1, 1))];
   const recentMonths = (): string[] => [...new Set([month(host.now().getTime()), month(host.now().getTime() - DAY_MS)])];
   const doneRows = async (months: string[]): Promise<DoneRow[]> => (await Promise.all(months.map((key) => harness.snapshot(Done, key, context)))).flatMap((doc) => doc?.items ?? []);
   // The UTF-8 size of the open-work summary that opened the conversation: its first input starts with the summary,
@@ -515,9 +518,9 @@ export function openConversations(host: ConversationsHost) {
       if (made.created) host.kick();
       return { ...made, own: made.id === from };
     }),
-    // One check-in conversation at most: none opens while one is open or waiting.
+    // One check-in conversation at most: none opens while one is open or waiting. One that asked a question still counts; one held open by an uncertain, refused or abandoned note does not, or one uncertain write would stop every later check-in.
     checkin: (text: string): Promise<ConversationId | undefined> => onLine(async () => {
-      if (Object.values((await read()).open).some((row) => row.kind === "event" && row.title === CHECKIN)) return undefined;
+      if (Object.values((await read()).open).some((row) => row.kind === "event" && row.title === CHECKIN && (!row.needs || row.needs.kind === "question"))) return undefined;
       const made = await openShort(`checkin:${randomUUID()}`, CHECKIN, text);
       host.kick();
       return made.id;
@@ -572,4 +575,4 @@ export function openConversations(host: ConversationsHost) {
   return { controls, initialize, advance, wanting, ...routing };
 }
 
-export { Conversations, Route, type ConversationKind, type ConversationRow, type Needs, type RunClass } from "./conversation-list.js";
+export { Conversations, Route, setNeeds, type ConversationKind, type ConversationRow, type Needs, type RunClass } from "./conversation-list.js";

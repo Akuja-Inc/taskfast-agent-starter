@@ -2982,12 +2982,12 @@ describe("console page with many conversations", () => {
   });
 
   it("plan 7.12 list: renders Needs you, slots, the waiting line, Active and Done with their counts, and chips only for states with a count", async () => {
-    const fake = host(activePage, { "?c=21": listView(crm) });
+    const fake = host(activePage, { "?c=21": listView(crm, { conversations: overview({ line: { total: 3, rows: [transcribe] } }) }) });
     const page = boot(fake, "/agents/shop?c=21");
     await settle(); await settle();
     const list = page.app.querySelector("section.convs")!;
     const bands = list.querySelectorAll(".band").map(text);
-    expect(bands).toEqual(["Needs youholds until you answer3", "Model slots3 of 3 running", "Waiting linestarts as a slot frees1", "Active3 running · 1 waiting243"]);
+    expect(bands).toEqual(["Needs youholds until you answer3", "Model slots3 of 3 running", "Waiting linestarts as a slot frees3", "Active3 running · 1 waiting243"]);
     expect(list.querySelectorAll(".chip").map(text)).toEqual(["All246", "Bid placed168", "Assigned21", "In review14", "Settling6", "Disputed1", "Posted9", "Chats4"]);
     const needs = list.querySelectorAll(".row.attn");
     expect(needs.map((node) => node.querySelector(".title")!.textContent)).toEqual([asked.title, stopped.title, uncertain.title]);
@@ -2997,13 +2997,41 @@ describe("console page with many conversations", () => {
     expect(list.querySelector('.row[data-focus="conv:active:20"] .run')!.textContent).toBe("Running");
     expect(list.querySelector('.row[data-focus="conv:active:21"]')!.getAttribute("aria-current")).toBe("true");
     expect(list.querySelector(".more")!.textContent).toContain("Showing 4 of 243");
-    expect(list.querySelectorAll("details.fold summary").map(text)).toEqual(["Done todaypaid, rejected or closed · folds after a day58", "Done earliersearch to find"]);
+    expect(list.querySelectorAll("details.fold summary").map(text)).toEqual(["Done todaypaid, rejected or closed · folds after a day58", "Done earliersearch to find2,914"]);
     // No amount or due time is stored, so none is shown.
     expect(list.querySelectorAll(".meta").map(text).join(" ")).not.toMatch(/\$|due /);
     // Broken precondition: no one waits, so the slot and line bands go.
     page.acceptView(listView(crm, { conversations: overview({ counts: { needs: 3, active: 243, doneToday: 58, running: 3, waiting: 0 }, line: { total: 0, rows: [] } }) }));
     expect(page.app.querySelectorAll("section.convs .band").map(text)).toEqual(["Needs youholds until you answer3", "Active3 running · 0 waiting243"]);
     expect(fake.unexpected).toEqual([]);
+  });
+
+  it("plan 7.12 list: the Model slots and Waiting line bands show only when the waiting line is at least as big as the slot cap", async () => {
+    const bandsAt = async (total: number) => {
+      const fake = host(activePage, { "?c=21": listView(crm, { conversations: overview({ line: { total, rows: total ? [transcribe] : [] } }) }) });
+      const page = boot(fake, "/agents/shop?c=21");
+      await settle(); await settle();
+      expect(fake.unexpected).toEqual([]);
+      return page.app.querySelectorAll("section.convs .band").map((node) => node.querySelector(".band-title span")!.textContent);
+    };
+    // Passing example: the backlog equals the cap (3).
+    expect(await bandsAt(3)).toEqual(["Needs you", "Model slots", "Waiting line", "Active"]);
+    // Broken precondition: one below the cap, then nobody waiting.
+    expect(await bandsAt(2)).toEqual(["Needs you", "Active"]);
+    expect(await bandsAt(0)).toEqual(["Needs you", "Active"]);
+  });
+
+  it("plan 7.12 list: the Done earlier count shows from any loaded section without opening the fold", async () => {
+    const fake = host(activePage, { "?c=21": listView(crm) });
+    const page = boot(fake, "/agents/shop?c=21");
+    await settle(); await settle();
+    const earlier = () => page.app.querySelectorAll("details.fold summary").map(text)[1];
+    // Only the active section is loaded (the fold is closed).
+    expect(earlier()).toBe("Done earliersearch to find" + (2914).toLocaleString());
+    // Broken precondition: a search is active, so the unfiltered count does not apply.
+    page.app.querySelector('input[type="search"]')!.listeners.input[0]({ target: { value: "crm" } });
+    await new Promise((done) => setTimeout(done, 300)); await settle();
+    expect(earlier()).toBe("Done earliersearch to find");
   });
 
   it("plan 7.12 search: sends q in the list request, never in the address, and drops a stale answer", async () => {
@@ -3236,9 +3264,17 @@ describe("console page with many conversations", () => {
 // regex below over PAGE's <style> block at the base commit (47f1e13) and pasting the sorted unique matches.
 const BASE_COLORS = ["#000000", "#0B0B0B", "#131311", "#14532D", "#17191c", "#1C1C19", "#1D4ED8", "#1D6B34", "#2A2D31", "#2B2000", "#2E5E8C", "#3A2E10", "#3D0E0C", "#3D3D38", "#4A4E55", "#56D364", "#5E5E56", "#7AA8FF", "#7C3AED", "#7F1D1D", "#A3A298", "#B3261E", "#B45309", "#B794F6", "#C9C8BE", "#D29922", "#E9E7DC", "#F2C14E", "#F2F1EA", "#F2F2EF", "#F85149", "#FDF3E3", "#FFCC00", "#FFF", "#FFFFFF", "rgba(11,11,11,.28)", "rgba(11,11,11,.72)", "rgba(242,241,234,.5)", "rgba(255,255,255,.28)"];
 const COLOR = /#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\([^)]*\)/g;
+// CSS named colors (red, rebeccapurple, ...) are colors too: any bare word in a color-bearing declaration that is not a keyword or unit.
+const COLOR_DECL = /(?:^|[;{\s])(?:color|background(?:-color)?|border(?:-(?:top|right|bottom|left))?(?:-color)?|outline(?:-color)?|fill|stroke|box-shadow)\s*:\s*([^;}]+)/g;
+const NOT_A_COLOR = new Set(["px", "em", "rem", "solid", "dashed", "dotted", "none", "transparent", "inherit", "currentcolor", "inset"]);
+const namedColors = (css: string) => [...css.matchAll(COLOR_DECL)].flatMap((m) => (m[1].replace(/(?:var|rgba?|hsla?)\([^)]*\)|#[0-9a-fA-F]+/g, "").match(/[a-zA-Z]+/g) ?? []).filter((w) => !NOT_A_COLOR.has(w.toLowerCase())));
 it("AGENTS.md console styles: the page adds no color outside the existing tokens", () => {
   const style = PAGE.slice(PAGE.indexOf("<style>"), PAGE.indexOf("</style>"));
   expect([...new Set(style.match(COLOR))].filter((color) => !BASE_COLORS.includes(color))).toEqual([]);
+  expect(namedColors(style)).toEqual([]);
+  // Broken precondition: a named color in a new rule is found, while keywords and tokens are not.
+  expect(namedColors(style + "\n.convs .x { color: red; }")).toEqual(["red"]);
+  expect(namedColors(".a { color: inherit; background: transparent; border: 1px solid currentColor; border-top: none; fill: var(--x); outline: 2px dashed #fff; }")).toEqual([]);
   // The one new color rule PAID needs is a token.
   expect(style).toContain(".convhead .titleline .tag.ok { background: var(--ok); }");
 });

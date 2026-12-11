@@ -2,7 +2,7 @@ import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, type Conversation, type ConversationId, type Harness, type SubmissionId } from "@earendil-works/pi-durable";
 import { createTimeout } from "retry";
 import { eventProblem } from "./event.js";
-import type { RunClass } from "./conversation-list.js";
+import { Conversations, setNeeds, type RunClass } from "./conversation-list.js";
 import type { Started } from "./run-cap.js";
 import type { Json, MarketEvent } from "./types.js";
 
@@ -69,7 +69,11 @@ export async function openEventWork(host: EventWorkHost) {
             const state = await tx.doc(Events);
             const event = state.events[id];
             if (result.status === "done") return state.events[id] = { ...event, kind: "done", submission: work.submission };
-            if (event.attempt >= EVENT_RETRY.retries) return state.events[id] = { ...event, kind: "abandoned", submission: work.submission };
+            if (event.attempt >= EVENT_RETRY.retries) {
+              // The operator sees it on the conversation the event ran in; `retry` or Mark checked clears it.
+              if (event.conversation !== undefined) await setNeeds(tx, event.conversation, { kind: "abandoned", text: `Event ${(event.event as { event?: unknown }).event ?? id} failed ${event.attempt + 1} model runs and was abandoned.`, at: new Date(now()).toISOString(), keys: [id] });
+              return state.events[id] = { ...event, kind: "abandoned", submission: work.submission };
+            }
             return state.events[id] = { kind: "admitted", event: event.event, attempt: event.attempt + 1, notBefore: now() + createTimeout(event.attempt, EVENT_RETRY), ...(event.conversation === undefined ? {} : { conversation: event.conversation }) };
           }, context);
           if (current.kind === "abandoned") log(`${id} abandoned after ${current.attempt + 1} failed model runs`);
@@ -104,6 +108,14 @@ export async function openEventWork(host: EventWorkHost) {
         const work = state.events[`event:${eventId}`];
         if (work?.kind !== "abandoned") throw new Error(`event ${eventId} is not abandoned`);
         // A new attempt number is a new request ID, not the failed run's dedupe key.
+        // A retried event is no longer abandoned: its row stops asking about it, and keeps any other key it still holds.
+        const index = await tx.doc(Conversations);
+        const needs = work.conversation === undefined ? undefined : index.open[String(work.conversation)]?.needs;
+        if (needs?.keys?.includes(`event:${eventId}`)) {
+          const left = needs.keys.filter((key) => key !== `event:${eventId}`);
+          if (left.length) needs.keys = left; else delete index.open[String(work.conversation)]!.needs;
+          index.revision++;
+        }
         state.events[`event:${eventId}`] = { kind: "admitted", event: work.event, attempt: work.attempt + 1, ...(work.conversation === undefined ? {} : { conversation: work.conversation }) };
       }, context);
     },

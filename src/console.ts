@@ -68,7 +68,7 @@ const MAX_BODY = 64 * 1024;
 const MAX_TEXT = 4000;
 const REQUEST_ID_PROBLEM = "requestId must be 1-100 letters, digits, - or _";
 const validRequestId = (value: unknown): value is string => typeof value === "string" && /^[\w-]{1,100}$/.test(value);
-const conversationNumber = (value: string): boolean => /^\d{1,15}$/.test(value) && Number.isSafeInteger(Number(value));
+const conversationNumber = (value: string): boolean => /^(0|[1-9]\d{0,14})$/.test(value) && Number.isSafeInteger(Number(value));
 const SECTIONS: readonly Section[] = ["needs", "active", "done"];
 // A burst of commits (a model's partial answers land every ~100 ms) becomes one view.
 export const COALESCE_MS = 250;
@@ -144,7 +144,8 @@ async function act(controls: ConsoleAgent["agent"]["operator"], action: string |
 export type ConsoleView = Awaited<ReturnType<typeof view>>;
 export async function view(env: Env, { id, spec, agent, host }: ConsoleAgent, at?: Selected) {
   const chosen = (at?.id ?? ROOT_CONVERSATION_ID) as ConversationId;
-  const [policy, operator, events, transcript, queued, overview, current] = await Promise.all([agent.status(), agent.operator.state(), agent.operator.events(), agent.transcript(TRANSCRIPT_ENTRIES, chosen), agent.operator.queued(), agent.conversations.overview(), agent.conversations.find(chosen, { recent: true })]);
+  const [policy, operator, events, transcript, queued, both] = await Promise.all([agent.status(), agent.operator.state(), agent.operator.events(), agent.transcript(TRANSCRIPT_ENTRIES, chosen), agent.operator.queued(), agent.conversations.overview({ find: chosen })]);
+  const { found: current, ...overview } = both;
   const found = current ?? at;
   // Archive is offered only where the host would do it: an open operator chat other than the root.
   const selected = found && { ...found, archivable: found.kind === "operator" && found.id !== ROOT_CONVERSATION_ID && found.state !== "done" };

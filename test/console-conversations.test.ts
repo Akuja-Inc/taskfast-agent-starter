@@ -6,13 +6,14 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { ROOT_CONVERSATION_ID, type ConversationId, type Tx } from "@earendil-works/pi-durable";
-import { startConsole, type ConsoleView } from "../src/console.js";
+import { startConsole, view as consoleView, type ConsoleView } from "../src/console.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "../src/core/agent.js";
 import type { CliResult } from "../src/core/cli.js";
 import { Conversations, Done, type ConversationRow, type DoneRow, type Index } from "../src/core/conversation-list.js";
 import type { ListPage } from "../src/core/conversations.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import { openAgentStorage } from "../src/core/storage.js";
+import { stubAgent, stubConversations } from "./agent-stub.js";
 import { example } from "./example.js";
 
 // The console API for many conversations (plan 7.12, slice 7 contract), against real SQLite and Pi stores and the
@@ -113,7 +114,7 @@ it("console conversations (contract: list pages and counts): Active pages 50 row
   expect(first.byState).toEqual({ "bid placed": 60, working: 60, chats: 1 });
   expect(first.rows).toHaveLength(50);
   expect(first.rows[0]).toMatchObject({ id: ids[119], kind: "job", state: "idle", taskId: "task-0119", jobState: "bid placed" });
-  expect(first.next).toBe("50");
+  expect(first.next).toBe(`${first.rows[49].activityAt}|${first.rows[49].id}`);
   const second = await k.page(`section=active&cursor=${first.next}`);
   expect(second.rows[0].id).toBe(ids[69]);
   const third = await k.page(`section=active&cursor=${second.next}`);
@@ -121,11 +122,11 @@ it("console conversations (contract: list pages and counts): Active pages 50 row
   expect(third.next).toBeUndefined();
   expect(new Set([...first.rows, ...second.rows, ...third.rows].map((row) => row.id)).size).toBe(121);
 
-  // Done pages newest month first, newest row first, and its cursor names the month and the rows already passed.
+  // Done pages newest month first, newest row first, and its cursor is the sort key of the last row given.
   const doneFirst = await k.page("section=done");
   expect(doneFirst.rows).toHaveLength(50);
-  expect(doneFirst.rows[0]).toMatchObject({ id: 7129, state: "done", done: { at: "2026-12-02T06:00:00.000Z" } });
-  expect(doneFirst.next).toBe("2026-10:16");
+  expect(doneFirst.rows[0]).toMatchObject({ id: 7003, state: "done", done: { at: "2026-12-11T06:00:00.000Z" } });
+  expect(doneFirst.next).toBe(`${doneFirst.rows[49].done!.at}|${doneFirst.rows[49].id}`);
   const doneSecond = await k.page(`section=done&cursor=${doneFirst.next}`);
   expect(doneSecond.rows).toHaveLength(24);
   expect(doneSecond.next).toBeUndefined();
@@ -177,7 +178,7 @@ it("console conversations (contract: section and state filters): needs, active a
   expect((await k.page("section=needs&state=chats")).rows).toEqual([]);
   expect((await k.page("section=active")).byState).toEqual({ "bid placed": 1, working: 1, chats: 2 });
 
-  for (const bad of ["", "section=later", "section=active&state=" + "s".repeat(41), "section=active&q=" + "q".repeat(201), "section=active&cursor=x", "section=done&cursor=50"]) {
+  for (const bad of ["", "section=later", "section=active&state=" + "s".repeat(41), "section=active&q=" + "q".repeat(201), "section=active&cursor=x", "section=active&cursor=50", "section=done&cursor=50", "section=done&cursor=2026-10:16"]) {
     const response = await k.get(`/conversations?${bad}`);
     expect(response.status, bad).toBe(400);
   }
@@ -355,6 +356,52 @@ it("console conversations (contract: bounded view): a view read touches at most 
   // The view already read June and May; the page reads the rest, and nothing before the list began.
   expect(new Set(k.counts.months)).toEqual(new Set(["2026-01", "2026-02", "2026-03", "2026-04"]));
   expect(k.unexpected).toEqual([]);
+});
+
+it("console conversations (contract: list cursors are keys): a row added between two pages repeats no row and skips none", async () => {
+  const clock = { at: Date.parse("2026-10-01T00:00:00Z") };
+  const k = await kit({ clock });
+  clock.at = Date.parse("2026-12-11T12:00:00Z");
+  const ids = await seed(k.agent, Array.from({ length: 60 }, (_, n) => job(n, "working")));
+  await edit(k.agent, async (_index, tx) => {
+    for (let n = 0; n < 40; n++) (await tx.doc(Done, "2026-12", "")).items.push(done(7000 + n, `2026-12-0${1 + (n % 9)}T06:00:00.000Z`));
+    for (let n = 0; n < 20; n++) (await tx.doc(Done, "2026-11", "")).items.push(done(7100 + n, `2026-11-0${1 + (n % 9)}T06:00:00.000Z`));
+  });
+  const first = await k.page("section=active");
+  const doneFirst = await k.page("section=done");
+  expect([first.rows.length, doneFirst.rows.length]).toEqual([50, 50]);
+  // Between pages: a new chat lands at the top of Active, and a Done row lands among the rows already given.
+  await chat(k.agent, "late-chat", "Late.");
+  await edit(k.agent, async (_index, tx) => { (await tx.doc(Done, "2026-12", "")).items.push(done(7999, "2026-12-09T07:00:00.000Z")); });
+  const second = await k.page(`section=active&cursor=${encodeURIComponent(first.next!)}`);
+  // 60 jobs and the root were listed when page one was read: every one appears once across the two pages.
+  expect([...first.rows, ...second.rows].map((row) => row.id).sort((a, b) => a - b)).toEqual([ROOT, ...ids].sort((a, b) => a - b));
+  const doneSecond = await k.page(`section=done&cursor=${encodeURIComponent(doneFirst.next!)}`);
+  expect(doneSecond.rows.map((row) => row.id).filter((id) => doneFirst.rows.some((row) => row.id === id))).toEqual([]);
+  expect(doneSecond.rows).toHaveLength(10);
+  expect(doneSecond.rows.map((row) => row.id)).not.toContain(7999);
+  expect(k.unexpected).toEqual([]);
+}, 60_000);
+
+it("console conversations (contract rule 2: c is a canonical whole number): c with a leading zero answers 400, like the page's own link rule", async () => {
+  const k = await kit();
+  expect((await k.get(`?c=${ROOT}`)).status).toBe(200);
+  for (const c of ["007", "0007", "00", "01"]) {
+    expect((await k.get(`?c=${c}`)).status, c).toBe(400);
+    expect((await k.get(`/stream?c=${c}`)).status, `stream ${c}`).toBe(400);
+  }
+  expect((await k.post("/conversations/007", { action: "archive", revision: await k.revision() })).status).toBe(400);
+  expect(k.unexpected).toEqual([]);
+});
+
+it("console conversations (one list read per view): a pushed view reads the conversation list once, for the counts and the selected row together", async () => {
+  const calls = { overview: 0, find: 0 };
+  const base = stubConversations();
+  const agent = stubAgent({ conversations: { ...base, find: async (...args) => { calls.find++; return base.find(...args); }, overview: async (o) => { calls.overview++; return base.overview(o); } } });
+  const spec = { ...parseAgentSpec(example("brisk-poster")), model: "faux:test" };
+  const shown = await consoleView("staging", { id: "me", spec, agent });
+  expect(calls).toEqual({ overview: 1, find: 0 });
+  expect(shown.selected).toMatchObject({ id: ROOT, title: "Earlier conversation" });
 });
 
 it("console conversations (contract rule 1, no GET writes): a view, a stream and a list page with c commit nothing; a write does", async () => {

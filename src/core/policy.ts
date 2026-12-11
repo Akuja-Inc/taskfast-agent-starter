@@ -5,8 +5,8 @@ import { agentDirectory } from "./folder.js";
 import { clearOwnUploads, resolveArtifacts, type ResolvedFile } from "./artifacts.js";
 import { moneyPreflight, withOptions, reserve, recheck, settle, today, type Action, type Ledger, type Sample } from "./money.js";
 import { addNote, noteReads, removeNote } from "./notes.js";
-import { Route } from "./conversation-list.js";
-import { setNeeds, type JobStart } from "./conversations.js";
+import { Route, setNeeds } from "./conversation-list.js";
+import type { JobStart } from "./conversations.js";
 import { FROZEN, Operator } from "./operator.js";
 import { askOptions, prepare, UUID } from "./tools.js";
 import type { Json, Limits, Runtime } from "./types.js";
@@ -37,6 +37,7 @@ function jobOf(starts: "bid" | "claim" | "post", input: Record<string, unknown>,
   return { taskId, side: "hire", state: "posted", title: String(input.title), line: `You posted task ${taskId}: ${String(input.title)}.` };
 }
 const context = BACKGROUND_CONTEXT;
+const UNCERTAIN = "the command may have reached the server. Counted, never retried.";
 export interface PolicyOptions {
   // The Session commit for the policy's own writes (identity, settling an interrupted action).
   // Any conversation may call `execute`; this one only supplies the commit line.
@@ -88,16 +89,24 @@ export function marketplacePolicy(o: PolicyOptions) {
     const result = await command(o.runtime, ["me"]);
     if (result.outcome !== "ok") throw new Error("cannot establish TaskFast agent identity from me");
     const agentId = agentIdentity(result.data);
+    // An interrupted write is shown on the conversation that reserved it. Read the route first and never create one:
+    // an action with no route has no conversation to tell.
+    const reserved = Object.entries((await o.read.snapshot(Policy, context))?.actions ?? {}).filter(([, action]) => action.status === "reserved").map(([key]) => key);
+    const routes = new Map<string, number>();
+    for (const key of reserved) { const route = await o.read.snapshot(Route, `action:${key}`, context); if (route) routes.set(key, route.conversation); }
     await commit(async (tx) => {
       const state = await tx.doc(Policy);
       if (state.identity && (state.identity.env !== o.runtime.env || state.identity.agentId !== agentId)) {
         throw new Error("agent store belongs to another TaskFast account or environment");
       }
       state.identity = { env: o.runtime.env, agentId };
-      for (const action of Object.values(state.actions)) {
+      for (const [key, action] of Object.entries(state.actions)) {
         // No local dispatch permit survives reopening. Its amount was already
         // committed when reserved, even if the CLI never started.
-        if (action.status === "reserved") action.status = "uncertain";
+        if (action.status !== "reserved") continue;
+        action.status = "uncertain";
+        const at = routes.get(key);
+        if (at !== undefined) await setNeeds(tx, at as ConversationId, { kind: "uncertain", text: UNCERTAIN, at: now().toISOString(), keys: [key] });
       }
     });
   }
@@ -199,7 +208,9 @@ export function marketplacePolicy(o: PolicyOptions) {
       // From here the amount is counted. Any exit before dispatch, such as an abort or a
       // commit Pi revoked, leaves the action uncertain and spent, never `reserved`.
       const settleWith = (outcome: Outcome, samples?: Record<string, Sample>) => o.conversation.commit(async (tx) => {
-        settle(await tx.doc(Policy), key, outcome, now().toISOString(), samples);
+        const at = now().toISOString();
+        settle(await tx.doc(Policy), key, outcome, at, samples);
+        if (outcome === "uncertain") await setNeeds(tx, conversation, { kind: "uncertain", text: `${tool}: ${UNCERTAIN}`, at, keys: [key] });
       }, context);
       try {
         // recheck: check again at dispatch, including midnight rollover and a freeze since

@@ -11,7 +11,7 @@ export function stubConversations(over: Partial<ConversationControls> = {}): Con
     archive: async () => "not_found", answer: async () => "not_found", clear: async () => "not_found", ofAction: async () => undefined,
     find: async (id) => id === 1 ? root : undefined,
     page: async ({ section }) => ({ rows: section === "active" ? [root] : [], counts: { ...counts, doneEarlier: 0 }, byState: { chats: 1 } }),
-    overview: async () => ({ revision: 1, default: 1, counts: { ...counts, running: 0, waiting: 0 }, byState: { chats: 1 }, needs: [], slots: { limit: 3, running: [] }, line: { total: 0, rows: [] } }),
+    overview: async (o) => ({ ...(o?.find === 1 ? { found: root } : {}), revision: 1, default: 1, counts: { ...counts, running: 0, waiting: 0 }, byState: { chats: 1 }, needs: [], slots: { limit: 3, running: [] }, line: { total: 0, rows: [] } }),
     ...over,
   };
 }

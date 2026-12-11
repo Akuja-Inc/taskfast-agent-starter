@@ -300,7 +300,7 @@ test("the focused composer sends steers, queue focus promotes by ID, and Setting
     keys.pressKey("p");
     await until((frame) => frame.includes("Queued messages · 0") && frame.includes("Direct API steer."));
     current = await api("");
-    expect(current.timeline.filter((turn) => turn.kind === "operator").map((turn) => turn.text)).toEqual([
+    expect(current.timeline.filter((turn) => turn.kind === "operator" && !turn.text.includes("[seed:")).map((turn) => turn.text)).toEqual([
       "Steer from the focused input.", "A follow-up to promote.", "Direct API steer.",
     ]);
 
@@ -399,7 +399,7 @@ test("retries an admitted steer without changing ID or mode, and reports a real 
     expect(setup.captureCharFrame()).toContain("The agent already has this message.");
     expect(promotions).toBe(1);
     current = await (await fetchReal(path, { headers })).json() as ConsoleView;
-    expect(current.timeline.filter((turn) => turn.kind === "operator").map((turn) => turn.text)).toEqual([
+    expect(current.timeline.filter((turn) => turn.kind === "operator" && !turn.text.includes("[seed:")).map((turn) => turn.text)).toEqual([
       "Keep this steer and its identity.", "A late selected follow-up.",
     ]);
   } finally { requests.mockRestore(); setup.renderer.destroy(); other.host.kill("SIGTERM"); }
@@ -452,7 +452,7 @@ test("withdraws queued follow-ups and steers while paused, restores visible focu
     expect(setup.captureCharFrame()).not.toContain("▶ Follow-up");
     keys.pressKey("p");
     await until((frame) => frame.includes("Queued messages · 0") && frame.includes("Keep this later follow-up."));
-    expect((await current()).timeline.filter((turn) => turn.kind === "operator").map((turn) => turn.text)).toEqual(["Keep this later follow-up."]);
+    expect((await current()).timeline.filter((turn) => turn.kind === "operator" && !turn.text.includes("[seed:")).map((turn) => turn.text)).toEqual(["Keep this later follow-up."]);
   } finally { setup.renderer.destroy(); other.host.kill("SIGTERM"); }
 }, 60_000);
 
@@ -514,7 +514,7 @@ test("keeps narrow queue withdrawal ID-bound through row shifts, pending repeats
     expect(setup.captureCharFrame()).toContain("Test dropped withdrawal reply.");
     keys.pressKey("p");
     await until((frame) => frame.includes("Queued messages · 0"));
-    const delivered = (await current()).timeline.filter((turn) => turn.kind === "operator").map((turn) => turn.text);
+    const delivered = (await current()).timeline.filter((turn) => turn.kind === "operator" && !turn.text.includes("[seed:")).map((turn) => turn.text);
     expect(delivered).toEqual(["Do not withdraw the replacement row."]);
   } finally { release(); requests.mockRestore(); setup.renderer.destroy(); other.host.kill("SIGTERM"); }
 }, 60_000);
@@ -1534,7 +1534,7 @@ test("reports a real withdrawal placement race as a notice without touching anot
     keys.pressKey("w");
     await until((frame) => frame.includes("The agent already has this message."));
     expect(statuses).toEqual([409]);
-    expect((await current()).timeline.filter((turn) => turn.kind === "operator").map((turn) => turn.text)).toEqual(["Placement wins this withdrawal."]);
+    expect((await current()).timeline.filter((turn) => turn.kind === "operator" && !turn.text.includes("[seed:")).map((turn) => turn.text)).toEqual(["Placement wins this withdrawal."]);
     await fetchReal(path + "/paused", { method: "POST", headers, body: JSON.stringify({ value: true }) });
     await fetchReal(path + "/messages", { method: "POST", headers, body: JSON.stringify({ requestId: "next-message", text: "Keep the next message queued." }) });
     await until((frame) => frame.includes("Queued messages · 1") && frame.includes("Keep the next message queued."));

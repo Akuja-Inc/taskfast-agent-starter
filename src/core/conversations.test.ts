@@ -8,11 +8,14 @@ import { afterEach, expect, it } from "vitest";
 import { example } from "../../test/example.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import type { CliResult } from "./cli.js";
-import { Conversations, type ConversationRow } from "./conversations.js";
+import { Conversations, openConversations, type ConversationRow } from "./conversations.js";
+import { Done } from "./conversation-list.js";
 import { Events } from "./events.js";
 import { FROZEN, Operator } from "./operator.js";
 import { Policy, Route } from "./policy.js";
 import { parseAgentSpec } from "./spec.js";
+import { openAgentStorage } from "./storage.js";
+import { EVENT_RETRY } from "./events.js";
 import type { Limits } from "./types.js";
 
 // The conversation list, creation, needs and answers, against real SQLite and Pi stores.
@@ -25,7 +28,8 @@ afterEach(async () => {
 });
 const agentId = "33333333-3333-4333-8333-333333333333";
 const post = { title: "Edit the guide", description: "Copy edit the short guide.", budget: "10.00", pickup_deadline_hours: 24 };
-async function kit(options: { dir?: string; limits?: Limits; command?: (args: string[]) => Promise<CliResult> } = {}) {
+async function kit(options: { dir?: string; limits?: Limits; command?: (args: string[]) => Promise<CliResult>; now?: () => Date } = {}) {
+  const counts = { commits: 0, batches: [] as string[] };
   let dir = options.dir;
   if (!dir) { dir = mkdtempSync(join(tmpdir(), "conversations-")); dirs.push(dir); }
   const faux = fauxProvider({ models: [{ id: "test" }] });
@@ -35,7 +39,14 @@ async function kit(options: { dir?: string; limits?: Limits; command?: (args: st
   const agent = await openMarketplaceAgent({
     storePath: join(dir, "state.sqlite"),
     spec: { ...parseAgentSpec(example("brisk-poster")), model: "faux:test", ...(options.limits ? { limits: options.limits } : {}) },
-    runtime: { env: "staging", configPath: join(dir, "config.json") }, models,
+    runtime: { env: "staging", configPath: join(dir, "config.json") }, models, ...(options.now ? { now: options.now, recoverEveryMs: 60_000 } : {}),
+    openStorage: async (file) => new Proxy(await openAgentStorage(file), {
+      get(target, key) {
+        const value: unknown = Reflect.get(target, key);
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]) => { if (key === "commit") { counts.commits++; counts.batches.push(JSON.stringify(args[0])); } return (value as (...a: unknown[]) => unknown).apply(target, args); };
+      },
+    }),
     command: async (_runtime, args): Promise<CliResult> => {
       calls.push(args);
       if (args[0] === "me") return { outcome: "ok", data: { profile: { id: agentId } } };
@@ -44,7 +55,7 @@ async function kit(options: { dir?: string; limits?: Limits; command?: (args: st
     },
   });
   agents.push(agent);
-  return { agent, faux, dir, calls };
+  return { agent, faux, dir, calls, counts };
 }
 const idle = async (agent: MarketplaceAgent, id: number) => (await agent.conversations.open(id as never))!.waitForIdle(context);
 const rowOf = async (agent: MarketplaceAgent, id: number) => (await agent.conversations.list()).find((row) => row.id === id);
@@ -277,4 +288,88 @@ it("conversations (plan 7.10): a crash after the opening input is submitted and 
   expect(second.faux.state.callCount).toBe(0);
   expect((await rowOf(second.agent, id))?.first).toBeUndefined();
   expect(userText(await second.agent.transcript(20, id as never)).split("Look at today's bids.").length - 1).toBe(1);
+});
+
+it("conversations (plan 7.2: a past month never changes): the second list page reads only this month and last month, and keeps the older counts", async () => {
+  const read: string[] = [];
+  const months: Record<string, { id: number; kind: "job"; title: string; createdAt: string; doneAt: string }[]> = {};
+  for (const month of ["2026-01", "2026-02", "2026-03", "2026-04", "2026-05", "2026-06"]) months[month] = [{ id: 9000 + Number(month.slice(5)), kind: "job", title: "Done", createdAt: `${month}-01T00:00:00.000Z`, doneAt: `${month}-01T00:00:00.000Z` }];
+  const root = { id: 0 as never, commit: async () => {} };
+  const conversations = openConversations({
+    harness: {
+      snapshot: async (def: unknown, ...rest: unknown[]) => {
+        if (def === Done) { read.push(rest[0] as string); return { items: months[rest[0] as string] ?? [] }; }
+        return { initialized: true, revision: 1, open: { 0: { kind: "operator", title: "Earlier", createdAt: "2026-01-15T00:00:00.000Z", activityAt: "2026-01-15T00:00:00.000Z" } } };
+      },
+      inspect: async () => ({ tasks: [], submissions: [] }),
+    } as never,
+    root: root as never, context, model: { provider: "faux", modelId: "test" }, now: () => new Date("2026-06-01T10:00:00Z"),
+    maySchedule: async () => true, fresh: async () => {}, queue: { admit: async () => ({}) } as never,
+    cap: { start: async () => ({ started: true }), waiting: async () => [], limit: 3 } as never,
+    work: async () => ({ actions: {}, spend: {}, events: {} }), kick: () => {}, readTask: async () => ({ outcome: "ok" }), agentId: async () => undefined,
+  });
+  const first = await conversations.controls.page({ section: "needs" });
+  expect(first.counts).toMatchObject({ doneToday: 1, doneEarlier: 5 });
+  expect(new Set(read)).toEqual(new Set(Object.keys(months)));
+  read.length = 0;
+  const second = await conversations.controls.page({ section: "needs" });
+  expect(second.counts).toMatchObject({ doneToday: 1, doneEarlier: 5 });
+  expect(read.sort()).toEqual(["2026-05", "2026-06"]);
+});
+
+// An event the model never completes: the run fails until the event is abandoned (plan 7.12).
+async function abandoned(clock: { at: number }) {
+  const k = await kit({ now: () => new Date(clock.at) });
+  k.faux.setResponses(Array.from({ length: EVENT_RETRY.retries + 1 }, () => fauxAssistantMessage("", { stopReason: "error", errorMessage: "scripted model failure" })));
+  await k.agent.deliver({ event_id: "stuck", event: "payment_signature_required" });
+  for (let n = 0; n <= 2 * EVENT_RETRY.retries; n++) { await k.agent.recover(); await k.agent.waitForIdle(); clock.at += 3_600_000; }
+  await k.agent.recover();
+  const work = (await k.agent.operator.events())["event:stuck"]!;
+  expect(work.kind).toBe("abandoned");
+  return { ...k, conversation: work.conversation as number };
+}
+// The commits since `from` that touch the checked list, and the ones that delete a row's needs: one commit does both or the records can part.
+const checkedWrites = (counts: { batches: string[] }, from: number) => counts.batches.slice(from).filter((batch) => batch.includes('"checked"'));
+const needsDeletes = (counts: { batches: string[] }, from: number) => counts.batches.slice(from).filter((batch) => batch.includes('["d",["open"') && batch.includes('"needs"]]'));
+const revisionOf = async (agent: MarketplaceAgent) => (await agent.conversations.overview()).revision;
+
+it("needs (plan 7.12: abandoned): an abandoned event shows on the conversation its record names, keyed by the event, and Mark checked on the row checks both records in one commit", async () => {
+  const k = await abandoned({ at: Date.parse("2026-10-13T12:00:00Z") });
+  const row = await rowOf(k.agent, k.conversation);
+  expect(row?.needs).toMatchObject({ kind: "abandoned", keys: ["event:stuck"] });
+  expect(row?.needs?.text).toContain("payment_signature_required");
+  // A stale revision changes neither record.
+  const stale = await revisionOf(k.agent);
+  await k.agent.conversations.create({ requestId: "bump", text: "Move the list." });
+  expect(await revisionOf(k.agent)).toBeGreaterThan(stale);
+  expect(await k.agent.conversations.clear(k.conversation as never, { revision: stale })).toBe("changed");
+  expect((await k.agent.operator.state()).checked).toEqual({});
+  expect((await rowOf(k.agent, k.conversation))?.needs?.kind).toBe("abandoned");
+  // The current revision clears the row and marks the key, in one commit.
+  const from = k.counts.batches.length;
+  expect(await k.agent.conversations.clear(k.conversation as never, { revision: await revisionOf(k.agent) })).toBe("done");
+  expect(checkedWrites(k.counts, from)).toHaveLength(1);
+  expect(checkedWrites(k.counts, from)).toEqual(needsDeletes(k.counts, from));
+  expect(Object.keys((await k.agent.operator.state()).checked)).toEqual(["event:stuck"]);
+  expect((await rowOf(k.agent, k.conversation))?.needs).toBeUndefined();
+});
+
+it("needs (plan 7.12: abandoned): marking the agent-level item checked clears its row in the same commit, and an unrelated key leaves the row", async () => {
+  const k = await abandoned({ at: Date.parse("2026-10-13T12:00:00Z") });
+  await k.agent.operator.markChecked("event:other");
+  expect((await rowOf(k.agent, k.conversation))?.needs?.kind).toBe("abandoned");
+  const from = k.counts.batches.length;
+  await k.agent.operator.markChecked("event:stuck");
+  expect(checkedWrites(k.counts, from)).toHaveLength(1);
+  expect(checkedWrites(k.counts, from)).toEqual(needsDeletes(k.counts, from));
+  expect(Object.keys((await k.agent.operator.state()).checked).sort()).toEqual(["event:other", "event:stuck"]);
+  expect((await rowOf(k.agent, k.conversation))?.needs).toBeUndefined();
+});
+
+it("needs (plan 7.12: abandoned): running the event again clears its row's abandoned note", async () => {
+  const k = await abandoned({ at: Date.parse("2026-10-13T12:00:00Z") });
+  expect((await rowOf(k.agent, k.conversation))?.needs?.kind).toBe("abandoned");
+  k.faux.setResponses([fauxAssistantMessage("Signed.")]);
+  await k.agent.operator.retryEvent("stuck");
+  expect((await rowOf(k.agent, k.conversation))?.needs).toBeUndefined();
 });
