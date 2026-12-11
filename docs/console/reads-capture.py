@@ -89,7 +89,7 @@ async def note_editing(page):
 
 
 async def note_waiting(page):
-    # The fixture holds this one write, as the host does while the agent's turn runs.
+    # The fixture holds this one write so the page stays in its saving state. The real host commits notes at once.
     await page.route('**/api/agents/editor/notes/0', lambda route: route.continue_(headers={**route.request.headers, 'x-fixture-hold': '1'}))
     await page.get_by_role('button', name='Save', exact=True).click()
     await expect(page.get_by_text('Saves when the agent finishes its current turn.')).to_have_count(0)

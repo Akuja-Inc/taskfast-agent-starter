@@ -39,4 +39,4 @@ hand:c9d87b391b41	hand	2026-11-16T04:30:00Z	lesson	.agents/lessons/contract-spec
 pr:185:worker-request-url	pr	2026-11-29T05:26:36Z	lesson	.agents/lessons/worker-request-url.md	Node Request normalizes its URL, so a raw-path test needs a request-shaped stub.
 hand:af7730b64419	hand	2026-12-03T18:02:44Z	lesson	.agents/lessons/tui-smoke-keys.md	mockInput.pressKey("escape") types the word into the focused editor; pressEscape() sends the key.
 hand:7fc6946ee447	hand	2026-12-07T21:14:19Z	lesson	.agents/lessons/bun-install.md	A pnpm left in package.json scripts makes bun install run pnpm; convert bun.lock from the pnpm lock, never re-resolve.
-hand:dae9bdd01a75	hand	2026-12-11T05:55:00Z	lesson	.agents/lessons/typecheck-stack-overflow.md	tsc can crash with a stack overflow, the same under bun, node and npx, when two errors print a recursive Pi type; fix recent edits one at a time.
+hand:13deebff46f1	hand	2026-12-11T05:55:00Z	lesson	.agents/lessons/typecheck-stack-overflow.md	tsc can crash with a stack overflow when two named edits print a recursive Pi type; undo edits one at a time.
