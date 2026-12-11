@@ -2895,9 +2895,10 @@ test("plan 7.12 TUI: m with no conversation on screen opens no editor, so a draf
     expect(notice).not.toContain("Your message to the agent");
     expect(d.setup.renderer.currentFocusedEditor).toBeNull();
     d.keys.pressKey(">");
-    await Bun.sleep(300);
+    await d.until((text) => text.includes("worker") && text.includes("ACTIVE ·") && !text.includes("Loading conversation"));
     d.keys.pressKey("<");
-    await d.until((text) => text.includes("Task 22222222"));
+    await d.until((text) => text.includes("shop") && text.includes("Task 22222222") && text.includes("NEEDS YOU"));
+    await settled(d);
     d.keys.pressKey("l");
     await moveTo(d, "Task 22222222");
     d.keys.pressEnter();
