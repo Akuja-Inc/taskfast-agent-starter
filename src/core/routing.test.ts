@@ -708,7 +708,7 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
     expect(await jobRow(k)).toBeUndefined();
   });
 
-  it("reads at most 5 stale bids per check-in, in the write lane, and the rest at the next one", async () => {
+  it("reads at most 5 stale bids per check-in, beside a held write, and the rest at the next one", async () => {
     const gate: { release?: () => void; hold?: Promise<void> } = {};
     const { k, clock } = await aged(async (args) => {
       if (args[0] === "bid" && gate.hold) await gate.hold;
@@ -717,14 +717,12 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
     const tasks = Array.from({ length: 6 }, (_, n) => `44444444-4444-4444-8444-44444444444${n}`);
     for (const task of tasks) await placeBid(k, task);
     clock.at += 8 * DAY;
-    // A bid held in the lane: the read waits behind it instead of running beside it.
     gate.hold = new Promise<void>((resolve) => { gate.release = resolve; });
     k.faux.setResponses([fauxAssistantMessage([fauxToolCall("bid_create", { task_id: "55555555-5555-4555-8555-555555555555", price: "40.00" })], { stopReason: "toolUse" }), fauxAssistantMessage("Bid placed."), fauxAssistantMessage("Hello job."), fauxAssistantMessage("Nothing.")]);
     void k.agent.conversations.create({ requestId: `held-${++serial}`, text: "Bid." });
     await vi.waitFor(() => expect(k.calls.filter((args) => args[0] === "bid")).toHaveLength(8));
     const ping = k.agent.ping();
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(reads(k)).toEqual([]);
+    await vi.waitFor(() => expect(reads(k)).toHaveLength(5));
     gate.release!();
     await ping;
     await k.agent.waitForIdle();
