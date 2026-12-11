@@ -4,12 +4,14 @@ export type ConsoleDestination = {
   open: string[];
   raw: string[];
   capability: { screen: "overview" | "import" | "skill" | "server" | "preset" | "review" | "taskfast" | "credential"; item: string; step: number };
+  // The selected conversation (`c`); null opens the agent's default one.
+  conversation: number | null;
   invalid: boolean;
 };
 
 /** Serialized into the console page. Only destination identities belong here. */
 export function consoleNavigation() {
-  const empty = (): ConsoleDestination => ({ agent: null, tab: "timeline", open: [], raw: [], capability: { screen: "overview", item: "", step: 0 }, invalid: false });
+  const empty = (): ConsoleDestination => ({ agent: null, tab: "timeline", open: [], raw: [], capability: { screen: "overview", item: "", step: 0 }, conversation: null, invalid: false });
   const agentName = (value: string) => !!value && value !== "." && value !== ".." && !/[\\/\u0000-\u001f\u007f]/.test(value);
   function read(pathname: string, search: string): ConsoleDestination {
     const route = empty();
@@ -19,7 +21,7 @@ export function consoleNavigation() {
       if (!route.agent || !agentName(route.agent)) route.invalid = true;
     }
     const query = new URLSearchParams(search);
-    const single = ["tab", "screen", "item", "step"];
+    const single = ["tab", "screen", "item", "step", "c"];
     for (const key of query.keys()) if (![...single, "open", "raw"].includes(key) || single.includes(key) && query.getAll(key).length !== 1) route.invalid = true;
     const tab = query.get("tab") ?? "timeline";
     if (tab === "timeline" || tab === "settings" || tab === "capabilities") route.tab = tab;
@@ -37,6 +39,12 @@ export function consoleNavigation() {
     const step = query.get("step") ?? "0";
     if (!["0", "1", "2"].includes(step)) route.invalid = true;
     else route.capability.step = Number(step);
+    // A conversation ID is a canonical whole number: no sign, no leading zero, no fraction.
+    const c = query.get("c");
+    if (c !== null) {
+      if (/^(0|[1-9]\d{0,14})$/.test(c) && Number.isSafeInteger(Number(c))) route.conversation = Number(c);
+      else route.invalid = true;
+    }
     if (route.tab !== "capabilities" && (query.has("screen") || query.has("item") || query.has("step"))) route.invalid = true;
     if (route.capability.screen !== "server" && route.capability.screen !== "preset" && query.has("step")) route.invalid = true;
     if (["overview", "review", "taskfast"].includes(screen) && item || ["skill", "credential", "preset"].includes(screen) && !item) route.invalid = true;
@@ -45,6 +53,7 @@ export function consoleNavigation() {
   function href(route: ConsoleDestination): string {
     const query = new URLSearchParams();
     if (route.tab !== "timeline") query.set("tab", route.tab);
+    if (route.conversation !== null) query.set("c", String(route.conversation));
     for (const key of route.open) query.append("open", key);
     for (const key of route.raw) query.append("raw", key);
     if (route.tab === "capabilities") {

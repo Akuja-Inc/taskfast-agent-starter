@@ -6,7 +6,7 @@ import { consoleProjection } from "./console-projection.js";
 import { consoleDrafts } from "./console-drafts.js";
 import { consoleSession } from "./console-session.js";
 import { foldPolls } from "./console-polling.js";
-import { MAX_INSTRUCTIONS, POLL_MINUTES } from "./core/spec.js";
+import { KEEP_DAYS, MAX_INSTRUCTIONS, POLL_MINUTES, RUNNING } from "./core/spec.js";
 
 // The page runs the same stream follower and markdown subset as the terminal UI.
 export const LIVE = follow.toString();
@@ -247,6 +247,64 @@ button.jump { display: none; position: absolute; left: 50%; top: -58px; transfor
 button.jump svg { transform: rotate(90deg); }
 body.away button.jump { display: inline-flex; }
 @media (max-width: 640px) { .railed { grid-template-columns: minmax(0, 1fr); } .rail { display: none; } form.composer .samples, form.composer .hint { display: none; } }
+/* Many conversations: the list, the selected conversation and the agent panel in a 1,600 px page. */
+header .row { max-width: 1600px; }
+.page.three { max-width: 1600px; display: grid; grid-template-columns: 360px minmax(0, 1fr) 300px; align-items: start; gap: 24px; }
+.page.three > main, .page.three > aside { min-width: 0; }
+.page.three > aside .band { position: static; }
+@media (max-width: 1100px) { .page.three { grid-template-columns: minmax(0, 1fr); } }
+.convs { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.convs-list { display: flex; flex-direction: column; gap: 12px; }
+.convs .band { position: static; padding: 6px 14px; min-height: 44px; }
+.convs .band-plate { min-width: 36px; height: 32px; font-size: 18px; }
+.convs .find { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.convs .search { display: block; position: relative; }
+.convs .search svg { position: absolute; left: 12px; top: 15px; color: var(--muted); }
+.convs .search input { padding-left: 36px; }
+.convs .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.convs .chip { min-height: 30px; padding: 0 10px; font-size: 13px; border-radius: 2px; border-color: var(--hairline); gap: 6px; }
+.convs .chip .num { color: var(--muted); }
+.convs .chip[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--panel); font-weight: 600; }
+.convs .chip[aria-pressed="true"] .num { color: inherit; opacity: .75; }
+.convs .rows { background: var(--panel); border: 1px solid var(--hairline); border-radius: 2px; display: flex; flex-direction: column; }
+.convs .row { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 4px 10px; align-items: start; padding: 10px 12px; text-decoration: none; color: var(--ink); }
+.convs .row + .row { border-top: 1px solid var(--hairline); }
+.convs .row.attn { background: var(--warn-bg); }
+.convs .row[aria-current="true"] { background: var(--yellow); color: #0B0B0B; }
+.convs .row[aria-current="true"] .meta, .convs .row[aria-current="true"] .when, .convs .row[aria-current="true"] .jstate, .convs .row[aria-current="true"] .why, .convs .row[aria-current="true"] .run, .convs .row[aria-current="true"] .wait { color: rgba(11,11,11,.72); }
+.convs .row[aria-current="true"] .run .dot { background: #0B0B0B; }
+.convs .row .title { font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.convs .row .meta { grid-column: 2 / -1; font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 2px 8px; }
+.convs .row .when { font-size: 12px; color: var(--muted); white-space: nowrap; padding-top: 2px; }
+.convs .row .why { grid-column: 2 / -1; font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
+.convs .jstate { font: 700 11px/1.6 var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--soft); }
+.convs .run { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; font-size: 12px; color: var(--ok); }
+.convs .run .dot { background: var(--ok); }
+.convs .wait { font-weight: 700; font-size: 12px; color: var(--warn); }
+.sq.job { background: var(--square); } .sq.event { background: var(--muted); }
+.convs .more { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--hairline); font-size: 13px; color: var(--muted); }
+.convs .more button { min-height: 32px; font-size: 13px; padding: 0 10px; }
+.convs .empty { padding: 10px 12px; font-size: 13px; color: var(--muted); }
+.convs details.fold > summary { list-style: none; display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 14px; background: var(--panel); border: 1px solid var(--hairline); border-radius: 2px; cursor: pointer; font-weight: 700; }
+.convs details.fold > summary::-webkit-details-marker { display: none; }
+.convs details.fold > summary .msg { font-weight: 500; color: var(--muted); flex: 1; }
+.convs details.fold[open] > .rows { border-top: none; }
+.convhead { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 6px 12px; align-items: start; }
+.convhead h1 { margin: 0; font-size: 20px; line-height: 1.25; letter-spacing: -.005em; overflow-wrap: anywhere; }
+.convhead .titleline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; }
+.convhead .titleline .tag.ok { background: var(--ok); }
+.convhead .facts { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--soft); }
+.convhead .acts { display: flex; gap: 8px; align-items: center; }
+.card.seed { background: var(--ground); }
+.seed summary { cursor: pointer; display: flex; gap: 10px; align-items: center; font-weight: 600; min-height: 32px; }
+.card.ask { border: 2px solid var(--ink); }
+.ask .q { font-size: 17px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.ask .opts { display: flex; flex-wrap: wrap; gap: 8px; }
+.slotbar { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 4px; }
+.slot { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; background: var(--square); color: #FFF; font-size: 13px; min-height: 56px; overflow-wrap: anywhere; }
+.slot b { font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--chrome-ok); }
+.slot.free { background: var(--ground); color: var(--muted); } .slot.free b { color: var(--muted); }
+.notice-wait { display: flex; gap: 12px; align-items: center; padding: 12px 16px; background: var(--warn-bg); border: 1px solid var(--warn); border-radius: 2px; font-size: 14px; }
 ${CAPABILITIES_CSS}
 </style>
 <script>try{var t=localStorage.getItem("tf-theme");if(t!=="dark"&&t!=="light")t=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";document.documentElement.dataset.theme=t;}catch(e){}</script>
@@ -272,7 +330,7 @@ const savedTabName = new URLSearchParams(location.search).get("tab");
 let navigationUrl = savedTabName && !initialDestination.invalid && savedTabName !== initialDestination.tab ? destinations.href(initialDestination) : location.pathname + location.search;
 history.replaceState({ consoleNavigation: navigationIndex }, "", navigationUrl);
 let token = store.get("token");
-const ui = { agent: initialDestination.agent || (initialDestination.invalid ? null : store.get("agent")), tab: initialDestination.tab, capability: initialDestination.capability, invalidDestination: initialDestination.invalid, open: new Set(initialDestination.open), raw: new Set(initialDestination.raw), folds: new Set(), checks: new Set(), draft: "", messageError: "", notices: new Map(), error: "", specDraft: null, reopening: false, focusComposer: true, scrollComposer: false, windowN: 12 };
+const ui = { agent: initialDestination.agent || (initialDestination.invalid ? null : store.get("agent")), tab: initialDestination.tab, conversation: initialDestination.conversation, missing: false, newChat: null, capability: initialDestination.capability, invalidDestination: initialDestination.invalid, open: new Set(initialDestination.open), raw: new Set(initialDestination.raw), folds: new Set(), checks: new Set(), draft: "", messageError: "", notices: new Map(), error: "", specDraft: null, reopening: false, focusComposer: true, scrollComposer: false, windowN: 12 };
 let revealLinkedPanels = true;
 let list = null, view = null;
 const drafts = new Map(), startupRequests = new Map();
@@ -280,10 +338,15 @@ const selected = () => list && list.agents.find((a) => a.id === ui.agent);
 const stateOf = (entry) => entry ? entry.state : "missing";
 const generationOf = (entry) => entry ? entry.generation : 0;
 const ready = () => stateOf(selected()) === "ready";
-const selectionKey = () => token && ready() ? token + " " + ui.agent + " " + generationOf(selected()) : null;
+// The list belongs to the agent; the view and its stream to one conversation of it.
+const listKey = () => token && ready() ? token + " " + ui.agent + " " + generationOf(selected()) : null;
+const selectionKey = () => { const key = listKey(); return key && ui.conversation !== null ? key + " c" + ui.conversation : key; };
+// The conversation the view shows; undefined before the view names one, which is the root's.
+const convId = () => view && view.selected ? view.selected.id : undefined;
+const shownId = () => ui.conversation ?? convId();
 function selectAgent(id) {
   if (id === ui.agent) return;
-  if (!navigate(destinationAt({ agent: id, open: [], raw: [] }))) {
+  if (!navigate(destinationAt({ agent: id, open: [], raw: [], conversation: null }))) {
     const selector = document.querySelector('select[aria-label="Agent"]'); if (selector) selector.value = ui.agent;
   }
 }
@@ -328,12 +391,15 @@ const ICON = {
   wrench: ["M22 6.5a5.5 5.5 0 01-7.6 5.07L8 18l-2.5 2.5a2.12 2.12 0 01-3-3L5 15l6.43-6.4A5.5 5.5 0 0117.5 1l-3 3 2.5 2.5 3-3c.33.63.5 1.32.5 2z"],
   x: ["M5.7 4.3L4.3 5.7 10.6 12l-6.3 6.3 1.4 1.4L12 13.4l6.3 6.3 1.4-1.4L13.4 12l6.3-6.3-1.4-1.4L12 10.6z"],
   pencil: ["M3 17.25V21h3.75L17.81 9.94l-3.75-3.75zM20.71 7.04a1 1 0 000-1.41l-2.34-2.34a1 1 0 00-1.41 0l-1.83 1.83 3.75 3.75z"],
+  job: ["M9 3h6a2 2 0 012 2v1h4a1 1 0 011 1v4H2V7a1 1 0 011-1h4V5a2 2 0 012-2zm0 2v1h6V5H9zM2 13h8v2h4v-2h8v6a1 1 0 01-1 1H3a1 1 0 01-1-1v-6z"],
 };
 // Stroke glyphs for plain controls outside pictogram squares.
 const GLYPH = {
   sun: ["M12 17a5 5 0 100-10 5 5 0 000 10z", "M12 1v2", "M12 21v2", "M4.2 4.2l1.4 1.4", "M18.4 18.4l1.4 1.4", "M1 12h2", "M21 12h2", "M4.2 19.8l1.4-1.4", "M18.4 5.6l1.4-1.4"],
   moon: ["M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"],
   chevron: ["M6 9l6 6 6-6"],
+  search: ["M11 18a7 7 0 100-14 7 7 0 000 14z", "M21 21l-5-5"],
+  plus: ["M12 5v14", "M5 12h14"],
 };
 // Built once per name and size, then cloned: render() rebuilds the page on every push.
 const picts = {};
@@ -392,9 +458,15 @@ function showError() {
   anchor.parentElement.insertBefore(el("div", { class: "page" }, el("div", { class: "error action-error", role: "alert", text: ui.error })), anchor);
 }
 async function act(method, action, body) {
-  try { ui.error = ""; await api(method, "/api/agents/" + encodeURIComponent(ui.agent) + "/" + action, body); await refresh(); }
+  try { ui.error = ""; await api(method, "/api/agents/" + encodeURIComponent(ui.agent) + "/" + action, body); await refresh(); return true; }
   // A 409 says the operator acted on stale state (the orders changed): show the reason over fresh data.
-  catch (error) { ui.error = error.status === 409 && error.message === "limits changed; refresh" ? "Limits changed in another tab or the terminal UI. The form keeps your edits; review them and save again." : error.message; render(); showError(); if (error.status === 409) await refresh(); }
+  catch (error) {
+    ui.error = error.status === 409 && error.message === "limits changed; refresh" ? "Limits changed in another tab or the terminal UI. The form keeps your edits; review them and save again."
+      : error.status === 409 && error.message === "conversations changed; refresh" ? "The conversation list changed first, in this page's stream, another tab or the terminal UI. Nothing was changed. Check the current list and try again."
+      : error.message;
+    render(); showError(); if (error.status === 409) await refresh();
+    return false;
+  }
 }
 // Orders and the owner's note writes apply from the agent's next turn, apart from Save &
 // reopen, so a change reports beside its list rather than in the page error. done()
@@ -452,7 +524,7 @@ const capabilities = (${capabilitiesPage.toString()})({ el, api, readFolder: ${r
   writeDestination();
 } });
 function destination() {
-  return { agent: ui.agent, tab: ui.tab, open: [...ui.open], raw: [...ui.raw], capability: ui.capability, invalid: ui.invalidDestination };
+  return { agent: ui.agent, tab: ui.tab, open: [...ui.open], raw: [...ui.raw], capability: ui.capability, conversation: ui.conversation, invalid: ui.invalidDestination };
 }
 // Another page of the console: a fresh capability screen and a valid destination.
 const destinationAt = (change) => ({ ...destination(), capability: destinations.empty().capability, invalid: false, ...change });
@@ -480,10 +552,18 @@ function navigate(next, traversed = false) {
     drafts.set(ui.agent, { draft: ui.draft, messageError: ui.messageError });
     Object.assign(ui, drafts.get(next.agent) || { draft: "", messageError: "" });
     ui.agent = next.agent;
+    ui.conversation = next.conversation; ui.newChat = null;
+    resetList();
     if (ui.agent) store.set("agent", ui.agent); else store.drop("agent");
     view = null;
     ui.windowN = 12;
     ui.folds.clear(); ui.checks.clear();
+  } else if (next.conversation !== ui.conversation) {
+    // Each conversation keeps its own unsent draft; naming the conversation already shown keeps it.
+    const moved = next.conversation !== shownId();
+    if (moved) drafts.set(draftKey(), { draft: ui.draft, messageError: ui.messageError });
+    ui.conversation = next.conversation;
+    if (moved) Object.assign(ui, drafts.get(draftKey()) || { draft: "", messageError: "" });
   }
   ui.tab = next.tab; ui.capability = next.capability; ui.invalidDestination = next.invalid;
   ui.open = new Set(next.open); ui.raw = new Set(next.raw); ui.error = "";
@@ -548,8 +628,20 @@ let detailRequest = null, rosterRequest = null;
 const lag = { orders: 0, notes: 0 }; // local bumps after our own writes; only a host list counts as newer
 function takeView(next) {
   if (view && (next.operator.orderRevision < view.operator.orderRevision || next.notesRevision < view.notesRevision)) return false;
+  const opening = !view || !!view.switching;
   view = next; lag.orders = lag.notes = 0;
   writes.viewed("orders", items("orders").length); writes.viewed("notes", items("notes").length);
+  // A link without c opens the agent's default conversation: the newest that needs you, else the newest active one.
+  // When the view without c already shows it, nothing changes. Otherwise only the address bar changes (replaced, so
+  // Back does not loop) and the stream follows the default; nothing is written.
+  // Only the view a link opens: a later push never moves the operator to another conversation.
+  if (opening && ui.conversation === null && next.conversations && next.selected && next.conversations.default !== next.selected.id) {
+    ui.conversation = next.conversations.default;
+    writeDestination(true);
+    // After the caller has read this view: switching streams drops it.
+    queueMicrotask(() => { syncSelection(); render(); });
+  }
+  syncList();
   render();
   return true;
 }
@@ -557,29 +649,93 @@ function syncSelection() {
   const key = selectionKey();
   ui.reopening = !!ui.agent && !selected();
   if (key === following.key) return;
+  ui.missing = false;
   following.stop();
   if (detailRequest) detailRequest.abort();
-  detailRequest = null; view = null;
+  // Another conversation of the same agent: keep the list and the agent panel, and hold the middle column (and every
+  // send) until its own view arrives.
+  const sameAgent = !!(view && view.conversations && listKey() && (following.key === listKey() || String(following.key).startsWith(listKey() + " c")));
+  detailRequest = null; view = sameAgent ? { ...view, switching: true, selected: undefined, timeline: [], queuedMessages: [] } : null;
   // Explicit URL references survive startup and generation changes; opaque IDs prevent row drift.
   ui.folds.clear(); ui.checks.clear(); revealLinkedPanels = true;
   ui.windowN = 12; timelineLength = 0; toEnd = !ui.open.size && !ui.raw.size;
   following = { key, up: false, stop: () => {} };
-  if (key) following.stop = follow("/api/agents/" + encodeURIComponent(ui.agent) + "/stream", token,
+  if (key) following.stop = follow("/api/agents/" + encodeURIComponent(ui.agent) + "/stream" + chosen(), token,
     (next) => { if (selectionKey() !== key || following.key !== key) return; following.up = true; takeView(next); },
     () => { if (selectionKey() !== key || following.key !== key) return; following.up = false; refreshDetail(); });
 }
 async function refreshDetail(again = true) {
   const key = selectionKey();
-  if (!key || following.up || detailRequest) return;
+  if (!key || following.up || detailRequest || ui.missing) return;
   const controller = new AbortController();
   let dropped = false;
   detailRequest = controller;
   try {
-    const next = await api("GET", "/api/agents/" + encodeURIComponent(ui.agent), undefined, controller.signal);
+    const next = await api("GET", "/api/agents/" + encodeURIComponent(ui.agent) + chosen(), undefined, controller.signal);
     if (!controller.signal.aborted && selectionKey() === key && following.key === key && !following.up) dropped = !takeView(next) || !writes.carryable("orders", revisionOf("orders")) || !writes.carryable("notes", revisionOf("notes"));
   } catch (error) {
-    if (!controller.signal.aborted && selectionKey() === key) { ui.error = error.message; render(); }
+    // A conversation this agent's list does not name: say so, stop asking, and offer the default. Never show another one.
+    if (!controller.signal.aborted && selectionKey() === key && error.status === 404 && ui.conversation !== null && error.message.startsWith("no conversation")) { ui.missing = true; following.stop(); render(true); }
+    else if (!controller.signal.aborted && selectionKey() === key) { ui.error = error.message; render(); }
   } finally { if (detailRequest === controller) detailRequest = null; if (dropped && again) void refreshDetail(false); }
+}
+const chosen = () => ui.conversation === null ? "" : "?c=" + ui.conversation;
+const draftKey = () => ui.conversation === null ? ui.agent : ui.agent + " c" + ui.conversation;
+
+// The conversation list's pages live here, apart from view: a stream push or a conversation switch keeps them.
+// Each section's answer is dropped when a newer request for it was sent or the agent changed.
+const convList = { key: null, revision: null, q: "", state: "", seq: { needs: 0, active: 0, done: 0 }, needs: null, active: null, done: null, error: "", open: { today: false, earlier: false } };
+function resetList() { Object.assign(convList, { key: null, revision: null, q: "", state: "", needs: null, active: null, done: null, error: "", open: { today: false, earlier: false } }); }
+const filtered = () => !!(convList.q || convList.state);
+function syncList() {
+  const key = listKey(), c = view && view.conversations;
+  if (!key || !c) return;
+  if (convList.key !== key) { resetList(); convList.key = key; }
+  if (convList.revision === c.revision) return;
+  convList.revision = c.revision;
+  reloadList();
+}
+function reloadList() {
+  if (filtered()) void loadList("needs");
+  void loadList("active");
+  if (convList.open.today || convList.open.earlier) void loadList("done");
+}
+async function loadList(section, more = false) {
+  const key = listKey();
+  if (!key) return;
+  const n = ++convList.seq[section], shown = more ? convList[section] : null;
+  const query = new URLSearchParams({ section });
+  if (convList.q) query.set("q", convList.q);
+  if (convList.state) query.set("state", convList.state);
+  if (shown && shown.next) query.set("cursor", shown.next);
+  try {
+    const body = await api("GET", "/api/agents/" + encodeURIComponent(ui.agent) + "/conversations?" + query.toString());
+    if (n !== convList.seq[section] || listKey() !== key) return;
+    convList[section] = { rows: [...(shown ? shown.rows : []), ...body.rows], next: body.next, counts: body.counts };
+    convList.error = "";
+  } catch (error) {
+    if (n !== convList.seq[section] || listKey() !== key) return;
+    convList.error = "Could not load the list. " + error.message;
+  }
+  patchList();
+}
+let searchTimer = 0;
+function searchFor(text) {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { if (convList.q === text.trim()) return; convList.q = text.trim(); filterChanged(); }, 250);
+}
+function filterChanged() {
+  convList.needs = convList.active = convList.done = null;
+  reloadList();
+  patchList();
+}
+// Rebuilds the list in place, keeping focus on the control that had it; the search box sits outside and is never rebuilt.
+function patchList() {
+  const box = document.querySelector(".convs-list");
+  if (!box || !view || !view.conversations) return;
+  const focused = box.contains(document.activeElement) ? document.activeElement.getAttribute("data-focus") : null;
+  box.replaceChildren(...listBody().flat(Infinity).filter(Boolean));
+  if (focused) [...box.querySelectorAll("[data-focus]")].find((node) => node.getAttribute("data-focus") === focused)?.focus({ preventScroll: true });
 }
 // Roster polling never awaits a view or MCP. Even a hung detail request cannot
 // hide another agent's startup outcome or keep a cancelled generation on screen.
@@ -737,20 +893,232 @@ function attention() {
       if (item.kind === "uncertain") return el("div", { class: "card attn" },
         el("div", { class: "attn-head" }, el("span", { class: "sq warn" }, pict("exclaim", 16)), el("span", { class: "tag warn", text: "UNCERTAIN" }), el("strong", { class: "mono", text: item.id }),
           attnActions(item.id, () => draftInto("The action " + item.id + " is uncertain and counted as spent. Read the current marketplace state, tell me whether it reached the server, and do not repeat the write."))),
-        el("div", { text: money(item.amount) + " is counted as spent and the agent will not retry it. The command may or may not have reached the server." }));
+        el("div", { text: money(item.amount) + " is counted as spent and the agent will not retry it. The command may or may not have reached the server." }), convLink(item.conversation));
       if (item.kind === "abandoned") return el("div", { class: "card attn" },
         el("div", { class: "attn-head" }, el("span", { class: "sq bad" }, pict("exclaim", 16)), el("span", { class: "tag bad", text: "ABANDONED" }), el("strong", { text: (item.event && item.event.event) || item.id }), el("span", { class: "small", text: " · " + item.attempts + " attempts failed" })),
         el("div", { style: "display:flex;gap:10px;flex-wrap:wrap" },
           el("button", { class: "primary", onclick: () => act("POST", "retry", { eventId: item.id }), text: "Run again" }),
           el("button", { "aria-expanded": String(ui.raw.has("a:" + item.id)), onclick: () => { toggle(ui.raw, "a:" + item.id); }, text: "Raw event" })),
         ui.raw.has("a:" + item.id) ? jsonBlock("a:" + item.id, item.event) : null,
-        el("div", { class: "small", text: "Run again queues one fresh attempt. Writes already made stay blocked from repeating." }));
+        el("div", { class: "small", text: "Run again queues one fresh attempt. Writes already made stay blocked from repeating." }), convLink(item.conversation));
       return el("div", { class: "card attn" },
         el("div", { class: "attn-head" }, el("span", { class: "sq bad" }, pict("exclaim", 16)), el("span", { class: "tag bad", text: "DEAD-LETTERED" }), el("strong", { text: item.reason }),
           attnActions(item.id, () => draftInto("A marketplace event was dead-lettered (" + item.reason + ") and will not be redelivered. Read the current marketplace state and continue from where it stopped."))),
         el("div", { class: "small", text: "The stream gave up on this event " + rel(Date.parse(item.at)) + " and acknowledged it, so the server will not send it again." }),
         jsonBlock("d:" + item.id, item.line));
     }));
+}
+
+// Conversations: kind squares, the list column, the selected conversation's head and what waits on the operator.
+const KIND = { operator: ["you", "person", "Chat"], job: ["job", "job", "Job"], event: ["event", "clock", "Event"], background: ["event", "clock", "Background"] };
+const kindOf = (row) => KIND[row.kind] || KIND.event;
+const NEEDS = { question: ["Asked you", "warn"], refused: ["Rule stopped it", "bad"], uncertain: ["Uncertain", "warn"], abandoned: ["Abandoned", "bad"] };
+const needsOf = (needs) => NEEDS[needs.kind] || [needs.kind, "warn"];
+const shortTask = (id) => id.length > 8 ? id.slice(0, 8) + "…" : id;
+const age = (at) => rel(Date.parse(at)).replace(" ago", "");
+// A job state reads as words: "bid placed" shows as Bid placed.
+const stateLabel = (key) => key.charAt(0).toUpperCase() + key.slice(1);
+// Chips keep the job's life order whatever order the counts arrive in; a state the page does not know goes last.
+const STATE_ORDER = ["bid placed", "bid accepted", "assigned", "working", "delivered", "in review", "settling", "disputed", "paid", "posted", "closed", "chats"];
+const stateRank = (key) => STATE_ORDER.includes(key) ? STATE_ORDER.indexOf(key) : STATE_ORDER.length;
+const convHref = (id) => destinations.href(destinationAt({ tab: "timeline", conversation: id, open: [], raw: [] }));
+function openConversation(id) {
+  const focused = document.activeElement && document.activeElement.getAttribute && document.activeElement.getAttribute("data-focus");
+  ui.newChat = null;
+  if (navigate(destinationAt({ tab: "timeline", conversation: id, open: [], raw: [] })) && focused) [...document.querySelectorAll("[data-focus]")].find((node) => node.getAttribute("data-focus") === focused)?.focus({ preventScroll: true });
+}
+function followConversation(event, id) {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button) return;
+  event.preventDefault(); openConversation(id);
+}
+const convLink = (id) => id === undefined ? null : el("a", { href: convHref(id), onclick: (e) => followConversation(e, id) }, "Open its conversation");
+// One list row: a link to its conversation. The live slots and waiting line win over a page fetched earlier.
+function convRow(row, band) {
+  const c = view.conversations, [cls, glyph, kind] = kindOf(row);
+  const running = c.slots.running.some((r) => r.id === row.id) || (band === "slots");
+  const waiting = c.line.rows.find((r) => r.id === row.id);
+  const place = waiting ? waiting.place : !running && row.state === "waiting" ? row.place : undefined;
+  const label = row.needs ? needsOf(row.needs)[0] : row.state === "done" ? "Done" : row.jobState ? stateLabel(row.jobState) : kind;
+  return el("a", { class: "row" + (row.needs ? " attn" : ""), href: convHref(row.id), "aria-current": row.id === shownId() ? "true" : null, "data-focus": "conv:" + band + ":" + row.id, onclick: (e) => followConversation(e, row.id) },
+    el("span", { class: "sq " + cls }, pict(glyph, 16)),
+    el("span", { class: "title", text: row.title }),
+    running ? el("span", { class: "run" }, el("span", { class: "dot" }), "Running")
+      : place ? el("span", { class: "wait num", text: "Waiting #" + place })
+      : el("span", { class: "when num", title: new Date(Date.parse(row.activityAt)).toLocaleString(), text: age(row.activityAt) }),
+    el("span", { class: "meta" }, el("span", { class: "jstate", text: label }), row.taskId ? el("span", { class: "mono", text: "task " + shortTask(row.taskId) }) : null,
+      row.done && row.done.reason ? el("span", { text: row.done.reason }) : null),
+    row.needs ? el("span", { class: "why", text: row.needs.text }) : null);
+}
+const rowsOf = (rows, band, empty) => el("div", { class: "rows" }, rows.length ? rows.map((row) => convRow(row, band)) : el("div", { class: "empty", text: empty }));
+const listBand = (title, msg, n) => el("div", { class: "band" }, el("span", { class: "band-title" }, el("span", { text: title }), el("span", { class: "msg", text: msg })), n === undefined ? null : el("span", { class: "band-plate num", text: n.toLocaleString() }));
+const moreButton = (section, label) => el("button", { type: "button", "data-focus": "more:" + label, onclick: () => loadList(section, true), text: "Show 50 more" });
+function listBody() {
+  const c = view.conversations, counts = c.counts, picked = filtered();
+  const chips = [["", "All", counts.needs + counts.active], ...Object.entries(c.byState).filter(([, n]) => n > 0).sort(([a], [b]) => stateRank(a) - stateRank(b) || (a < b ? -1 : 1)).map(([key, n]) => [key, key === "chats" ? "Chats" : stateLabel(key), n])];
+  const needs = picked ? convList.needs : { rows: c.needs };
+  const active = convList.active, done = convList.done;
+  // Any loaded section carries the same overview counts, so the fold shows its number without opening.
+  const earlierCounts = [done, active, needs].map((s) => s && s.counts).find((n) => n && n.doneEarlier !== undefined);
+  const since = Date.now() - 86400000;
+  const doneRows = (today) => done ? done.rows.filter((row) => (Date.parse(row.done ? row.done.at : row.activityAt) >= since) === today) : [];
+  const fold = (which, title, msg, n) => el("details", { class: "fold", open: convList.open[which], ontoggle: (e) => {
+    if (e.target.open === convList.open[which]) return;
+    convList.open[which] = e.target.open;
+    if (e.target.open && !convList.done) void loadList("done");
+  } },
+    el("summary", { "data-focus": "fold:" + which }, el("span", { text: title }), el("span", { class: "msg", text: msg }), n === undefined ? null : el("span", { class: "num", text: n.toLocaleString() })),
+    !done ? el("div", { class: "rows" }, el("div", { class: "empty", text: "Loading…" }))
+      : [rowsOf(doneRows(which === "today"), "done-" + which, picked ? "No match here." : "None."),
+        done.next ? el("div", { class: "rows" }, el("div", { class: "more" }, el("span", { text: "Newest first" }), moreButton("done", which))) : null]);
+  return [
+    el("div", { class: "chips", role: "group", "aria-label": "Job state" }, chips.map(([key, label, n]) => el("button", { type: "button", class: "chip", "aria-pressed": String(convList.state === key), "data-focus": "chip:" + (key || "all"), onclick: () => { if (convList.state === key) return; convList.state = key; filterChanged(); } }, label, el("span", { class: "num", text: n.toLocaleString() })))),
+    convList.error ? el("div", { class: "error", role: "status", text: convList.error }) : null,
+    listBand("Needs you", "holds until you answer", picked ? undefined : counts.needs),
+    needs ? rowsOf(needs.rows, "needs", picked ? "No match needs you." : "Nothing waits on you.") : el("div", { class: "small", text: "Loading…" }),
+    !picked && c.line.total >= c.slots.limit ? [
+      listBand("Model slots", c.slots.running.length + " of " + c.slots.limit + " running"), rowsOf(c.slots.running, "slots", "No conversation is running."),
+      listBand("Waiting line", "starts as a slot frees", c.line.total), rowsOf(c.line.rows, "line", "Nobody waits.")] : null,
+    listBand("Active", picked ? "matching rows" : counts.running + " running · " + counts.waiting + " waiting", picked ? undefined : counts.active),
+    active ? el("div", { class: "rows" }, active.rows.length ? active.rows.map((row) => convRow(row, "active")) : el("div", { class: "empty", text: picked ? "No match." : "No active conversations." }),
+      el("div", { class: "more" }, el("span", { class: "num", text: "Showing " + active.rows.length.toLocaleString() + (picked ? "" : " of " + counts.active.toLocaleString()) + " · newest activity first" }), active.next ? moreButton("active", "active") : null))
+      : el("div", { class: "small", text: "Loading…" }),
+    fold("today", "Done today", "paid, rejected or closed · folds after a day", picked ? undefined : counts.doneToday),
+    fold("earlier", "Done earlier", "search to find", !picked && earlierCounts ? earlierCounts.doneEarlier : undefined),
+  ];
+}
+function convsColumn() {
+  return el("section", { class: "convs", "aria-label": "Conversations" },
+    el("div", { class: "find" },
+      el("label", { class: "search" }, el("span", { class: "sr-only", text: "Search conversations" }), icon(GLYPH.search, 16),
+        el("input", { type: "search", placeholder: "Search jobs", "data-focus": "conv-search", value: convList.q, oninput: (e) => searchFor(e.target.value) })),
+      el("button", { type: "button", class: "primary", "data-focus": "conv-new", "aria-pressed": String(!!ui.newChat), onclick: () => { ui.newChat = ui.newChat || { title: "", text: "" }; render(true); document.querySelector("#new-chat-text")?.focus(); } }, icon(GLYPH.plus, 16), "New conversation")),
+    el("div", { class: "convs-list" }, listBody()));
+}
+// The one status pill: a job's last seen state, else what waits on you, else Done.
+function pillOf(s) {
+  const text = s.jobState ? stateLabel(s.jobState) : s.needs ? needsOf(s.needs)[0] : s.state === "done" ? "Done" : null;
+  if (!text) return null;
+  const cls = s.jobState === "paid" ? "tag ok" : !s.jobState && s.needs ? "tag " + needsOf(s.needs)[1] : "tag";
+  return el("span", { class: cls, title: "Last seen " + rel(Date.parse(s.jobStateAt || s.activityAt)) + ", from events and tool results; not a live server read", text });
+}
+function convHeader() {
+  const s = view.selected, revision = view.conversations.revision, [cls, glyph, kind] = kindOf(s);
+  const href = s.kind === "job" && s.taskId ? taskLink(s.taskId) : null;
+  return el("section", { class: "card", "aria-label": "Selected conversation" }, el("div", { class: "convhead" },
+    el("span", { class: "sq " + cls }, pict(glyph, 16)),
+    el("span", { class: "titleline" }, el("h1", { text: s.title }), pillOf(s)),
+    el("span", { class: "acts" },
+      href ? el("a", { href, ...AWAY }, "Open on TaskFast") : null,
+      s.archivable ? el("button", { type: "button", "data-focus": "archive", onclick: () => changeConversation(s.id, { action: "archive", revision }), text: "Archive" }) : null),
+    el("div", { class: "facts" },
+      el("span", { text: kind + (s.side === "work" ? " · you work" : s.side === "hire" ? " · you hire" : "") }),
+      s.taskId ? el("span", {}, "task ", el("span", { class: "mono", text: shortTask(s.taskId) })) : null,
+      el("span", { title: new Date(Date.parse(s.createdAt)).toLocaleString(), text: "started " + rel(Date.parse(s.createdAt)) }),
+      s.done ? el("span", { text: "done " + rel(Date.parse(s.done.at)) + (s.done.reason ? " · " + s.done.reason : "") + " · read-only" }) : null,
+      s.jobStateAt ? el("span", { class: "small", text: "status last seen " + rel(Date.parse(s.jobStateAt)) }) : null)));
+}
+// One change per conversation at a time: a double click must not send the same revision twice.
+const changing = new Set();
+async function changeConversation(id, body) {
+  const held = ui.agent + " " + id;
+  if (changing.has(held)) return false;
+  changing.add(held);
+  try { return await act("POST", "conversations/" + id, body); } finally { changing.delete(held); }
+}
+// Answers keep their request ID until the host confirms one, so a retry of the same answer is admitted once.
+const answers = new Map();
+async function answer(id, text, revision) {
+  const key = ui.agent + " " + id + " " + text;
+  if (!answers.has(key)) answers.set(key, crypto.randomUUID());
+  if (await changeConversation(id, { action: "answer", requestId: answers.get(key), text, revision })) { answers.delete(key); return true; }
+  return false;
+}
+function askCard(s, revision) {
+  return el("section", { class: "card ask", "aria-label": "Asked you" },
+    el("div", { class: "attn-head" }, el("span", { class: "sq warn" }, pict("person", 16)), el("span", { class: "tag warn", text: "Asked you" }),
+      el("span", { class: "small", text: rel(Date.parse(s.needs.at)) + " · the agent is waiting; this conversation does nothing until you answer" })),
+    el("div", { class: "q", text: s.needs.text }),
+    el("div", { class: "opts" }, (s.needs.options || []).map((option, i) => el("button", { type: "button", class: "primary", "data-focus": "option:" + i, onclick: () => answer(s.id, option, revision), text: option })),
+      el("button", { type: "button", onclick: () => { const box = document.querySelector("form.composer textarea"); if (box) { box.scrollIntoView({ block: "center" }); box.focus(); } }, text: "Write my own answer…" })));
+}
+function stoppedCard(row, revision) {
+  const [label, tone] = needsOf(row.needs);
+  return el("section", { class: "card attn", "aria-label": label + ": " + row.title },
+    el("div", { class: "attn-head" }, el("span", { class: "sq " + tone }, pict("exclaim", 16)), el("span", { class: "tag " + tone, text: label }), el("strong", { text: row.title }),
+      el("span", { class: "attn-actions" },
+        row.id === shownId() ? null : el("button", { type: "button", class: "primary", onclick: () => openConversation(row.id), text: "Open" }),
+        el("button", { type: "button", "data-focus": "checked:" + row.id, onclick: () => changeConversation(row.id, { action: "checked", revision }), text: "Mark checked" }))),
+    el("div", { text: row.needs.text }));
+}
+// What waits on you in the selected conversation: its question, or its stopped write, uncertain action or abandoned event. The list rows carry the others.
+function needsCards() {
+  const s = view.selected, c = view.conversations, revision = c.revision;
+  return [s && s.needs && s.needs.kind === "question" && s.state !== "done" ? askCard(s, revision) : null,
+    ...c.needs.filter((row) => row.needs.kind !== "question" && s && row.id === s.id).map((row) => stoppedCard(row, revision))];
+}
+function waitingNotice() {
+  const s = view.selected, slots = view.conversations.slots;
+  if (!s || s.state !== "waiting" || !s.place) return null;
+  return el("div", { class: "notice-wait", role: "status" }, el("span", { class: "sq warn" }, pict("clock", 16)),
+    el("span", {}, el("b", { text: "Waiting for a model slot · " + (s.place === 1 ? "first in line." : "number " + s.place + " in line.") }),
+      " " + slots.running.length + " of " + slots.limit + " conversations are running (your limit in agent.json). It starts as soon as one finishes; operator chats go first."));
+}
+const kb = (bytes) => Math.round(bytes / 102.4) / 10 + " KB";
+function seedCard() {
+  const s = view.selected;
+  if (!s || s.kind !== "operator" || !s.startedWith) return null;
+  return el("details", { class: "card seed" },
+    el("summary", {}, el("span", { class: "sq" }, pict("info", 16)), "It started fresh, with shared memory and open work", el("span", { class: "small num", text: " · " + kb(s.startedWith.bytes) + " of " + kb(s.startedWith.max) })),
+    el("div", { class: "small", text: "Like every conversation, it reads your instructions, the agent's notes and your standing orders. It began with a summary of open work, and no chat history from other conversations." }));
+}
+function modelPanel() {
+  const c = view.conversations;
+  return el("section", { class: "section" },
+    band("Model", c.slots.limit + " at once"),
+    el("div", { class: "card" },
+      el("div", { class: "small" }, "Runs at once · from ", el("code", { text: "agent.json" }), " ", el("span", { class: "mono", text: "conversations.running" })),
+      el("div", { class: "slotbar" }, Array.from({ length: c.slots.limit }, (_, i) => c.slots.running[i]
+        ? el("span", { class: "slot" }, el("b", { text: "Running" }), c.slots.running[i].title)
+        : el("span", { class: "slot free" }, el("b", { text: "Free" })))),
+      el("div", { class: "small num", text: c.counts.waiting + " waiting · operator chats go first" })));
+}
+// A new operator chat: one request ID per attempt, kept by a retry of the same words.
+async function createChat() {
+  const chat = ui.newChat, agent = ui.agent;
+  if (!chat || chat.pending || !ready()) return;
+  const text = chat.text.trim(), title = chat.title.trim();
+  if (!text) { chat.error = "Write the first message."; render(true); return; }
+  if (!chat.attempt || chat.attempt.text !== text) chat.attempt = { requestId: crypto.randomUUID(), text };
+  chat.pending = true; chat.error = "";
+  try {
+    const made = await api("POST", "/api/agents/" + encodeURIComponent(agent) + "/conversations", { requestId: chat.attempt.requestId, text, ...(title ? { title } : {}) });
+    chat.pending = false;
+    if (ui.newChat === chat) ui.newChat = null;
+    if (ui.agent === agent) openConversation(made.id);
+  } catch (error) {
+    chat.pending = false;
+    chat.error = "Not confirmed. Sending again keeps its request ID, so it starts once. " + error.message;
+    render(true);
+  }
+}
+function newChatCard() {
+  const chat = ui.newChat;
+  return el("form", { class: "card new-chat", "aria-label": "New conversation", onsubmit: (e) => { e.preventDefault(); createChat(); } },
+    band("New conversation", "an operator chat beside the jobs"),
+    el("label", {}, "Title (optional)", el("input", { type: "text", maxlength: 200, "data-focus": "new-title", value: chat.title, oninput: (e) => { chat.title = e.target.value; } })),
+    el("label", {}, "First message", el("textarea", { id: "new-chat-text", rows: 3, "data-focus": "new-text", text: chat.text, oninput: (e) => { chat.text = e.target.value; } })),
+    el("div", { class: "small", text: "It starts fresh, with shared memory and open work. This chat runs beside the jobs. A bid placed here opens its own job conversation." }),
+    el("div", { style: "display:flex;gap:10px;flex-wrap:wrap" },
+      el("button", { type: "submit", class: "primary", "aria-disabled": String(!!chat.pending), text: chat.pending ? "Starting…" : "Start conversation" }),
+      el("button", { type: "button", onclick: () => { ui.newChat = null; render(true); }, text: "Cancel" })),
+    el("div", { class: "error", role: "status", text: chat.error || "" }));
+}
+function missingConversation() {
+  const fallback = destinationAt({ tab: "timeline", conversation: null, open: [], raw: [] });
+  return el("div", { class: "page" }, el("main", {}, el("section", { class: "card", role: "status", "aria-label": "Conversation not found" },
+    el("h2", { text: "This conversation is not in this agent's list" }),
+    el("p", { text: "The link names conversation " + ui.conversation + ", which " + ui.agent + " does not have. It may belong to another agent. The requested URL has been kept." }),
+    el("a", { class: "default-conversation", href: destinations.href(fallback), onclick: (e) => { if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button) return; e.preventDefault(); navigate(fallback); } }, "Open this agent's default conversation"))));
 }
 
 function toggle(set, key) { if (set.has(key)) set.delete(key); else set.add(key); writeDestination(); render(); }
@@ -1046,13 +1414,18 @@ function spendPanel() {
 }
 
 async function submitMessage(mode) {
-  if (!ready() || !view) { ui.messageError = "Not sent. Waiting for this agent to be ready."; updateMessageStatus(); return; }
+  if (!ready() || !view || view.switching) { ui.messageError = "Not sent. Waiting for this agent to be ready."; updateMessageStatus(); return; }
   if (!ui.draft.trim()) return;
-  const agent = ui.agent, draft = ui.draft;
+  const agent = ui.agent, draft = ui.draft, conversation = convId(), s = view.selected, key = draftKey();
+  // A question waiting on you takes the composer's words as its answer.
+  if (s && s.needs && s.needs.kind === "question" && s.state !== "done") {
+    if (await answer(s.id, draft.trim(), view.conversations.revision) && ui.agent === agent && ui.draft === draft) { ui.draft = ""; render(true); }
+    return;
+  }
   ui.messageError = "";
-  const sent = await session.send(agent, draft, mode);
+  const sent = await session.send(agent, draft, mode, conversation);
   if (sent.status === "skipped") return;
-  const saved = drafts.get(agent);
+  const saved = drafts.get(key);
   if (sent.status === "sent") {
     // An edited draft belongs to a new send. Never clear it on an older admission.
     if (ui.agent === agent && ui.draft === draft) {
@@ -1060,7 +1433,7 @@ async function submitMessage(mode) {
       const textarea = document.querySelector("form.composer textarea");
       if (textarea) textarea.value = "";
     }
-    if (saved && saved.draft === draft) drafts.set(agent, { draft: "", messageError: "" });
+    if (saved && saved.draft === draft) drafts.set(key, { draft: "", messageError: "" });
     // The operator's own send scrolls into view once it renders, from any position. The
     // admission echo can render before or after this resolution, so the mark clears only
     // when a render sees the view move past it. A send admitted while another agent is
@@ -1077,10 +1450,10 @@ async function submitMessage(mode) {
 const modeLabel = (mode) => mode === "steer" ? "Steer" : "Follow-up";
 function updateMessageStatus() {
   const status = document.querySelector(".message-status");
-  const sending = session.state().composer[ui.agent];
+  const sending = session.state().composer[session.scope(ui.agent, convId())];
   if (status) { status.textContent = ui.messageError || (sending && sending.pending ? "Sending " + modeLabel(sending.attempt.mode) + "…" : ""); status.className = "message-status " + (ui.messageError ? "error" : "small"); }
   const send = document.querySelector("form.composer .send");
-  if (send) send.setAttribute("aria-disabled", String(!ready() || !view || session.busy(ui.agent, ui.draft)));
+  if (send) send.setAttribute("aria-disabled", String(!ready() || !view || session.busy(ui.agent, ui.draft, convId())));
 }
 
 // A click the session ignores keeps the notice it would have replaced.
@@ -1091,16 +1464,16 @@ async function queueAction(agent, run) {
   if (result.status === "skipped" && notice !== undefined) ui.notices.set(agent, notice);
   return result;
 }
-async function promoteMessage(requestId, agent) {
-  const result = await queueAction(agent, () => session.steer(agent, requestId));
+async function promoteMessage(requestId, agent, conversation) {
+  const result = await queueAction(agent, () => session.steer(agent, requestId, conversation));
   // A 404 means the visible row left the queue before the click arrived, just like the
   // placement race reported with 409.
   if (result.status === "done") { ui.notices.set(agent, "Changed to a steer."); await refresh(); }
   else if (result.status === "late") { ui.notices.set(agent, "The agent already has this message."); await refresh(); }
   render();
 }
-async function withdrawMessage(requestId, agent) {
-  const result = await queueAction(agent, () => session.withdraw(agent, requestId));
+async function withdrawMessage(requestId, agent, conversation) {
+  const result = await queueAction(agent, () => session.withdraw(agent, requestId, conversation));
   // Placement may win before this visible row's withdrawal reaches the host.
   if (result.status === "done") { ui.notices.set(agent, "Message withdrawn."); await refresh(); }
   else if (result.status === "late") { ui.notices.set(agent, "The agent already has this message."); await refresh(); }
@@ -1121,21 +1494,21 @@ function updateQueueRow(row, message) {
   row.querySelector(".queue-mode").replaceChildren(el("span", { class: "sr-only", text: "Queued " }), modeLabel(message.mode), el("span", { class: "queue-when", text: " · " + when }));
   const text = row.querySelector(".queue-text");
   if (text.textContent !== message.text) text.textContent = message.text;
-  const agent = ui.agent, tracked = (session.state().queue[agent] || {})[message.requestId];
+  const agent = ui.agent, conversation = convId(), tracked = (session.state().queue[session.scope(agent, conversation)] || {})[message.requestId];
   const state = tracked && tracked.op === "steer" ? tracked : undefined, withdrawal = tracked && tracked.op === "withdraw" ? tracked : undefined, steered = !!(tracked && (tracked.steered || (state && state.done)));
   row.querySelector(".queue-error").textContent = (withdrawal && withdrawal.error) || (state && state.error) || "";
   const actions = row.querySelector(".queue-actions");
   let withdraw = row.querySelector(".queue-withdraw");
   if (!withdraw) {
-    withdraw = el("button", { type: "button", class: "queue-withdraw", "aria-describedby": text.getAttribute("id"), onclick: () => withdrawMessage(message.requestId, agent) });
+    withdraw = el("button", { type: "button", class: "queue-withdraw", "aria-describedby": text.getAttribute("id"), onclick: () => withdrawMessage(message.requestId, agent, conversation) });
     actions.append(withdraw);
   }
   withdraw.textContent = withdrawal && withdrawal.pending ? "Withdrawing…" : withdrawal && withdrawal.done ? "Withdrawn" : "Withdraw";
   withdraw.setAttribute("aria-disabled", String(!!((withdrawal && (withdrawal.pending || withdrawal.done)) || (state && state.pending))));
   let button = row.querySelector(".queue-promote");
   if (message.mode === "followUp") {
-    if (!button) { button = el("button", { type: "button", class: "queue-promote", "aria-describedby": text.getAttribute("id"), onclick: () => promoteMessage(message.requestId, agent) }); actions.insertBefore(button, withdraw); }
-    button.textContent = state && state.pending ? "Steering…" : steered ? "Sent" : "Steer";
+    if (!button) { button = el("button", { type: "button", class: "queue-promote", "aria-describedby": text.getAttribute("id"), onclick: () => promoteMessage(message.requestId, agent, conversation) }); actions.insertBefore(button, withdraw); }
+    button.textContent = state && state.pending ? "Steering…" : steered ? "Sent" : "Steer now";
     // aria-disabled keeps focused controls in the keyboard order. Both handlers
     // ignore duplicate clicks and serialize this row's two actions.
     button.setAttribute("aria-disabled", String(!!((state && state.pending) || steered || (withdrawal && (withdrawal.pending || withdrawal.done)))));
@@ -1180,25 +1553,39 @@ function timelineTab() {
   const waiting = projection.waiting(view);
   const n = view.timeline.length, rows = timelineRows(), groups = rows.filter((row) => row.kind === "unchanged").length;
   const edit = el("a", { href: destinations.href(destinationAt({ tab: "settings" })), style: "display:inline-flex;gap:6px;align-items:center", onclick: (e) => followTab(e, "settings") }, "Edit in Settings", pict("arrow", 14));
-  return el("div", { class: "page" },
+  // With a conversation list: three columns, the list on the left. A view without one keeps today's page.
+  const many = !!view.conversations, s = many ? view.selected : null;
+  if (view.switching) return el("div", { class: "page three" }, convsColumn(), el("main", {}, el("div", { class: "card small", role: "status", text: "Opening the conversation…" })),
+    el("aside", {}, readiness(), modelPanel(), tasksPanel(), spendPanel()));
+  const asked = !!(s && s.needs && s.needs.kind === "question" && s.state !== "done");
+  const placeholder = asked ? "Answer the agent" : s && s.kind === "operator" ? "Reply in this chat" : s && s.kind === "job" ? "Message this job's conversation" : 'e.g. "Post one copy-editing job under $15."';
+  return el("div", { class: many ? "page three" : "page" },
+    many ? convsColumn() : null,
     el("main", {},
+      many && ui.newChat ? newChatCard() : null,
       op.paused ? el("div", { class: "note", role: "status" }, el("strong", { text: "Paused. " }), "New events are still received and stored, so nothing is lost. " + waiting + " waiting; they run in order when you resume. Check-ins are skipped while paused.") : null,
+      s ? convHeader() : null,
+      many ? needsCards() : null,
       attention(),
-      band("Timeline", n + (n === 1 ? " turn" : " turns") + " · " + Math.min(n, ui.windowN) + " loaded · " + groups + (groups === 1 ? " unchanged group" : " unchanged groups")),
+      many ? waitingNotice() : null,
+      many ? seedCard() : null,
+      band(many ? "Conversation" : "Timeline", n + (n === 1 ? " turn" : " turns") + " · " + Math.min(n, ui.windowN) + " loaded · " + groups + (groups === 1 ? " unchanged group" : " unchanged groups")),
       n ? timelineTurns(rows) : el("div", { class: "small", text: "No turns yet." }),
       queuedMessages(),
+      s && s.state === "done" ? el("div", { class: "card small", role: "status", text: "This conversation is done. It is read-only: start a new conversation or message an open one." }) :
       el("form", { class: "card composer", onsubmit: (e) => {
         e.preventDefault();
         submitMessage("followUp");
       } },
         el("label", {}, el("span", { class: "sr-only", text: "Message " + view.id }),
-          el("textarea", { rows: 2, "aria-label": "Message " + view.id, placeholder: 'e.g. "Post one copy-editing job under $15."', oninput: (e) => { ui.draft = e.target.value; ui.messageError = ""; updateMessageStatus(); }, onkeydown: (e) => {
+          el("textarea", { rows: 2, "aria-label": "Message " + view.id, placeholder, oninput: (e) => { ui.draft = e.target.value; ui.messageError = ""; updateMessageStatus(); }, onkeydown: (e) => {
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); submitMessage("steer"); }
             else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.currentTarget.form.requestSubmit(); }
           }, text: ui.draft })),
-        el("div", { class: "samples" }, el("span", { class: "samples-label", text: "Try:" }),
-          ["Post a job under $15", "Hold off on new bids today", "Summarize the last check-in"].map((s) =>
-            el("button", { type: "button", class: "sample", onclick: () => draftInto(s), text: s }))),
+        s && s.kind === "operator" ? el("div", { class: "hint", style: "justify-content:flex-start", text: "This chat runs beside the jobs. A bid placed here opens its own job conversation." }) : null,
+        many ? null : el("div", { class: "samples" }, el("span", { class: "samples-label", text: "Try:" }),
+          ["Post a job under $15", "Hold off on new bids today", "Summarize the last check-in"].map((sample) =>
+            el("button", { type: "button", class: "sample", onclick: () => draftInto(sample), text: sample }))),
         el("button", { type: "submit", class: "primary send", text: "Send" }),
         el("div", { class: "hint" },
           el("span", {}, el("kbd", { text: "Enter" }), " follow-up · ", el("kbd", { text: "Shift+Enter" }), " for a new line"),
@@ -1207,7 +1594,7 @@ function timelineTab() {
       el("div", { class: "small send-note" },
         el("div", { class: "message-status", role: "status", "aria-live": "polite" }),
         "Each send carries its own ID and mode, so a double click or a retry queues it only once.")),
-    el("aside", {}, readiness(), tasksPanel(), spendPanel(),
+    el("aside", {}, readiness(), many ? modelPanel() : null, tasksPanel(), spendPanel(),
       el("section", { class: "section" },
         band("Standing orders", "· " + op.orders.length),
         op.orders.length ? el("div", { class: "card" }, op.orders.map((order) => el("div", { text: order })), edit) : [el("div", { class: "small", text: "None yet." }), edit])));
@@ -1218,12 +1605,30 @@ function settingsTab() {
   const draft = ui.specDraft || (ui.specDraft = JSON.parse(JSON.stringify(view.spec)));
   const set = (path, value) => { let at = draft; for (const key of path.slice(0, -1)) at = at[key] = at[key] || {}; at[path[path.length - 1]] = value; render(); };
   const number = (value) => value === "" ? undefined : Number(value);
+  // A blank conversations field leaves its key out, and no key leaves out conversations.
+  const setConversations = (key, value) => {
+    const next = { ...(draft.conversations || {}) };
+    if (value.trim() === "") delete next[key]; else next[key] = Number(value);
+    if (Object.keys(next).length) draft.conversations = next; else delete draft.conversations;
+    render();
+  };
   const limitText = (value) => value === undefined ? "no limit" : money(value);
   const limits = view.spec.limits || {};
   function saveSettings() {
     const minutes = draft.pollIntervalMinutes ?? ${POLL_MINUTES.default};
     if (!Number.isInteger(minutes) || minutes < ${POLL_MINUTES.min} || minutes > ${POLL_MINUTES.max}) {
       ui.error = "Check-for-work interval must be a whole number from ${POLL_MINUTES.min} to ${POLL_MINUTES.max} minutes.";
+      render(true);
+      return;
+    }
+    const { running, keepDays } = draft.conversations || {};
+    if (running !== undefined && (!Number.isInteger(running) || running < ${RUNNING.min} || running > ${RUNNING.max})) {
+      ui.error = "Conversations running at once must be a whole number from ${RUNNING.min} to ${RUNNING.max}, or blank for ${RUNNING.default}.";
+      render(true);
+      return;
+    }
+    if (keepDays !== undefined && (!Number.isInteger(keepDays) || keepDays < ${KEEP_DAYS.min} || keepDays > ${KEEP_DAYS.max})) {
+      ui.error = "Hide finished conversations after a whole number of days from ${KEEP_DAYS.min} to ${KEEP_DAYS.max.toLocaleString("en-US")}, or blank to keep them.";
       render(true);
       return;
     }
@@ -1369,6 +1774,10 @@ function settingsTab() {
         el("div", { id: "poll-interval-help", class: "small" }, "Whole minutes from 1 to 1,440; default 15. The delay starts after each check. Shorter intervals may increase model usage. Marketplace events still arrive independently.",
           view.host?.pollIntervalMs !== undefined && view.host.pollIntervalMs !== (view.spec.pollIntervalMinutes ?? ${POLL_MINUTES.default}) * 60000
             ? el("div", { text: "Host override active: the current delay is " + view.host.pollIntervalMs / 1000 + " seconds. Saving does not change the override." }) : null),
+        el("label", {}, "Conversations running at once", el("input", { id: "conversations-running", type: "number", min: ${RUNNING.min}, max: ${RUNNING.max}, step: 1, placeholder: "${RUNNING.default}", "aria-describedby": "conversations-running-help", value: draft.conversations?.running ?? "", onchange: (e) => setConversations("running", e.target.value) })),
+        el("div", { id: "conversations-running-help", class: "small", text: "Whole number from ${RUNNING.min} to ${RUNNING.max}; blank means ${RUNNING.default}. Others wait in line, operator chats first." }),
+        el("label", {}, "Hide finished conversations after N days", el("input", { id: "conversations-keep-days", type: "number", min: ${KEEP_DAYS.min}, max: ${KEEP_DAYS.max}, step: 1, placeholder: "Kept forever", "aria-describedby": "conversations-keep-days-help", value: draft.conversations?.keepDays ?? "", onchange: (e) => setConversations("keepDays", e.target.value) })),
+        el("div", { id: "conversations-keep-days-help", class: "small", text: "Hides, never deletes. Takes effect with the retention change. Blank keeps them." }),
         el("div", { class: "grid" },
           el("label", {}, "Temperament", el("select", { onchange: (e) => set(["dials", "temperament"], e.target.value) },
             ["patient", "brisk", "exacting", "easygoing", "curt"].map((t) => el("option", { value: t, selected: draft.dials.temperament === t, text: t })))),
@@ -1418,15 +1827,16 @@ function unlock() {
 
 let renderedSelection = null, timelineLength = 0;
 function render(force = false) {
-  if (view) session.observe(ui.agent, view.queuedMessages);
+  if (view) session.observe(ui.agent, view.queuedMessages, convId());
   const entry = selected();
-  const current = [token, ui.agent, stateOf(entry), generationOf(entry), entry?.phase, entry?.reason, !!view, !!list].join("/");
+  const current = [token, ui.agent, stateOf(entry), generationOf(entry), entry?.phase, entry?.reason, !!view, !!list, ui.missing].join("/");
   const changed = force || current !== renderedSelection;
   // Reconcile queue rows by ID before protecting the active editor. A stream push
   // must not hide a promotion or consume the composer's focus and selection.
   updateQueuedMessages();
   updateMessageStatus();
   updateStartupStatus();
+  patchList();
   // Keep roster labels fresh even while the operator edits a protected draft.
   const selector = document.querySelector('select[aria-label="Agent"]');
   if (selector && list) {
@@ -1458,7 +1868,7 @@ function render(force = false) {
   // Queue and admission feedback update above without rebuilding a typed draft.
   // An empty composer keeps the existing full live refresh and gets focus back.
   const taHadFocus = activeTag === "TEXTAREA";
-  if (!changed && taHadFocus && ui.draft && ui.tab === "timeline") return;
+  if (!changed && taHadFocus && (ui.draft || ui.newChat) && ui.tab === "timeline") return;
   if (taHadFocus) ui.focusComposer = true;
   const focused = !changed && document.activeElement?.getAttribute("data-focus");
   // Only real growth follows: a status or queue push renders without scrolling.
@@ -1482,7 +1892,7 @@ function render(force = false) {
   const missingPanels = ready() && view && ui.tab === "timeline" ? resolvePanels() : false;
   app.replaceChildren(...(!token ? [unlock()] :
     [...header(), ui.rosterWarning ? el("div", { class: "page" }, el("div", { class: "error", role: "alert", text: ui.rosterWarning })) : null, ui.error ? el("div", { class: "page" }, el("div", { class: "error action-error", role: "alert", text: ui.error })) : null,
-      ui.invalidDestination || missingPanels ? el("div", { class: "page" }, unavailableDestination()) : ui.tab === "capabilities" && ui.agent && selected() ? capabilities.mount(ui.agent, ui.capability) : !ready() || !view ? startupPanel() : ui.tab === "timeline" ? timelineTab() : settingsTab()].filter(Boolean)));
+      ui.invalidDestination || missingPanels ? el("div", { class: "page" }, unavailableDestination()) : ui.tab === "capabilities" && ui.agent && selected() ? capabilities.mount(ui.agent, ui.capability) : ui.missing && ready() ? missingConversation() : !ready() || !view ? startupPanel() : ui.tab === "timeline" ? timelineTab() : settingsTab()].filter(Boolean)));
   updateStartupStatus();
   if (activeTag === "SELECT" && changed) document.querySelector('select[aria-label="Agent"]')?.focus({ preventScroll: true });
   // The timeline opens at its newest turn, as a chat does.

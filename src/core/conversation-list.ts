@@ -1,10 +1,12 @@
-import { defineDoc, defineDocFamily } from "@earendil-works/pi-durable";
+import { defineDoc, defineDocFamily, type ConversationId, type Tx } from "@earendil-works/pi-durable";
 
 // The conversation list document and its row types, apart from conversations.ts so the run cap can read it.
 export type ConversationKind = "operator" | "job" | "event" | "background";
 // What kind of work waits for a model run; the waiting line serves operator work first (run-cap.ts).
 export type RunClass = ConversationKind;
-export type Needs = { kind: "question" | "refused" | "uncertain" | "abandoned"; text: string; options?: string[]; at: string };
+// `keys` are the `operator.checked` keys the note stands for (a ledger action key, or `event:<id>`): checking the
+// row marks them all checked, and checking one of them from the agent-level list clears the row.
+export type Needs = { kind: "question" | "refused" | "uncertain" | "abandoned"; text: string; options?: string[]; at: string; keys?: string[] };
 export type ConversationRow = {
   kind: ConversationKind;
   title: string;
@@ -24,6 +26,8 @@ export type ConversationRow = {
   // When the 7-day close last tried to read this job's task, so one that keeps failing goes behind the rest.
   readAt?: string;
 };
+// A finished conversation as the month's archive keeps it. Written once; `doneAt` is when it left the list.
+export type DoneRow = { id: number; kind: ConversationKind; title: string; createdAt: string; doneAt: string; reason?: string; taskId?: string };
 export type Index = { initialized: boolean; open: Record<string, ConversationRow>; revision: number };
 
 export const Conversations = defineDoc<Index>({
@@ -40,3 +44,30 @@ export const Route = defineDocFamily<{ conversation: number; at: string; title?:
   kind: "taskfast.route", version: 1, scope: "session", family: true, checkpointWhen: () => false,
   initial: (conversation) => ({ conversation, at: "" }),
 });
+
+// Finished conversations by UTC month (`YYYY-MM`), written once each and never touched after the month ends.
+export const Done = defineDocFamily<{ items: DoneRow[] }, string>({
+  kind: "taskfast.done", version: 1, scope: "session", family: true,
+  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 50,
+  initial: () => ({ items: [] }),
+});
+
+// Records what waits on the operator, in the caller's commit. A conversation the list does not name
+// has nobody to show it to, so nothing is written and the caller hears false.
+export async function setNeeds(tx: Tx, conversation: ConversationId, needs: Needs): Promise<boolean> {
+  const index = await tx.doc(Conversations);
+  const row = index.open[String(conversation)];
+  if (!row) return false;
+  // A note it replaces keeps its keys, so checking the row still checks what the earlier note stood for.
+  const keys = [...new Set([...(row.needs?.keys ?? []), ...(needs.keys ?? [])])];
+  // One slot: an unanswered question stays until the operator answers it, so a later note or question never replaces it.
+  // The later note's keys wait on the question, and the answer puts them back as an uncertain note.
+  if (row.needs?.kind === "question") {
+    if (keys.length > (row.needs.keys?.length ?? 0)) { row.needs.keys = keys; index.revision++; }
+    return true;
+  }
+  row.needs = { ...needs, ...(keys.length ? { keys } : {}) };
+  row.activityAt = needs.at;
+  index.revision++;
+  return true;
+}

@@ -7,6 +7,8 @@ export const MAX_INSTRUCTIONS = 20_000;
 export const POLL_MINUTES = { min: 1, max: 1440, default: 15 } as const;
 const FILE_KEYS = ["role", "model", "dials", "limits", "pollIntervalMinutes", "conversations"] as const;
 export const RUNNING = { min: 1, max: 32, default: 3 } as const;
+// Days a finished conversation is kept. Parsed and saved only: nothing removes a conversation until retention lands (plan slice 9).
+export const KEEP_DAYS = { min: 1, max: 36_500 } as const;
 
 const fail = (why: string): never => {
   throw new Error(`invalid agent file: ${why}`);
@@ -78,9 +80,10 @@ export function parseAgentFile(raw: unknown): AgentFile {
   }
   let conversations: AgentFile["conversations"];
   if (o.conversations !== undefined) {
-    const c = record(o.conversations, "conversations", ["running"]);
+    const c = record(o.conversations, "conversations", ["running", "keepDays"]);
     if (c.running !== undefined && (typeof c.running !== "number" || !Number.isInteger(c.running) || c.running < RUNNING.min || c.running > RUNNING.max)) fail(`conversations.running must be a whole number from ${RUNNING.min} to ${RUNNING.max}`);
-    conversations = c.running === undefined ? {} : { running: c.running as number };
+    if (c.keepDays !== undefined && (typeof c.keepDays !== "number" || !Number.isInteger(c.keepDays) || c.keepDays < KEEP_DAYS.min || c.keepDays > KEEP_DAYS.max)) fail(`conversations.keepDays must be a whole number from ${KEEP_DAYS.min} to ${KEEP_DAYS.max}`);
+    conversations = { ...(c.running === undefined ? {} : { running: c.running as number }), ...(c.keepDays === undefined ? {} : { keepDays: c.keepDays as number }) };
   }
   return {
     ...(limits ? { limits } : {}),

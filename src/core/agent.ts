@@ -370,7 +370,20 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         await eventWork.retry(eventId);
         await gate.fresh();
       },
-      markChecked: async (id) => { await conversation.commit(async (tx) => { (await tx.doc(Operator)).checked[id] = new Date(now()).toISOString(); }, context); },
+      markChecked: async (id) => {
+        // One commit: the agent-level item and any row waiting on it are checked together.
+        await conversation.commit(async (tx) => {
+          const at = new Date(now()).toISOString();
+          (await tx.doc(Operator)).checked[id] = at;
+          const index = await tx.doc(Conversations);
+          for (const row of Object.values(index.open)) {
+            if (!row.needs?.keys?.includes(id)) continue;
+            delete row.needs;
+            row.activityAt = at;
+            index.revision++;
+          }
+        }, context);
+      },
     };
     // Stored entries, not the model's context, so turns from before a reset still show.
     async function transcript(limit: number, id: ConversationId = conversation.id): Promise<Message[]> {

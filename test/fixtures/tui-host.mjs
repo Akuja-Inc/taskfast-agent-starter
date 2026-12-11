@@ -27,6 +27,15 @@ writeFileSync(join(dir, "shop", ".taskfast", "dead-letter.jsonl"), `${JSON.strin
 
 // The scripted model: a check-in that lists tasks, claims one, sends a message the server
 // refuses and accepts a bid whose answer never arrives; then plain replies.
+// The TUI draws only the root conversation, and events and check-ins now run in conversations of
+// their own, so the host drives the scripted work as two root operator messages (SEEDS). The
+// model answers by what the conversation was asked, never by queue order, so no other
+// conversation (a check-in, an event) can consume a scripted reply.
+const SEEDS = [
+  "Check your marketplace work in your poster role. [seed:checkin]",
+  "A new bid arrived on the copywriting job (task 22222222). Decide what to do. [seed:bid]",
+];
+const textOf = (message) => !message ? "" : typeof message.content === "string" ? message.content : message.content.map((part) => part.text ?? "").join("");
 const scripts = {
   shop: [
     fauxAssistantMessage([
@@ -60,7 +69,6 @@ const scripts = {
       "",
       "Marketplace text stays text: <script>alert(1)</script> <img src=x onerror=alert(1)> [x](javascript:alert(1))",
     ].join("\n")),
-    ...Array.from({ length: 20 }, () => fauxAssistantMessage("Understood. I will follow that from my next action.")),
   ],
   worker: Array.from({ length: 20 }, () => fauxAssistantMessage("Nothing new to bid on yet.")),
 };
@@ -93,16 +101,25 @@ try {
       models.setProvider(faux.provider);
       const script = scripts[id];
       if (!script) throw new Error(`no scripted model for the ${id} agent`);
-      faux.setResponses(script);
-      return openMarketplaceAgent({ spec: { ...spec, model: "faux:test" }, runtime, storePath, models, command, log: (line) => process.stdout.write(`${id}: ${line}\n`) });
+      // Shop: pick the scripted reply by the asked seed; anything else gets a plain acknowledgement.
+      // Worker: the plain queue.
+      const [toolCalls, afterTools, markdown] = script;
+      const respond = ({ messages }) => {
+        const asked = textOf(messages.findLast((m) => m.role === "user"));
+        if (asked.includes("[seed:checkin]")) return messages.at(-1).role === "toolResult" ? afterTools : toolCalls;
+        if (asked.includes("[seed:bid]")) return markdown;
+        return fauxAssistantMessage("Understood. I will follow that from my next action.");
+      };
+      faux.setResponses(id === "shop" ? Array.from({ length: 500 }, () => respond) : script);
+      const agent = await openMarketplaceAgent({ spec: { ...spec, model: "faux:test" }, runtime, storePath, models, command, log: (line) => process.stdout.write(`${id}: ${line}\n`) });
+      // Queue the scripted work before the console can read the root conversation.
+      if (id === "shop") for (const [n, text] of SEEDS.entries()) await agent.operator.message({ requestId: `seed-${n}`, text });
+      return agent;
     },
-    // The stream connects at once; the shop's one marketplace event follows its first check-in.
+    // The stream connects at once and stays quiet: the scripted work arrives as the shop's seed messages.
     listen: ({ deliver, log, onStatus }) => {
       onStatus("connected");
-      // A rejection while shutting down must be logged, not kill the process before the cleanup below.
-      const timer = setTimeout(() => deliver({ event_id: "e1", event: "bid.created", task_id: OTHER })
-        .catch((error) => log(`bid.created not delivered: ${error instanceof Error ? error.message : String(error)}`)), 1500);
-      return { close: async () => clearTimeout(timer) };
+      return { close: async () => {} };
     },
   });
 } finally {

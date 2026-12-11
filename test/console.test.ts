@@ -1,3 +1,4 @@
+import { stubConversations } from "./agent-stub.js";
 import { createServer, request } from "node:http";
 import type { Message } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
@@ -36,6 +37,7 @@ function fakeAgent({ id = "foo", actions = {}, events = {}, transcript = [], sta
       status: async () => ({ identity: { env: "local", agentId: "33333333-3333-4333-8333-333333333333" }, actions, spend: { "2026-10-13": 15 }, memory: ["Use US spelling."], memoryRevision: 0 }),
       transcript: async () => transcript,
       changes: (listener) => { listeners.add(listener); return () => void listeners.delete(listener); },
+      conversations: stubConversations(),
       operator: {
         state: async () => state, events: async () => events, queued: async () => queuedMessages,
         steer: async (requestId: string) => { asked.push(["steer", requestId]); return steerResult; },

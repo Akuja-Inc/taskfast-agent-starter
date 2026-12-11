@@ -392,7 +392,7 @@ it("runs every transition in two conversations at once: admit, steer, withdraw, 
   await kit.queue.admit({ requestId: "p-1", text: "Peer one.", conversation: peer.id });
   await kit.queue.admit({ requestId: "r-2", text: "Root two." });
   await kit.queue.admit({ requestId: "p-2", text: "Peer two.", conversation: peer.id });
-  // The same request ID retried in the other conversation is the same message.
+  // The same request ID retried in the same conversation is the same message.
   await kit.queue.admit({ requestId: "p-1", text: "Peer one.", conversation: peer.id });
   // Retried with no conversation, once buffered, it stays one message.
   await kit.queue.admit({ requestId: "p-1", text: "Peer one." });

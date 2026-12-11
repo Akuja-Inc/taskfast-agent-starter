@@ -1,3 +1,4 @@
+import { stubConversations } from "../../test/agent-stub.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -315,7 +316,7 @@ const after = (kit: Awaited<ReturnType<typeof open>>, nth: number, step: () => P
   };
 };
 const attention = async (kit: Awaited<ReturnType<typeof open>>) => {
-  const agent = { operator: { state: async () => kit.commit(async (tx) => JSON.parse(JSON.stringify(await tx.doc(Operator)))), events: async () => ({}), queued: async () => [] }, status: kit.policy.snapshot, transcript: async () => [] };
+  const agent = { operator: { state: async () => kit.commit(async (tx) => JSON.parse(JSON.stringify(await tx.doc(Operator)))), events: async () => ({}), queued: async () => [] }, status: kit.policy.snapshot, transcript: async () => [], conversations: stubConversations() };
   return (await view("staging", { id: "a", spec: parseAgentSpec(example("brisk-poster")), agent: agent as never })).attention;
 };
 
@@ -612,4 +613,50 @@ it("needs (plan 7.12): a freeze between the reservation and the dispatch shows t
   const peer = await kit.peer();
   expect(await peer.run("post_task", post("Also frozen"))).toEqual({ refused: FROZEN });
   expect(Object.keys((await kit.harness.snapshot(Conversations, context))!.open)).toEqual([key]);
+});
+
+const chatRow = { kind: "operator" as const, title: "Chat", createdAt: "2026-06-20T00:00:00.000Z", activityAt: "2026-06-20T00:00:00.000Z" };
+const needsOf = async (kit: Awaited<ReturnType<typeof open>>) => (await kit.harness.snapshot(Conversations, context))?.open[String(kit.conversation.id)]?.needs;
+
+it("needs (plan 7.12: uncertain): an action settled uncertain after dispatch shows on the calling conversation keyed by the action; an ok one and an unlisted caller show nothing", async () => {
+  let outcome: CliResult = { outcome: "ok" };
+  const kit = await open({ respond: () => outcome });
+  await kit.policy.initialize();
+  await kit.commit(async (tx) => { (await tx.doc(Conversations)).open[String(kit.conversation.id)] = { ...chatRow }; });
+  expect(await kit.run("message_send", { task_id: task, content: "Fine" })).toBeNull();
+  expect(await needsOf(kit)).toBeUndefined();
+  outcome = { outcome: "uncertain", error: "connection lost" };
+  expect(await kit.run("message_send", { task_id: task, content: "Lost" })).toEqual({ uncertain: "connection lost" });
+  const [key] = Object.entries((await kit.policy.snapshot()).actions).filter(([, action]) => action.status === "uncertain").map(([name]) => name);
+  expect(await needsOf(kit)).toEqual({ kind: "uncertain", text: "message_send: the command may have reached the server. Counted, never retried.", at: DAY1.replace("Z", ".000Z"), keys: [key] });
+  // An unlisted peer has nobody to show it to: no row appears.
+  const peer = await kit.peer();
+  expect(await peer.run("message_send", { task_id: task, content: "Lost too" })).toEqual({ uncertain: "connection lost" });
+  expect(Object.keys((await kit.harness.snapshot(Conversations, context))!.open)).toEqual([String(kit.conversation.id)]);
+});
+
+it("needs (plan 7.12: uncertain): a reserved action turned uncertain on reopen shows on the conversation its action route names, and an action with no route sets nothing and creates no route", async () => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let started = () => {};
+  const dispatched = new Promise<void>((resolve) => { started = resolve; });
+  const first = await open({ respond: async () => { started(); await held; return { outcome: "ok" }; } });
+  await first.policy.initialize();
+  await first.commit(async (tx) => {
+    (await tx.doc(Conversations)).open[String(first.conversation.id)] = { ...chatRow };
+    // A reserved action from before routes existed: no `action:` route names a conversation for it.
+    (await tx.doc(Policy)).actions["orphan"] = { status: "reserved", at: DAY1, amount: 1, day: "2026-06-20" };
+  });
+  const interrupted = first.run("post_task", post("Interrupted")).catch(() => {});
+  await dispatched;
+  await first.harness.close(context);
+  release();
+  await interrupted;
+  const reopened = await open({ dir: first.dir });
+  await reopened.policy.initialize();
+  const actions = Object.entries((await reopened.policy.snapshot()).actions);
+  expect(actions.map(([, action]) => action.status)).toEqual(["uncertain", "uncertain"]);
+  const [key] = actions.filter(([name]) => name !== "orphan").map(([name]) => name);
+  expect(await needsOf(reopened)).toMatchObject({ kind: "uncertain", keys: [key] });
+  expect(await reopened.harness.snapshot(Route, "action:orphan", context)).toBeUndefined();
 });

@@ -59,7 +59,7 @@ export class AgentSlot {
     const owned = this.owned;
     if (!owned || !owned.active || this.entry.state !== "ready") return undefined;
     const { item, agent } = owned;
-    return { id: item.id, spec: item.spec, agent: { operator: agent.operator, inputFiles: agent.inputFiles, status: agent.status, transcript: agent.transcript, changes: (listener: () => void) => {
+    return { id: item.id, spec: item.spec, agent: { operator: agent.operator, inputFiles: agent.inputFiles, status: agent.status, transcript: agent.transcript, conversations: agent.conversations, changes: (listener: () => void) => {
       const off = agent.changes(listener);
       const unsubscribe = owned.cache.subscribe(listener);
       return () => { unsubscribe(); off(); };

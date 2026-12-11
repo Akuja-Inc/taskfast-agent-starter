@@ -63,7 +63,7 @@ describe("parseAgentSpec", () => {
   });
 });
 
-describe("parseAgentSpec conversations.running (plan 7.6)", () => {
+describe("parseAgentSpec conversations.running (plan 7.6) and keepDays (plan 7.11)", () => {
   it("is optional, and accepts a whole number from 1 to 32", () => {
     expect(parseAgentSpec(valid())).not.toHaveProperty("conversations");
     expect(parseAgentSpec({ ...valid(), conversations: {} }).conversations).toEqual({});
@@ -72,6 +72,14 @@ describe("parseAgentSpec conversations.running (plan 7.6)", () => {
   });
   it.each([0, 33, 2.5, "3", null])("refuses running %j", (running) => {
     expect(() => parseAgentSpec({ ...valid(), conversations: { running } })).toThrow(/conversations.running must be a whole number from 1 to 32/);
+  });
+  it("accepts keepDays as a whole number from 1 to 36,500 beside running, and keeps it absent when omitted", () => {
+    expect(parseAgentSpec({ ...valid(), conversations: { keepDays: 1 } }).conversations).toEqual({ keepDays: 1 });
+    expect(parseAgentSpec({ ...valid(), conversations: { running: 2, keepDays: 36_500 } }).conversations).toEqual({ running: 2, keepDays: 36_500 });
+    expect(parseAgentSpec({ ...valid(), conversations: { running: 2 } }).conversations).not.toHaveProperty("keepDays");
+  });
+  it.each([0, 36_501, 1.5, "30", null])("refuses keepDays %j", (keepDays) => {
+    expect(() => parseAgentSpec({ ...valid(), conversations: { keepDays } })).toThrow(/conversations.keepDays must be a whole number from 1 to 36500/);
   });
   it("refuses an unknown conversations field", () => {
     expect(() => parseAgentSpec({ ...valid(), conversations: { parallel: 2 } })).toThrow(/conversations.parallel is not a known field/);
