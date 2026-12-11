@@ -202,10 +202,15 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       for (const item of work.submissions) if (item.status === "queued" && !running.has(item.conversationId as number) && !found.has(item.conversationId)) found.set(item.conversationId, item.id);
       return [...found].filter(([id]) => !work.submissions.some((item) => item.conversationId === id && item.requestId?.startsWith("resume:"))).map(([id, queued]) => ({ id, queued }));
     };
-    let stalledBefore = new Set<ConversationId>();
+    // True while some conversation waits for a run slot.
+    let holding = false;
     const gate = openSchedulingGate({
       read: owner, context, log, startHeld: o.startHeld,
       pass: async () => {
+        try { await pass(); } finally { holding = (await cap.waiting()).length > 0; }
+      },
+    });
+    async function pass(): Promise<void> {
         // Finish withdrawal before any submit() can wake Pi's pre-crash inbox.
         await operatorQueue.recoverSteers();
         // Rebuild the waiting line before any source offers work, so work ranks by class however the sources below are ordered.
@@ -214,7 +219,6 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         for (const id of await operatorQueue.wanting()) want(id, "operator");
         for (const id of await opened.wanting()) want(id, "operator");
         if (await eventWork.due()) want(conversation.id, "event");
-        for (const { id } of await stalled()) want(id, await classOf(id));
         await cap.reconcile(wants);
         await eventWork.advance();
         // Withdrawal may finish while paused; its replacement must wait for resume.
@@ -223,18 +227,12 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         if (!(await gate.mayStart())) return;
         owner.resume();
         // One resume input per stalled conversation, through the run cap: none while its earlier one is queued or placed.
-        // Pi restarts a conversation's next queued input itself just after a run fails, so only a stall that
-        // two passes in a row both see is resumed; an early resume would queue behind the input Pi is about to place.
-        const now = await stalled();
-        const lasting = now.filter(({ id }) => stalledBefore.has(id));
-        stalledBefore = new Set(now.map(({ id }) => id));
-        for (const { id, queued } of lasting) {
+        for (const { id, queued } of await stalled()) {
           if (!(await gate.mayStart())) return;
           const target = id === conversation.id ? conversation : await owner.conversation(id, context);
-          if (target) await cap.start(id, await classOf(id), () => target.submit({ type: "input", requestId: `resume:${queued}`, content: "Resume your queued marketplace work after the failed run. Read current state before any write." }, context));
+          if (target) await cap.start(id, await classOf(id), () => target.submit({ type: "input", requestId: `resume:${queued}`, content: "Resume your queued marketplace work after the failed run. Read current state before any write." }, context), false);
         }
-      },
-    });
+    }
     const operatorQueue = openOperatorQueue({
       root: conversation, read: owner, context, log, maySchedule: gate.mayStart,
       conversation: async (id) => id === conversation.id ? conversation : owner.conversation(id, context),
@@ -245,6 +243,8 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
     const opened = openConversations({ harness: owner, root: conversation, context, model: splitModel(spec.model), now: () => new Date(now()), maySchedule: gate.mayStart, fresh: gate.fresh, queue: operatorQueue, cap });
     await opened.initialize();
     const conversations = opened.controls;
+    // A run that ends frees a slot: offer the waiting work then, not at the next poll.
+    owner.observeCommits({ advance: () => { if (holding) void gate.runLogged("run cap"); }, end: () => {} });
     const recover = gate.run;
     async function deliver(event: MarketEvent): Promise<void> {
       // Commit durable admission only. The event pump can ACK immediately; a slow

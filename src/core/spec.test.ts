@@ -62,3 +62,18 @@ describe("parseAgentSpec", () => {
     expect(() => parseAgentSpec(raw)).toThrow(why);
   });
 });
+
+describe("parseAgentSpec conversations.running (plan 7.6)", () => {
+  it("is optional, and accepts a whole number from 1 to 32", () => {
+    expect(parseAgentSpec(valid())).not.toHaveProperty("conversations");
+    expect(parseAgentSpec({ ...valid(), conversations: {} }).conversations).toEqual({});
+    expect(parseAgentSpec({ ...valid(), conversations: { running: 1 } }).conversations).toEqual({ running: 1 });
+    expect(parseAgentSpec({ ...valid(), conversations: { running: 32 } }).conversations).toEqual({ running: 32 });
+  });
+  it.each([0, 33, 2.5, "3", null])("refuses running %j", (running) => {
+    expect(() => parseAgentSpec({ ...valid(), conversations: { running } })).toThrow(/conversations.running must be a whole number from 1 to 32/);
+  });
+  it("refuses an unknown conversations field", () => {
+    expect(() => parseAgentSpec({ ...valid(), conversations: { parallel: 2 } })).toThrow(/conversations.parallel is not a known field/);
+  });
+});

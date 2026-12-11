@@ -230,3 +230,22 @@ describe("drafts", () => {
     expect(careful.submit(add.id, true)).not.toBeNull();
   });
 });
+
+describe("drafts per conversation (plan 7.8)", () => {
+  it("keeps one draft per slot per conversation, and dirty() can ask about one conversation", () => {
+    const drafts = build();
+    const one = drafts.open("add:orders", { list: "orders", kind: "add", text: "" }, () => true, 4)!;
+    const other = drafts.open("add:orders", { list: "orders", kind: "add", text: "" }, () => true, 9)!;
+    const shared = drafts.open("add:orders", { list: "orders", kind: "add", text: "" }, () => true)!;
+    expect(new Set([one.id, other.id, shared.id]).size).toBe(3);
+    expect(drafts.get("add:orders", 4)).toBe(one);
+    expect(drafts.get("add:orders", 9)).toBe(other);
+    expect(drafts.get("add:orders")).toBe(shared);
+    drafts.type(one.id, "Words for four");
+    expect(drafts.dirty()).toBe(true);
+    expect(drafts.dirty(4)).toBe(true);
+    expect(drafts.dirty(9)).toBe(false);
+    // Opening the same slot in another conversation never asks to discard the first conversation's words.
+    expect(drafts.open("add:orders", { list: "orders", kind: "add", text: "" }, () => { throw new Error("asked"); }, 9)).toBe(other);
+  });
+});

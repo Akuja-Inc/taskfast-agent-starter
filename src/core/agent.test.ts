@@ -925,6 +925,8 @@ it("a failed blocking compaction fails the run with model_error and queues at mo
   await asked; // The doomed generation is held by its blocking compaction's summary request.
   for (const id of ["evt-compaction-a", "evt-compaction-b"]) await kit.agent.deliver({ event_id: id, event: "task.updated", task_id: task });
   await kit.agent.recover(); // Both events queue behind the busy conversation.
+  // Pin it: whether the second event lands before or after the run fails changes what Pi places, so wait for both.
+  await expect.poll(async () => Object.values(await kit.agent.operator.events()).filter((work) => work.kind === "submitted").length).toBe(2);
   release();
   await kit.agent.waitForIdle();
   // The queued inputs drain one doomed generation each, then the passes go quiet.
@@ -934,9 +936,11 @@ it("a failed blocking compaction fails the run with model_error and queues at mo
   const outcomes = JSON.stringify(generations.items);
   expect(outcomes).toContain("Compaction failed");
   expect(outcomes).toContain("summary unavailable");
-  // Three model requests in total, every one a failed compaction summary: the ping
-  // run, one queued event and the single resume input. Nothing spins afterwards.
-  expect(kit.faux.state.callCount).toBe(3);
+  // Two model requests in total, each a failed compaction summary: the ping run and the one input the single
+  // resume input places. Nothing spins afterwards. (Before slice 4 this test let the second event land after the
+  // run failed, which placed the first event by itself and made the count 3; with both queued first, the
+  // slice 3 build also gives 2.)
+  expect(kit.faux.state.callCount).toBe(2);
   expect(submit.mock.calls.filter(([draft]) => draft.requestId?.startsWith("resume:"))).toHaveLength(1);
 });
 

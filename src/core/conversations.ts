@@ -129,7 +129,8 @@ export function openConversations(host: ConversationsHost) {
   const controls: ConversationControls = {
     list: async () => {
       const [index, work] = await Promise.all([read(), harness.inspect(context)]);
-      const live = new Set<number>([...work.tasks.map((task) => task.record.conversationId as number), ...work.submissions.map((submission) => submission.conversationId as number)]);
+      // Running means a live task or a placed input; a queued input left by a failed run is a stall, not a run.
+      const live = new Set<number>([...work.tasks.map((task) => task.record.conversationId as number), ...work.submissions.filter((submission) => submission.status === "placed").map((submission) => submission.conversationId as number)]);
       return Object.entries(index.open)
         .map(([key, row]): ConversationListing => ({ ...row, id: Number(key) as ConversationId, state: row.needs ? "needs-you" : live.has(Number(key)) ? "running" : row.pendingRun ? "waiting" : "idle" }))
         .sort((a, b) => (a.activityAt < b.activityAt ? 1 : a.activityAt > b.activityAt ? -1 : b.id - a.id));

@@ -222,3 +222,34 @@ it("says whether this exact draft is already being sent", async () => {
   await running;
   expect(session.busy("shop", "A")).toBe(false);
 });
+
+it("keeps composers, unresolved attempts and queue rows per conversation, and sends the conversation with the message", async () => {
+  const gate = deferred();
+  const { session, calls } = make(() => gate.promise);
+  const a = session.send("shop", "Same words", "followUp", 4);
+  // The same words in another conversation are a separate message, not a repeat.
+  const b = session.send("shop", "Same words", "followUp", 9);
+  const root = session.send("shop", "Same words", "followUp");
+  expect(session.busy("shop", "Same words", 4)).toBe(true);
+  expect(session.busy("shop", "Same words", 5)).toBe(false);
+  expect(Object.keys(session.state().composer).sort()).toEqual([session.scope("shop"), session.scope("shop", 4), session.scope("shop", 9)].sort());
+  gate.resolve();
+  await Promise.all([a, b, root]);
+  expect(calls.map((call) => call.body)).toEqual([
+    { requestId: "id-1", text: "Same words", conversation: 4 }, { requestId: "id-2", text: "Same words", conversation: 9 }, { requestId: "id-3", text: "Same words" },
+  ]);
+  expect(session.state().composer).toEqual({});
+});
+
+it("tracks a steer and a withdrawal per conversation, and forgets a row only in the conversation whose view dropped it", async () => {
+  const { session } = make();
+  await session.steer("shop", "req-1", 4);
+  await session.withdraw("shop", "req-1", 9);
+  const queue = session.state().queue;
+  expect(Object.keys(queue[session.scope("shop", 4)])).toEqual(["req-1"]);
+  expect(Object.keys(queue[session.scope("shop", 9)])).toEqual(["req-1"]);
+  // Conversation 4 lists the row, conversation 9 no longer does.
+  session.observe("shop", rows("req-1"), 4);
+  expect(session.observe("shop", rows(), 9)).toEqual(["req-1"]);
+  expect(Object.keys(session.state().queue)).toEqual([session.scope("shop", 4)]);
+});
