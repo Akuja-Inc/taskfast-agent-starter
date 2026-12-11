@@ -8,7 +8,7 @@ import { afterEach, expect, it } from "vitest";
 import { example } from "../../test/example.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import type { CliResult } from "./cli.js";
-import { Conversations, openConversations, type ConversationRow } from "./conversations.js";
+import { Conversations, openConversations, setNeeds, type ConversationRow } from "./conversations.js";
 import { Done } from "./conversation-list.js";
 import { Events } from "./events.js";
 import { FROZEN, Operator } from "./operator.js";
@@ -372,4 +372,26 @@ it("needs (plan 7.12: abandoned): running the event again clears its row's aband
   k.faux.setResponses([fauxAssistantMessage("Signed.")]);
   await k.agent.operator.retryEvent("stuck");
   expect((await rowOf(k.agent, k.conversation))?.needs).toBeUndefined();
+});
+
+it("needs (plan 7.12: one slot): a write that goes uncertain under an open question keeps its key, and the answer puts it back as an unchecked uncertain note", async () => {
+  const k = await abandoned({ at: Date.parse("2026-10-13T12:00:00Z") });
+  const id = k.conversation as never;
+  const at = "2026-10-13T13:00:00.000Z";
+  const note = (needs: Parameters<typeof setNeeds>[2]) => k.agent.conversation.commit((tx) => setNeeds(tx, id, needs), BACKGROUND_CONTEXT);
+  // The question takes the slot from the abandoned note and carries its key.
+  await note({ kind: "question", text: "Which?", options: ["A", "B"], at });
+  expect((await rowOf(k.agent, k.conversation))?.needs).toMatchObject({ kind: "question", keys: ["event:stuck"] });
+  // A write that goes uncertain while the question is open adds its key and moves the revision, so a page rendered earlier is refused.
+  const before = await revisionOf(k.agent);
+  await note({ kind: "uncertain", text: "Lost.", at, keys: ["message:late"] });
+  expect(await revisionOf(k.agent)).toBeGreaterThan(before);
+  expect((await rowOf(k.agent, k.conversation))?.needs).toMatchObject({ kind: "question", text: "Which?", keys: ["event:stuck", "message:late"] });
+  // The answer clears the question and leaves what was uncertain, with nothing marked checked.
+  expect(await k.agent.conversations.answer(id, { requestId: "ans-1", text: "A" })).toBe("done");
+  expect((await rowOf(k.agent, k.conversation))?.needs).toMatchObject({ kind: "uncertain", keys: ["event:stuck", "message:late"] });
+  expect((await k.agent.operator.state()).checked).toEqual({});
+  // Mark checked then clears both.
+  expect(await k.agent.conversations.clear(id, { revision: await revisionOf(k.agent) })).toBe("done");
+  expect(Object.keys((await k.agent.operator.state()).checked).sort()).toEqual(["event:stuck", "message:late"]);
 });

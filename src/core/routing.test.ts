@@ -185,6 +185,31 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(k2.faux.state.callCount).toBe(2);
   });
 
+  it("row 6: a check-in held open by an uncertain note lets the next ping open a second one, and one held by a question does not", async () => {
+    // Passing example: the check-in's write goes uncertain, so its row keeps an uncertain note and stays listed.
+    const k = await kit({ command: async () => ({ outcome: "uncertain", error: "lost acknowledgement" }) });
+    k.faux.setResponses([fauxAssistantMessage([fauxToolCall("message_send", { task_id: TASK, content: "Hello" })], { stopReason: "toolUse" }), fauxAssistantMessage("Sent.")]);
+    await k.agent.ping();
+    await k.agent.waitForIdle();
+    const held = (await rows(k)).filter((row) => row.title === CHECKIN);
+    expect(held).toHaveLength(1);
+    expect(held[0]!.needs?.kind).toBe("uncertain");
+    expect(k.faux.state.callCount).toBe(2);
+    // The note blocks nothing: the next ping runs a second check-in.
+    k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
+    await k.agent.ping();
+    await k.agent.waitForIdle();
+    expect(k.faux.state.callCount).toBe(3);
+    // Break one precondition: the held note is a question, so the next ping opens none.
+    const q = await kit();
+    q.faux.setResponses([fauxAssistantMessage([fauxToolCall("ask_operator", { question: "Which?" })], { stopReason: "toolUse" }), fauxAssistantMessage("Waiting.")]);
+    await q.agent.ping();
+    await q.agent.waitForIdle();
+    await q.agent.ping();
+    await q.agent.waitForIdle();
+    expect(q.faux.state.callCount).toBe(2);
+  });
+
   it("row 6: a check-in the run cap holds counts as waiting, so a second ping opens none", async () => {
     const k = await kit({ running: 1 });
     let free!: () => void;

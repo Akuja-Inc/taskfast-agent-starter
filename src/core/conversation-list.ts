@@ -58,10 +58,14 @@ export async function setNeeds(tx: Tx, conversation: ConversationId, needs: Need
   const index = await tx.doc(Conversations);
   const row = index.open[String(conversation)];
   if (!row) return false;
-  // One slot: an unanswered question stays until the operator answers it, so a later note or question never replaces it.
-  if (row.needs?.kind === "question") return true;
   // A note it replaces keeps its keys, so checking the row still checks what the earlier note stood for.
   const keys = [...new Set([...(row.needs?.keys ?? []), ...(needs.keys ?? [])])];
+  // One slot: an unanswered question stays until the operator answers it, so a later note or question never replaces it.
+  // The later note's keys wait on the question, and the answer puts them back as an uncertain note.
+  if (row.needs?.kind === "question") {
+    if (keys.length > (row.needs.keys?.length ?? 0)) { row.needs.keys = keys; index.revision++; }
+    return true;
+  }
   row.needs = { ...needs, ...(keys.length ? { keys } : {}) };
   row.activityAt = needs.at;
   index.revision++;

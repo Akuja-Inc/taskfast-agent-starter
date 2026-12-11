@@ -16,6 +16,7 @@ import type { Limits, MarketEvent } from "./types.js";
 // first input a new conversation has not received yet. Session-scoped, so reset and
 // compaction keep it, and bounded by open work: a finished conversation moves to `Done`.
 export const EARLIER = "Earlier conversation";
+const HELD = "A write in this conversation is uncertain. It is counted as spent and never retried.";
 const TITLE_MAX = 120;
 export const FIRST_MAX = 20_000;
 
@@ -269,8 +270,12 @@ export function openConversations(host: ConversationsHost) {
             const row = index.open[String(id)];
             if (!row) return;
             if (revision !== undefined && revision !== index.revision) throw new StaleRevision();
-            delete row.needs;
-            row.activityAt = iso();
+            // Writes that went uncertain while the question was open still wait on the operator, unchecked.
+            const held = row.needs?.kind === "question" ? row.needs.keys : undefined;
+            const at = iso();
+            if (held?.length) row.needs = { kind: "uncertain", text: HELD, at, keys: held };
+            else delete row.needs;
+            row.activityAt = at;
             index.revision++;
           },
         });
@@ -399,7 +404,7 @@ export function openConversations(host: ConversationsHost) {
   const listRow = (row: ConversationListing): ListRow => ({
     id: row.id as number, kind: row.kind, title: row.title, state: row.state, createdAt: row.createdAt, activityAt: row.activityAt,
     ...(row.taskId ? { taskId: row.taskId } : {}), ...(row.side ? { side: row.side } : {}), ...(row.jobState ? { jobState: row.jobState } : {}),
-    ...(row.jobStateAt ? { jobStateAt: row.jobStateAt } : {}), ...(row.needs ? { needs: row.needs } : {}), ...(row.place ? { place: row.place } : {}),
+    ...(row.jobStateAt ? { jobStateAt: row.jobStateAt } : {}), ...(row.needs ? { needs: { kind: row.needs.kind, text: row.needs.text, at: row.needs.at, ...(row.needs.options ? { options: row.needs.options } : {}) } } : {}), ...(row.place ? { place: row.place } : {}),
   });
   const doneRow = (row: DoneRow): ListRow => ({
     id: row.id, kind: row.kind, title: row.title, state: "done", createdAt: row.createdAt, activityAt: row.doneAt,
