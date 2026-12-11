@@ -1,6 +1,6 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { Conversation, ConversationId, Harness } from "@earendil-works/pi-durable";
-import { Conversations, type ConversationRow, type RunClass } from "./conversations.js";
+import { Conversations, type ConversationRow, type RunClass } from "./conversation-list.js";
 
 // The most conversations whose model runs at once. A run starts only when the kit submits an input to an
 // idle conversation, so every such submit goes through `start`. An input to a conversation that is already

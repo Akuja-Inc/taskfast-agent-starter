@@ -1,6 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, defineDocFamily, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type Tx } from "@earendil-works/pi-durable";
 import { oneLine } from "./notes.js";
+import { Conversations, type ConversationKind, type ConversationRow, type Index, type Needs } from "./conversation-list.js";
 import { MESSAGE_PREFIX, type OperatorQueue } from "./operator.js";
 import type { RunCap } from "./run-cap.js";
 
@@ -8,31 +9,10 @@ import type { RunCap } from "./run-cap.js";
 // list adds what Pi does not know: a title, a kind, what waits on the operator, and the
 // first input a new conversation has not received yet. Session-scoped, so reset and
 // compaction keep it, and bounded by open work: a finished conversation moves to `Done`.
-export type ConversationKind = "operator" | "job" | "event" | "background";
-// What kind of work waits for a model run; the waiting line serves operator work first (run-cap.ts).
-export type RunClass = ConversationKind;
-export type Needs = { kind: "question" | "refused" | "uncertain" | "abandoned"; text: string; options?: string[]; at: string };
-export type ConversationRow = {
-  kind: ConversationKind;
-  title: string;
-  createdAt: string;
-  activityAt: string;
-  needs?: Needs;
-  // Set while the conversation has work the run cap has not let start; the waiting line.
-  pendingRun?: { class: RunClass; since: string };
-  // The opening input, kept until the gate pass has handed it to Pi.
-  first?: { requestId: string; text: string };
-};
-type Index = { initialized: boolean; open: Record<string, ConversationRow>; revision: number };
 export const EARLIER = "Earlier conversation";
 const TITLE_MAX = 120;
 export const FIRST_MAX = 20_000;
 
-export const Conversations = defineDoc<Index>({
-  kind: "taskfast.conversations", version: 1, scope: "session",
-  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 50,
-  initial: () => ({ initialized: false, open: {}, revision: 0 }),
-});
 // One member per operator create request, never evicted: a retried request finds its conversation.
 const CreateRequest = defineDocFamily<{ conversation: number }, number>({
   kind: "taskfast.create", version: 1, scope: "session", family: true, checkpointWhen: () => false,
@@ -213,3 +193,5 @@ export function openConversations(host: ConversationsHost) {
   const wanting = async (): Promise<number[]> => Object.entries((await read()).open).flatMap(([key, row]) => row.first ? [Number(key)] : []);
   return { controls, initialize, advance, wanting };
 }
+
+export { Conversations, type ConversationKind, type ConversationRow, type Needs, type RunClass } from "./conversation-list.js";
