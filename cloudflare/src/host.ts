@@ -9,7 +9,7 @@ import { eventProblem } from "../../src/core/event.js";
 import type { Command } from "../../src/core/cli.js";
 import { POLL_MINUTES } from "../../src/core/spec.js";
 import { ENVS, type AgentSpec, type Env, type MarketEvent } from "../../src/core/types.js";
-import { consoleRoute, handleConsole, rawPathOf, tokenProblem } from "../../src/console.js";
+import { consoleRoute, handleConsole, rawPathOf, searchOf, tokenProblem } from "../../src/console.js";
 import { reply, toResponse } from "./ingress.js";
 
 export interface HostOptions {
@@ -84,7 +84,7 @@ export function agentHost(o: HostOptions): AgentHost {
       const opened = failure === undefined && opening ? await opening : undefined;
       const result = await handleConsole(
         { token: o.token, env: o.env, agents: () => opened ? [{ id: o.id, spec: opened.spec, agent: opened.agent }] : [], roster: () => [entry()] },
-        { method: "GET", rawPath: rawPathOf(request.url), authorization, body: async () => undefined, signal: request.signal },
+        { method: "GET", rawPath: rawPathOf(request.url), search: searchOf(request.url), authorization, body: async () => undefined, signal: request.signal },
       );
       return "stream" in result ? reply(404, { error: "not found" }) : toResponse(result);
     },

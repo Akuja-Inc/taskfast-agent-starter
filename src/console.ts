@@ -1,10 +1,11 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import { ROOT_CONVERSATION_ID, type ConversationId } from "@earendil-works/pi-durable";
 import { consoleNavigation } from "./console-navigation.js";
 import { PAGE } from "./console-page.js";
 import type { MarketplaceAgent } from "./core/agent.js";
+import type { Section, Selected } from "./core/conversations.js";
 import type { EventWork } from "./core/events.js";
 import type { DeadLetter, StreamStatus } from "./core/listener.js";
 import type { Action } from "./core/money.js";
@@ -19,7 +20,7 @@ import { CapabilityError, type CapabilityManager } from "./capabilities.js";
 export interface ConsoleAgent {
   id: string;
   spec: AgentSpec;
-  agent: Pick<MarketplaceAgent, "operator" | "status" | "transcript" | "changes"> & { inputFiles?: boolean };
+  agent: Pick<MarketplaceAgent, "operator" | "status" | "transcript" | "changes" | "conversations"> & { inputFiles?: boolean };
   // Writes an already-checked agent.json and INSTRUCTIONS.md and reopens this agent with them.
   saveSpec?(spec: AgentSpec): Promise<void>;
   // What only the host knows, with server reads for the given task IDs. `seen` is the
@@ -67,6 +68,8 @@ const MAX_BODY = 64 * 1024;
 const MAX_TEXT = 4000;
 const REQUEST_ID_PROBLEM = "requestId must be 1-100 letters, digits, - or _";
 const validRequestId = (value: unknown): value is string => typeof value === "string" && /^[\w-]{1,100}$/.test(value);
+const conversationNumber = (value: string): boolean => /^\d{1,15}$/.test(value) && Number.isSafeInteger(Number(value));
+const SECTIONS: readonly Section[] = ["needs", "active", "done"];
 // A burst of commits (a model's partial answers land every ~100 ms) becomes one view.
 export const COALESCE_MS = 250;
 export const PING_MS = 15_000;
@@ -135,23 +138,30 @@ async function act(controls: ConsoleAgent["agent"]["operator"], action: string |
   }
 }
 
-// One agent as GET /api/agents/:id and its stream show it.
+// One agent as GET /api/agents/:id and its stream show it, with one conversation selected: the root unless `at` names
+// another. `at` is the row the request resolved; each read takes the conversation's current row from the list and the
+// last 24 hours of archive, and keeps `at` when a conversation finished earlier than that.
 export type ConsoleView = Awaited<ReturnType<typeof view>>;
-export async function view(env: Env, { id, spec, agent, host }: ConsoleAgent) {
-  const [policy, operator, events, transcript, queuedMessages] = await Promise.all([agent.status(), agent.operator.state(), agent.operator.events(), agent.transcript(TRANSCRIPT_ENTRIES), agent.operator.queued()]);
+export async function view(env: Env, { id, spec, agent, host }: ConsoleAgent, at?: Selected) {
+  const chosen = (at?.id ?? ROOT_CONVERSATION_ID) as ConversationId;
+  const [policy, operator, events, transcript, queued, overview, current] = await Promise.all([agent.status(), agent.operator.state(), agent.operator.events(), agent.transcript(TRANSCRIPT_ENTRIES, chosen), agent.operator.queued(), agent.conversations.overview(), agent.conversations.find(chosen, { recent: true })]);
+  const selected = current ?? at;
+  // A queued message with no conversation is the root's.
+  const queuedMessages = queued.filter((message) => (message.conversation ?? ROOT_CONVERSATION_ID) === chosen);
   const timeline = buildTimeline(transcript);
   const taskIds = [...new Set(timeline.flatMap((turn) => [field(turn.event, "task_id"), ...turn.replies.flatMap((reply) => reply.tasks.map((task) => task.id))].filter((id): id is string => typeof id === "string")))].slice(-TASK_READS);
   const facts = await host?.(taskIds, { actions: policy.actions, events });
   const deadLetters = (facts?.deadLetters ?? []).map((record) => ({ kind: "dead-letter" as const, ...record }));
+  const uncertain = await Promise.all(Object.entries(policy.actions).filter(([key, action]) => action.status === "uncertain" && !operator.checked[key])
+    .map(async ([key, action]) => { const conversation = await agent.conversations.ofAction(key); return { kind: "uncertain" as const, id: key, at: action.at, amount: action.amount, ...(conversation === undefined ? {} : { conversation }) }; }));
   const attention = [
-    ...Object.entries(policy.actions).filter(([key, action]) => action.status === "uncertain" && !operator.checked[key])
-      .map(([key, action]) => ({ kind: "uncertain" as const, id: key, at: action.at, amount: action.amount })),
+    ...uncertain,
     ...Object.entries(events).filter(([key, work]) => work.kind === "abandoned" && !operator.checked[key])
-      .map(([key, work]) => ({ kind: "abandoned" as const, id: key.slice("event:".length), attempts: work.attempt + 1, event: work.event })),
+      .map(([key, work]) => ({ kind: "abandoned" as const, id: key.slice("event:".length), attempts: work.attempt + 1, event: work.event, ...(work.conversation === undefined ? {} : { conversation: work.conversation as number }) })),
     ...deadLetters.filter((letter) => !operator.checked[letter.id]),
   ];
   return {
-    id, env, spec, operator, notesRevision: policy.memoryRevision, attention, events, queuedMessages,
+    id, env, spec, operator, notesRevision: policy.memoryRevision, attention, events, queuedMessages, selected, conversations: overview,
     actions: policy.actions, spend: policy.spend, notes: policy.memory,
     prompt: marketplacePrompt(spec, policy.memory, operator.orders, agent.inputFiles !== false),
     timeline, host: facts && { unlockFile: facts.unlockFile, stream: facts.stream, wallet: facts.wallet, tasks: facts.tasks, ...(facts.pollIntervalMs === undefined ? {} : { pollIntervalMs: facts.pollIntervalMs }) },
@@ -186,6 +196,8 @@ export function sameToken(header: string | null | undefined, token: string): boo
 export interface ConsoleRequest {
   method: string;
   rawPath: string;
+  // The query string without its "?"; absent means none.
+  search?: string;
   authorization: string | null | undefined;
   body(maximum?: number): Promise<unknown>;
   signal: AbortSignal;
@@ -195,6 +207,8 @@ export const pathChanges = (rawPath: string): boolean => {
   if (rawPath.startsWith("//")) return true;
   try { return new URL(rawPath, "http://console").pathname !== rawPath; } catch { return true; }
 };
+// The query string of a request URL without its "?" or fragment.
+export const searchOf = (url: string): string => { const at = url.indexOf("?"); return at < 0 ? "" : url.slice(at + 1).split("#", 1)[0]; };
 export const rawPathOf = (url: string): string => url.replace(/^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i, "").split(/[?#]/, 1)[0] || "/";
 
 export function tokenProblem(token: string, authorization: string | null | undefined): ConsoleResponse | undefined {
@@ -211,7 +225,7 @@ export function consoleRoute(rawPath: string): { roster?: true; id?: string; act
   try { return { id: decodeURIComponent(match[1]), action: match[2], arg: match[3] }; } catch { return undefined; }
 }
 
-export interface ConsoleStream { stream: ConsoleAgent; ready(): boolean }
+export interface ConsoleStream { stream: ConsoleAgent; ready(): boolean; at?: Selected }
 export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleRequest): Promise<ConsoleResponse | ConsoleStream> {
   if (req.method === "GET" && !readDestination(req.rawPath, "").invalid) return reply(200, PAGE, "text/html");
   const route = consoleRoute(req.rawPath);
@@ -249,7 +263,15 @@ export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleReques
   if (!item || (entry && entry.state !== "ready")) return reply(409, { error: "agent is not ready" });
   // This one-shot read is not drained by closeStreams, so a fetch racing a spec-save
   // reopen can transiently 500; Pi's serialized queue keeps storage safe.
-  if (req.method === "GET" && !action) return reply(200, await view(o.env, item));
+  // `c` selects the conversation a view and its stream show: a whole number the list or its archive names. Absent, the root.
+  let at: Selected | undefined;
+  const c = new URLSearchParams(req.search ?? "").get("c");
+  if (req.method === "GET" && (!action || action === "stream") && arg === undefined && c !== null) {
+    if (!conversationNumber(c)) return reply(400, { error: "c must be a conversation number" });
+    at = await item.agent.conversations.find(Number(c) as ConversationId);
+    if (!at) return reply(404, { error: `no conversation ${c}` });
+  }
+  if (req.method === "GET" && !action) return reply(200, await view(o.env, item, at));
   const controls = item.agent.operator;
   // Reading a body (or state) yields to a concurrent reopen. Never act through
   // controls captured before that transition, even if the replacement is ready.
@@ -258,7 +280,17 @@ export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleReques
     return (!entry || (now?.state === "ready" && now.generation === entry.generation))
       && o.agents().some((candidate) => candidate.id === id && candidate.agent.operator === controls);
   };
-  if (req.method === "GET" && action === "stream" && arg === undefined) return { stream: item, ready: stillReady };
+  if (req.method === "GET" && action === "stream" && arg === undefined) return { stream: item, ready: stillReady, ...(at ? { at } : {}) };
+  // One page of the conversation list. Reads only; the page sends no revision.
+  if (req.method === "GET" && action === "conversations" && arg === undefined) {
+    const query = new URLSearchParams(req.search ?? "");
+    const section = query.get("section"), state = query.get("state") || undefined, q = query.get("q") || undefined, cursor = query.get("cursor") ?? undefined;
+    if (!SECTIONS.includes(section as Section)) return reply(400, { error: "section must be needs, active or done" });
+    if (state !== undefined && state.length > 40) return reply(400, { error: "state must be at most 40 characters" });
+    if (q !== undefined && q.length > 200) return reply(400, { error: "q must be at most 200 characters" });
+    try { return reply(200, await item.agent.conversations.page({ section: section as Section, ...(state ? { state } : {}), ...(q ? { q } : {}), ...(cursor === undefined ? {} : { cursor }) })); }
+    catch (error) { if (error instanceof RangeError) return reply(400, { error: error.message }); throw error; }
+  }
   if (req.method === "DELETE" && action === "messages" && arg !== undefined) {
     if (!validRequestId(arg)) return reply(400, { error: REQUEST_ID_PROBLEM });
     const result = await controls.withdraw(arg);
@@ -319,6 +351,38 @@ export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleReques
     return reply(204, "");
   }
   if (req.method !== "POST") return reply(404, { error: "not found" });
+  // A new operator chat, or a change to one conversation. Each change carries the list revision the page rendered.
+  if (action === "conversations") {
+    if (arg !== undefined && !conversationNumber(arg)) return reply(400, { error: "conversation must be a whole number" });
+    const body = await req.body();
+    if (!stillReady()) return reply(409, { error: "agent lifecycle changed; refresh before trying again" });
+    const conversations = item.agent.conversations;
+    const requestId = field(body, "requestId"), text = field(body, "text");
+    if (arg === undefined) {
+      const title = field(body, "title");
+      if (!validRequestId(requestId)) return reply(400, { error: REQUEST_ID_PROBLEM });
+      if (!words(text)) return reply(400, { error: `text must be 1-${MAX_TEXT} characters` });
+      if (title !== undefined && (typeof title !== "string" || title.length > 200)) return reply(400, { error: "title must be at most 200 characters or omitted" });
+      return reply(201, await conversations.create({ requestId, text, ...(title === undefined ? {} : { title }) }));
+    }
+    const id = Number(arg) as ConversationId;
+    const change = field(body, "action"), revision = field(body, "revision");
+    if (change !== "archive" && change !== "answer" && change !== "checked") return reply(400, { error: "action must be archive, answer or checked" });
+    if (!isRevision(revision)) return reply(400, { error: "revision must be the current list revision" });
+    if (change === "answer" && !validRequestId(requestId)) return reply(400, { error: REQUEST_ID_PROBLEM });
+    if (change === "answer" && !words(text)) return reply(400, { error: `text must be 1-${MAX_TEXT} characters` });
+    const result = change === "archive" ? await conversations.archive(id, { revision })
+      : change === "answer" ? await conversations.answer(id, { requestId: requestId as string, text: text as string, revision })
+      : await conversations.clear(id, { revision });
+    switch (result) {
+      case "done": return reply(204, "");
+      case "not_found": return reply(404, { error: `no conversation ${arg}` });
+      case "changed": return reply(409, { error: "conversations changed; refresh" });
+      case "not_archivable": return reply(409, { error: "this conversation cannot be archived" });
+      case "question": return reply(409, { error: "answer the question to clear it" });
+      default: { const exhaustive: never = result; throw new Error(`unknown conversation result: ${String(exhaustive)}`); }
+    }
+  }
   if (action === "steer" && arg !== undefined) {
     if (!validRequestId(arg)) return reply(400, { error: REQUEST_ID_PROBLEM });
     const result = await controls.steer(arg);
@@ -377,19 +441,19 @@ export async function startConsole(o: ConsoleOptions): Promise<{ url: string; po
     const gone = new AbortController();
     res.on("close", () => gone.abort());
     const result = await handleConsole(o, {
-      method: req.method ?? "GET", rawPath: (req.url ?? "/").split("?", 1)[0], authorization: req.headers.authorization,
+      method: req.method ?? "GET", rawPath: (req.url ?? "/").split("?", 1)[0], search: searchOf(req.url ?? ""), authorization: req.headers.authorization,
       body: (maximum) => readJson(req, maximum), signal: gone.signal,
     });
     if ("stream" in result) {
       if (!result.ready()) return send(res, 409, { error: "agent lifecycle changed; refresh before trying again" });
-      return watch(result.stream, res);
+      return watch(result.stream, res, result.at);
     }
     res.writeHead(result.status, result.headers);
     res.end(result.text);
   }
   // One live view: sent on connect, then once per window after any commit. The window
   // is fixed, not reset by each commit, so a model streaming partial answers can't starve it.
-  function watch(item: ConsoleAgent, res: ServerResponse): void {
+  function watch(item: ConsoleAgent, res: ServerResponse, at?: Selected): void {
     if (open.size >= (o.maxStreams ?? MAX_STREAMS)) return send(res, 429, { error: "too many open streams" });
     res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" });
     res.flushHeaders();
@@ -404,7 +468,7 @@ export async function startConsole(o: ConsoleOptions): Promise<{ url: string; po
       sending = sending.then(async () => {
         while (dirty && !res.writableEnded) {
           dirty = false;
-          const data = JSON.stringify(await view(o.env, item));
+          const data = JSON.stringify(await view(o.env, item, at));
           // A stalled reader only fills its socket buffer: end the stream rather than buffer views forever.
           if (res.writableLength > MAX_BUFFERED_BYTES) return end();
           if (data === last || res.writableEnded) continue;

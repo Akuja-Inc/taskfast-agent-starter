@@ -1,0 +1,388 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import { ROOT_CONVERSATION_ID, type ConversationId, type Tx } from "@earendil-works/pi-durable";
+import { startConsole, type ConsoleView } from "../src/console.js";
+import { openMarketplaceAgent, type MarketplaceAgent } from "../src/core/agent.js";
+import type { CliResult } from "../src/core/cli.js";
+import { Conversations, Done, type ConversationRow, type DoneRow, type Index } from "../src/core/conversation-list.js";
+import type { ListPage } from "../src/core/conversations.js";
+import { parseAgentSpec } from "../src/core/spec.js";
+import { openAgentStorage } from "../src/core/storage.js";
+import { example } from "./example.js";
+
+// The console API for many conversations (plan 7.12, slice 7 contract), against real SQLite and Pi stores and the
+// faux provider, through the local console server.
+const context = BACKGROUND_CONTEXT;
+const token = "console-conversations-token";
+const ROOT = ROOT_CONVERSATION_ID as number;
+const dirs: string[] = [];
+const closers: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const close of closers.splice(0).reverse()) await close().catch(() => {});
+  dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
+});
+
+// One agent on a real store behind the console. `clock.at` is the agent's time; the storage proxy counts commits
+// and the `taskfast.done` months read from disk. Every CLI call other than the opening identity reads is recorded.
+async function kit(o: { dir?: string; clock?: { at: number } } = {}) {
+  const dir = o.dir ?? mkdtempSync(join(tmpdir(), "console-conversations-"));
+  if (!o.dir) dirs.push(dir);
+  const faux = fauxProvider({ models: [{ id: "test" }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const counts = { commits: 0, months: [] as string[] };
+  const unexpected: string[][] = [];
+  const spec = { ...parseAgentSpec(example("brisk-poster")), model: "faux:test" };
+  const agent = await openMarketplaceAgent({
+    storePath: join(dir, "state.sqlite"), spec, models, recoverEveryMs: 60_000,
+    runtime: { env: "staging", configPath: join(dir, "config.json") },
+    ...(o.clock ? { now: () => new Date(o.clock!.at) } : {}),
+    command: async (_runtime, args): Promise<CliResult> => {
+      if (args[0] === "me") return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
+      if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
+      unexpected.push(args);
+      return { outcome: "failed", error: "unexpected command" };
+    },
+    openStorage: async (file) => new Proxy(await openAgentStorage(file), {
+      get(target, key) {
+        const value: unknown = Reflect.get(target, key);
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]) => {
+          if (key === "commit") counts.commits++;
+          const address = args[0] as { kind?: string; key?: string } | undefined;
+          if (key === "findDocument" && address?.kind === "taskfast.done") counts.months.push(address.key!);
+          return (value as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    }),
+  });
+  await agent.operator.setPaused(true);
+  const server = await startConsole({ port: 0, token, env: "staging", agents: () => [{ id: "me", spec, agent }] });
+  const close = async () => { await server.close(); await agent.close(); };
+  closers.push(close);
+  const url = (path: string) => `http://127.0.0.1:${server.port}${path}`;
+  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+  const get = (path: string) => fetch(url(`/api/agents/me${path}`), { headers });
+  const post = (path: string, body: unknown) => fetch(url(`/api/agents/me${path}`), { method: "POST", headers, body: JSON.stringify(body) });
+  const view = async (path = ""): Promise<ConsoleView> => (await get(path)).json() as Promise<ConsoleView>;
+  const page = async (query: string): Promise<ListPage> => (await get(`/conversations?${query}`)).json() as Promise<ListPage>;
+  const revision = async () => (await view()).conversations.revision;
+  return { dir, agent, faux, counts, unexpected, get, post, view, page, revision, close };
+}
+
+// Edits the stored list in one commit, as the kit's own writes do.
+const edit = (agent: MarketplaceAgent, change: (index: Index, tx: Tx) => Promise<void> | void) =>
+  agent.conversation.commit(async (tx) => { const index = await tx.doc(Conversations); await change(index, tx); index.revision++; }, context);
+const chat = async (agent: MarketplaceAgent, requestId: string, text: string, title?: string) =>
+  (await agent.conversations.create({ requestId, text, ...(title ? { title } : {}) })).id as number;
+// Real conversations listed with the given rows: the operator queue and a reopen read every conversation the list names.
+async function seed(agent: MarketplaceAgent, rows: ConversationRow[]): Promise<number[]> {
+  const ids: number[] = [];
+  for (const [n, _row] of rows.entries()) ids.push(await chat(agent, `seed-${n}`, "Seeded."));
+  await edit(agent, (index) => { ids.forEach((id, n) => { index.open[String(id)] = rows[n]!; }); });
+  return ids;
+}
+const at = (minute: number) => new Date(Date.UTC(2026, 11, 11, 8, minute)).toISOString();
+const job = (n: number, state: string, title = `Job ${n}`): ConversationRow =>
+  ({ kind: "job", title, taskId: `task-${String(n).padStart(4, "0")}`, side: "work", jobState: state, jobStateAt: at(n % 60), createdAt: at(0), activityAt: new Date(Date.UTC(2026, 11, 11, 9, 0, n)).toISOString() });
+const done = (id: number, doneAt: string, title = `Done ${id}`): DoneRow => ({ id, kind: "job", title, createdAt: doneAt, doneAt, taskId: `done-${id}` });
+
+it("console conversations (contract: list pages and counts): Active pages 50 rows newest first with a cursor, and counts each section", async () => {
+  const clock = { at: Date.parse("2026-10-01T00:00:00Z") };
+  const k = await kit({ clock });
+  clock.at = Date.parse("2026-12-11T12:00:00Z");
+  const ids = await seed(k.agent, [
+    ...Array.from({ length: 120 }, (_, n) => job(n, n % 2 ? "bid placed" : "working")),
+    ...Array.from({ length: 3 }, (_, n): ConversationRow => ({ ...job(200 + n, "assigned"), needs: { kind: "refused", text: "over limit", at: at(n) } })),
+  ]);
+  await edit(k.agent, async (_index, tx) => {
+    const today = await tx.doc(Done, "2026-12", "");
+    for (let n = 0; n < 4; n++) today.items.push(done(7000 + n, "2026-12-11T06:00:00.000Z"));
+    for (let n = 0; n < 30; n++) today.items.push(done(7100 + n, "2026-12-02T06:00:00.000Z"));
+    const october = await tx.doc(Done, "2026-10", "");
+    for (let n = 0; n < 40; n++) october.items.push(done(7200 + n, "2026-10-05T06:00:00.000Z"));
+  });
+  const first = await k.page("section=active");
+  // The earlier conversation is Active too: 120 jobs and the root.
+  expect(first.counts).toEqual({ needs: 3, active: 121, doneToday: 4, doneEarlier: 70 });
+  expect(first.byState).toEqual({ "bid placed": 60, working: 60, chats: 1 });
+  expect(first.rows).toHaveLength(50);
+  expect(first.rows[0]).toMatchObject({ id: ids[119], kind: "job", state: "idle", taskId: "task-0119", jobState: "bid placed" });
+  expect(first.next).toBe("50");
+  const second = await k.page(`section=active&cursor=${first.next}`);
+  expect(second.rows[0].id).toBe(ids[69]);
+  const third = await k.page(`section=active&cursor=${second.next}`);
+  expect(third.rows).toHaveLength(21);
+  expect(third.next).toBeUndefined();
+  expect(new Set([...first.rows, ...second.rows, ...third.rows].map((row) => row.id)).size).toBe(121);
+
+  // Done pages newest month first, newest row first, and its cursor names the month and the rows already passed.
+  const doneFirst = await k.page("section=done");
+  expect(doneFirst.rows).toHaveLength(50);
+  expect(doneFirst.rows[0]).toMatchObject({ id: 7129, state: "done", done: { at: "2026-12-02T06:00:00.000Z" } });
+  expect(doneFirst.next).toBe("2026-10:16");
+  const doneSecond = await k.page(`section=done&cursor=${doneFirst.next}`);
+  expect(doneSecond.rows).toHaveLength(24);
+  expect(doneSecond.next).toBeUndefined();
+
+  const response = await k.get("");
+  const view = await response.json() as ConsoleView;
+  expect(response.status, JSON.stringify(view)).toBe(200);
+  expect(view.conversations.counts).toEqual({ needs: 3, active: 121, doneToday: 4, running: 0, waiting: 0 });
+  expect(view.conversations.needs).toHaveLength(3);
+  expect(k.unexpected).toEqual([]);
+  // 123 real conversations, each its own commit and gate pass.
+}, 60_000);
+
+it("console conversations (contract: search): q matches title and task ID without case, never transcript text, in open rows and archive months", async () => {
+  const k = await kit();
+  const id = await chat(k.agent, "search-chat", "The word marigold is only in the transcript.", "Plain chat");
+  const [guide] = await seed(k.agent, [job(1, "working", "Copy edit the guide")]);
+  await edit(k.agent, async (_index, tx) => {
+    (await tx.doc(Done, new Date().toISOString().slice(0, 7), "")).items.push(done(7001, new Date().toISOString(), "Old guide photos"));
+  });
+  k.faux.setResponses([fauxAssistantMessage("Noted marigold.")]);
+  await k.agent.operator.setPaused(false);
+  await k.agent.waitForIdle();
+  expect(JSON.stringify(await k.agent.transcript(20, id as ConversationId))).toContain("marigold");
+
+  expect((await k.page("section=active&q=PLAIN")).rows.map((row) => row.id)).toEqual([id]);
+  expect((await k.page("section=active&q=TASK-0001")).rows.map((row) => row.id)).toEqual([guide]);
+  expect((await k.page("section=active&q=guide")).rows.map((row) => row.id)).toEqual([guide]);
+  expect((await k.page("section=done&q=guide")).rows.map((row) => row.id)).toEqual([7001]);
+  expect((await k.page("section=done&q=done-7001")).rows.map((row) => row.id)).toEqual([7001]);
+  // Transcript text is not searched.
+  expect((await k.page("section=active&q=marigold")).rows).toEqual([]);
+  expect((await k.page("section=done&q=marigold")).rows).toEqual([]);
+  expect(k.unexpected).toEqual([]);
+});
+
+it("console conversations (contract: section and state filters): needs, active and done sections, a job state or chats, and bad queries refused", async () => {
+  const k = await kit();
+  const id = await chat(k.agent, "filter-chat", "Hello.");
+  const [bid, working, asked] = await seed(k.agent, [
+    job(1, "bid placed"), job(2, "working"),
+    { ...job(3, "working"), needs: { kind: "question", text: "Which size?", options: ["Small", "Large"], at: at(3) } },
+  ]);
+  expect((await k.page("section=active&state=working")).rows.map((row) => row.id)).toEqual([working]);
+  expect((await k.page("section=active&state=bid%20placed")).rows.map((row) => row.id)).toEqual([bid]);
+  expect((await k.page("section=active&state=chats")).rows.map((row) => row.id).sort()).toEqual([ROOT, id].sort());
+  const needs = await k.page("section=needs");
+  expect(needs.rows).toEqual([expect.objectContaining({ id: asked, state: "needs-you", needs: { kind: "question", text: "Which size?", options: ["Small", "Large"], at: at(3) } })]);
+  expect((await k.page("section=needs&state=chats")).rows).toEqual([]);
+  expect((await k.page("section=active")).byState).toEqual({ "bid placed": 1, working: 1, chats: 2 });
+
+  for (const bad of ["", "section=later", "section=active&state=" + "s".repeat(41), "section=active&q=" + "q".repeat(201), "section=active&cursor=x", "section=done&cursor=50"]) {
+    const response = await k.get(`/conversations?${bad}`);
+    expect(response.status, bad).toBe(400);
+  }
+  expect((await k.get(`/conversations?section=active&state=${"s".repeat(40)}&q=${"q".repeat(200)}`)).status).toBe(200);
+  expect(k.unexpected).toEqual([]);
+});
+
+it("console conversations (contract: New conversation): one request ID twice makes one chat, another ID another, and a bad body is refused", async () => {
+  const k = await kit();
+  const chats = async () => (await k.page("section=active&state=chats")).rows.length;
+  expect(await chats()).toBe(1);
+  const one = await k.post("/conversations", { requestId: "new-1", text: "Look at today's bids.", title: "Bids" });
+  expect(one.status).toBe(201);
+  const { id } = await one.json() as { id: number };
+  const again = await k.post("/conversations", { requestId: "new-1", text: "Look at today's bids." });
+  expect(again.status).toBe(201);
+  expect(await again.json()).toEqual({ id });
+  expect(await chats()).toBe(2);
+  expect((await k.view(`?c=${id}`)).selected).toMatchObject({ id, kind: "operator", title: "Bids" });
+  expect((await k.post("/conversations", { requestId: "new-2", text: "Another." })).status).toBe(201);
+  expect(await chats()).toBe(3);
+  for (const bad of [{ text: "x" }, { requestId: "new-3" }, { requestId: "bad id", text: "x" }, { requestId: "new-3", text: "  " }, { requestId: "new-3", text: "x", title: 5 }, { requestId: "new-3", text: "x".repeat(4001) }]) {
+    expect((await k.post("/conversations", bad)).status, JSON.stringify(bad).slice(0, 60)).toBe(400);
+  }
+  expect(await chats()).toBe(3);
+  expect(k.unexpected).toEqual([]);
+});
+
+it("console conversations (contract: archive carries revision): a stale revision is refused with 409 and changes nothing; the current one archives", async () => {
+  const k = await kit();
+  const id = await chat(k.agent, "archive-chat", "Archive me later.");
+  const shown = await k.revision();
+  await edit(k.agent, () => {});
+  const stale = await k.post(`/conversations/${id}`, { action: "archive", revision: shown });
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toEqual({ error: "conversations changed; refresh" });
+  expect((await k.view(`?c=${id}`)).selected!.state).not.toBe("done");
+  expect((await k.post(`/conversations/${id}`, { action: "archive" })).status).toBe(400);
+  expect((await k.post(`/conversations/${id}`, { action: "archive", revision: "1" })).status).toBe(400);
+  expect((await k.post(`/conversations/${id}`, { action: "archive", revision: await k.revision() })).status).toBe(204);
+  // A Done conversation opens read-only.
+  expect((await k.view(`?c=${id}`)).selected).toMatchObject({ id, state: "done", done: { at: expect.any(String) } });
+  const root = await k.post(`/conversations/${ROOT}`, { action: "archive", revision: await k.revision() });
+  expect(root.status).toBe(409);
+  expect(await root.json()).toEqual({ error: "this conversation cannot be archived" });
+  expect((await k.post(`/conversations/${id}`, { action: "forget", revision: await k.revision() })).status).toBe(400);
+  expect(k.unexpected).toEqual([]);
+});
+
+it("console conversations (contract: answer carries revision): a stale revision buffers no message and keeps the question; the current one answers", async () => {
+  const k = await kit();
+  const id = await chat(k.agent, "answer-chat", "Ask me.");
+  await edit(k.agent, (index) => { index.open[String(id)]!.needs = { kind: "question", text: "Which size?", options: ["Small"], at: at(1) }; });
+  const shown = await k.revision();
+  await edit(k.agent, () => {});
+  const stale = await k.post(`/conversations/${id}`, { action: "answer", requestId: "ans-1", text: "Small.", revision: shown });
+  expect(stale.status).toBe(409);
+  expect(await k.agent.operator.queued()).toEqual([]);
+  expect((await k.view(`?c=${id}`)).selected!.needs?.kind).toBe("question");
+  expect((await k.post(`/conversations/${id}`, { action: "answer", text: "Small.", revision: await k.revision() })).status).toBe(400);
+  expect((await k.post(`/conversations/${id}`, { action: "answer", requestId: "ans-1", text: "Small.", revision: await k.revision() })).status).toBe(204);
+  expect((await k.view(`?c=${id}`)).selected!.needs).toBeUndefined();
+  expect(await k.agent.operator.queued()).toEqual([expect.objectContaining({ requestId: "answer:ans-1", conversation: id, text: "Small." })]);
+  expect(k.unexpected).toEqual([]);
+});
+
+it("console conversations (contract: checked carries revision): a stale revision keeps the refusal; the current one clears it; a question needs an answer", async () => {
+  const k = await kit();
+  const id = await chat(k.agent, "checked-chat", "Try a write.");
+  await edit(k.agent, (index) => { index.open[String(id)]!.needs = { kind: "refused", text: "Over the daily limit.", at: at(1) }; });
+  const shown = await k.revision();
+  await edit(k.agent, () => {});
+  expect((await k.post(`/conversations/${id}`, { action: "checked", revision: shown })).status).toBe(409);
+  expect((await k.view(`?c=${id}`)).selected!.needs?.kind).toBe("refused");
+  expect((await k.post(`/conversations/${id}`, { action: "checked", revision: await k.revision() })).status).toBe(204);
+  expect((await k.view(`?c=${id}`)).selected!.state).not.toBe("needs-you");
+  expect((await k.view(`?c=${id}`)).selected!.needs).toBeUndefined();
+  await edit(k.agent, (index) => { index.open[String(id)]!.needs = { kind: "question", text: "Which size?", at: at(2) }; });
+  const question = await k.post(`/conversations/${id}`, { action: "checked", revision: await k.revision() });
+  expect(question.status).toBe(409);
+  expect((await k.view(`?c=${id}`)).selected!.needs?.kind).toBe("question");
+  expect(k.unexpected).toEqual([]);
+});
+
+it("console conversations (contract rules 2 and 4): an ID the list does not name answers 404 on the view, the stream and every write; a non-number c answers 400", async () => {
+  const k = await kit();
+  const id = await chat(k.agent, "known-chat", "Known.");
+  const foreign = 424_242;
+  for (const path of [`?c=${foreign}`, `/stream?c=${foreign}`]) {
+    const response = await k.get(path);
+    expect(response.status, path).toBe(404);
+    expect(await response.json()).toEqual({ error: `no conversation ${foreign}` });
+  }
+  const revision = await k.revision();
+  for (const body of [{ action: "archive", revision }, { action: "answer", requestId: "a-1", text: "Hi.", revision }, { action: "checked", revision }]) {
+    expect((await k.post(`/conversations/${foreign}`, body)).status, body.action).toBe(404);
+    // The same write to a listed conversation passes the lookup.
+    expect((await k.post(`/conversations/${id}`, { ...body, revision: 0 })).status, body.action).toBe(409);
+  }
+  for (const c of ["abc", "-1", "1.5", "", "1e3"]) expect((await k.get(`?c=${c}`)).status, c).toBe(400);
+  expect((await k.post("/conversations/abc", { action: "archive", revision })).status).toBe(400);
+  expect((await k.get(`?c=${id}`)).status).toBe(200);
+  expect(k.unexpected).toEqual([]);
+});
+
+it("console conversations (contract rule 1): no c selects the root; c selects that conversation in the view and the stream", async () => {
+  const k = await kit();
+  const id = await chat(k.agent, "select-chat", "Pick me.", "Picked");
+  expect((await k.view()).selected).toMatchObject({ id: ROOT, kind: "operator", title: "Earlier conversation", state: "idle" });
+  expect((await k.view(`?c=${ROOT}`)).selected!.id).toBe(ROOT);
+  expect((await k.view(`?c=${id}`)).selected).toMatchObject({ id, title: "Picked" });
+  const response = await k.get(`/stream?c=${id}`);
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  while (!buffer.includes("\n\n")) buffer += (await reader.read()).value ?? "";
+  await reader.cancel();
+  const first = JSON.parse(buffer.slice(buffer.indexOf("data: ") + 6, buffer.indexOf("\n\n"))) as ConsoleView;
+  expect(first.selected).toMatchObject({ id, title: "Picked" });
+  expect(k.unexpected).toEqual([]);
+});
+
+it("console conversations (contract: default): the newest Needs-you row, else the newest Active row", async () => {
+  const k = await kit();
+  const older = await chat(k.agent, "default-1", "First.");
+  const newer = await chat(k.agent, "default-2", "Second.");
+  await edit(k.agent, (index) => {
+    index.open[String(older)]!.needs = { kind: "refused", text: "No.", at: at(1) };
+    index.open[String(newer)]!.needs = { kind: "uncertain", text: "Maybe.", at: at(2) };
+  });
+  expect((await k.view()).conversations.default).toBe(newer);
+  expect((await k.view()).conversations.needs.map((row) => row.id)).toEqual([newer, older]);
+  // Clear the needs: the newest Active row is the default.
+  await edit(k.agent, (index) => {
+    delete index.open[String(older)]!.needs;
+    delete index.open[String(newer)]!.needs;
+    index.open[String(older)]!.activityAt = "2099-01-01T00:00:00.000Z";
+  });
+  expect((await k.view()).conversations.default).toBe(older);
+  expect(k.unexpected).toEqual([]);
+});
+
+it("console conversations (contract: bounded view): a view read touches at most the two archive months of the last 24 hours", async () => {
+  const clock = { at: Date.parse("2026-01-15T00:00:00Z") };
+  const first = await kit({ clock });
+  const id = await chat(first.agent, "bounded-chat", "Hello.");
+  await first.agent.conversation.commit(async (tx) => {
+    for (const month of ["2026-01", "2026-02", "2026-03", "2026-04", "2026-05", "2026-06"]) (await tx.doc(Done, month, "")).items.push(done(9000 + Number(month.slice(5)), `${month}-01T00:00:00.000Z`));
+  }, context);
+  await first.close();
+  // Early on the first of June the last 24 hours reach into May.
+  clock.at = Date.parse("2026-06-01T10:00:00Z");
+  const k = await kit({ dir: first.dir, clock });
+  k.counts.months.length = 0;
+  for (const path of ["", `?c=${id}`, `?c=${ROOT}`]) {
+    const view = await k.view(path);
+    expect(view.conversations.counts.doneToday).toBe(1);
+  }
+  expect(new Set(k.counts.months)).toEqual(new Set(["2026-06", "2026-05"]));
+  // A list page counts Done earlier, and is the call that reads every month.
+  k.counts.months.length = 0;
+  expect((await k.page("section=needs")).counts).toMatchObject({ doneToday: 1, doneEarlier: 5 });
+  // The view already read June and May; the page reads the rest, and nothing before the list began.
+  expect(new Set(k.counts.months)).toEqual(new Set(["2026-01", "2026-02", "2026-03", "2026-04"]));
+  expect(k.unexpected).toEqual([]);
+});
+
+it("console conversations (contract rule 1, no GET writes): a view, a stream and a list page with c commit nothing; a write does", async () => {
+  const k = await kit();
+  const id = await chat(k.agent, "nowrite-chat", "Hello.");
+  const before = k.counts.commits;
+  await k.view(`?c=${id}`);
+  await k.view();
+  await k.page("section=active&q=hello");
+  await k.page("section=done");
+  const response = await k.get(`/stream?c=${id}`);
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  await reader.read();
+  await reader.cancel();
+  expect(k.counts.commits).toBe(before);
+  // The counter sees writes: a checked change commits.
+  await edit(k.agent, (index) => { index.open[String(id)]!.needs = { kind: "refused", text: "No.", at: at(1) }; });
+  expect((await k.post(`/conversations/${id}`, { action: "checked", revision: await k.revision() })).status).toBe(204);
+  expect(k.counts.commits).toBeGreaterThan(before);
+  expect(k.unexpected).toEqual([]);
+});
+
+it("console conversations (contract: selected timeline and queue): the timeline and queued messages are the selected conversation's", async () => {
+  const k = await kit();
+  const id = await chat(k.agent, "timeline-chat", "Chat words.");
+  k.faux.setResponses([fauxAssistantMessage("Reply in the chat.")]);
+  await k.agent.operator.setPaused(false);
+  await k.agent.waitForIdle();
+  await k.agent.operator.setPaused(true);
+  await k.agent.operator.message({ requestId: "to-root", text: "Root words." });
+  await k.agent.operator.message({ requestId: "to-chat", text: "More chat words.", conversation: id as ConversationId });
+
+  const inChat = await k.view(`?c=${id}`);
+  expect(JSON.stringify(inChat.timeline)).toContain("Reply in the chat.");
+  expect(inChat.queuedMessages.map((message) => message.requestId)).toEqual(["to-chat"]);
+  const inRoot = await k.view();
+  expect(JSON.stringify(inRoot.timeline)).not.toContain("Reply in the chat.");
+  expect(inRoot.queuedMessages.map((message) => message.requestId)).toEqual(["to-root"]);
+  // The chat opened with the open-work summary; the root has none.
+  expect(inChat.selected!.startedWith).toEqual({ bytes: expect.any(Number), max: 4096 });
+  expect(inChat.selected!.startedWith!.bytes).toBeGreaterThan(0);
+  expect(inRoot.selected!.startedWith).toBeUndefined();
+  expect(k.unexpected).toEqual([]);
+});

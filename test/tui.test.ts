@@ -39,6 +39,8 @@ function fixtureView(env: ConsoleView["env"] = "local"): ConsoleView {
   ];
   return {
     id: "me", env, queuedMessages: [],
+    selected: { id: 1, kind: "operator", title: "Earlier conversation", state: "idle", createdAt: "2026-10-13T00:00:00Z", activityAt: "2026-10-13T00:00:00Z" },
+    conversations: { revision: 1, default: 1, counts: { needs: 0, active: 1, doneToday: 0, running: 0, waiting: 0 }, byState: { chats: 1 }, needs: [], slots: { limit: 3, running: [] }, line: { total: 0, rows: [] } },
     spec: parseAgentSpec(example("brisk-poster")),
     operator: { ...initialOperator(), paused: true, orders: ["Keep every job under $15."], orderRevision: 5 }, notesRevision: 0,
     attention: [

@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { Context } from "@earendil-works/chord/context";
-import { defineDoc, defineDocFamily, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type Tx } from "@earendil-works/pi-durable";
+import { defineDocFamily, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type Tx } from "@earendil-works/pi-durable";
 import { oneLine } from "./notes.js";
-import { Conversations, Route, type ConversationKind, type ConversationRow, type Index, type Needs, type RunClass } from "./conversation-list.js";
+import { Conversations, Done, Route, type ConversationKind, type ConversationRow, type DoneRow, type Index, type Needs, type RunClass } from "./conversation-list.js";
 import type { CliResult } from "./cli.js";
 import type { EventWork } from "./events.js";
 import type { Action } from "./money.js";
 import { MESSAGE_PREFIX, type OperatorQueue } from "./operator.js";
 import type { RunCap } from "./run-cap.js";
-import { openWorkSummary } from "./summary.js";
+import { openWorkSummary, SUMMARY_MAX_BYTES, SUMMARY_OPENING } from "./summary.js";
 import type { Limits, MarketEvent } from "./types.js";
 
 // The agent's conversations as the operator sees them. Pi stores the conversations; this
@@ -24,16 +24,28 @@ const CreateRequest = defineDocFamily<{ conversation: number }, number>({
   kind: "taskfast.create", version: 1, scope: "session", family: true, checkpointWhen: () => false,
   initial: (conversation) => ({ conversation }),
 });
-type DoneRow = { id: number; kind: ConversationKind; title: string; createdAt: string; doneAt: string; reason?: string; taskId?: string };
-// Finished conversations by UTC month, written once each and never touched after the month ends.
-const Done = defineDocFamily<{ items: DoneRow[] }, string>({
-  kind: "taskfast.done", version: 1, scope: "session", family: true,
-  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 50,
-  initial: () => ({ items: [] }),
-});
-
 export type ConversationState = "running" | "waiting" | "idle" | "needs-you";
-export type ConversationListing = ConversationRow & { id: ConversationId; state: ConversationState };
+// `place` is the 1-based place in the waiting line; `live` is true while a run is under way, whatever the state shows.
+export type ConversationListing = ConversationRow & { id: ConversationId; state: ConversationState; place?: number; live: boolean };
+// One conversation as the console lists it: an open row, or a finished one from the month archive.
+export type ListRow = {
+  id: number; kind: ConversationKind; title: string; state: ConversationState | "done"; createdAt: string; activityAt: string;
+  taskId?: string; side?: "work" | "hire"; jobState?: string; jobStateAt?: string; needs?: Needs; place?: number; done?: { at: string; reason?: string };
+};
+export type Section = "needs" | "active" | "done";
+export type PageQuery = { section: Section; state?: string; q?: string; cursor?: string };
+export type ListPage = { rows: ListRow[]; next?: string; counts: { needs: number; active: number; doneToday: number; doneEarlier: number }; byState: Record<string, number> };
+export type Overview = {
+  revision: number; default: number;
+  counts: { needs: number; active: number; doneToday: number; running: number; waiting: number }; byState: Record<string, number>;
+  needs: ListRow[]; slots: { limit: number; running: ListRow[] }; line: { total: number; rows: ListRow[] };
+};
+// The open-work summary a conversation began with: its size in UTF-8 bytes, and the most it may be.
+export type Selected = ListRow & { startedWith?: { bytes: number; max: number } };
+export const PAGE_ROWS = 50;
+export const PUSHED_ROWS = 20;
+export const PAGE_MONTHS = 12;
+const DAY_MS = 24 * 3600_000;
 export type CreateResult = { id: ConversationId };
 
 // Records what waits on the operator, in the caller's commit. A conversation the list does not name
@@ -62,8 +74,8 @@ export interface ConversationsHost {
   fresh(): Promise<void>;
   // An operator's answer is an ordinary operator message, so it waits its turn in the operator queue.
   queue: Pick<OperatorQueue, "admit">;
-  // Starts the opening input of a chat only when the run cap allows it.
-  cap: Pick<RunCap, "start">;
+  // Starts the opening input of a chat only when the run cap allows it; the line and limit show in the console.
+  cap: Pick<RunCap, "start" | "waiting" | "limit">;
   // The ledger and event documents the open-work summary reads, and the owner's limits. Local documents only.
   work(): Promise<{ actions: Record<string, Action>; spend: Record<string, number>; events: Record<string, EventWork> }>;
   limits?: Limits;
@@ -98,11 +110,27 @@ export interface ConversationControls {
   open(id: ConversationId): Promise<Conversation | undefined>;
   // Creates an operator chat. The same requestId is created once and answers the same ID.
   create(request: { requestId: string; text: string; title?: string }): Promise<CreateResult>;
-  archive(id: ConversationId): Promise<"done" | "not_found" | "not_archivable">;
+  // `revision`, when given, is the list revision the caller rendered: a stale one changes nothing and answers "changed",
+  // checked in the same commit as the change.
+  archive(id: ConversationId, o?: { revision?: number }): Promise<"done" | "not_found" | "not_archivable" | "changed">;
   // Queues the operator's answer as an operator message to that conversation and clears what it waited on,
   // in one commit. The message goes when the agent is not paused and the run cap lets the chat start.
-  answer(id: ConversationId, request: { requestId: string; text: string }): Promise<"done" | "not_found">;
+  answer(id: ConversationId, request: { requestId: string; text: string; revision?: number }): Promise<"done" | "not_found" | "changed">;
+  // Clears a refusal, an uncertain write or an abandoned event the operator has checked. A question is cleared only by an answer.
+  clear(id: ConversationId, o: { revision: number }): Promise<"done" | "not_found" | "changed" | "question">;
+  // What the console pushes with every view: counts, the newest Needs-you rows, the run slots and the waiting line.
+  // Reads the list and at most the two month archives that hold the last 24 hours.
+  overview(): Promise<Overview>;
+  // One page of a section, filtered by job state (or "chats") and by text in the title or task ID.
+  page(query: PageQuery): Promise<ListPage>;
+  // An open conversation, else the newest archived row with that ID; undefined when neither names it.
+  // `recent` reads only the archives of the last 24 hours, so a repeated view read stays bounded.
+  find(id: ConversationId, o?: { recent?: boolean }): Promise<Selected | undefined>;
+  // The conversation that reserved a ledger action, from its `action:` route.
+  ofAction(key: string): Promise<number | undefined>;
 }
+// A stale list revision inside an answer's commit: thrown so the commit, and the message it buffered, roll back.
+class StaleRevision extends Error {}
 
 const bad = (why: string): never => { throw new Error(why); };
 
@@ -203,14 +231,7 @@ export function openConversations(host: ConversationsHost) {
   }
 
   const controls: ConversationControls = {
-    list: async () => {
-      const [index, work] = await Promise.all([read(), harness.inspect(context)]);
-      // Running means a live task or a placed input; a queued input left by a failed run is a stall, not a run.
-      const live = new Set<number>([...work.tasks.map((task) => task.record.conversationId as number), ...work.submissions.filter((submission) => submission.status === "placed").map((submission) => submission.conversationId as number)]);
-      return Object.entries(index.open)
-        .map(([key, row]): ConversationListing => ({ ...row, id: Number(key) as ConversationId, state: row.needs ? "needs-you" : live.has(Number(key)) ? "running" : row.pendingRun ? "waiting" : "idle" }))
-        .sort((a, b) => (a.activityAt < b.activityAt ? 1 : a.activityAt > b.activityAt ? -1 : b.id - a.id));
-    },
+    list: async () => (await current()).rows,
     open: (id) => harness.conversation(id, context),
     create: ({ requestId, text, title }) => onLine(async () => {
       if (typeof requestId !== "string" || !requestId || requestId.length > 200) bad("requestId must be 1 to 200 characters");
@@ -234,38 +255,190 @@ export function openConversations(host: ConversationsHost) {
       await host.fresh();
       return { id: created.id };
     }),
-    archive: async (id) => root.commit(async (tx) => {
+    archive: async (id, o = {}) => root.commit(async (tx) => {
       const index = await tx.doc(Conversations);
       const row = index.open[String(id)];
       if (!row) return "not_found" as const;
       // The earlier conversation holds the store's own commit line and the history from before conversations were routed; it stays listed.
       if (row.kind !== "operator" || id === ROOT_CONVERSATION_ID) return "not_archivable" as const;
+      if (o.revision !== undefined && o.revision !== index.revision) return "changed" as const;
       const at = iso();
       (await tx.doc(Done, at.slice(0, 7), "")).items.push({ id, kind: row.kind, title: row.title, createdAt: row.createdAt, doneAt: at });
       delete index.open[String(id)];
       index.revision++;
       return "done" as const;
     }, context),
-    answer: async (id, { requestId, text }) => {
+    answer: async (id, { requestId, text, revision }) => {
       if (typeof requestId !== "string" || !requestId || requestId.length > 200) bad("requestId must be 1 to 200 characters");
       if (typeof text !== "string" || !text.trim() || text.length > FIRST_MAX) bad(`text must be 1 to ${FIRST_MAX} characters`);
       if (!(await read()).open[String(id)]) return "not_found";
-      // The same commit buffers the message and clears the question, so neither happens alone.
-      await host.queue.admit({
-        requestId: `answer:${requestId}`, text, conversation: id,
-        alsoCommit: async (tx) => {
-          const index = await tx.doc(Conversations);
-          const row = index.open[String(id)];
-          if (!row) return;
-          delete row.needs;
-          row.activityAt = iso();
-          index.revision++;
-        },
-      });
+      // The same commit buffers the message and clears the question, so neither happens alone. A stale revision
+      // throws inside that commit, so the buffered message rolls back with it.
+      try {
+        await host.queue.admit({
+          requestId: `answer:${requestId}`, text, conversation: id,
+          alsoCommit: async (tx) => {
+            const index = await tx.doc(Conversations);
+            const row = index.open[String(id)];
+            if (!row) return;
+            if (revision !== undefined && revision !== index.revision) throw new StaleRevision();
+            delete row.needs;
+            row.activityAt = iso();
+            index.revision++;
+          },
+        });
+      } catch (error) { if (error instanceof StaleRevision) return "changed"; throw error; }
       await host.fresh();
       return "done";
     },
+    clear: async (id, { revision }) => root.commit(async (tx) => {
+      const index = await tx.doc(Conversations);
+      const row = index.open[String(id)];
+      if (!row) return "not_found" as const;
+      if (revision !== index.revision) return "changed" as const;
+      if (row.needs?.kind === "question") return "question" as const;
+      if (!row.needs) return "done" as const;
+      delete row.needs;
+      row.activityAt = iso();
+      index.revision++;
+      return "done" as const;
+    }, context),
+    overview: async () => {
+      const { index, rows, line } = await current();
+      const since = host.now().getTime() - DAY_MS;
+      const { needs, active, byState } = sections(rows);
+      const doneToday = (await doneRows(recentMonths())).filter((row) => Date.parse(row.doneAt) >= since).length;
+      const running = rows.filter((row) => row.live);
+      const shown = new Map(rows.map((row) => [row.id as number, row]));
+      const waiting = line.flatMap((item) => shown.get(item.id as number) ?? []);
+      return {
+        revision: index.revision, default: needs[0]?.id ?? active[0]?.id ?? (root.id as number),
+        counts: { needs: needs.length, active: active.length, doneToday, running: running.length, waiting: line.length }, byState,
+        needs: needs.slice(0, PUSHED_ROWS).map(listRow), slots: { limit: host.cap.limit, running: running.map(listRow) },
+        line: { total: line.length, rows: waiting.slice(0, PUSHED_ROWS).map(listRow) },
+      };
+    },
+    page: async ({ section, state, q, cursor }) => {
+      const { rows } = await current();
+      const since = host.now().getTime() - DAY_MS;
+      const { needs, active, byState } = sections(rows);
+      const all = await allMonths();
+      // Counting Done earlier reads every month once; nothing else does.
+      const archived = await doneRows(all);
+      const doneToday = archived.filter((row) => Date.parse(row.doneAt) >= since).length;
+      const counts = { needs: needs.length, active: active.length, doneToday, doneEarlier: archived.length - doneToday };
+      const text = q?.toLowerCase();
+      const match = (row: { kind: ConversationKind; title: string; taskId?: string; jobState?: string }) =>
+        (!state || (state === "chats" ? row.kind === "operator" : row.jobState === state))
+        && (!text || row.title.toLowerCase().includes(text) || (row.taskId?.toLowerCase().includes(text) ?? false));
+      if (section !== "done") {
+        const offset = cursor === undefined ? 0 : Number(cursor);
+        if (!Number.isSafeInteger(offset) || offset < 0) throw new RangeError("cursor is not one this list gave");
+        const found = (section === "needs" ? needs : active).filter(match);
+        const next = offset + PAGE_ROWS < found.length ? String(offset + PAGE_ROWS) : undefined;
+        return { rows: found.slice(offset, offset + PAGE_ROWS).map(listRow), ...(next ? { next } : {}), counts, byState };
+      }
+      // A Done cursor is `<month>:<rows of that month already passed>`; months go newest first, at most 12 a request.
+      const at = /^(\d{4}-\d{2}):(\d{1,9})$/.exec(cursor ?? `${all[0]}:0`);
+      const start = at ? all.indexOf(at[1]) : -1;
+      if (!at || start < 0) throw new RangeError("cursor is not one this list gave");
+      const found: ListRow[] = [];
+      let skip = Number(at[2]);
+      for (const month of all.slice(start, start + PAGE_MONTHS)) {
+        const items = [...((await harness.snapshot(Done, month, context))?.items ?? [])].reverse();
+        for (let n = skip; n < items.length; n++) {
+          if (!match(items[n])) continue;
+          if (found.length === PAGE_ROWS) return { rows: found, next: `${month}:${n}`, counts, byState };
+          found.push(doneRow(items[n]));
+        }
+        skip = 0;
+      }
+      const after = all[start + PAGE_MONTHS];
+      return { rows: found, ...(after ? { next: `${after}:0` } : {}), counts, byState };
+    },
+    find: async (id, o = {}) => {
+      const listed = (await current()).rows.find((row) => row.id === id);
+      let found: ListRow | undefined = listed && listRow(listed);
+      // A job listed again keeps its old archive row, so the open row wins, then the newest archived one.
+      for (const month of found ? [] : o.recent ? recentMonths() : await allMonths()) {
+        const item = [...((await harness.snapshot(Done, month, context))?.items ?? [])].reverse().find((row) => row.id === id);
+        if (item) { found = doneRow(item); break; }
+      }
+      if (!found) return undefined;
+      const bytes = await startedWith(id);
+      return { ...found, ...(bytes === undefined ? {} : { startedWith: { bytes, max: SUMMARY_MAX_BYTES } }) };
+    },
+    ofAction: async (key) => (await harness.snapshot(Route, `action:${key}`, context))?.conversation,
   };
+
+  // The list with each row's state, newest activity first. Running means a live task or a placed input; a queued input
+  // left by a failed run is a stall, not a run.
+  async function current() {
+    const [index, work, line] = await Promise.all([read(), harness.inspect(context), host.cap.waiting()]);
+    const live = new Set<number>([...work.tasks.map((task) => task.record.conversationId as number), ...work.submissions.filter((submission) => submission.status === "placed").map((submission) => submission.conversationId as number)]);
+    const place = new Map(line.map((item, n) => [item.id as number, n + 1]));
+    const rows = Object.entries(index.open)
+      .map(([key, row]): ConversationListing => {
+        const id = Number(key);
+        return { ...row, id: id as ConversationId, state: row.needs ? "needs-you" : live.has(id) ? "running" : row.pendingRun ? "waiting" : "idle", live: live.has(id), ...(place.has(id) ? { place: place.get(id) } : {}) };
+      })
+      .sort((a, b) => (a.activityAt < b.activityAt ? 1 : a.activityAt > b.activityAt ? -1 : b.id - a.id));
+    return { index, rows, line };
+  }
+  // Needs you, newest question or refusal first; Active, newest activity first; and Active counted by last seen job state, operator chats as "chats".
+  function sections(rows: ConversationListing[]) {
+    const needs = rows.filter((row) => row.needs).sort((a, b) => (a.needs!.at < b.needs!.at ? 1 : a.needs!.at > b.needs!.at ? -1 : b.id - a.id));
+    const active = rows.filter((row) => !row.needs);
+    const byState: Record<string, number> = {};
+    for (const row of active) {
+      const key = row.kind === "operator" ? "chats" : row.jobState;
+      if (key) byState[key] = (byState[key] ?? 0) + 1;
+    }
+    return { needs, active, byState };
+  }
+  const listRow = (row: ConversationListing): ListRow => ({
+    id: row.id as number, kind: row.kind, title: row.title, state: row.state, createdAt: row.createdAt, activityAt: row.activityAt,
+    ...(row.taskId ? { taskId: row.taskId } : {}), ...(row.side ? { side: row.side } : {}), ...(row.jobState ? { jobState: row.jobState } : {}),
+    ...(row.jobStateAt ? { jobStateAt: row.jobStateAt } : {}), ...(row.needs ? { needs: row.needs } : {}), ...(row.place ? { place: row.place } : {}),
+  });
+  const doneRow = (row: DoneRow): ListRow => ({
+    id: row.id, kind: row.kind, title: row.title, state: "done", createdAt: row.createdAt, activityAt: row.doneAt,
+    ...(row.taskId ? { taskId: row.taskId } : {}), done: { at: row.doneAt, ...(row.reason ? { reason: row.reason } : {}) },
+  });
+  // Archive months from this one back to the one the list began in, newest first. Pi lists no family members,
+  // and nothing is archived before the list began, so the earlier conversation's row bounds the walk.
+  const month = (ms: number) => new Date(ms).toISOString().slice(0, 7);
+  async function allMonths(): Promise<string[]> {
+    const now = host.now();
+    const first = (await read()).open[String(root.id)]?.createdAt.slice(0, 7) ?? month(now.getTime());
+    const out: string[] = [];
+    for (let y = now.getUTCFullYear(), m = now.getUTCMonth(); ; m--) {
+      if (m < 0) { m = 11; y--; }
+      const key = `${String(y).padStart(4, "0")}-${String(m + 1).padStart(2, "0")}`;
+      out.push(key);
+      if (key <= first) return out;
+    }
+  }
+  // The month archives that can hold a row finished in the last 24 hours: this month, and the last one early on its first day.
+  const recentMonths = (): string[] => [...new Set([month(host.now().getTime()), month(host.now().getTime() - DAY_MS)])];
+  const doneRows = async (months: string[]): Promise<DoneRow[]> => (await Promise.all(months.map((key) => harness.snapshot(Done, key, context)))).flatMap((doc) => doc?.items ?? []);
+  // The UTF-8 size of the open-work summary that opened the conversation: its first input starts with the summary,
+  // then a blank line. The summary is lines joined by single line breaks, so the first blank line ends it.
+  async function startedWith(id: ConversationId): Promise<number | undefined> {
+    if (id === root.id) return undefined;
+    const target = await harness.conversation(id, context);
+    if (!target) return undefined;
+    for (const entry of (await target.entries({ order: "ascending" }, 3, undefined, context)).items) {
+      for (const message of entry.model ?? []) {
+        if (message.role !== "user") continue;
+        const text = typeof message.content === "string" ? message.content : message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("");
+        if (!text.startsWith(SUMMARY_OPENING)) return undefined;
+        const end = text.indexOf("\n\n");
+        return Buffer.byteLength(end < 0 ? text : text.slice(0, end), "utf8");
+      }
+    }
+    return undefined;
+  }
 
   const summary = async (): Promise<string> => {
     const [index, work] = await Promise.all([read(), host.work()]);

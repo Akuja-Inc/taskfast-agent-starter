@@ -63,6 +63,7 @@ export function openRunCap(host: RunCapHost) {
   }, context);
 
   return {
+    limit: host.limit,
     running: (): Promise<Set<number>> => onLine(running),
     waiting: async (): Promise<Waiting[]> => lineOrder(waitingOf(await open()), host.now().getTime()),
     // Runs `submit` now when the conversation may start a run, else records it in the line (when `wait`)

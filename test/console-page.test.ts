@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { LIVE, PAGE } from "../src/console-page.js";
 import { roster as rosterOf } from "./roster.js";
 
@@ -2837,4 +2837,389 @@ it("a touch release with no click stops holding the redraw after the timeout", a
   await settle();
   expect(carryButtons(page).length).toBe(2);
   now.mockRestore();
+});
+
+// Slice 7: the list of conversations, the selected one and `c` in the address. Each fake answers only the requests
+// the rule allows and records any other, and each test asserts that record is empty.
+describe("console page with many conversations", () => {
+  const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  type Row = { id: number; kind: string; title: string; state: string; createdAt: string; activityAt: string; taskId?: string; side?: string; jobState?: string; jobStateAt?: string; needs?: { kind: string; text: string; options?: string[]; at: string }; place?: number; done?: { at: string; reason?: string } };
+  const row = (id: number, over: Partial<Row> = {}): Row => ({ id, kind: "job", title: "Job " + id, state: "idle", createdAt: at(600), activityAt: at(id), taskId: "3a7f9c02-0000-4000-8000-00000000000" + (id % 10), side: "work", jobState: "assigned", jobStateAt: at(12), ...over });
+  const asked = row(7, { title: "Translate restaurant menu EN to ES", state: "needs-you", needs: { kind: "question", text: "Translate the names only, or ask the poster?", options: ["Names only", "Ask the poster"], at: at(4) } });
+  const stopped = row(8, { title: "Fact-check newsletter issue 48", state: "needs-you", needs: { kind: "refused", text: "Escrow refused: $12.00 more would pass your $50.00 daily limit.", at: at(11) } });
+  const uncertain = row(9, { title: "Convert PDF price list to CSV", state: "needs-you", needs: { kind: "uncertain", text: "submit: the command may have reached the server.", at: at(38) } });
+  const chat = row(20, { kind: "operator", title: "Why so many bids on copyediting today?", state: "running", taskId: undefined, side: undefined, jobState: undefined, jobStateAt: undefined });
+  const crm = row(21, { title: "Clean 2,000-row CRM export", state: "running" });
+  const grant = row(22, { title: "Proofread 40-page grant report", state: "running", jobState: "in review" });
+  const transcribe = row(23, { title: "Transcribe 22-minute interview", state: "waiting", place: 1, jobState: "bid placed" });
+  const overview = (over: Record<string, unknown> = {}) => ({
+    revision: 12, default: 7,
+    counts: { needs: 3, active: 243, doneToday: 58, running: 3, waiting: 1 },
+    // Scrambled on purpose: the server counts states in the order it meets them.
+    byState: { chats: 4, posted: 9, "in review": 14, delivered: 0, settling: 6, "bid placed": 168, disputed: 1, assigned: 21 },
+    needs: [asked, stopped, uncertain], slots: { limit: 3, running: [chat, grant, crm] }, line: { total: 1, rows: [transcribe] }, ...over,
+  });
+  const listView = (selected: Row = crm, over: Record<string, unknown> = {}) => ({ ...demoView(), operator: { ...demoView().operator, paused: false, orderRevision: 0 }, notesRevision: 0, id: "shop", selected, conversations: overview(), ...over });
+  type Req = { method: string; path: string; body?: Record<string, unknown> };
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const page50 = { rows: [chat, grant, crm, transcribe], counts: { needs: 3, active: 243, doneToday: 58, doneEarlier: 2914 }, byState: {} };
+  // A host for agent "shop": the roster, the view by `c`, and whatever `answer` handles. The stream is down, so the page polls.
+  // The root, the conversation a view without c shows.
+  const root = row(1, { kind: "operator", title: "Earlier conversation", taskId: undefined, side: undefined, jobState: undefined, jobStateAt: undefined, activityAt: at(900) });
+  function host(answer: (req: Req) => Response | Promise<Response> | undefined, views: Record<string, unknown> = { "": listView(root), "?c=7": listView(asked) }) {
+    const requests: Req[] = [], unexpected: Req[] = [];
+    const fetch = async (path: unknown, options?: unknown) => {
+      const init = options as { method?: string; body?: string } | undefined;
+      const req: Req = { method: init?.method ?? "GET", path: String(path), ...(init?.body ? { body: JSON.parse(init.body) } : {}) };
+      requests.push(req);
+      if (req.method === "GET" && req.path === "/api/agents") return json({ env: "local", agents: [{ id: "shop", role: "worker", state: "ready", generation: 0 }] });
+      if (req.method === "GET" && /^\/api\/agents\/shop\/stream(\?c=\d+)?$/.test(req.path)) return new Response(null, { status: 503 });
+      const view = req.method === "GET" ? /^\/api\/agents\/shop(\?c=\d+)?$/.exec(req.path) : null;
+      if (view) return (view[1] ?? "") in views ? json(views[view[1] ?? ""]) : json({ error: "no conversation" }, 404);
+      const handled = await answer(req);
+      if (handled) return handled;
+      unexpected.push(req);
+      return json({ error: "unexpected request" }, 500);
+    };
+    return { fetch, requests, unexpected, writes: () => requests.filter((req) => req.method !== "GET") };
+  }
+  const activePage = (req: Req) => req.method === "GET" && req.path.startsWith("/api/agents/shop/conversations?") ? json(page50) : undefined;
+  const boot = (fake: ReturnType<typeof host>, url = "/agents/shop") => bootPage(fake.fetch, url, { token: "a".repeat(64) });
+  const text = (node: FakeNode) => node.textContent;
+  // The fake DOM's selectors read no digits in tag names, so find the heading by walking.
+  const heading = (root: FakeNode) => nodes(root).find((node) => node.tagName === "H1")?.textContent;
+  const buttonNamed = (root: FakeNode, name: string) => nodes(root).find((node) => node.tagName === "BUTTON" && node.textContent === name);
+
+  it("AGENTS.md console links: a link without c opens the default conversation (newest Needs you) and sends no write", async () => {
+    const fake = host(activePage);
+    const page = boot(fake);
+    await settle(); await settle();
+    expect(page.location.search).toBe("?c=7");
+    expect(page.history.length).toBe(1);
+    expect(fake.requests.filter((req) => /^\/api\/agents\/shop(\?|$)/.test(req.path)).map((req) => req.path)).toEqual(["/api/agents/shop", "/api/agents/shop?c=7"]);
+    expect(heading(page.app)).toBe("Translate restaurant menu EN to ES");
+    expect(fake.writes()).toEqual([]);
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  it("AGENTS.md console links: a link without c keeps its address when the view without c already shows the default", async () => {
+    const fake = host(activePage, { "": listView(root, { conversations: overview({ default: 1 }) }) });
+    const page = boot(fake);
+    await settle(); await settle();
+    expect(page.location.search).toBe("");
+    expect(heading(page.app)).toBe("Earlier conversation");
+    expect(fake.requests.filter((req) => /^\/api\/agents\/shop(\?|$)/.test(req.path)).map((req) => req.path)).toEqual(["/api/agents/shop"]);
+    expect(fake.writes()).toEqual([]);
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  it("AGENTS.md console links: a later view with a new default leaves the address and the selection alone", async () => {
+    const fake = host(activePage, { "": listView(root, { conversations: overview({ default: 1 }) }) });
+    const page = boot(fake);
+    await settle(); await settle();
+    page.acceptView(listView(root, { conversations: overview({ default: 7, revision: 13 }) }));
+    await settle();
+    expect(page.location.search).toBe("");
+    expect(heading(page.app)).toBe("Earlier conversation");
+    expect(fake.requests.some((req) => req.path === "/api/agents/shop?c=7")).toBe(false);
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  it("AGENTS.md console links: selecting a row pushes c, keeps the list while the conversation opens, and keeps focus on the row", async () => {
+    let release = (_: Response) => {};
+    const fake = host(activePage, { "?c=21": listView(crm) });
+    const inner = fake.fetch;
+    fake.fetch = async (path, init) => String(path) === "/api/agents/shop?c=20" ? (fake.requests.push({ method: "GET", path: String(path) }), new Promise<Response>((resolve) => { release = resolve; })) : inner(path, init);
+    const page = bootPage(fake.fetch, "/agents/shop?c=21", { token: "a".repeat(64) });
+    await settle(); await settle();
+    const link = page.app.querySelector('.row[data-focus="conv:active:20"]')!;
+    link.focus();
+    link.listeners.click[0]({ preventDefault() {} });
+    await settle();
+    expect(page.location.search).toBe("?c=20");
+    expect(page.history.length).toBe(2);
+    expect(page.app.querySelector("section.convs")).not.toBeNull();
+    expect(page.app.textContent).toContain("Opening the conversation…");
+    expect(page.app.querySelector("form.composer")).toBeNull();
+    expect(page.document.activeElement?.getAttribute("data-focus")).toBe("conv:active:20");
+    release(json(listView(chat)));
+    await settle();
+    expect(heading(page.app)).toBe(chat.title);
+    expect(fake.writes()).toEqual([]);
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  it("AGENTS.md console links: a link with c opens that conversation, not the default", async () => {
+    const fake = host(activePage, { "?c=21": listView(crm) });
+    const page = boot(fake, "/agents/shop?c=21");
+    await settle(); await settle();
+    expect(page.location.search).toBe("?c=21");
+    expect(fake.requests.some((req) => req.path === "/api/agents/shop" || req.path === "/api/agents/shop?c=7")).toBe(false);
+    expect(heading(page.app)).toBe("Clean 2,000-row CRM export");
+    expect(page.app.querySelector('.convs .row[aria-current="true"]')?.getAttribute("href")).toBe("/agents/shop?c=21");
+    expect(fake.writes()).toEqual([]);
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  it("AGENTS.md console links: a conversation the agent's list does not name (404) shows a notice and a link to the default, never another conversation", async () => {
+    const fake = host(activePage, { "": listView(root), "?c=7": listView(asked) });
+    const page = boot(fake, "/agents/shop?c=99");
+    await settle(); await settle();
+    expect(page.app.textContent).toContain("This conversation is not in this agent's list");
+    const link = page.app.querySelector("a.default-conversation")!;
+    expect(link.getAttribute("href")).toBe("/agents/shop");
+    expect(page.app.querySelector(".convhead")).toBeNull();
+    expect(fake.requests.filter((req) => /^\/api\/agents\/shop(\?|$)/.test(req.path)).map((req) => req.path)).toEqual(["/api/agents/shop?c=99"]);
+    // The notice stops asking: the poll does not fetch the missing conversation again.
+    page.tick(); await settle();
+    expect(fake.requests.filter((req) => req.path === "/api/agents/shop?c=99")).toHaveLength(1);
+    link.listeners.click[0]({ preventDefault() {} });
+    await settle(); await settle();
+    expect(page.location.search).toBe("?c=7");
+    expect(heading(page.app)).toBe("Translate restaurant menu EN to ES");
+    expect(fake.writes()).toEqual([]);
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  it("plan 7.12 list: renders Needs you, slots, the waiting line, Active and Done with their counts, and chips only for states with a count", async () => {
+    const fake = host(activePage, { "?c=21": listView(crm) });
+    const page = boot(fake, "/agents/shop?c=21");
+    await settle(); await settle();
+    const list = page.app.querySelector("section.convs")!;
+    const bands = list.querySelectorAll(".band").map(text);
+    expect(bands).toEqual(["Needs youholds until you answer3", "Model slots3 of 3 running", "Waiting linestarts as a slot frees1", "Active3 running · 1 waiting243"]);
+    expect(list.querySelectorAll(".chip").map(text)).toEqual(["All246", "Bid placed168", "Assigned21", "In review14", "Settling6", "Disputed1", "Posted9", "Chats4"]);
+    const needs = list.querySelectorAll(".row.attn");
+    expect(needs.map((node) => node.querySelector(".title")!.textContent)).toEqual([asked.title, stopped.title, uncertain.title]);
+    expect(needs.map((node) => node.querySelector(".jstate")!.textContent)).toEqual(["Asked you", "Rule stopped it", "Uncertain"]);
+    expect(needs[1].querySelector(".why")!.textContent).toBe(stopped.needs!.text);
+    expect(list.querySelector('.row[data-focus="conv:line:23"] .wait')!.textContent).toBe("Waiting #1");
+    expect(list.querySelector('.row[data-focus="conv:active:20"] .run')!.textContent).toBe("Running");
+    expect(list.querySelector('.row[data-focus="conv:active:21"]')!.getAttribute("aria-current")).toBe("true");
+    expect(list.querySelector(".more")!.textContent).toContain("Showing 4 of 243");
+    expect(list.querySelectorAll("details.fold summary").map(text)).toEqual(["Done todaypaid, rejected or closed · folds after a day58", "Done earliersearch to find"]);
+    // No amount or due time is stored, so none is shown.
+    expect(list.querySelectorAll(".meta").map(text).join(" ")).not.toMatch(/\$|due /);
+    // Broken precondition: no one waits, so the slot and line bands go.
+    page.acceptView(listView(crm, { conversations: overview({ counts: { needs: 3, active: 243, doneToday: 58, running: 3, waiting: 0 }, line: { total: 0, rows: [] } }) }));
+    expect(page.app.querySelectorAll("section.convs .band").map(text)).toEqual(["Needs youholds until you answer3", "Active3 running · 0 waiting243"]);
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  it("plan 7.12 search: sends q in the list request, never in the address, and drops a stale answer", async () => {
+    const held: Record<string, (response: Response) => void> = {};
+    const fake = host((req) => {
+      if (req.method !== "GET" || !req.path.startsWith("/api/agents/shop/conversations?")) return undefined;
+      const q = new URLSearchParams(req.path.split("?")[1]).get("q");
+      if (!q) return json(page50);
+      return new Promise<Response>((resolve) => { held[q + " " + new URLSearchParams(req.path.split("?")[1]).get("section")] = resolve; });
+    }, { "?c=21": listView(crm) });
+    const page = boot(fake, "/agents/shop?c=21");
+    await settle(); await settle();
+    const input = page.app.querySelector('input[type="search"]')!;
+    page.document.activeElement = input;
+    input.listeners.input[0]({ target: { value: "CRM" } });
+    await new Promise((done) => setTimeout(done, 300));
+    input.listeners.input[0]({ target: { value: "CRM export" } });
+    await new Promise((done) => setTimeout(done, 300));
+    const lists = fake.requests.filter((req) => req.path.includes("/conversations?")).map((req) => Object.fromEntries(new URLSearchParams(req.path.split("?")[1])));
+    expect(lists).toContainEqual({ section: "active", q: "CRM" });
+    expect(lists).toContainEqual({ section: "needs", q: "CRM export" });
+    expect(lists).toContainEqual({ section: "active", q: "CRM export" });
+    expect(page.location.search).toBe("?c=21");
+    held["CRM export active"](json({ ...page50, rows: [crm] }));
+    held["CRM export needs"](json({ ...page50, rows: [] }));
+    await settle();
+    held["CRM active"](json({ ...page50, rows: [chat, grant] }));
+    await settle();
+    const active = page.app.querySelectorAll('.convs .row').filter((node) => node.getAttribute("data-focus")?.startsWith("conv:active:"));
+    expect(active.map((node) => node.querySelector(".title")!.textContent)).toEqual([crm.title]);
+    // The search box was never rebuilt under the typing.
+    expect(page.app.contains(input)).toBe(true);
+    expect(fake.writes()).toEqual([]);
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  it("plan 7.12 chips: a chip sends its job state as state and is never put in the address", async () => {
+    const fake = host(activePage, { "?c=21": listView(crm) });
+    const page = boot(fake, "/agents/shop?c=21");
+    await settle(); await settle();
+    buttonNamed(page.app, "Assigned21")!.listeners.click[0]({});
+    await settle();
+    const last = fake.requests.filter((req) => req.path.includes("/conversations?")).map((req) => Object.fromEntries(new URLSearchParams(req.path.split("?")[1]))).slice(-2);
+    expect(last).toEqual([{ section: "needs", state: "assigned" }, { section: "active", state: "assigned" }]);
+    expect(page.app.querySelector('.chip[aria-pressed="true"]')!.textContent).toBe("Assigned21");
+    expect(page.location.search).toBe("?c=21");
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  it("README Console, New conversation: sends one request ID per attempt, a retry of the same words reuses it, and selects the new conversation", async () => {
+    let fail = true;
+    const fake = host((req) => {
+      if (req.method === "POST" && req.path === "/api/agents/shop/conversations") return fail ? json({ error: "link dropped" }, 502) : json({ id: 30 }, 201);
+      return activePage(req);
+    }, { "?c=21": listView(crm), "?c=30": listView(row(30, { kind: "operator", title: "Pause bids?", jobState: undefined, taskId: undefined, side: undefined })) });
+    const page = boot(fake, "/agents/shop?c=21");
+    await settle(); await settle();
+    buttonNamed(page.app, "New conversation")!.listeners.click[0]({});
+    const form = page.app.querySelector("form.new-chat")!;
+    page.app.querySelector("#new-chat-text")!.listeners.input[0]({ target: { value: "Pause bids on translation" } });
+    form.listeners.submit[0]({ preventDefault() {} });
+    await settle();
+    expect(page.app.querySelector("form.new-chat .error")!.textContent).toContain("keeps its request ID");
+    fail = false;
+    page.app.querySelector("form.new-chat")!.listeners.submit[0]({ preventDefault() {} });
+    await settle(); await settle();
+    const posts = fake.writes();
+    expect(posts.map((req) => req.body)).toEqual([{ requestId: posts[0].body!.requestId, text: "Pause bids on translation" }, { requestId: posts[0].body!.requestId, text: "Pause bids on translation" }]);
+    expect(page.location.search).toBe("?c=30");
+    expect(page.app.querySelector("form.new-chat")).toBeNull();
+    // Broken precondition: different words are a new attempt with a new ID.
+    buttonNamed(page.app, "New conversation")!.listeners.click[0]({});
+    page.app.querySelector("#new-chat-text")!.listeners.input[0]({ target: { value: "Something else" } });
+    page.app.querySelector("form.new-chat")!.listeners.submit[0]({ preventDefault() {} });
+    await settle();
+    expect(fake.writes()[2].body!.requestId).not.toBe(posts[0].body!.requestId);
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  it.each([
+    ["Archive", () => listView(chat), (root: FakeNode) => buttonNamed(root, "Archive")!, { action: "archive", revision: 12 }, 20],
+    ["an answer option", () => listView(asked), (root: FakeNode) => buttonNamed(root, "Names only")!, { action: "answer", text: "Names only", revision: 12 }, 7],
+    ["Mark checked", () => listView(asked), (root: FakeNode) => root.querySelector('[data-focus="checked:8"]')!, { action: "checked", revision: 12 }, 8],
+  ])("AGENTS.md console API: %s sends the revision the page rendered, and a stale one (409) shows the refresh notice", async (_name, made, control, body, id) => {
+    const sent: Req[] = [];
+    const fake = host((req) => {
+      if (req.method !== "POST" || req.path !== "/api/agents/shop/conversations/" + id) return undefined;
+      sent.push(req);
+      return sent.length === 1 ? new Response(null, { status: 204 }) : json({ error: "conversations changed; refresh" }, 409);
+    });
+    const page = bootPage(fake.fetch);
+    page.setView(made()); page.render();
+    const first = control(page.app);
+    // A later push moves the revision; the control still sends the one it was drawn with.
+    page.setView({ ...made(), conversations: overview({ revision: 13 }) });
+    // A double click sends once.
+    first.listeners.click[0]({}); first.listeners.click[0]({});
+    await settle();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].body).toMatchObject(body);
+    if (body.action === "answer") expect(sent[0].body!.requestId).toMatch(/^[0-9a-f-]{36}$/);
+    page.render();
+    control(page.app).listeners.click[0]({});
+    await settle();
+    expect(sent[1].body).toMatchObject({ ...body, revision: 13 });
+    expect(page.app.querySelector(".action-error")!.textContent).toContain("The conversation list changed first");
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  it("AGENTS.md console readiness: a message names the selected conversation, and Steer now and Withdraw are tracked under it", async () => {
+    const queued = { requestId: "q-1", text: "Pause bids on translation jobs until Monday.", mode: "followUp" };
+    const fake = host((req) => req.method === "POST" && (req.path === "/api/agents/shop/messages" || req.path === "/api/agents/shop/steer/q-1") ? new Promise<Response>(() => {}) : undefined);
+    const page = bootPage(fake.fetch);
+    page.setView(listView(chat, { queuedMessages: [queued] })); page.render();
+    page.ui.draft = "Also skip anything over 3,000 words";
+    void page.submitMessage("followUp");
+    await settle();
+    expect(fake.writes()[0].body).toMatchObject({ text: "Also skip anything over 3,000 words", conversation: 20 });
+    const steer = buttonNamed(page.app, "Steer now")!;
+    expect(buttonNamed(page.app, "Withdraw")!.getAttribute("class")).toBe("queue-withdraw");
+    steer.listeners.click[0]({});
+    await settle();
+    expect(fake.writes()[1].path).toBe("/api/agents/shop/steer/q-1");
+    // The row tracks the steer under this conversation, so the row drawn for it shows it in flight.
+    expect(page.app.querySelector(".queue-promote")!.textContent).toBe("Steering…");
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  it("AGENTS.md console readiness: Withdraw is tracked under the selected conversation", async () => {
+    const queued = { requestId: "q-2", text: "Skip long jobs.", mode: "followUp" };
+    const fake = host((req) => req.method === "DELETE" && req.path === "/api/agents/shop/messages/q-2" ? new Promise<Response>(() => {}) : undefined);
+    const page = bootPage(fake.fetch);
+    page.setView(listView(chat, { queuedMessages: [queued] })); page.render();
+    buttonNamed(page.app, "Withdraw")!.listeners.click[0]({});
+    await settle();
+    expect(fake.writes().map((req) => req.method + " " + req.path)).toEqual(["DELETE /api/agents/shop/messages/q-2"]);
+    expect(page.app.querySelector(".queue-withdraw")!.textContent).toBe("Withdrawing…");
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  it("plan 7.12 status pill: one .tag on the title line, PAID uses .tag.ok, and its title says last seen from events and tool results", () => {
+    const page = bootPage();
+    page.setView(listView(row(22, { title: "Proofread 40-page grant report", jobState: "paid" }))); page.render();
+    const pills = page.app.querySelector(".titleline")!.querySelectorAll(".tag");
+    expect(pills).toHaveLength(1);
+    expect(pills[0].getAttribute("class")).toBe("tag ok");
+    expect(pills[0].textContent).toBe("Paid");
+    expect(pills[0].getAttribute("title")).toMatch(/^Last seen .*, from events and tool results; not a live server read$/);
+    expect(page.app.querySelector(".convhead .facts")!.textContent).toContain("status last seen 12m ago");
+    expect(page.app.querySelector(".convhead a")!.getAttribute("href")).toContain("/tasks/");
+    // Broken precondition: a job still working has the plain pill.
+    page.setView(listView(row(22, { jobState: "assigned" }))); page.render();
+    expect(page.app.querySelector(".titleline")!.querySelector(".tag")!.getAttribute("class")).toBe("tag");
+  });
+
+  it("plan 7.12 Needs you cards: Asked you offers the agent's options as primary buttons, Rule stopped it offers Open and Mark checked", () => {
+    const page = bootPage();
+    page.setView(listView(asked)); page.render();
+    const ask = page.app.querySelector("section.ask")!;
+    expect(ask.querySelector(".q")!.textContent).toBe(asked.needs!.text);
+    expect(nodes(ask).filter((node) => node.tagName === "BUTTON").map((node) => [node.textContent, node.getAttribute("class")])).toEqual([["Names only", "primary"], ["Ask the poster", "primary"], ["Write my own answer…", null]]);
+    expect(page.app.querySelector("form.composer textarea")!.getAttribute("placeholder")).toBe("Answer the agent");
+    const cards = page.app.querySelectorAll("section.card.attn");
+    expect(cards.map((card) => card.querySelector(".tag")!.textContent)).toEqual(["Rule stopped it", "Uncertain"]);
+    expect(cards[0].querySelector(".tag")!.getAttribute("class")).toBe("tag bad");
+    expect(nodes(cards[0]).filter((node) => node.tagName === "BUTTON").map((node) => [node.textContent, node.getAttribute("class")])).toEqual([["Open", "primary"], ["Mark checked", null]]);
+    expect(cards[0].textContent).toContain(stopped.needs!.text);
+    // Broken precondition: a conversation without a question has no Asked you card.
+    page.setView(listView(crm)); page.render();
+    expect(page.app.querySelector("section.ask")).toBeNull();
+  });
+
+  it("plan 7.12 new chat: shows the folded open-work card and the chat note, and a waiting chat shows its place in line", () => {
+    const page = bootPage();
+    page.setView(listView({ ...chat, state: "waiting", place: 1, startedWith: { bytes: 1843, max: 4096 } } as Row)); page.render();
+    expect(page.app.querySelector("details.seed summary")!.textContent).toBe("It started fresh, with shared memory and open work · 1.8 KB of 4 KB");
+    expect(page.app.querySelector("details.seed")!.hasAttribute("open")).toBe(false);
+    expect(page.app.textContent).toContain("This chat runs beside the jobs. A bid placed here opens its own job conversation.");
+    expect(page.app.querySelector(".notice-wait")!.textContent).toContain("Waiting for a model slot · first in line.");
+    expect(page.app.querySelectorAll("aside .slot").map(text)).toEqual(["RunningWhy so many bids on copyediting today?", "RunningProofread 40-page grant report", "RunningClean 2,000-row CRM export"]);
+  });
+
+  it("README Settings: saves conversations.running and keepDays through PUT /spec and omits a blank field", async () => {
+    const fake = host((req) => req.method === "PUT" && req.path === "/api/agents/shop/spec" ? new Response(null, { status: 204 }) : undefined);
+    const page = bootPage(fake.fetch, "/agents/shop?tab=settings");
+    page.setView(listView(crm)); page.ui.tab = "settings"; page.render();
+    const save = () => buttonNamed(page.app, "Save & reopen")!.listeners.click[0]({});
+    page.app.querySelector("#conversations-running")!.listeners.change[0]({ target: { value: "5" } });
+    page.app.querySelector("#conversations-keep-days")!.listeners.change[0]({ target: { value: "" } });
+    save(); await settle();
+    expect(fake.writes()[0].body!.conversations).toEqual({ running: 5 });
+    page.ui.specDraft = null; page.render();
+    page.app.querySelector("#conversations-keep-days")!.listeners.change[0]({ target: { value: "30" } });
+    save(); await settle();
+    expect(fake.writes()[1].body!.conversations).toEqual({ keepDays: 30 });
+    page.ui.specDraft = null; page.render();
+    page.app.querySelector("#conversations-running")!.listeners.change[0]({ target: { value: "" } });
+    save(); await settle();
+    expect("conversations" in fake.writes()[2].body!).toBe(false);
+    // Broken precondition: a value outside the spec's range is refused before anything is sent.
+    page.ui.specDraft = null; page.render();
+    page.app.querySelector("#conversations-running")!.listeners.change[0]({ target: { value: "33" } });
+    save(); await settle();
+    expect(fake.writes()).toHaveLength(3);
+    expect(page.ui.error).toContain("from 1 to 32");
+    expect(fake.unexpected).toEqual([]);
+  });
+});
+
+// AGENTS.md "The console uses its own styles": colors come from the existing tokens. Regenerate the list by running the
+// regex below over PAGE's <style> block at the base commit (47f1e13) and pasting the sorted unique matches.
+const BASE_COLORS = ["#000000", "#0B0B0B", "#131311", "#14532D", "#17191c", "#1C1C19", "#1D4ED8", "#1D6B34", "#2A2D31", "#2B2000", "#2E5E8C", "#3A2E10", "#3D0E0C", "#3D3D38", "#4A4E55", "#56D364", "#5E5E56", "#7AA8FF", "#7C3AED", "#7F1D1D", "#A3A298", "#B3261E", "#B45309", "#B794F6", "#C9C8BE", "#D29922", "#E9E7DC", "#F2C14E", "#F2F1EA", "#F2F2EF", "#F85149", "#FDF3E3", "#FFCC00", "#FFF", "#FFFFFF", "rgba(11,11,11,.28)", "rgba(11,11,11,.72)", "rgba(242,241,234,.5)", "rgba(255,255,255,.28)"];
+const COLOR = /#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\([^)]*\)/g;
+it("AGENTS.md console styles: the page adds no color outside the existing tokens", () => {
+  const style = PAGE.slice(PAGE.indexOf("<style>"), PAGE.indexOf("</style>"));
+  expect([...new Set(style.match(COLOR))].filter((color) => !BASE_COLORS.includes(color))).toEqual([]);
+  // The one new color rule PAID needs is a token.
+  expect(style).toContain(".convhead .titleline .tag.ok { background: var(--ok); }");
 });

@@ -1,3 +1,4 @@
+import { stubConversations } from "./agent-stub.js";
 import type { Message } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, describe, expect, it } from "vitest";
@@ -42,6 +43,7 @@ async function fixture() {
       status: async () => ({ identity: { env: "local", agentId: "33333333-3333-4333-8333-333333333333" }, actions: {}, spend: {}, memory: [], memoryRevision: 0 }),
       transcript: async () => transcript,
       changes: (listener) => { listeners.add(listener); return () => void listeners.delete(listener); },
+      conversations: stubConversations(),
       operator: {
         state: async () => initialOperator(), events: async () => ({}), queued: async () => [],
         steer: async (requestId) => { calls.push({ agent: id, action: "steer", body: requestId }); return "steered"; },

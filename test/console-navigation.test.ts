@@ -39,6 +39,19 @@ describe("console destination URLs", () => {
     expect(routes.read("/agents/alice", "?tab=briefing")).toEqual({ ...routes.empty(), agent: "alice", tab: "settings" });
     expect(routes.href({ ...routes.empty(), agent: "alice", tab: "settings" })).toBe("/agents/alice?tab=settings");
   });
+  it("AGENTS.md console links: round trips the selected conversation as c beside the page and panels", () => {
+    const route = { ...routes.empty(), agent: "alice", conversation: 42, open: ["turn:call/1"] };
+    expect(routes.href(route)).toBe("/agents/alice?c=42&open=turn%3Acall%2F1");
+    const url = new URL(routes.href(route), "http://console");
+    expect(routes.read(url.pathname, url.search)).toEqual(route);
+    expect(routes.read("/agents/alice", "?c=0").conversation).toBe(0);
+    // Without c the page opens the agent's default conversation.
+    expect(routes.read("/agents/alice", "").conversation).toBeNull();
+    expect(routes.href({ ...routes.empty(), agent: "alice" })).toBe("/agents/alice");
+  });
+  it.each(["?c=1&c=2", "?c=1&c=1", "?c=", "?c=01", "?c=1.5", "?c=-1", "?c=%2B1", "?c=1e3", "?c=abc", "?c=%201", "?c=99999999999999999"])("AGENTS.md console links: keeps a c that is not one canonical whole number invalid: %s", (query) => {
+    expect(routes.read("/agents/alice", query).invalid).toBe(true);
+  });
   it("reads a root bootstrap without inventing an agent", () => {
     expect(routes.read("/", "")).toEqual(routes.empty());
   });

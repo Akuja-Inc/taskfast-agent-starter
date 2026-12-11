@@ -1,3 +1,4 @@
+import { stubConversations } from "../../test/agent-stub.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -315,7 +316,7 @@ const after = (kit: Awaited<ReturnType<typeof open>>, nth: number, step: () => P
   };
 };
 const attention = async (kit: Awaited<ReturnType<typeof open>>) => {
-  const agent = { operator: { state: async () => kit.commit(async (tx) => JSON.parse(JSON.stringify(await tx.doc(Operator)))), events: async () => ({}), queued: async () => [] }, status: kit.policy.snapshot, transcript: async () => [] };
+  const agent = { operator: { state: async () => kit.commit(async (tx) => JSON.parse(JSON.stringify(await tx.doc(Operator)))), events: async () => ({}), queued: async () => [] }, status: kit.policy.snapshot, transcript: async () => [], conversations: stubConversations() };
   return (await view("staging", { id: "a", spec: parseAgentSpec(example("brisk-poster")), agent: agent as never })).attention;
 };
 
