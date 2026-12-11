@@ -106,8 +106,6 @@ it("restores a stopped complete agent archive with private resources, event hist
     execFileSync("unzip", ["-q", archive, "-d", join(destination, "..")]);
     expect(bundleFiles(destination)).toEqual(inventory);
     const restored = await start(destination);
-    // The check-in from before the archive is still open, so no new one repeats the post; the operator's message drives the restored model.
-    await restored.operator.message({ requestId: "after-restore", text: "Check the marketplace." });
     await expect.poll(() => headers.length, { timeout: 4000 }).toBe(6);
     await restored.waitForIdle();
     expect(await restored.status()).toEqual(before);

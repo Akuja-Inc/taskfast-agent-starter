@@ -246,6 +246,8 @@ export function marketplacePolicy(o: PolicyOptions) {
       return result.data ?? null;
     });
   }
-  return { initialize, execute, snapshot };
+  // A read the kit itself makes, in the write lane like every other CLI call.
+  const read = (args: string[]): Promise<CliResult> => serialized(() => command(o.runtime, args));
+  return { initialize, execute, snapshot, read };
 }
 export type MarketplacePolicy = ReturnType<typeof marketplacePolicy>;

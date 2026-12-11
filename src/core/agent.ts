@@ -2,7 +2,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { StringEnum, type Message, type Models } from "@earendil-works/pi-ai";
 import { arr, num, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import * as piDurable from "@earendil-works/pi-durable";
-import { parseWalletPasswordFile, runCli, taskfastBin } from "./cli.js";
+import { parseWalletPasswordFile, taskfastBin } from "./cli.js";
 import { createRegistry, defineExtension, defineTool, section, type Conversation, type ConversationId, type SessionEnd, type Storage, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { Conversations, openConversations, type ConversationControls, type RunClass } from "./conversations.js";
 import { openEventWork, type EventWork } from "./events.js";
@@ -246,7 +246,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
     const opened = openConversations({ harness: owner, root: conversation, context, model: splitModel(spec.model), now: () => new Date(now()), maySchedule: gate.mayStart, fresh: gate.fresh, queue: operatorQueue, cap, limits: spec.limits,
       work: async () => ({ actions: (await owner.snapshot(Policy, context))?.actions ?? {}, spend: (await owner.snapshot(Policy, context))?.spend ?? {}, events: await eventWork.read() }),
       kick: () => { void gate.runLogged("job link"); },
-      readTask: (taskId) => (o.command ?? runCli)(runtime, ["task", "get", "--", taskId]),
+      readTask: (taskId) => activePolicy.read(["task", "get", "--", taskId]),
       agentId: async () => (await activePolicy.snapshot()).identity?.agentId,
     });
     await opened.initialize();

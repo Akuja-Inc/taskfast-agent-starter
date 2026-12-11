@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, defineDocFamily, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type Tx } from "@earendil-works/pi-durable";
 import { oneLine } from "./notes.js";
@@ -78,14 +79,17 @@ export type JobStart = { taskId: string; side: "work" | "hire"; state: string; t
 export type EventTarget = { cls: RunClass; submit: Conversation["submit"]; opening(): Promise<string> };
 export const CHECKIN = "Check-in";
 export const NO_REPLY = "no reply";
+export const STALE_READS = 5;
 export const STALE_BID_MS = 7 * 24 * 3600_000;
 // The events that leave a task without a job conversation until a bid or an assignment gives it one.
-const NO_JOB = new Set(["match_blocked", "match_unavailable"]);
+const NO_JOB = new Set(["match_blocked"]);
+// Poster events: the agent hired on the task, so its job conversation is the hire side.
+const HIRE = new Set(["bid_received", "submission_fee_blocked"]);
 // The last seen state each event leaves a job in; an event not listed leaves it as it was.
 const STATE_AFTER: Record<string, string> = {
   bid_accepted: "bid accepted", task_assigned: "assigned", payment_held: "settling", payment_released: "settling", payment_signature_required: "settling",
   payout_approval_required: "settling", payment_disbursed: "paid", task_disputed: "disputed", dispute_resolved: "closed", bid_rejected: "closed",
-  review_clock_started_early: "in review", complete: "delivered",
+  review_clock_started_early: "in review",
 };
 
 export interface ConversationControls {
@@ -148,7 +152,7 @@ export function openConversations(host: ConversationsHost) {
     }, context);
   }
   // A conversation for one job. Its row and its `task:` route commit together, so a task never has one without the other.
-  async function openJob(job: JobStart & { first?: boolean }): Promise<{ id: ConversationId; created: boolean }> {
+  async function openJob(job: Omit<JobStart, "state"> & { state?: string; first?: boolean }): Promise<{ id: ConversationId; created: boolean }> {
     const known = await taskRoute(job.taskId);
     const title = oneLine(job.title ?? `Task ${job.taskId.slice(0, 8)}`).trim().slice(0, TITLE_MAX) || "Job";
     if (known) { await touch(job.taskId, known.conversation, { title: known.title ?? title, side: job.side, state: job.state }); return { id: known.conversation as ConversationId, created: false }; }
@@ -308,8 +312,10 @@ export function openConversations(host: ConversationsHost) {
       if (taskId) {
         const known = await taskRoute(taskId);
         if (known || !NO_JOB.has(event.event)) {
-          const side = event.event === "bid_received" ? "hire" : "work";
-          return (await openJob({ taskId, side, state: STATE_AFTER[event.event] ?? (side === "hire" ? "posted" : "assigned"), title, line: "" })).id;
+          const side = HIRE.has(event.event) ? "hire" : "work";
+          // A known job keeps its state unless the event names a new one; only a new job conversation gets a default.
+          const state = STATE_AFTER[event.event] ?? (known ? undefined : side === "hire" ? "posted" : "assigned");
+          return (await openJob({ taskId, side, state, title, line: "" })).id;
         }
       }
       const name = event.event === "saved_search_match" ? "New job to consider" : `Event: ${event.event}`;
@@ -334,7 +340,7 @@ export function openConversations(host: ConversationsHost) {
     // One check-in conversation at most: none opens while one is open or waiting.
     checkin: (text: string): Promise<ConversationId | undefined> => onLine(async () => {
       if (Object.values((await read()).open).some((row) => row.kind === "event" && row.title === CHECKIN)) return undefined;
-      const made = await openShort(`checkin:${iso()}`, CHECKIN, text);
+      const made = await openShort(`checkin:${randomUUID()}`, CHECKIN, text);
       host.kick();
       return made.id;
     }),
@@ -359,12 +365,16 @@ export function openConversations(host: ConversationsHost) {
       const stale = Object.entries((await read()).open).filter(([, row]) => row.kind === "job" && row.jobState === "bid placed" && !row.needs && !row.first && Date.parse(row.activityAt) < cutoff);
       if (!stale.length) return;
       const me = await host.agentId();
-      for (const [key, row] of stale) {
+      // A few reads per check-in; the rest wait for the next one.
+      for (const [key, row] of stale.slice(0, STALE_READS)) {
         const result = await host.readTask(row.taskId!);
-        const task = typeof result.data === "object" && result.data !== null && !Array.isArray(result.data) ? (result.data as Record<string, unknown>) : {};
+        const body = typeof result.data === "object" && result.data !== null && !Array.isArray(result.data) ? (result.data as Record<string, unknown>) : {};
+        // `task get` prints the task under `data.task`.
+        const task = typeof body.task === "object" && body.task !== null ? (body.task as Record<string, unknown>) : body;
         // A failed read changes nothing; the next check-in reads again.
         if (result.outcome !== "ok") continue;
-        const mine = me !== undefined && task.assigned_account_id === me;
+        // `worker_agent_id` is the assigned worker agent; `assigned_account_id` is an account, which is not the profile ID `me` reports.
+        const mine = me !== undefined && task.worker_agent_id === me;
         await root.commit(async (tx) => {
           const index = await tx.doc(Conversations);
           const current = index.open[key];

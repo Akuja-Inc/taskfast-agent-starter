@@ -96,7 +96,7 @@ it("run cap (plan 7.6): operator work jumps the line ahead of an event that was 
 });
 
 it("run cap (plan 7.6): a message to a running chat is never held, and one to a held chat goes when its turn comes", async () => {
-  const { agent, held } = await kit({ running: 1, log: (l) => console.log("LOG", l) });
+  const { agent, held } = await kit({ running: 1 });
   const a = await chat(agent, "chat A");
   const b = await chat(agent, "chat B");
   await poll(() => held.started.length).toBe(1);
@@ -106,7 +106,6 @@ it("run cap (plan 7.6): a message to a running chat is never held, and one to a 
   expect((await agent.operator.queued()).map((message) => [message.requestId, message.conversation])).toEqual([["to-b", b], ["to-a", a]]);
   expect(await stateOf(agent, b)).toBe("waiting");
   held.release("chat A");
-  await new Promise((r)=>setTimeout(r,3000)); console.log("DBG", JSON.stringify(held.started), JSON.stringify(await agent.conversations.list()), JSON.stringify(await agent.operator.queued()));
   await poll(() => held.started.includes("chat B")).toBe(true);
   held.release("chat B");
   await agent.waitForIdle();

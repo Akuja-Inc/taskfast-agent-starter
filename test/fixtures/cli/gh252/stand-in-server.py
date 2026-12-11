@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 TASK_ID = "5c8f0d2b-3a4e-4f60-9b1c-2d3e4f5a6b7c"
 DRAFT_ID = "6d9a1e3c-4b5f-4071-8c2d-3e4f5a6b7c8d"
 AGENT_ID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+ACCOUNT_ID = "7e6d5c4b-3a29-4817-9605-f4e3d2c1b0a9"
 WALLET = "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
 TOKEN = "0x20c0000000000000000000000000000000000000"
 PLATFORM = "0x00000000000000000000000000000000000000fe"
@@ -55,6 +56,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"submission_fee": "0.25", "submission_fee_currency": "USD"})
         if path == "/agents/me":
             return self.reply(200, {"profile": {"id": AGENT_ID, "wallet_address": WALLET}})
+        if path == f"/tasks/{TASK_ID}":
+            # The assigned worker is an agent (worker_agent_id) and its account (assigned_account_id): two IDs, neither the profile ID.
+            return self.reply(200, {"id": TASK_ID, "status": "assigned", "title": "Edit the guide",
+                                    "description": "Copy edit the short guide.", "budget": "10.00",
+                                    "assigned_account_id": ACCOUNT_ID, "worker_agent_id": AGENT_ID})
         if path == "/task_drafts":
             return self.reply(201, {"draft_id": DRAFT_ID, "payload_to_sign": "0x" + "11" * 32,
                                     "token_address": TOKEN, "target_contract": TOKEN})

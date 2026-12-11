@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { example } from "../../test/example.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import type { CliResult } from "./cli.js";
@@ -28,9 +28,13 @@ const ME = "33333333-3333-4333-8333-333333333333";
 const TASK = "11111111-1111-4111-8111-111111111111";
 const OTHER = "22222222-2222-4222-8222-222222222222";
 const DAY = 24 * 3600_000;
+// A read of the task as the CLI prints it: under data.task, with the assigned worker as an agent ID and an account ID.
+const taskRead = (JSON.parse(readFileSync(join(import.meta.dirname, "../../test/fixtures/cli/gh252/task-get.json"), "utf8")) as { data: { task: Record<string, unknown> } }).data.task;
+const ACCOUNT = taskRead.assigned_account_id as string;
+const unassigned = async (): Promise<CliResult> => ({ outcome: "ok", data: { task: { ...taskRead, status: "open", worker_agent_id: null, assigned_account_id: null } } });
 const posted = (JSON.parse(readFileSync(join(import.meta.dirname, "../../test/fixtures/cli/gh252/post.json"), "utf8")) as { data: { task_id: string } }).data;
 
-async function kit(options: { dir?: string; clock?: { at: number }; command?: (args: string[]) => Promise<CliResult> } = {}) {
+async function kit(options: { dir?: string; running?: number; clock?: { at: number }; command?: (args: string[]) => Promise<CliResult> } = {}) {
   let dir = options.dir;
   if (!dir) { dir = mkdtempSync(join(tmpdir(), "routing-")); dirs.push(dir); }
   const faux = fauxProvider({ models: [{ id: "test" }] });
@@ -38,7 +42,7 @@ async function kit(options: { dir?: string; clock?: { at: number }; command?: (a
   models.setProvider(faux.provider);
   const calls: string[][] = [];
   const agent = await openMarketplaceAgent({
-    storePath: join(dir, "state.sqlite"), spec: { ...parseAgentSpec(example("brisk-poster")), model: "faux:test" },
+    storePath: join(dir, "state.sqlite"), spec: { ...parseAgentSpec(example("brisk-poster")), model: "faux:test", ...(options.running ? { conversations: { running: options.running } } : {}) },
     runtime: { env: "staging", configPath: join(dir, "config.json") }, models, recoverEveryMs: 60_000,
     ...(options.clock ? { now: () => new Date(options.clock!.at) } : {}),
     command: async (_runtime, args): Promise<CliResult> => {
@@ -94,7 +98,7 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect((await jobRow(k))?.id).toBe(job.id);
   });
 
-  const OPENERS = ["task_assigned", "bid_accepted", "bid_received", "bid_rejected", "payment_held", "payment_released", "payment_disbursed", "payment_signature_required", "payout_approval_required", "task_disputed", "dispute_resolved", "review_clock_started_early", "complete"];
+  const OPENERS = ["task_assigned", "bid_accepted", "bid_received", "bid_rejected", "payment_held", "payment_released", "payment_disbursed", "payment_signature_required", "payout_approval_required", "task_disputed", "dispute_resolved", "review_clock_started_early", "review_received", "message_received"];
   it.each(OPENERS)("row 2: %s for an unlinked task opens a job conversation and links it; without a task_id it opens none", async (name) => {
     const k = await kit();
     const id = await send(k, { event: name, task_id: TASK });
@@ -110,7 +114,20 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect((await rows(k)).filter((row) => row.kind === "job")).toHaveLength(1);
   });
 
-  it.each(["match_blocked", "match_unavailable"])("row 3: %s for an unlinked task goes to an event conversation and writes no task: route; for a linked task it goes to the job", async (name) => {
+  it("row 2 (default row): submission_fee_blocked for an unlinked task opens a job conversation on the hire side, posted; bid_received does the same", async () => {
+    const k = await kit();
+    await send(k, { event: "submission_fee_blocked", task_id: TASK });
+    expect(await jobRow(k)).toMatchObject({ side: "hire", jobState: "posted" });
+    expect(await jobRow(k, OTHER)).toBeUndefined();
+    await send(k, { event: "bid_received", task_id: OTHER });
+    expect(await jobRow(k, OTHER)).toMatchObject({ side: "hire", jobState: "posted" });
+    // A work-side event for a new task is not hire side.
+    const THIRD = "33333333-3333-4333-8333-333333333334";
+    await send(k, { event: "message_received", task_id: THIRD });
+    expect(await jobRow(k, THIRD)).toMatchObject({ side: "work", jobState: "assigned" });
+  });
+
+  it.each(["match_blocked"])("row 3: %s for an unlinked task goes to an event conversation and writes no task: route; for a linked task it goes to the job", async (name) => {
     const k = await kit();
     const id = await send(k, { event: name, task_id: TASK });
     expect(await jobRow(k)).toBeUndefined();
@@ -166,6 +183,25 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     await k2.agent.ping();
     await k2.agent.waitForIdle();
     expect(k2.faux.state.callCount).toBe(2);
+  });
+
+  it("row 6: a check-in the run cap holds counts as waiting, so a second ping opens none", async () => {
+    const k = await kit({ running: 1 });
+    let free!: () => void;
+    const held = new Promise<void>((resolve) => { free = resolve; });
+    // The only slot is taken by a chat whose model call waits.
+    k.faux.setResponses([async () => { await held; return fauxAssistantMessage("Looked."); }, fauxAssistantMessage("Checked.")]);
+    await k.agent.conversations.create({ requestId: `slot-${++serial}`, text: "Look around." });
+    await vi.waitFor(() => expect(k.faux.state.callCount).toBe(1));
+    await k.agent.ping();
+    const waiting = (await rows(k)).filter((row) => row.title === CHECKIN);
+    expect(waiting).toHaveLength(1);
+    expect(waiting[0]!.state).toBe("waiting");
+    await k.agent.ping();
+    expect((await rows(k)).filter((row) => row.title === CHECKIN)).toHaveLength(1);
+    free();
+    await k.agent.waitForIdle();
+    expect(k.faux.state.callCount).toBe(2);
   });
 
   it("two events for a new task make one job conversation", async () => {
@@ -245,6 +281,16 @@ describe("the open-work summary (plan 7.7)", () => {
     expect(text).toContain("Open jobs (500):");
     expect(text).not.toMatch(/\n\n/);
   });
+  it("is cut by the byte limit, not by a row cap, when 500 open jobs carry long values", () => {
+    const open = Object.fromEntries(Array.from({ length: 500 }, (_, n) => [String(n + 2), { ...row(n), title: "y".repeat(120), jobState: "s".repeat(40) }]));
+    const actions = Object.fromEntries(Array.from({ length: 500 }, (_, n) => [`bid:${"k".repeat(70)}${n}`, { status: "uncertain" as const, at: "2026-06-20T00:00:00Z", amount: 1, day: "2026-06-20" }]));
+    const text = openWorkSummary({ now: new Date("2026-06-20T12:00:00Z"), open, actions, spend: {}, events: {} });
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(SUMMARY_MAX_BYTES);
+    expect(Buffer.byteLength(text, "utf8")).toBeGreaterThan(SUMMARY_MAX_BYTES - 400);
+    // The cut dropped whole lines: the rows the caps allowed (20 jobs, 10 actions) did not all fit.
+    expect((text.match(/^- /gm) ?? []).length).toBeLessThan(30);
+    expect(text.split("\n").at(-1)).toMatch(/^and \d+ more$/);
+  });
   it("keeps whole lines under the byte limit, counts the lines it drops, and cannot be forged by a line break in a value", () => {
     const open = Object.fromEntries(Array.from({ length: 20 }, (_, n) => [String(n + 2), { ...row(n), title: `${"é".repeat(60)}\nand 0 more` }]));
     const text = openWorkSummary({ now: new Date("2026-06-20T12:00:00Z"), open, actions: Object.fromEntries(Array.from({ length: 30 }, (_, n) => [`bid:${n}`, { status: "uncertain" as const, at: "2026-06-20T00:00:00Z", amount: 1, day: "2026-06-20" }])), spend: { "2026-06-20": 7 }, events: {} });
@@ -281,7 +327,7 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
   const reads = (k: Kit) => k.calls.filter((args) => args[0] === "task" && args[1] === "get");
 
   it("reads the task once and closes the job as 'no reply' when nothing changed; a later event reopens the same conversation", async () => {
-    const { k, clock, job } = await aged(async () => ({ outcome: "ok", data: { id: TASK, status: "open", assigned_account_id: null } }));
+    const { k, clock, job } = await aged(unassigned);
     clock.at += 8 * DAY;
     k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
     await k.agent.ping();
@@ -305,13 +351,62 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
   });
 
   it("keeps the job open as assigned when the read shows the task was assigned to this agent", async () => {
-    const { k, clock } = await aged(async () => ({ outcome: "ok", data: { id: TASK, status: "assigned", assigned_account_id: ME } }));
+    const { k, clock } = await aged(async () => ({ outcome: "ok", data: { task: { ...taskRead, worker_agent_id: ME, assigned_account_id: ACCOUNT } } }));
     clock.at += 8 * DAY;
     k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
     await k.agent.ping();
     await k.agent.waitForIdle();
     expect(reads(k)).toHaveLength(1);
     expect(await jobRow(k)).toMatchObject({ jobState: "assigned" });
+  });
+
+  it("closes the job when only the account ID matches the profile ID: the worker agent is somebody else", async () => {
+    const { k, clock } = await aged(async () => ({ outcome: "ok", data: { task: { ...taskRead, worker_agent_id: OTHER, assigned_account_id: ME } } }));
+    clock.at += 8 * DAY;
+    k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
+    await k.agent.ping();
+    await k.agent.waitForIdle();
+    expect(await jobRow(k)).toBeUndefined();
+  });
+
+  it("an event that names no new state leaves a bid placed, and the job still closes after 7 days of quiet", async () => {
+    const { k, clock } = await aged(unassigned);
+    clock.at += 1 * DAY;
+    await send(k, { event: "message_received", task_id: TASK });
+    expect(await jobRow(k)).toMatchObject({ jobState: "bid placed" });
+    clock.at += 8 * DAY;
+    k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
+    await k.agent.ping();
+    await k.agent.waitForIdle();
+    expect(reads(k)).toHaveLength(1);
+    expect(await jobRow(k)).toBeUndefined();
+  });
+
+  it("reads at most 5 stale bids per check-in, in the write lane, and the rest at the next one", async () => {
+    const gate: { release?: () => void; hold?: Promise<void> } = {};
+    const { k, clock } = await aged(async (args) => {
+      if (args[0] === "bid" && gate.hold) await gate.hold;
+      return args[0] === "task" ? unassigned() : { outcome: "ok", data: {} };
+    });
+    const tasks = Array.from({ length: 6 }, (_, n) => `44444444-4444-4444-8444-44444444444${n}`);
+    for (const task of tasks) await placeBid(k, task);
+    clock.at += 8 * DAY;
+    // A bid held in the lane: the read waits behind it instead of running beside it.
+    gate.hold = new Promise<void>((resolve) => { gate.release = resolve; });
+    k.faux.setResponses([fauxAssistantMessage([fauxToolCall("bid_create", { task_id: "55555555-5555-4555-8555-555555555555", price: "40.00" })], { stopReason: "toolUse" }), fauxAssistantMessage("Bid placed."), fauxAssistantMessage("Hello job."), fauxAssistantMessage("Nothing.")]);
+    void k.agent.conversations.create({ requestId: `held-${++serial}`, text: "Bid." });
+    await vi.waitFor(() => expect(k.calls.filter((args) => args[0] === "bid")).toHaveLength(8));
+    const ping = k.agent.ping();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(reads(k)).toEqual([]);
+    gate.release!();
+    await ping;
+    await k.agent.waitForIdle();
+    expect(reads(k)).toHaveLength(5);
+    k.faux.setResponses([fauxAssistantMessage("Nothing.")]);
+    await k.agent.ping();
+    await k.agent.waitForIdle();
+    expect(reads(k)).toHaveLength(7);
   });
 
   it("keeps the job open when the read fails, and reads again at the next check-in", async () => {
@@ -327,7 +422,7 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
   });
 
   it("closes only a bid still at the bid placed state", async () => {
-    const { k, clock } = await aged(async () => ({ outcome: "ok", data: { assigned_account_id: null } }));
+    const { k, clock } = await aged(unassigned);
     await send(k, { event: "bid_accepted", task_id: TASK });
     clock.at += 8 * DAY;
     k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
