@@ -3,7 +3,7 @@ import { McpAbortError, McpClient, McpTimeoutError, StdioTransport, StreamableHt
 import { mediaLine, AV_LIMIT } from "./artifacts.js";
 import { CleanupError } from "./cleanup-error.js";
 import type { Schema } from "@earendil-works/pi-schema";
-import { defineTool, ROOT_CONVERSATION_ID, type ToolRegistration } from "@earendil-works/pi-durable";
+import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { label, mcpToolName, redact, toolHash, type McpServer } from "./mcp-config.js";
 import type { Capability } from "./capability.js";
 
@@ -258,6 +258,16 @@ function approvedTools(server: McpServer, client: McpClient, listed: Tool[], o: 
   const offered = new Set(listed.map((tool) => tool.name));
   for (const name of Object.keys(server.tools)) if (!offered.has(name)) throw new Error(`${where}: approved tool ${name} is not offered by the server`);
   const registrations: ToolRegistration[] = [];
+  // One call at a time per server. A timed-out or aborted call closes the whole server, so with
+  // several conversations the calls behind it must run after the close and see it, never overlap it.
+  let tail: Promise<unknown> = Promise.resolve();
+  let busy = 0;
+  const oneAtATime = <T>(work: (queued: boolean) => Promise<T>): Promise<T> => {
+    const queued = busy++ > 0;
+    const next = tail.then(() => work(queued)).finally(() => { busy--; });
+    tail = next.catch(() => {});
+    return next;
+  };
   for (const { tool, name, hash, blocked, parameters: schema, shown } of checked) {
     const approved = server.tools[tool.name];
     if (approved === undefined) {
@@ -277,8 +287,9 @@ function approvedTools(server: McpServer, client: McpClient, listed: Tool[], o: 
       parameters: schema,
       // An external read can cost money or change over time, so an interrupted call is never rerun.
       replay: "unsafe", executionMode: "sequential",
-      execute: async (args, api, ctx) => {
-        if (api.conversationId !== ROOT_CONVERSATION_ID) throw new Error("MCP tools are unavailable");
+      execute: (args, _api, ctx) => oneAtATime(async (queued) => {
+        // A call aborted while it waited its turn must not touch, or close, the server.
+        if (queued) ctx.abortSignal?.throwIfAborted();
         if (client.connectionState === "closed") throw new Error(`${where}: the server disconnected; restart the agent to reconnect`);
         const timeout = AbortSignal.timeout(callTimeoutMs);
         const signal = ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, timeout]) : timeout;
@@ -295,7 +306,7 @@ function approvedTools(server: McpServer, client: McpClient, listed: Tool[], o: 
         // Media is saved before the result returns, so every handle the model reads names a file.
         const media = (mimeType: string, data: string) => mediaLine(o.agentDir, mimeType, data);
         return { output: [{ type: "text", text: mcpOutput(result, secrets, media) }], isError: result.isError === true };
-      },
+      }),
     }));
   }
   if (registrations.length) o.log(`${where}: tools ${registrations.map((tool) => tool.name).join(", ")}`);

@@ -3,7 +3,7 @@ import { StringEnum, type Message, type Models } from "@earendil-works/pi-ai";
 import { arr, num, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import * as piDurable from "@earendil-works/pi-durable";
 import { parseWalletPasswordFile, taskfastBin } from "./cli.js";
-import { createRegistry, defineExtension, defineTool, section, ROOT_CONVERSATION_ID, type Conversation, type SessionEnd, type Storage, type ToolRegistration } from "@earendil-works/pi-durable";
+import { createRegistry, defineExtension, defineTool, section, type Conversation, type ConversationId, type SessionEnd, type Storage, type ToolRegistration } from "@earendil-works/pi-durable";
 import { openEventWork, type EventWork } from "./events.js";
 import { openSchedulingGate } from "./gate.js";
 import { createAgentModels } from "./model.js";
@@ -70,6 +70,8 @@ export interface MarketplaceAgent {
   // Hold host admissions to Pi while the current work finishes, without changing the
   // owner's durable Pause choice. Cancellation releases the hold, never aborts a write.
   quiesce(signal: AbortSignal): Promise<() => Promise<void>>;
+  // Reacquires an existing conversation by ID; the kit creates none besides the root yet.
+  openConversation(id: ConversationId): Promise<Conversation | undefined>;
   releaseInitialHold(): Promise<void>;
   // Live transport health is separate from configured tool access and test results.
   capabilityConnections(): { name: string; state: "connected" | "disconnected" }[];
@@ -116,8 +118,9 @@ function parseRuntime(runtime: Runtime): Runtime {
   if (typeof runtime.configPath !== "string" || !runtime.configPath.startsWith("/")) throw new Error("runtime.configPath must be an absolute path");
   return { env: runtime.env, configPath: runtime.configPath, ...(runtime.walletPasswordFile === undefined ? {} : { walletPasswordFile: parseWalletPasswordFile(runtime.walletPasswordFile) }) };
 }
-// One store, root conversation and authoritative policy per marketplace agent.
-// No coding tools, child work or forks are installed or enabled.
+// One store, one write lane and authoritative policy per marketplace agent. The kit opens only
+// the root conversation; the creation hook allows ownerless peers and refuses forks and
+// task-owned children. No coding tools are installed or enabled.
 export async function openMarketplaceAgent(o: AgentOptions): Promise<MarketplaceAgent> {
   o.signal?.throwIfAborted();
   const spec = parseAgentSpec(o.spec);
@@ -138,8 +141,8 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
     name, description: tool.description, parameters: parameters(tool.schema),
     replay: tool.kind === "read" ? "safe" : "unsafe", executionMode: "sequential",
     execute: async (args, api, ctx) => {
-      if (!policy || api.conversationId !== ROOT_CONVERSATION_ID) throw new Error("marketplace policy is unavailable");
-      const result = await policy.execute({ tool: name, input: args, commit: (change) => api.commit(change, ctx), signal: ctx.abortSignal });
+      if (!policy) throw new Error("marketplace policy is unavailable");
+      const result = await policy.execute({ tool: name, input: args, conversation: api.conversationId, commit: (change) => api.commit(change, ctx), signal: ctx.abortSignal });
       return { output: [{ type: "text", text: JSON.stringify(result) }] };
     },
   }));
@@ -175,7 +178,8 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
     pi = await PiRuntime.open(storage, {
       models, registry, settings: { toolExecution: "sequential", retry: { maxRetries: 3 } },
       conversationCreated: (_tx, conversation) => {
-        if (conversation.id !== ROOT_CONVERSATION_ID) throw new Error("marketplace child conversations and forks are disabled");
+        if (conversation.parent) throw new Error("marketplace forks are disabled");
+        if (conversation.owner) throw new Error("marketplace child conversations are disabled");
       },
       onReport: ({ error }) => log(`Pi: ${error instanceof Error ? error.message : String(error)}`),
     }, context);
@@ -340,6 +344,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       releaseInitialHold: gate.releaseInitial,
       waitForIdle: () => conversation.waitForIdle(context),
       quiesce,
+      openConversation: (id) => owner.conversation(id, context),
       close: async () => {
         if (closed) return;
         closing ??= (async () => {

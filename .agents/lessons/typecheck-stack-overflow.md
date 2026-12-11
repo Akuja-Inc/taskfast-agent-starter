@@ -1,0 +1,1 @@
+- `bun run typecheck` can die with `RangeError: Maximum call stack size exceeded` instead of listing errors, when one error prints a very large Pi type (a wrong argument to `execute`, a missing `family: true` on `defineDocFamily`); run `npx tsc --noEmit` to see the real error, then fix that. (issue #252, slice 1)

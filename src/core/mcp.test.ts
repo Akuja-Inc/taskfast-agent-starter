@@ -264,6 +264,39 @@ it("times out a slow call and stops it when the run is aborted", async () => {
   await expect(pending).rejects.toThrow(/mcp docs: slow failed/);
 });
 
+// Two conversations share one client; the tool runs as each one's call, as Pi issues them.
+const callFrom = (mcp: Capability, conversationId: number, name: string, args: Record<string, unknown>, signal = new AbortController().signal) =>
+  mcp.tools.find((candidate) => candidate.name === name)!.execute(args as never, { conversationId } as never, { abortSignal: signal } as never);
+
+it("write lane (AGENTS.md, The owner's fingerprint approves an MCP tool): a timeout in one conversation fails another's queued call instead of hanging", async () => {
+  const dir = agentDir();
+  writeMcp(dir, { docs: local({ slow: approve("slow"), search: approve("search") }) });
+  const mcp = await connectMcp(loadMcpConfig(dir), { log: () => {}, reserved: [], callTimeoutMs: 200 });
+  open.push(mcp);
+  const first = callFrom(mcp, 1, "mcp_docs_slow", { ms: 5_000 });
+  const queued = callFrom(mcp, 2, "mcp_docs_search", { query: "x" });
+  const started = Date.now();
+  await expect(first).rejects.toThrow(/mcp docs: slow failed: .*time/i);
+  await expect(queued).rejects.toThrow(/mcp docs: the server disconnected; restart the agent to reconnect/);
+  expect(Date.now() - started).toBeLessThan(3_000);
+});
+
+it("write lane (AGENTS.md, The owner's fingerprint approves an MCP tool): a call aborted while it waits its turn neither touches nor closes the server", async () => {
+  const dir = agentDir();
+  writeMcp(dir, { docs: local({ slow: approve("slow"), search: approve("search") }) });
+  const mcp = await connectMcp(loadMcpConfig(dir), { log: () => {}, reserved: [], callTimeoutMs: 5_000 });
+  open.push(mcp);
+  const abort = new AbortController();
+  const running = callFrom(mcp, 1, "mcp_docs_slow", { ms: 300 });
+  const waiting = callFrom(mcp, 2, "mcp_docs_search", { query: "x" }, abort.signal);
+  const last = callFrom(mcp, 3, "mcp_docs_search", { query: "y" });
+  abort.abort();
+  await running;
+  await expect(waiting).rejects.toThrow(/aborted/i);
+  expect(text(await last)).toContain("y");
+  expect(mcp.status()).toEqual([{ name: "docs", state: "connected" }]);
+});
+
 it("fails a call after the server goes away, and never reconnects", async () => {
   const dir = agentDir();
   writeMcp(dir, { docs: local({ exit: approve("exit"), search: approve("search") }) });

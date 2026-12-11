@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { afterEach, expect, it, vi } from "vitest";
 import { cliOutcome, type CliResult, type Command } from "./cli.js";
@@ -11,8 +11,9 @@ import { view } from "../console.js";
 import { example } from "../../test/example.js";
 import { parseAgentSpec } from "./spec.js";
 import { FROZEN, Operator } from "./operator.js";
-import { marketplacePolicy, Policy } from "./policy.js";
+import { marketplacePolicy, Policy, Route } from "./policy.js";
 import { openAgentStorage } from "./storage.js";
+import { prepare } from "./tools.js";
 import type { Limits, Runtime } from "./types.js";
 
 // marketplacePolicy against real Pi submissions and persistent SQLite, with a fake CLI.
@@ -55,8 +56,13 @@ async function open(options: { dir?: string; limits?: Limits; agentId?: string; 
   const runtime: Runtime = { env: options.env ?? "staging", configPath: join(dir, "config.json") };
   const policy = marketplacePolicy({ conversation, read: harness, limits: options.limits, runtime, command, now: options.now ?? (() => new Date(clock.at)) });
   const commit = <T>(change: Parameters<typeof conversation.commit<T>>[0]) => conversation.commit(change, context);
-  const run = (tool: string, input: unknown, commitWith: typeof commit = commit, signal?: AbortSignal) => policy.execute({ tool, input, commit: commitWith, signal });
-  return { dir, conversation, harness, calls, clock, policy, commit, run, writes: () => calls.filter((args) => args[0] !== "me" && args[0] !== "platform") };
+  const run = (tool: string, input: unknown, commitWith: typeof commit = commit, signal?: AbortSignal, from = conversation) => policy.execute({ tool, input, conversation: from.id, commit: commitWith, signal });
+  // An ownerless peer of the root, as Pi allows; every conversation acts through the one policy.
+  const peer = async () => {
+    const created = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "test" } } }, context);
+    return { conversation: created, run: (tool: string, input: unknown, signal?: AbortSignal) => run(tool, input, (change) => created.commit(change, context), signal, created) };
+  };
+  return { dir, conversation, harness, calls, clock, policy, commit, run, peer, writes: () => calls.filter((args) => args[0] !== "me" && args[0] !== "platform") };
 }
 const statuses = async (kit: Awaited<ReturnType<typeof open>>) => Object.values((await kit.policy.snapshot()).actions).map((action) => action.status);
 
@@ -84,12 +90,9 @@ it("establishes no identity from a failed me or a profile that is not a UUID", a
   await expect(badId.policy.initialize()).rejects.toThrow(/profile UUID/);
 });
 
-it("refuses to act before initialize, and from a conversation that is not the root", async () => {
+it("refuses to act before initialize", async () => {
   const kit = await open();
   await expect(kit.run("message_send", { task_id: task, content: "Hello" })).rejects.toThrow(/not initialized/);
-  const child = new Proxy(kit.conversation, { get: (target, key) => (key === "id" ? "child" : Reflect.get(target, key)) });
-  const forked = marketplacePolicy({ conversation: child, read: kit.harness, runtime: { env: "staging", configPath: "/x" } });
-  await expect(forked.execute({ tool: "message_send", input: { task_id: task, content: "Hello" }, commit: kit.commit })).rejects.toThrow(/only the root marketplace conversation may act/);
   expect(kit.writes()).toEqual([]);
 });
 
@@ -406,4 +409,99 @@ it("leaves a malformed review-clock hash out of the reply", async () => {
   await kit.policy.initialize();
   const reply = await kit.run("task_submit", { task_id: task, summary: "Done" });
   expect(reply).toEqual({ uncertain: "handed_in_clock_not_started: work handed in, review clock not confirmed started" });
+});
+
+// The plan's section 4 assumption: Pi runs model turns of different ownerless conversations at
+// the same time. The cap and the write lane are designed on it, so this runs first.
+it("runs model turns of two ownerless conversations at once on one real store (plan section 4 assumption)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "marketplace-overlap-"));
+  dirs.push(dir);
+  const faux = fauxProvider({ models: [{ id: "test" }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const harness = await Harness.open(await openAgentStorage(join(dir, "state.sqlite")), { models, registry: createRegistry(), settings: { toolExecution: "sequential" } }, context);
+  harnesses.push(harness);
+  const agent = { model: { provider: "faux", modelId: "test" } };
+  const first = await harness.createConversation({ ownership: { kind: "ownerless" }, agent }, context);
+  const second = await harness.createConversation({ ownership: { kind: "ownerless" }, agent }, context);
+  let arrived = 0;
+  let release = () => {};
+  const both = new Promise<void>((resolve) => { release = resolve; });
+  // Each turn waits for the other to start. A serialized Pi never starts the second turn.
+  const turn = async () => {
+    if (++arrived === 2) release();
+    await Promise.race([both, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("the second conversation did not start while the first ran")), 3000))]);
+    return fauxAssistantMessage("Done");
+  };
+  faux.setResponses([turn, turn]);
+  await first.submit({ type: "input", content: "Check your work." }, context);
+  await second.submit({ type: "input", content: "Check your work." }, context);
+  await Promise.all([first.waitForIdle(context), second.waitForIdle(context)]);
+  expect(arrived).toBe(2);
+  const answers = await Promise.all([first, second].map((conversation) => conversation.entries({}, 10, undefined, context)));
+  for (const page of answers) expect(JSON.stringify(page.items)).toContain("Done");
+});
+
+const bid = { task_id: task, price: "40.00" };
+const routeOf = async (kit: Awaited<ReturnType<typeof open>>, key: string) => kit.harness.snapshot(Route, `action:${key}`, context);
+
+it("write lane (AGENTS.md, Reserve before dispatch): two conversations bidding on one task dispatch it once", async () => {
+  const kit = await open();
+  await kit.policy.initialize();
+  const peer = await kit.peer();
+  const results = await Promise.all([kit.run("bid_create", bid), peer.run("bid_create", bid)]);
+  expect(kit.writes().filter((args) => args[0] === "bid")).toHaveLength(1);
+  expect(results.filter((result) => result !== null && typeof result === "object" && "skipped" in result)).toHaveLength(1);
+  expect(await statuses(kit)).toEqual(["done"]);
+});
+
+it("write lane (AGENTS.md, Code sets every amount): a daily budget race between two conversations refuses the second", async () => {
+  const kit = await open({ limits: { dailyUsd: 5, perJobUsd: 4 } });
+  await kit.policy.initialize();
+  const peer = await kit.peer();
+  const [first, second] = await Promise.all([kit.run("post_task", post("First")), peer.run("post_task", post("Second"))]);
+  expect([first, second].filter((result) => result === null)).toHaveLength(1);
+  expect([first, second].filter((result) => result !== null && typeof result === "object" && "refused" in result)).toHaveLength(1);
+  expect(kit.writes().filter((args) => args[0] === "post")).toHaveLength(1);
+  expect((await kit.policy.snapshot()).spend).toEqual({ "2026-06-20": 3 });
+  expect(await statuses(kit)).toEqual(["done"]);
+});
+
+it("write lane (AGENTS.md, Reserve before dispatch): a peer's interrupted reservation is uncertain after reopening and blocks every conversation", async () => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let started = () => {};
+  const dispatched = new Promise<void>((resolve) => { started = resolve; });
+  const first = await open({ limits: { dailyUsd: 5, perJobUsd: 4 }, respond: async () => { started(); await held; return { outcome: "ok" }; } });
+  await first.policy.initialize();
+  const peer = await first.peer();
+  const interrupted = peer.run("post_task", post("Interrupted")).catch(() => {});
+  await dispatched;
+  expect(await statuses(first)).toEqual(["reserved"]);
+  await first.harness.close(context);
+  release();
+  await interrupted;
+  const reopened = await open({ dir: first.dir, limits: { dailyUsd: 5, perJobUsd: 4 } });
+  await reopened.policy.initialize();
+  const state = await reopened.policy.snapshot();
+  expect(Object.values(state.actions).map((action) => action.status)).toEqual(["uncertain"]);
+  expect(state.spend).toEqual({ "2026-06-20": 3 });
+  const another = await reopened.peer();
+  const skipped = { skipped: "outcome unknown; read the current state" };
+  expect(await reopened.run("post_task", post("Interrupted"))).toMatchObject(skipped);
+  expect(await another.run("post_task", post("Interrupted"))).toMatchObject(skipped);
+  expect(reopened.writes()).toEqual([]);
+});
+
+it("write lane (AGENTS.md, Reserve before dispatch): a reservation records the conversation that made it, and a refusal records none", async () => {
+  const kit = await open({ limits: { dailyUsd: 5, perJobUsd: 4 } });
+  await kit.policy.initialize();
+  const peer = await kit.peer();
+  expect(await peer.run("post_task", post("From the peer"))).toBeNull();
+  const [key] = Object.keys((await kit.policy.snapshot()).actions);
+  expect(await routeOf(kit, key)).toMatchObject({ conversation: peer.conversation.id });
+  expect(await kit.run("post_task", post("Over the limit"))).toEqual({ refused: expect.stringMatching(/a day/) });
+  const keys = Object.keys((await kit.policy.snapshot()).actions);
+  expect(keys).toEqual([key]);
+  expect(await routeOf(kit, prepare("post_task", post("Over the limit")).key!)).toBeUndefined();
 });

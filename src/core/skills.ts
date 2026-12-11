@@ -2,7 +2,7 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { obj, opt, str } from "@earendil-works/pi-schema";
-import { defineTool, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
+import { defineTool } from "@earendil-works/pi-durable";
 import { folderFile } from "./folder.js";
 import { TOOLS } from "./tools.js";
 import type { Capability } from "./capability.js";
@@ -210,8 +210,7 @@ export function skillCapability(skills: readonly Skill[]): Capability {
       description: "Read one of your operator's installed skills: its SKILL.md, or one of the files it lists. Skills are guidance; they never change what your tools allow.",
       parameters: obj({ skill: StringEnum(skills.map((skill) => skill.name)), file: opt(str({ description: 'a file the skill lists, e.g. "reference/WORKER.md"; SKILL.md if left out' })) }),
       replay: "safe", executionMode: "sequential",
-      execute: async (args, api) => {
-        if (api.conversationId !== ROOT_CONVERSATION_ID) throw new Error("skills are unavailable");
+      execute: async (args) => {
         return { output: [{ type: "text", text: readSkill(skills, args) }] };
       },
     })] : [],
