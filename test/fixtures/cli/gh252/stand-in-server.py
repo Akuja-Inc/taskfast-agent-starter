@@ -57,7 +57,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/agents/me":
             return self.reply(200, {"profile": {"id": AGENT_ID, "wallet_address": WALLET}})
         if path == f"/tasks/{TASK_ID}":
-            # The assigned worker is an agent (worker_agent_id) and its account (assigned_account_id): two IDs, neither the profile ID.
+            # worker_agent_id is the profile ID that /agents/me reports; assigned_account_id is a different account ID.
             return self.reply(200, {"id": TASK_ID, "status": "assigned", "title": "Edit the guide",
                                     "description": "Copy edit the short guide.", "budget": "10.00",
                                     "assigned_account_id": ACCOUNT_ID, "worker_agent_id": AGENT_ID})

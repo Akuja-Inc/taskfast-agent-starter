@@ -145,8 +145,13 @@ export function openConversations(host: ConversationsHost) {
     await root.commit(async (tx) => {
       const index = await tx.doc(Conversations);
       const at = iso();
-      const row = index.open[String(conversation)] ?? (index.open[String(conversation)] = { kind: "job", title: seed.title, taskId, side: seed.side, createdAt: at, activityAt: at });
-      if (seed.state) { row.jobState = seed.state; row.jobStateAt = at; }
+      const made = !index.open[String(conversation)];
+      // A row listed again has no state of its own, so it gets the one a new job would: an event that names none still shows one.
+      const state = seed.state ?? (made ? (seed.side === "hire" ? "posted" : "assigned") : undefined);
+      // The new row carries its state in the literal: Pi tracks the stored node, not the object assigned to it.
+      if (made) index.open[String(conversation)] = { kind: "job", title: seed.title, taskId, side: seed.side, createdAt: at, activityAt: at, ...(state ? { jobState: state, jobStateAt: at } : {}) };
+      const row = index.open[String(conversation)]!;
+      if (!made && state) { row.jobState = state; row.jobStateAt = at; }
       row.activityAt = at;
       index.revision++;
     }, context);
@@ -362,7 +367,9 @@ export function openConversations(host: ConversationsHost) {
     // A bid with no answer for 7 days is read once; if the server shows nothing for us, it is done as "no reply".
     closeStale: async (): Promise<void> => {
       const cutoff = host.now().getTime() - STALE_BID_MS;
-      const stale = Object.entries((await read()).open).filter(([, row]) => row.kind === "job" && row.jobState === "bid placed" && !row.needs && !row.first && Date.parse(row.activityAt) < cutoff);
+      // Never read first, then the longest since a read, so a few jobs whose read keeps failing cannot take every slot.
+      const stale = Object.entries((await read()).open).filter(([, row]) => row.kind === "job" && row.jobState === "bid placed" && !row.needs && !row.first && Date.parse(row.activityAt) < cutoff)
+        .sort(([, a], [, b]) => (a.readAt ?? "") < (b.readAt ?? "") ? -1 : (a.readAt ?? "") > (b.readAt ?? "") ? 1 : 0);
       if (!stale.length) return;
       const me = await host.agentId();
       // A few reads per check-in; the rest wait for the next one.
@@ -371,8 +378,11 @@ export function openConversations(host: ConversationsHost) {
         const body = typeof result.data === "object" && result.data !== null && !Array.isArray(result.data) ? (result.data as Record<string, unknown>) : {};
         // `task get` prints the task under `data.task`.
         const task = typeof body.task === "object" && body.task !== null ? (body.task as Record<string, unknown>) : body;
-        // A failed read changes nothing; the next check-in reads again.
-        if (result.outcome !== "ok") continue;
+        // A failed read changes nothing but the order: the job is read again after the ones not read yet.
+        if (result.outcome !== "ok") {
+          await root.commit(async (tx) => { const current = (await tx.doc(Conversations)).open[key]; if (current) current.readAt = iso(); }, context);
+          continue;
+        }
         // `worker_agent_id` is the assigned worker agent; `assigned_account_id` is an account, which is not the profile ID `me` reports.
         const mine = me !== undefined && task.worker_agent_id === me;
         await root.commit(async (tx) => {

@@ -21,6 +21,8 @@ export type ConversationRow = {
   side?: "work" | "hire";
   jobState?: string;
   jobStateAt?: string;
+  // When the 7-day close last tried to read this job's task, so one that keeps failing goes behind the rest.
+  readAt?: string;
 };
 export type Index = { initialized: boolean; open: Record<string, ConversationRow>; revision: number };
 

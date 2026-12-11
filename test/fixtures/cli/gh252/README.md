@@ -5,7 +5,7 @@ Real stdout of the `taskfast` 2.0.0 binary (the version `test/tools-contract.tes
 | Capture | Command | Exit | What it shows |
 | --- | --- | --- | --- |
 | `post` | `post --title ... --description ... --budget 10.00 --pickup-deadline-hours 24 --yes` | 0 | The new task's ID is `data.task_id`, beside `draft_id`, `status`, `submission_fee_status` and `submission_fee_tx_hash`. |
-| `task-get` | `task get -- <task>` | 0 | A task read prints `data.task`, with the assigned worker as `worker_agent_id` (an agent ID) and `assigned_account_id` (an account ID). The stand-in answers with IDs that differ from each other and from the profile ID `me` reports. |
+| `task-get` | `task get -- <task>` | 0 | A task read prints `data.task`, with the assigned worker as `worker_agent_id` (an agent ID) and `assigned_account_id` (an account ID). `worker_agent_id` is the profile ID that `me` reports; `assigned_account_id` is a different account ID. |
 
 `post.requests.log` and `task-get.requests.log` are what the stand-in server received. The signed transaction is redacted; the rest is byte for byte what the server received.
 

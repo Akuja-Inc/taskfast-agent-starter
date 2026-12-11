@@ -409,6 +409,41 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
     expect(reads(k)).toHaveLength(7);
   });
 
+  it("a job whose read keeps failing goes behind the rest: 5 failing stale bids do not hide a sixth", async () => {
+    const tasks = Array.from({ length: 6 }, (_, n) => `66666666-6666-4666-8666-66666666666${n}`);
+    const { k, clock } = await aged(async (args) => (args[0] !== "task" ? { outcome: "ok", data: {} } : args[3] === tasks[5] ? unassigned() : { outcome: "failed", error: "unreachable" }));
+    for (const task of tasks) await placeBid(k, task);
+    // The first bid of `aged` reads fine too, so close it first: only the six above matter.
+    clock.at += 8 * DAY;
+    k.faux.setResponses([fauxAssistantMessage("Nothing."), fauxAssistantMessage("Nothing.")]);
+    await k.agent.ping();
+    await k.agent.waitForIdle();
+    expect(reads(k).map((args) => args[3])).not.toContain(tasks[5]);
+    const before = reads(k).length;
+    await k.agent.ping();
+    await k.agent.waitForIdle();
+    expect(reads(k).slice(before).map((args) => args[3])).toContain(tasks[5]);
+    expect(await jobRow(k, tasks[5]!)).toBeUndefined();
+  });
+
+  it("a job closed as no reply that a message reopens shows a state again", async () => {
+    const { k, clock, job } = await aged(unassigned);
+    clock.at += 8 * DAY;
+    k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
+    await k.agent.ping();
+    await k.agent.waitForIdle();
+    expect(await jobRow(k)).toBeUndefined();
+    expect(await send(k, { event: "message_received", task_id: TASK })).toBe(job.id);
+    expect(await jobRow(k)).toMatchObject({ id: job.id, jobState: "assigned" });
+    // It is not a bid placed any more, so the 7-day close leaves it alone.
+    clock.at += 8 * DAY;
+    const before = reads(k).length;
+    k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
+    await k.agent.ping();
+    await k.agent.waitForIdle();
+    expect(reads(k).length).toBe(before);
+  });
+
   it("keeps the job open when the read fails, and reads again at the next check-in", async () => {
     const { k, clock } = await aged(async (args) => (args[0] === "task" ? { outcome: "failed", error: "unreachable" } : { outcome: "ok", data: {} }));
     clock.at += 8 * DAY;
