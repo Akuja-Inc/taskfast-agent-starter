@@ -150,7 +150,7 @@ export function parityProblems(tools: Record<string, ToolSpec>, surface: Map<str
   };
 
   for (const [tool, spec] of Object.entries(tools)) {
-    if (spec.kind === "memory") continue;
+    if (spec.kind === "memory" || spec.kind === "ask") continue;
     // Fields that exclude each other take one call each; together they set every field.
     const calls = [samples[tool] ?? []].flat();
     const sample = calls[0];

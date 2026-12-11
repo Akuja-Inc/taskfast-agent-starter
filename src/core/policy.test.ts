@@ -10,6 +10,7 @@ import { cliOutcome, type CliResult, type Command } from "./cli.js";
 import { view } from "../console.js";
 import { example } from "../../test/example.js";
 import { parseAgentSpec } from "./spec.js";
+import { Conversations } from "./conversations.js";
 import { FROZEN, Operator } from "./operator.js";
 import { marketplacePolicy, Policy, Route } from "./policy.js";
 import { openAgentStorage } from "./storage.js";
@@ -588,4 +589,27 @@ it("notes (AGENTS.md, Model values never become CLI flags): forget requires the 
     await expect(kit.run("forget", input)).rejects.toThrow();
   }
   expect(await notes(kit)).toEqual(["Alpha"]);
+});
+
+it("needs (plan 7.12): a freeze between the reservation and the dispatch shows the operator on the calling conversation, and an unlisted conversation gets nothing", async () => {
+  const kit = await open({ limits: { dailyUsd: 5, perJobUsd: 4 } });
+  await kit.policy.initialize();
+  const row = { kind: "operator" as const, title: "Chat", createdAt: "2026-06-20T00:00:00.000Z", activityAt: "2026-06-20T00:00:00.000Z" };
+  const key = String(kit.conversation.id);
+  await kit.commit(async (tx) => { (await tx.doc(Conversations)).open[key] = row; });
+  // The first commit is the reservation; the freeze lands before the recheck commit.
+  let commits = 0;
+  const freezing: typeof kit.commit = async (change) => {
+    const result = await kit.commit(change);
+    if (++commits === 1) await kit.commit(async (tx) => { (await tx.doc(Operator)).frozen = true; });
+    return result;
+  };
+  expect(await kit.run("post_task", post("Frozen at dispatch"), freezing)).toEqual({ refused: FROZEN });
+  const listed = await kit.harness.snapshot(Conversations, context);
+  expect(listed?.open[key]?.needs).toEqual({ kind: "refused", text: FROZEN, at: "2026-06-20T23:59:00.000Z" });
+  expect(kit.writes()).toEqual([]);
+  // A conversation the list does not name has nobody to show a note to: the refusal stands, no row appears.
+  const peer = await kit.peer();
+  expect(await peer.run("post_task", post("Also frozen"))).toEqual({ refused: FROZEN });
+  expect(Object.keys((await kit.harness.snapshot(Conversations, context))!.open)).toEqual([key]);
 });

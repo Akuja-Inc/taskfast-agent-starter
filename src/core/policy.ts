@@ -5,8 +5,9 @@ import { agentDirectory } from "./folder.js";
 import { clearOwnUploads, resolveArtifacts, type ResolvedFile } from "./artifacts.js";
 import { moneyPreflight, withOptions, reserve, recheck, settle, today, type Action, type Ledger, type Sample } from "./money.js";
 import { addNote, noteReads, removeNote } from "./notes.js";
+import { setNeeds } from "./conversations.js";
 import { FROZEN, Operator } from "./operator.js";
-import { prepare, UUID } from "./tools.js";
+import { askOptions, prepare, UUID } from "./tools.js";
 import type { Json, Limits, Runtime } from "./types.js";
 
 const SAMPLE_LIFE_MS = 23 * 3600_000;
@@ -116,6 +117,13 @@ export function marketplacePolicy(o: PolicyOptions) {
           return { ok: true };
         });
       }
+      if (spec.kind === "ask") {
+        const options = askOptions(input);
+        return commit(async (tx): Promise<Json> => {
+          const listed = await setNeeds(tx, conversation, { kind: "question", text: input.question as string, ...(options.length ? { options } : {}), at: now().toISOString() });
+          return listed ? { ok: true, note: "Your operator has been asked. Carry on with other work; the answer reaches you as a message." } : { refused: "this conversation is not listed, so your operator cannot answer it" };
+        });
+      }
       if (spec.kind === "read") {
         if (spec.via) return spec.via(input, agentDirectory(o.runtime), (args) => command(o.runtime, args));
         const result = await command(o.runtime, args);
@@ -167,10 +175,11 @@ export function marketplacePolicy(o: PolicyOptions) {
         const state = await tx.doc(Policy);
         const prior = state.actions[key];
         if (prior && prior.status !== "failed") return skipped(prior);
-        if (spec.kind === "money" && (await tx.doc(Operator)).frozen) return { refused: FROZEN };
         const at = now();
+        // A rule that stops a money write is shown to the operator: the refusal commits its own note.
+        if (spec.kind === "money" && (await tx.doc(Operator)).frozen) { await setNeeds(tx, conversation, { kind: "refused", text: FROZEN, at: at.toISOString() }); return { refused: FROZEN }; }
         const over = reserve(state, key, { amount, limits, day: today(at), at: at.toISOString() });
-        if (over) return { refused: over };
+        if (over) { await setNeeds(tx, conversation, { kind: "refused", text: over, at: at.toISOString() }); return { refused: over }; }
         // The route commits with the reservation, so a reservation never lacks its conversation.
         const route = await tx.doc(Route, `action:${key}`, conversation);
         route.conversation = conversation;
@@ -190,7 +199,10 @@ export function marketplacePolicy(o: PolicyOptions) {
         const over = await commit(async (tx) => {
           const state = await tx.doc(Policy);
           const frozen = spec.kind === "money" && (await tx.doc(Operator)).frozen;
-          return recheck(state, key, { limits, day: today(now()), forbidden: frozen ? FROZEN : undefined });
+          const at = now();
+          const refused = recheck(state, key, { limits, day: today(at), forbidden: frozen ? FROZEN : undefined });
+          if (refused) await setNeeds(tx, conversation, { kind: "refused", text: refused, at: at.toISOString() });
+          return refused;
         });
         if (over) return { refused: over };
         // Pi owns this invocation. An abort/close after the server reads may revoke

@@ -19,12 +19,12 @@ describe("COMMANDS", () => {
   // Policy and money.ts send these themselves (cleanup and the bond token's decimals).
   const internal = ["artifact delete", "cast call"];
   it("holds exactly every tool's command and policy's own", () => {
-    const toolPaths = new Set(Object.entries(TOOLS).filter(([, tool]) => tool.kind !== "memory").map(([, tool]) => tool.command));
+    const toolPaths = new Set(Object.entries(TOOLS).filter(([, tool]) => tool.kind !== "memory" && tool.kind !== "ask").map(([, tool]) => tool.command));
     expect([...COMMANDS].sort()).toEqual([...new Set([...toolPaths, ...internal])].sort());
   });
   it("is what each tool's arguments actually run", () => {
     for (const [name, tool] of Object.entries(TOOLS)) {
-      if (tool.kind === "memory") continue;
+      if (tool.kind === "memory" || tool.kind === "ask") continue;
       const samples = SAMPLES[name];
       for (const input of Array.isArray(samples) ? samples : [samples]) expect(exactCommand(dispatched(tool, input as never)), name).toBe(tool.command);
     }

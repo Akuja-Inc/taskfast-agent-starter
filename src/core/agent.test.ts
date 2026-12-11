@@ -962,7 +962,7 @@ it("does not allow forks to create separate marketplace policy owners", async ()
 // A peer the kit does not create yet: ownerless, as the creation hook allows, with the agent's model.
 async function peerOf(agent: MarketplaceAgent) {
   const record = await agent.conversation.commit((tx) => tx.createConversation({ ownership: { kind: "ownerless" } }), context);
-  const peer = await agent.openConversation(record.id);
+  const peer = await agent.conversations.open(record.id);
   if (!peer) throw new Error("the peer conversation is missing");
   await peer.configure({ model: { provider: "faux", modelId: "test" } }, context);
   return peer;
