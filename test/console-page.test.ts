@@ -1413,7 +1413,10 @@ describe("right column (starter#262)", () => {
     expect(page.app.textContent).not.toContain('Skip phone jobs');
   });
   it("issue #262: Settings Limits shows today's spend (UTC) with its limit and uncertain part, and no 'of' without a limit", () => {
-    const day = new Date().toISOString().slice(0, 10);
+    // Pin the clock so a run across UTC midnight cannot move "today" between the seed and the render.
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-06-15T12:00:00Z'));
+    try {
+    const day = '2026-06-15';
     const base = demoView();
     const view = { ...base, spend: { [day]: 12.5, '2001-01-01': 99 }, actions: { u1: { status: 'uncertain', day, amount: 2 }, old: { status: 'uncertain', day: '2001-01-01', amount: 7 } }, spec: { ...base.spec, limits: { perJobUsd: 45, dailyUsd: 50 } } };
     const page = bootPage(); page.setView(view as never); page.ui.tab = 'settings'; page.render();
@@ -1425,6 +1428,7 @@ describe("right column (starter#262)", () => {
     expect(line()).toBe('Spent today (UTC): $0.00 of $50.00');
     page.ui.tab = 'timeline'; page.render();
     expect(page.app.textContent).not.toContain('Spent today');
+    } finally { vi.useRealTimers(); }
   });
   it("issue #262: Freeze sends one POST to the agent's frozen path with value true, Unfreeze value false, and nothing else is requested", async () => {
     for (const frozen of [false, true]) {

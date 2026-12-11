@@ -50,14 +50,19 @@ async function shoot(label, width, height, before, o = {}) {
     const main = document.querySelector("main"), turns = document.querySelector(".turns") || main, turn = document.querySelector("article.turn");
     while (turn && main.getBoundingClientRect().height < h * 3) turns.appendChild(turn.cloneNode(true));
   }, height);
+  if (o.settings) {
+    await page.click('nav a:has-text("Settings")');
+    await page.waitForSelector(".spent-today");
+  }
   if (o.freeze) {
     await page.click('button[aria-label="Freeze spending"]');
     await page.waitForSelector('.frozen[role="alert"]');
   }
   // Scroll into the middle of the timeline, where the sticky composer is still in view.
-  await page.evaluate((top) => window.scrollTo(0, top ? 0 : document.querySelector("main").offsetTop + document.querySelector("main").getBoundingClientRect().height / 2), o.top);
+  if (o.settings) await page.evaluate(() => window.scrollTo(0, 0));
+  else await page.evaluate((top) => window.scrollTo(0, top ? 0 : document.querySelector("main").offsetTop + document.querySelector("main").getBoundingClientRect().height / 2), o.top);
   await page.waitForTimeout(300);
-  const box = await page.evaluate(() => { const a = document.querySelector("aside"), c = document.querySelector("form.composer"), r = a.getBoundingClientRect(), k = c.getBoundingClientRect(); return { aside: [Math.round(r.top), Math.round(r.bottom)], composer: [Math.round(k.top), Math.round(k.bottom)], scrollY: Math.round(scrollY) }; });
+  const box = await page.evaluate(() => { const a = document.querySelector("aside"), c = document.querySelector("form.composer") || a, r = a.getBoundingClientRect(), k = c.getBoundingClientRect(); return { aside: [Math.round(r.top), Math.round(r.bottom)], composer: [Math.round(k.top), Math.round(k.bottom)], scrollY: Math.round(scrollY) }; });
   const file = join(root, "docs/console", `right-column-${before ? "before" : "after"}-${label}.png`);
   await page.screenshot({ path: file });
   console.log(before ? "before" : "after", label, JSON.stringify(box), file);
@@ -70,6 +75,7 @@ try {
     await shoot("1100w", 1100, 900, before);
   }
   await shoot("top-1440x900", 1440, 900, false, { top: true });
+  await shoot("settings-1440x900", 1440, 900, false, { settings: true });
   await shoot("frozen-top-1440x900", 1440, 900, false, { top: true, freeze: true });
 } finally {
   await browser.close();
