@@ -49,6 +49,9 @@ async function open(options: {
   opened.push(agent);
   return { agent, faux, dir };
 }
+// Starts a run in the root conversation, the way a check-in once did. The root now only carries the operator's chat,
+// so the busy-run cases submit this input directly instead of waiting on a check-in conversation.
+const busyRoot = (agent: MarketplaceAgent) => agent.conversation.submit({ type: "input", content: "Check your marketplace work. Read current state before acting." }, context);
 async function operatorInputs(agent: MarketplaceAgent) {
   return (await agent.transcript(200)).filter((message) => message.role === "user")
     .map((message) => typeof message.content === "string" ? message.content : message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join(""))
@@ -65,7 +68,7 @@ it("promotes a busy follow-up once, including concurrent promotions and original
     (ctx) => { prompts.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage("Applied the correction in the same run."); },
     fauxAssistantMessage("This extra run must not happen."),
   ]);
-  await kit.agent.ping();
+  await busyRoot(kit.agent);
   await entered.promise;
   try {
     await kit.agent.operator.message({ requestId: "correction", text: "Use the revised guide." });
@@ -102,7 +105,7 @@ it("reports a promotion intent that lost the placement race without duplicating 
     async () => { entered.resolve(); await release.promise; return fauxAssistantMessage("Finished the busy run."); },
     fauxAssistantMessage("Already handled the follow-up."),
   ]);
-  await kit.agent.ping();
+  await busyRoot(kit.agent);
   await entered.promise;
   try {
     const original = await kit.agent.conversation.submit({
@@ -130,7 +133,7 @@ it("shows only unplaced operator messages, oldest first through promotion", asyn
     fauxAssistantMessage("Finished the busy work."),
     fauxAssistantMessage("Handled queued work."),
   ]);
-  await kit.agent.ping();
+  await busyRoot(kit.agent);
   await entered.promise;
   try {
     await kit.agent.deliver({ event_id: "hidden-event", event: "message_received" });
@@ -157,7 +160,7 @@ it("keeps legacy Pi inbox order when an older follow-up is promoted", async () =
     fauxAssistantMessage("Applied the correction."),
     fauxAssistantMessage("Handled the later follow-up."),
   ]);
-  await kit.agent.ping();
+  await busyRoot(kit.agent);
   await entered.promise;
   try {
     // Existing v1 stores can have queued Pi messages but no queuedOrder metadata.
@@ -222,7 +225,7 @@ for (const stage of ["intent", "aborted", "admitted"] as const) {
       await release.promise;
       return fauxAssistantMessage("", { stopReason: "error", errorMessage: "Leave the follow-up queued." });
     }, fauxAssistantMessage("Replacement handled before the interruption.")]);
-    await kit.agent.ping();
+    await busyRoot(kit.agent);
     await entered.promise;
     const original = await kit.agent.conversation.submit({
       type: "input", requestId: "operator:crash-note", content: MESSAGE_PREFIX + "Recover this correction.", whenBusy: "followUp",
@@ -282,7 +285,7 @@ it("withdraws a paused promotion but defers its replacement across reopen until 
     fauxAssistantMessage([fauxToolCall("wallet_balance", {})], { stopReason: "toolUse" }),
     fauxAssistantMessage("Finished only the already running work."),
   ]);
-  await kit.agent.ping();
+  await busyRoot(kit.agent);
   await entered.promise;
   try {
     await kit.agent.operator.message({ requestId: "paused", text: "Wait until I resume." });
@@ -317,7 +320,7 @@ it("makes queued operator work progress after the busy model run fails", async (
     (ctx) => { prompts.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage("Recovered the busy run."); },
     (ctx) => { prompts.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage("Handled the follow-up."); },
   ]);
-  await kit.agent.ping();
+  await busyRoot(kit.agent);
   await entered.promise;
   try {
     await kit.agent.operator.message({ requestId: "after-failure", text: "Do not strand this follow-up." });
@@ -394,7 +397,7 @@ it("atomically withdraws busy Pi inbox follow-ups, direct steers and promoted st
     fauxAssistantMessage([fauxToolCall("wallet_balance", {})], { stopReason: "toolUse" }),
     fauxAssistantMessage("Finish only the current work."),
   ]);
-  await kit.agent.ping(); await entered.promise;
+  await busyRoot(kit.agent); await entered.promise;
   try {
     for (const requestId of ["followup", "direct", "promoted"]) {
       await kit.agent.operator.message({ requestId, text: "Withdraw " + requestId, ...(requestId === "direct" ? { steer: true } : {}) });
@@ -421,7 +424,7 @@ for (const stage of ["intent", "aborted", "replacement"] as const) {
       fauxAssistantMessage([fauxToolCall("wallet_balance", {})], { stopReason: "toolUse" }),
       fauxAssistantMessage("Current work finishes."),
     ]);
-    await kit.agent.ping(); await entered.promise;
+    await busyRoot(kit.agent); await entered.promise;
     try {
       const original = await kit.agent.conversation.submit({ type: "input", requestId: "operator:partial", content: MESSAGE_PREFIX + "Never deliver this correction.", whenBusy: "followUp" }, context);
       await kit.agent.operator.setPaused(true);
@@ -457,7 +460,7 @@ it("refuses withdrawal when a promoted replacement was already received despite 
     fauxAssistantMessage([fauxToolCall("wallet_balance", {})], { stopReason: "toolUse" }),
     fauxAssistantMessage("Received the promoted correction."),
   ]);
-  await kit.agent.ping(); await entered.promise;
+  await busyRoot(kit.agent); await entered.promise;
   try {
     const original = await kit.agent.conversation.submit({ type: "input", requestId: "operator:received-steer", content: MESSAGE_PREFIX + "Already promoted.", whenBusy: "followUp" }, context);
     await kit.agent.conversation.commit(async (tx) => {
@@ -482,7 +485,7 @@ it("reports the actual winner when withdrawal races Pi placement, never a false 
     fauxAssistantMessage("Finished the tool round."),
     fauxAssistantMessage("Processed the follow-up if placement won."),
   ]);
-  await kit.agent.ping(); await entered.promise;
+  await busyRoot(kit.agent); await entered.promise;
   await kit.agent.operator.message({ requestId: "race", text: "Race the boundary." });
   release.resolve();
   const result = await kit.agent.operator.withdraw("race");

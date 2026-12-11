@@ -26,6 +26,9 @@ interface ToolBase {
   argsWith?(input: Record<string, unknown>, files: ArtifactFile[]): string[];
   keyWith?(input: Record<string, unknown>, files: ArtifactFile[]): string;
   delivery?: "submit";
+  // A tool whose success starts a job: its task gets its own conversation (conversations.ts `link`).
+  // `post` prints the new task's ID, so the others read it from the input.
+  starts?: "bid" | "claim" | "post";
   files?(input: Record<string, unknown>): ArtifactFile[];
   via?(input: Record<string, unknown>, agentDir: string, run: (args: string[]) => Promise<{ outcome: string; data?: Json; error?: string }>): Promise<Json>;
 }
@@ -272,13 +275,14 @@ export const TOOLS: Record<string, ToolSpec> = {
       portfolio_url: s("an https link to your own work, shown to the poster only; give one only if your notes hold it"),
       samples: { type: "array", description: `optional work samples, at most ${MAX_SAMPLES}: each a png, jpeg, webp or pdf of at most 5 MiB that a tool result saved as media:<file>, as { name, media }; the poster alone sees them`, items: obj({ name: s("file name ending in .png, .jpg, .jpeg, .webp or .pdf"), media: s("the handle a tool result gave you, e.g. media:0123456789abcdef.png") }, ["name", "media"]) },
     }, ["task_id", "price"]),
+    starts: "bid",
     args: (i) => bidArgs(i, sampleFiles(i)),
     argsWith: bidArgs,
     files: sampleFiles,
     key: (i) => `bid:${uuid(i.task_id, "task_id")}`,
   },
   task_claim: {
-    kind: "write", command: "task claim",
+    kind: "write", command: "task claim", starts: "claim",
     description: "Start work on a task assigned to you. Claim only work your tools can finish; you can write text files yourself, but a binary file such as an image needs a media: handle a tool gave you, or an input: handle from this same task.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
     args: (i) => ["task", "claim", "--", uuid(i.task_id, "task_id")],
@@ -372,7 +376,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   // by escrow_sign, which counts the bid's price against this agent's own limits.
   // The key stays title and description, as stored calls and their actions hold it.
   post_task: {
-    kind: "money", command: "post", signs: true,
+    kind: "money", command: "post", signs: true, starts: "post",
     description: "Post a new task: an open auction anyone qualified can bid on. Posting costs the platform's submission fee; you pay a bid's price later, when you fund its escrow. The same title and description post once.",
     schema: obj({
       title: s("short title"),

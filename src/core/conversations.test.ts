@@ -131,7 +131,7 @@ it("conversations (plan 7.12): a refused money write puts a refusal on the calli
   faux.setResponses([fauxAssistantMessage([fauxToolCall("post_task", post)], { stopReason: "toolUse" }), fauxAssistantMessage("Refused.")]);
   await agent.ping();
   await agent.waitForIdle();
-  const refused = (await agent.conversations.list())[0]!;
+  const refused = (await agent.conversations.list()).find((row) => row.title === "Check-in")!;
   expect(refused.state).toBe("needs-you");
   expect(refused.needs).toMatchObject({ kind: "refused", text: expect.stringMatching(/\$3 is more than your \$2 per job/) });
   expect(await agent.conversations.answer(refused.id, { requestId: "ack-1", text: "Raise nothing; skip it." })).toBe("done");
@@ -141,7 +141,8 @@ it("conversations (plan 7.12): a refused money write puts a refusal on the calli
   faux.setResponses([fauxAssistantMessage([fauxToolCall("post_task", { ...post, title: "Another guide" })], { stopReason: "toolUse" }), fauxAssistantMessage("Frozen.")]);
   await agent.ping();
   await agent.waitForIdle();
-  expect((await rowOf(agent, refused.id))?.needs).toMatchObject({ kind: "refused", text: FROZEN });
+  // The answered check-in finished and left the list, so the frozen refusal sits on the check-in that ping opened.
+  expect((await agent.conversations.list()).find((row) => row.title === "Check-in")?.needs).toMatchObject({ kind: "refused", text: FROZEN });
 });
 
 it("conversations (plan 7.12): ask_operator puts a question with its options on the conversation, and the answer clears it and reaches the model once", async () => {
@@ -152,9 +153,9 @@ it("conversations (plan 7.12): ask_operator puts a question with its options on 
   ]);
   await agent.ping();
   await agent.waitForIdle();
-  const asked = (await agent.conversations.list())[0]!;
+  const asked = (await agent.conversations.list()).find((row) => row.title === "Check-in")!;
   expect(asked).toMatchObject({ state: "needs-you", needs: { kind: "question", text: "Translate the names only?", options: ["Names only", "Ask the poster"] } });
-  expect(JSON.stringify(await agent.transcript(20))).toContain("Your operator has been asked");
+  expect(JSON.stringify(await agent.transcript(20, asked.id as never))).toContain("Your operator has been asked");
   // While paused the answer is buffered with the question cleared in one commit, and nothing reaches the model.
   await agent.operator.setPaused(true);
   const asks = faux.state.callCount;
@@ -163,11 +164,12 @@ it("conversations (plan 7.12): ask_operator puts a question with its options on 
   expect((await rowOf(agent, asked.id))?.needs).toBeUndefined();
   expect(faux.state.callCount).toBe(asks);
   expect(await agent.operator.queued()).toMatchObject([{ requestId: "answer:ans-1", text: "Names only." }]);
-  await agent.operator.setPaused(false);
+  // The retry comes while the answer is still buffered: once it runs, the finished check-in leaves the list and a retry would find nothing.
   expect(await agent.conversations.answer(asked.id, { requestId: "ans-1", text: "Names only." })).toBe("done");
+  await agent.operator.setPaused(false);
   await agent.waitForIdle();
   expect((await rowOf(agent, asked.id))?.needs).toBeUndefined();
-  expect(userText(await agent.transcript(30)).split("Message from your operator:").length - 1).toBe(1);
+  expect(userText(await agent.transcript(30, asked.id as never)).split("Message from your operator:").length - 1).toBe(1);
   expect(await agent.conversations.answer(9999 as never, { requestId: "ans-2", text: "Hello." })).toBe("not_found");
 });
 
@@ -230,7 +232,7 @@ it("conversations (plan 7.2): a store holding many route documents reopens and c
   console.info(`routes=${total} open=${Math.round(opened - began)}ms commit=${Math.round(committed - opened)}ms turn-with-reservation=${Math.round(reserved - committed)}ms`);
   expect(Object.values((await second.agent.status()).actions).map((action) => action.status)).toEqual(["done"]);
   expect((await second.agent.operator.state()).orders).toEqual(["Still works."]);
-  expect((await second.agent.conversations.list()).map((row) => row.title)).toEqual(["Earlier conversation"]);
+  expect((await second.agent.conversations.list()).map((row) => row.title).sort()).toEqual(["Check-in", "Earlier conversation", "Task 11111111"]);
 });
 
 const ask = (question: string) => fauxAssistantMessage([fauxToolCall("ask_operator", { question })], { stopReason: "toolUse" });

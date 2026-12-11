@@ -12,6 +12,7 @@ import { Policy } from "./policy.js";
 import type { CliResult } from "./cli.js";
 import { parseAgentSpec } from "./spec.js";
 import type { AgentSpec } from "./types.js";
+import { workId, workTranscript } from "../../test/work-conversation.js";
 import { example } from "../../test/example.js";
 
 const context = BACKGROUND_CONTEXT;
@@ -48,6 +49,8 @@ async function open(dir = mkdtempSync(join(tmpdir(), "operator-")), dispatch?: (
   return { agent, calls, faux, dir };
 }
 const rev = async (kit: { agent: MarketplaceAgent }) => ({ revision: (await kit.agent.operator.state()).orderRevision });
+// Starts a run in the root conversation, the way a check-in once did: the root now only carries the operator's chat.
+const busyRoot = (agent: MarketplaceAgent) => agent.conversation.submit({ type: "input", content: "Check your marketplace work. Read current state before acting." }, context);
 async function run(agent: MarketplaceAgent) { await agent.ping(); await agent.waitForIdle(); }
 
 it("keeps the operator's controls across closing and reopening the store", async () => {
@@ -70,7 +73,8 @@ it("admits events while paused without running the model, then runs them on resu
   await kit.agent.operator.setPaused(false);
   await kit.agent.waitForIdle();
   expect(kit.faux.state.callCount).toBe(1);
-  const transcript = JSON.stringify((await kit.agent.conversation.context(context)).messages);
+  // The event runs in the conversation it was routed to, not in the root.
+  const transcript = JSON.stringify(await workTranscript(kit.agent));
   expect(transcript).toContain("Marketplace event:");
   expect(transcript).not.toContain("Check your marketplace work");
 });
@@ -99,7 +103,7 @@ it("places a steer after tools in the busy run and leaves a follow-up for the ne
     (ctx) => { prompts.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage("Finished the current work."); },
     (ctx) => { prompts.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage("Handled the follow-up."); },
   ]);
-  await kit.agent.ping();
+  await busyRoot(kit.agent);
   await started;
   try {
     await kit.agent.operator.message({ requestId: "later", text: "A different task later." });
@@ -123,7 +127,7 @@ it("promotes a queued follow-up exactly once inside the busy run", async () => {
     fauxAssistantMessage([fauxToolCall("wallet_balance", {})], { stopReason: "toolUse" }),
     (ctx) => { prompt = JSON.stringify(ctx.messages); return fauxAssistantMessage("Corrected."); },
   ]);
-  await kit.agent.ping();
+  await busyRoot(kit.agent);
   await started;
   try {
     await kit.agent.operator.message({ requestId: "promote", text: "Skip that job." });
@@ -256,8 +260,10 @@ it("keeps earlier turns in the transcript after the conversation is reset", asyn
   const kit = await open();
   kit.faux.setResponses([fauxAssistantMessage("Nothing to do yet.")]);
   await run(kit.agent);
-  await kit.agent.conversation.reset(undefined, context);
-  const transcript = JSON.stringify(await kit.agent.transcript(100));
+  // The check-in ran in a conversation of its own, so that is the one to reset.
+  const id = await workId(kit.agent);
+  await (await kit.agent.conversations.open(id))!.reset(undefined, context);
+  const transcript = JSON.stringify(await kit.agent.transcript(100, id));
   expect(transcript).toContain("Check your marketplace work");
   expect(transcript).toContain("Nothing to do yet.");
 });
@@ -275,7 +281,7 @@ it("refuses a money tool while spending is frozen, before reserving anything, an
   expect(state.spend).toEqual({});
   expect(kit.calls.filter((args) => args[0] === "post")).toEqual([]);
   expect(kit.calls).toContainEqual(["wallet", "balance"]);
-  expect(JSON.stringify((await kit.agent.conversation.context(context)).messages)).toContain("spending is frozen");
+  expect(JSON.stringify(await workTranscript(kit.agent))).toContain("spending is frozen");
 });
 
 it("stops a recovery pass's remaining submissions when the operator pauses mid-pass", async () => {
@@ -297,10 +303,13 @@ it("stops a recovery pass's remaining submissions when the operator pauses mid-p
   await resuming;
   await kit.agent.waitForIdle();
   // The submitted event inputs, as the model received them.
-  const eventInputs = async () => (await kit.agent.conversation.context(context)).messages
+  // Each event runs in the conversation routing sent it to, so read every conversation an event names.
+  const eventInputs = async () => (await Promise.all([...new Set(Object.values(await kit.agent.operator.events()).map((work) => work.conversation))]
+    .flatMap((id) => id === undefined ? [] : [kit.agent.transcript(200, id)]))).flat()
     .filter((message) => message.role === "user")
     .map((message) => typeof message.content === "string" ? message.content : message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join(""))
-    .filter((content) => content.startsWith("Marketplace event:"));
+    // An event that opens its conversation follows the open-work summary in the same input.
+    .filter((content) => content.includes("Marketplace event:"));
   expect((await kit.agent.operator.events())["event:last"].kind).toBe("admitted");
   expect(kit.faux.state.callCount).toBeGreaterThanOrEqual(1);
   expect(kit.faux.state.callCount).toBeLessThan(32);
@@ -312,7 +321,7 @@ it("stops a recovery pass's remaining submissions when the operator pauses mid-p
   expect(kit.faux.state.callCount).toBe(32);
   expect(inputs).toHaveLength(32);
   expect(inputs.filter((input) => input.includes('"event_id":"last"'))).toHaveLength(1);
-}, 20_000); // 32 events each pass through the run cap; the spin on events() alone takes about 3 s.
+}, 40_000); // Each event also opens its own conversation with a summary. 32 events each pass through the run cap; the spin on events() alone takes about 3 s.
 
 it("runs held work promptly when a resume joins a pass that started while paused", async () => {
   const kit = await open();

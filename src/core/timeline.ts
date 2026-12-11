@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Message, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import { MESSAGE_PREFIX } from "./operator.js";
+import { SUMMARY_OPENING } from "./summary.js";
 import { UUID } from "./tools.js";
 
 // What the console shows: each input the agent received, then its replies.
@@ -20,7 +21,9 @@ function parse(value: string): unknown {
 const field = (value: unknown, key: string): unknown =>
   typeof value === "object" && value !== null && key in value ? (value as Record<string, unknown>)[key] : undefined;
 
-function classify(content: string): Pick<Turn, "kind" | "text" | "event"> {
+function classify(whole: string): Pick<Turn, "kind" | "text" | "event"> {
+  // A new conversation's first input starts with the open-work summary, which has no blank line; the input follows it.
+  const content = whole.startsWith(SUMMARY_OPENING) && whole.includes("\n\n") ? whole.slice(whole.indexOf("\n\n") + 2) : whole;
   if (content.startsWith(EVENT_PREFIX)) return { kind: "event", text: content.slice(EVENT_PREFIX.length), event: parse(content.slice(EVENT_PREFIX.length)) };
   if (content.startsWith(MESSAGE_PREFIX)) return { kind: "operator", text: content.slice(MESSAGE_PREFIX.length) };
   if (content.startsWith("Check your marketplace work")) return { kind: "poll", text: content };

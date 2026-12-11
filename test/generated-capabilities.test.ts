@@ -14,13 +14,18 @@ import { parseAgentFile, parseAgentSpec } from "../src/core/spec.js";
 import { openAgentStorage } from "../src/core/storage.js";
 import { setup, type SetupIO } from "../src/setup.js";
 import { approve, FIXTURE, httpFixture, writeMcp } from "./mcp-fixture.js";
+import { workTranscript } from "./work-conversation.js";
 
 const ROOT = join(import.meta.dirname, "..");
 const BUNDLE = join(ROOT, "test/fixtures/cli/skills/taskfast-agent");
 const post = { title: "Edit the guide", description: "Copy edit two lines.", budget: "5.00", pickup_deadline_hours: 24 };
 const event = { event_id: "generated-event", event: "task.updated", task_id: "11111111-1111-4111-8111-111111111111" };
 const toolTurn = (name: string, input: Parameters<typeof fauxToolCall>[1], id: string) => fauxAssistantMessage([fauxToolCall(name, input, { id })], { stopReason: "toolUse" });
-const transcript = async (agent: MarketplaceAgent) => JSON.stringify(await agent.transcript(400));
+// The check-in's conversation, or the one the event was routed to when `eventId` names it: neither is the root.
+const transcript = async (agent: MarketplaceAgent, eventId?: string) => {
+  const routed = eventId === undefined ? undefined : (await agent.operator.events())[`event:${eventId}`]?.conversation;
+  return JSON.stringify(routed === undefined ? await workTranscript(agent, 400) : await agent.transcript(400, routed));
+};
 
 it.each(["stdio", "http"])("runs a generated agent's capabilities through compaction, move and recovery (%s)", async (transport) => {
   const root = mkdtempSync(join(tmpdir(), "generated-capabilities-"));
@@ -143,7 +148,7 @@ cpSync(join(ROOT, "agent-skills"), join(root, "agent-skills"), { recursive: true
     expect(resumedPrompt).toContain("- taskfast-agent:");
     expect(resumedPrompt).toContain("mcp_docs_search");
     expect(resumedPrompt).not.toContain(secret);
-    const recovered = await transcript(second.agent);
+    const recovered = await transcript(second.agent, "generated-event");
     for (const text of ["# Worker Loop", "results for after relocation", "uncertain"]) expect(recovered).toContain(text);
     expect(recovered).not.toContain(secret);
     expect(second.faux.state.callCount).toBe(4);

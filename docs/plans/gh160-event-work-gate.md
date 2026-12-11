@@ -1,5 +1,7 @@
 # Plan: move event work and the scheduling gate out of agent.ts (#160)
 
+> Superseded in part by [issue #252](https://github.com/Akuja-Inc/taskfast-agent-starter/issues/252): an admitted event no longer submits to the one root conversation. The routing pass commits the event's target conversation on its record before it submits (AGENTS.md, "An event belongs to one conversation"). Admission, the retry schedule and the scheduling gate are unchanged.
+
 Source: [issue #160](https://github.com/Akuja-Inc/taskfast-agent-starter/issues/160).
 
 ## Outcome

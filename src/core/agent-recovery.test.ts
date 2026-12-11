@@ -12,6 +12,7 @@ import * as scheduling from "./gate.js";
 import * as mcp from "./mcp.js";
 import { Operator } from "./operator.js";
 import { parseAgentSpec } from "./spec.js";
+import { workId } from "../../test/work-conversation.js";
 
 const context = BACKGROUND_CONTEXT;
 const dirs: string[] = [];
@@ -119,7 +120,7 @@ it("event retry starts a fresh pass after joining one that already saw abandonme
   await kit.agent.waitForIdle();
   expect(kit.faux.state.callCount).toBe(EVENT_RETRY.retries + 2);
   expect((await kit.agent.operator.events())["event:stuck"]).toMatchObject({ kind: "submitted", attempt: EVENT_RETRY.retries + 1 });
-  expect(JSON.stringify(await kit.agent.transcript(100))).toContain("Retry handled.");
+  expect(JSON.stringify(await kit.agent.transcript(100, await workId(kit.agent)))).toContain("Retry handled.");
 });
 
 it("logs one recovery failure when the timer and an owner action join the same pass", async () => {

@@ -1,11 +1,12 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { defineDoc, defineDocFamily, type Conversation, type ConversationId, type DocumentReader, type Tx } from "@earendil-works/pi-durable";
+import { defineDoc, type Conversation, type ConversationId, type DocumentReader, type Tx } from "@earendil-works/pi-durable";
 import { runCli, stageArtifacts, type CliResult, type Command, type Outcome } from "./cli.js";
 import { agentDirectory } from "./folder.js";
 import { clearOwnUploads, resolveArtifacts, type ResolvedFile } from "./artifacts.js";
 import { moneyPreflight, withOptions, reserve, recheck, settle, today, type Action, type Ledger, type Sample } from "./money.js";
 import { addNote, noteReads, removeNote } from "./notes.js";
-import { setNeeds } from "./conversations.js";
+import { Route } from "./conversation-list.js";
+import { setNeeds, type JobStart } from "./conversations.js";
 import { FROZEN, Operator } from "./operator.js";
 import { askOptions, prepare, UUID } from "./tools.js";
 import type { Json, Limits, Runtime } from "./types.js";
@@ -24,13 +25,17 @@ export const Policy = defineDoc<PolicyState>({
   kind: "taskfast.policy", version: 2, scope: "session", checkpointWhen: () => false,
   initial: () => ({ identity: null, actions: {}, spend: {}, memory: [] }),
 });
-// Which conversation reserved a ledger action, one small document per `action:<key>`, so a
-// reservation write touches only its own key. Session-scoped and never evicted, like the ledger.
-export const Route = defineDocFamily<{ conversation: number; at: string }, number>({
-  kind: "taskfast.route", version: 1, scope: "session", family: true, checkpointWhen: () => false,
-  initial: (conversation) => ({ conversation, at: "" }),
-});
+export { Route } from "./conversation-list.js";
 export type { Command } from "./cli.js";
+// The task a job-starting tool began, and the one line the new conversation opens with (plan 7.5).
+function jobOf(starts: "bid" | "claim" | "post", input: Record<string, unknown>, data: unknown): JobStart | undefined {
+  const posted = typeof data === "object" && data !== null && "task_id" in data ? data.task_id : undefined;
+  const taskId = starts === "post" ? posted : input.task_id;
+  if (typeof taskId !== "string" || !UUID.test(taskId)) return undefined;
+  if (starts === "bid") return { taskId, side: "work", state: "bid placed", line: `You placed a bid on task ${taskId} at ${String(input.price)} USDC.` };
+  if (starts === "claim") return { taskId, side: "work", state: "working", line: `You claimed task ${taskId}.` };
+  return { taskId, side: "hire", state: "posted", title: String(input.title), line: `You posted task ${taskId}: ${String(input.title)}.` };
+}
 const context = BACKGROUND_CONTEXT;
 export interface PolicyOptions {
   // The Session commit for the policy's own writes (identity, settling an interrupted action).
@@ -41,6 +46,10 @@ export interface PolicyOptions {
   runtime: Runtime;
   command?: Command;
   now?: () => Date;
+  // Gives a job its own conversation after the tool that started it settles ok. It never changes the tool's outcome:
+  // the write already happened, and the task's first event opens the conversation if this fails.
+  link?(job: JobStart, from: ConversationId): Promise<{ id: ConversationId; own: boolean }>;
+  log?(line: string): void;
 }
 
 // Command unwraps the CLI envelope; me's data.profile.id is the stable account
@@ -227,9 +236,18 @@ export function marketplacePolicy(o: PolicyOptions) {
       const ids = (result.sampleIds ?? []).filter((id) => UUID.test(id) && !known.includes(id));
       const until = new Date(now().getTime() + SAMPLE_LIFE_MS).toISOString();
       await settleWith(outcome, { ...kept, ...Object.fromEntries(fresh.slice(0, ids.length).map((file, n) => [file.path, { id: ids[n]!, until }])) });
-      return outcome === "ok" ? result.data ?? null : { [outcome]: result.error ?? "" };
+      if (outcome !== "ok") return { [outcome]: result.error ?? "" };
+      const job = spec.starts && o.link ? jobOf(spec.starts, input, result.data) : undefined;
+      if (!job) return result.data ?? null;
+      try {
+        const linked = await o.link!(job, conversation);
+        if (!linked.own && typeof result.data === "object" && result.data !== null && !Array.isArray(result.data)) return { ...result.data, note: `Job ${job.taskId} continues in its own conversation.` };
+      } catch (error) { o.log?.(`could not open a conversation for task ${job.taskId}: ${error instanceof Error ? error.message : String(error)}`); }
+      return result.data ?? null;
     });
   }
-  return { initialize, execute, snapshot };
+  // A read the kit itself makes, in the write lane like every other CLI call.
+  const read = (args: string[]): Promise<CliResult> => serialized(() => command(o.runtime, args));
+  return { initialize, execute, snapshot, read };
 }
 export type MarketplacePolicy = ReturnType<typeof marketplacePolicy>;
