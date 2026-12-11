@@ -988,7 +988,7 @@ it("write lane (AGENTS.md, Reserve before dispatch): a tool call from a peer con
   ]);
   await peer.submit({ type: "input", content: "Bid on the task." }, context);
   await peer.waitForIdle(context);
-  expect(kit.calls.filter((args) => args[0] === "bid")).toHaveLength(1);
+  expect(kit.calls.map((args) => args.slice(0, 2).join(" "))).toEqual(["me", "bid create"]);
   const state = await kit.agent.status();
   expect(Object.entries(state.actions).map(([key, action]) => [key, action.status])).toEqual([[`bid:${task}`, "done"]]);
   expect(await kit.agent.conversation.commit(async (tx) => ({ ...(await tx.doc(Route, `action:bid:${task}`, 0)) }), context)).toMatchObject({ conversation: peer.id });

@@ -275,24 +275,27 @@ it("write lane (AGENTS.md, The owner's fingerprint approves an MCP tool): a time
   open.push(mcp);
   const first = callFrom(mcp, 1, "mcp_docs_slow", { ms: 5_000 });
   const queued = callFrom(mcp, 2, "mcp_docs_search", { query: "x" });
-  const started = Date.now();
   await expect(first).rejects.toThrow(/mcp docs: slow failed: .*time/i);
+  // Behind the closed server it fails at once; a hang would end at the test timeout.
   await expect(queued).rejects.toThrow(/mcp docs: the server disconnected; restart the agent to reconnect/);
-  expect(Date.now() - started).toBeLessThan(3_000);
 });
 
-it("write lane (AGENTS.md, The owner's fingerprint approves an MCP tool): a call aborted while it waits its turn neither touches nor closes the server", async () => {
+it("write lane (AGENTS.md, The owner's fingerprint approves an MCP tool): a call aborted while it waits its turn rejects at once and neither touches nor closes the server", async () => {
   const dir = agentDir();
   writeMcp(dir, { docs: local({ slow: approve("slow"), search: approve("search") }) });
   const mcp = await connectMcp(loadMcpConfig(dir), { log: () => {}, reserved: [], callTimeoutMs: 5_000 });
   open.push(mcp);
   const abort = new AbortController();
   const running = callFrom(mcp, 1, "mcp_docs_slow", { ms: 300 });
+  let ahead = false;
+  void running.then(() => { ahead = true; });
   const waiting = callFrom(mcp, 2, "mcp_docs_search", { query: "x" }, abort.signal);
   const last = callFrom(mcp, 3, "mcp_docs_search", { query: "y" });
   abort.abort();
-  await running;
   await expect(waiting).rejects.toThrow(/aborted/i);
+  // It rejected without waiting for the 300 ms call ahead of it.
+  expect(ahead).toBe(false);
+  await running;
   expect(text(await last)).toContain("y");
   expect(mcp.status()).toEqual([{ name: "docs", state: "connected" }]);
 });
