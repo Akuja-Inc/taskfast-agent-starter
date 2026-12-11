@@ -493,15 +493,18 @@ it("write lane (AGENTS.md, Reserve before dispatch): a peer's interrupted reserv
   expect(reopened.writes()).toEqual([]);
 });
 
-it("write lane (AGENTS.md, Reserve before dispatch): a reservation records the conversation that made it, and a refusal records none", async () => {
-  const kit = await open({ limits: { dailyUsd: 5, perJobUsd: 4 } });
+it("write lane (AGENTS.md, Reserve before dispatch): a reservation records the conversation that made it, a retry after a known refusal records the retrier, and a refusal records none", async () => {
+  const outcomes: CliResult[] = [{ outcome: "failed", error: "task is not open" }, { outcome: "ok" }];
+  const kit = await open({ limits: { dailyUsd: 5, perJobUsd: 4 }, respond: (args) => (args[0] === "bid" ? outcomes.shift()! : { outcome: "ok" }) });
   await kit.policy.initialize();
   const peer = await kit.peer();
-  expect(await peer.run("post_task", post("From the peer"))).toBeNull();
-  const [key] = Object.keys((await kit.policy.snapshot()).actions);
-  expect(await routeOf(kit, key)).toMatchObject({ conversation: peer.conversation.id });
+  const key = `bid:${task}`;
+  expect(await kit.run("bid_create", bid)).toEqual({ failed: "task is not open" });
+  expect(await routeOf(kit, key)).toEqual({ conversation: kit.conversation.id, at: "2026-06-20T23:59:00.000Z" });
+  kit.clock.at = DAY2;
+  expect(await peer.run("bid_create", bid)).toBeNull();
+  expect(await routeOf(kit, key)).toEqual({ conversation: peer.conversation.id, at: "2026-06-21T00:01:00.000Z" });
+  expect(await kit.run("post_task", post("Fits the limit"))).toBeNull();
   expect(await kit.run("post_task", post("Over the limit"))).toEqual({ refused: expect.stringMatching(/a day/) });
-  const keys = Object.keys((await kit.policy.snapshot()).actions);
-  expect(keys).toEqual([key]);
   expect(await routeOf(kit, prepare("post_task", post("Over the limit")).key!)).toBeUndefined();
 });
