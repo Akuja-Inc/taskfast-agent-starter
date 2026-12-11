@@ -28,10 +28,13 @@ async function startHost() {
 const { link } = await startHost();
 const token = link.hash.slice("#token=".length);
 
-async function draw(width: number, height: number, origin = link.origin, key = token) {
+// Most tests read the root conversation, as the first TUI did: `start` opens it by ID, as a link's `c` would. A test that
+// wants the default the view names passes `start: undefined`.
+const ROOT_CONVERSATION = 1;
+async function draw(width: number, height: number, origin = link.origin, key = token, start: number | undefined = ROOT_CONVERSATION) {
   const opened: string[] = [];
   let quits = 0;
-  const setup = await testRender(() => <App origin={origin} token={key} open={(url) => opened.push(url)} quit={() => { quits++; }} />, { width, height });
+  const setup = await testRender(() => <App origin={origin} token={key} start={start} open={(url) => opened.push(url)} quit={() => { quits++; }} />, { width, height });
   // Renders until `seen` holds for the frame; network replies arrive between passes.
   async function until(seen: (frame: string) => boolean): Promise<string> {
     for (let tries = 0; tries < 200; tries++) {
@@ -139,7 +142,7 @@ test("clears only the accepted agent draft on a late send ACK and keeps newer te
   }, { preconnect: fetchReal.preconnect }));
   const { setup, until, keys } = await draw(130, 48, other.link.origin, key);
   try {
-    await until((frame) => frame.includes("shop") && frame.includes("Timeline"));
+    await until((frame) => frame.includes("shop") && frame.includes("Earlier conversation ["));
     keys.pressKey("m");
     await until((frame) => frame.includes("Your message to the agent"));
     await keys.typeText("Accepted text.");
@@ -158,7 +161,7 @@ test("clears only the accepted agent draft on a late send ACK and keeps newer te
     keys.pressEscape();
     await until(() => setup.renderer.currentFocusedEditor === null);
     keys.pressKey("<");
-    await until((frame) => frame.includes("shop") && frame.includes("Timeline"));
+    await until((frame) => frame.includes("shop") && frame.includes("Earlier conversation ["));
     keys.pressKey("m");
     await until((frame) => frame.includes("Your message to the agent")); // Accepted draft is gone.
     await keys.typeText("Accepted text.");
@@ -178,7 +181,7 @@ test("clears only the accepted agent draft on a late send ACK and keeps newer te
     keys.pressEscape();
     await until(() => setup.renderer.currentFocusedEditor === null);
     keys.pressKey("<");
-    await until((frame) => frame.includes("shop") && frame.includes("Timeline"));
+    await until((frame) => frame.includes("shop") && frame.includes("Earlier conversation ["));
     keys.pressKey("m");
     await until((frame) => frame.includes("Accepted text. Newer unsent text."));
   } finally { release(); requests.mockRestore(); setup.renderer.destroy(); other.host.kill("SIGTERM"); }
@@ -195,7 +198,9 @@ test("draws a live agent and steers it through the console API", async () => {
   expect(timeline).toContain("[▸ 4 tool calls · 1 failed · 1 uncertain]");
   expect(timeline).toContain("Edit 12 product photos");
   expect(timeline).toContain("http://localhost:4000/tasks/11111111-1111-4111-8111-111111111111");
-  expect(timeline).toContain("Ready to work? yes");
+  keys.pressKey("i");
+  expect(await until((frame) => frame.includes("Ready to work? yes"))).toContain("Queued messages");
+  keys.pressKey("i");
   // The markdown reply draws without its markers; raw HTML and a javascript: link stay text.
   expect(timeline).toContain("A new bid arrived on the copywriting job. I will wait for your check on the");
   expect(timeline).toContain("• The acceptance of bid 44444444 is uncertain and counted as spent");
@@ -266,6 +271,7 @@ test("the focused composer sends steers, queue focus promotes by ID, and Setting
   const { setup, until, keys } = await draw(130, 48, other.link.origin, other.link.hash.slice("#token=".length));
   try {
     await until((frame) => frame.includes("A new bid arrived"));
+    keys.pressKey("i"); // The agent panel (queue, readiness, tasks) is behind i.
     keys.pressKey("p");
     await until((frame) => frame.includes("● paused"));
     keys.pressKey("m");
@@ -298,7 +304,10 @@ test("the focused composer sends steers, queue focus promotes by ID, and Setting
     await api("/messages", { requestId: "smoke-direct", text: "Direct API steer.", steer: true });
     await until((frame) => frame.includes("Queued messages · 3"));
     keys.pressKey("p");
-    await until((frame) => frame.includes("Queued messages · 0") && frame.includes("Direct API steer."));
+    await until((frame) => frame.includes("Queued messages · 0"));
+    keys.pressKey("1"); // Back to the timeline, then its last turn: the three YOU turns are long below the markdown reply.
+    keys.pressKey("G");
+    await until((frame) => frame.includes("Direct API steer."));
     current = await api("");
     expect(current.timeline.filter((turn) => turn.kind === "operator" && !turn.text.includes("[seed:")).map((turn) => turn.text)).toEqual([
       "Steer from the focused input.", "A follow-up to promote.", "Direct API steer.",
@@ -417,13 +426,14 @@ test("withdraws queued follow-ups and steers while paused, restores visible focu
   const { setup, until, keys } = await draw(130, 48, other.link.origin, key);
   try {
     await until((frame) => frame.includes("A new bid arrived"));
+    keys.pressKey("i"); // The agent panel (queue, readiness, tasks) is behind i.
     await post("/paused", { value: true });
     await post("/messages", { requestId: "withdraw-followup", text: "Withdraw this follow-up." });
     await post("/messages", { requestId: "withdraw-steer", text: "Withdraw this steer.", steer: true });
     const queued = await until((frame) => frame.includes("Queued messages · 2") && frame.includes("● paused"));
     expect(queued).toContain("Follow-up · s steer · w withdraw");
     expect(queued).toContain("Steer · w withdraw");
-    expect(queued).toContain("Tab queue · s steer · w withdraw");
+    expect(queued).toContain("Tab focus · j/k select · w withdraw");
     keys.pressKey("?");
     await until((frame) => frame.includes("withdraw the selected queued follow-up or steer"));
     keys.pressKey("?");
@@ -451,7 +461,10 @@ test("withdraws queued follow-ups and steers while paused, restores visible focu
     expect((await current()).queuedMessages.map((row) => row.requestId)).toEqual(["kept-followup"]);
     expect(setup.captureCharFrame()).not.toContain("▶ Follow-up");
     keys.pressKey("p");
-    await until((frame) => frame.includes("Queued messages · 0") && frame.includes("Keep this later follow-up."));
+    await until((frame) => frame.includes("Queued messages · 0"));
+    keys.pressKey("1"); // The narrow timeline sits above its newest turn: select the last one.
+    keys.pressKey("G");
+    await until((frame) => frame.includes("Keep this later follow-up."));
     expect((await current()).timeline.filter((turn) => turn.kind === "operator" && !turn.text.includes("[seed:")).map((turn) => turn.text)).toEqual(["Keep this later follow-up."]);
   } finally { setup.renderer.destroy(); other.host.kill("SIGTERM"); }
 }, 60_000);
@@ -969,7 +982,7 @@ test("at 80 columns a steer result with a full preview shows its whole outcome",
     await setup.renderOnce();
     const frame = setup.captureCharFrame().replace(/\s+/g, " ");
     expect(frame).toContain("Steer queued for #1 \"Check the bi…\"; read after the current tool round, or on resume.");
-    expect(frame).toContain("i sidebar");
+    expect(frame).toContain("i list/agent");
   } finally { setup.renderer.destroy(); server.stop(true); }
 }, 30_000);
 test("at 80 columns the discard warning and a full send result are both readable", async () => {
@@ -1036,7 +1049,9 @@ for (const status of [204, 500]) test(`a send reply (${status}) that arrives aft
     roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
     await until((frame) => frame.includes("Invalid agent"));
     roster = good;
-    await until((frame) => !frame.includes("Invalid agent") && frame.includes("Withdraw me"));
+    await until((frame) => !frame.includes("Invalid agent") && frame.includes("Earlier conversation"));
+    keys.pressKey("i"); // Recovery starts the UI over with the agent panel closed.
+    await until((frame) => frame.includes("Withdraw me"));
     for (let i = 0; i < 4 && !setup.captureCharFrame().includes("▶ Follow-up"); i++) { keys.pressTab(); await setup.renderOnce(); }
     keys.pressKey("w");
     await until((frame) => frame.includes("Message withdrawn"));
@@ -1090,7 +1105,7 @@ test("at 80x24, paused and frozen, the discard warning, the wrapped send result 
     const frame = raw.replace(/\s+/g, " ");
     expect(frame).toContain("Unsaved changes were discarded");
     expect(frame).toContain("Steer queued for #1 \"Check the bi…\"; read after the current tool round, or on resume.");
-    expect(frame).toContain("i sidebar");
+    expect(frame).toContain("i list/agent");
   } finally { setup.renderer.destroy(); server.stop(true); }
 }, 30_000);
 test("a later send of the same text shows its own error after the earlier message was withdrawn", async () => {
@@ -1115,6 +1130,7 @@ test("a later send of the same text shows its own error after the earlier messag
   const { setup, until, keys } = await draw(130, 40, server.url.origin);
   try {
     await until((frame) => frame.includes("Timeline"));
+    keys.pressKey("i"); // The agent panel (queue, readiness, tasks) is behind i.
     keys.pressKey("m");
     await until((frame) => frame.includes("Your message to the agent"));
     await keys.typeText("Same text");
@@ -1492,6 +1508,7 @@ test("a late reply for one agent leaves the notice of the agent now selected", a
     keys.pressTab();
     keys.pressKey(">");
     await until((frame) => frame.includes("worker") && frame.includes("Timeline"));
+    keys.pressKey("i"); // The agent panel (queue, readiness, tasks) is behind i.
     await until((frame) => frame.includes("Queued messages \u00b7 1"));
     keys.pressTab();
     keys.pressTab();
@@ -1527,6 +1544,7 @@ test("reports a real withdrawal placement race as a notice without touching anot
     await until((frame) => frame.includes("A new bid arrived"));
     expect((await fetchReal(path + "/paused", { method: "POST", headers, body: JSON.stringify({ value: true }) })).status).toBe(204);
     expect((await fetchReal(path + "/messages", { method: "POST", headers, body: JSON.stringify({ requestId: "too-late", text: "Placement wins this withdrawal." }) })).status).toBe(204);
+    keys.pressKey("i"); // The agent panel (queue, readiness, tasks) is behind i.
     await until((frame) => frame.includes("Queued messages · 1"));
     keys.pressTab();
     keys.pressTab();
@@ -1547,9 +1565,11 @@ test("reports a real withdrawal placement race as a notice without touching anot
 
 test("folds the sidebar away below 100 columns", async () => {
   const { setup, until, keys } = await draw(90, 40);
-  const narrow = await until((frame) => frame.includes("i sidebar"));
+  const narrow = await until((frame) => frame.includes("i list/agent"));
   expect(narrow).not.toContain("Ready to work?");
   expect(narrow).not.toContain("Needs attention");
+  keys.pressKey("i");
+  await until((frame) => frame.includes("Conversations · n new") && !frame.includes("Ready to work?"));
   keys.pressKey("i");
   await until((frame) => frame.includes("Ready to work?"));
   keys.pressKey("a");
@@ -1603,6 +1623,8 @@ test("drops a stale view for the can't-reach screen when the host stops", async 
   const other = await startHost();
   const { setup, until, keys } = await draw(120, 30, other.link.origin, other.link.hash.slice("#token=".length));
   // The sidebar, not the timeline: at 30 rows the long markdown reply scrolls past.
+  await until((frame) => frame.includes("Earlier conversation"));
+  keys.pressKey("i");
   await until((frame) => frame.includes("Ready to work? yes"));
   other.host.kill("SIGTERM");
   const down = await until((frame) => frame.includes("Can't reach the console"));
@@ -2424,3 +2446,489 @@ test("finishing a focused settings field with enter, tab and e keeps the kept or
     expect(host.writes[1].body.text).toBe("Axz");
   } finally { setup.renderer.destroy(); host.server.stop(true); }
 }, 30_000);
+
+// ---- plan 7.12 TUI: many equal conversations, against the throwaway host (real event delivery and check-in) ----
+type Row = { id: number; kind: string; title: string; taskId?: string };
+// Reads one list section through the console API, as the TUI does.
+async function section(on: { link: URL }, name: "needs" | "active" | "done"): Promise<Row[]> {
+  const key = on.link.hash.slice("#token=".length);
+  const response = await fetch(`${on.link.origin}/api/agents/shop/conversations?section=${name}`, { headers: { authorization: `Bearer ${key}` } });
+  return ((await response.json()) as { rows: Row[] }).rows;
+}
+// Waits until the host has delivered its bid.created event (a job row for task 22222222) and finished the
+// check-in (a done row), then names both conversations. IDs are stable but never small: always look them up.
+async function conversationsOf(on: { link: URL }) {
+  for (let tries = 0; tries < 200; tries++) {
+    const job = (await section(on, "active")).find((row) => row.taskId?.startsWith("22222222"));
+    const checkin = (await section(on, "done")).find((row) => row.kind === "event" && row.title === "Check-in");
+    if (job && checkin) return { job, checkin };
+    await Bun.sleep(100);
+  }
+  throw new Error("the host never opened its job and check-in conversations");
+}
+const JOB_REPLY = "New bid on the copywriting job.";
+const CHECKIN_REPLY = "Checked the marketplace: two open tasks, nothing new to bid on.";
+// The frame line that starts with the list cursor and names a row or fold.
+const cursorOn = (text: string) => (frame: string) => frame.split("\n").some((line) => line.includes("▶") && line.includes(text));
+// Presses `j` until the list cursor sits on `text`.
+async function moveTo(d: Awaited<ReturnType<typeof draw>>, text: string) {
+  for (let step = 0; step < 12; step++) {
+    if (cursorOn(text)(await d.until(() => true))) return;
+    d.keys.pressKey("j");
+  }
+  await d.until(cursorOn(text));
+}
+async function closeLine(d: Awaited<ReturnType<typeof draw>>) {
+  d.keys.pressEscape();
+  await d.until(() => d.setup.renderer.currentFocusedEditor === null);
+}
+// Records every request the TUI sends while still calling the real fetch.
+function spyFetch() {
+  const fetchReal = globalThis.fetch;
+  const sent: { method: string; url: string; body?: any }[] = [];
+  const spy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    sent.push({ method: init?.method ?? "GET", url: String(input), body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined });
+    return fetchReal(input, init);
+  }, { preconnect: fetchReal.preconnect }));
+  return { sent, restore: () => spy.mockRestore() };
+}
+
+test("plan 7.12 TUI: a delivered event and the check-in each show their own reply, never the root's", async () => {
+  const own = await startHost();
+  const { job, checkin } = await conversationsOf(own);
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length));
+  try {
+    // Precondition broken: the root conversation does not carry either reply.
+    const root = await d.until((frame) => frame.includes("A new bid arrived") && frame.includes("Task 22222222"));
+    expect(root).not.toContain(JOB_REPLY);
+    expect(root).not.toContain(CHECKIN_REPLY);
+    d.keys.pressKey("l");
+    await moveTo(d, "Task 22222222");
+    d.keys.pressEnter();
+    const opened = await d.until((frame) => frame.includes(`[ASSIGNED]`) && frame.includes(JOB_REPLY));
+    expect(opened).toContain(`JOB · you work · task 22222222`);
+    expect(opened).not.toContain("A new bid arrived");
+    expect(opened).not.toContain(CHECKIN_REPLY);
+    // The check-in is done today and folded: unfold it, then open it.
+    d.keys.pressKey("l");
+    await moveTo(d, "DONE TODAY");
+    d.keys.pressEnter();
+    await d.until((frame) => frame.includes("▾ DONE TODAY") && frame.includes("Check-in"));
+    d.keys.pressKey("j");
+    await d.until(cursorOn("Check-in"));
+    d.keys.pressEnter();
+    const done = await d.until((frame) => frame.includes("Check-in [DONE]") && frame.includes(CHECKIN_REPLY));
+    expect(done).not.toContain(JOB_REPLY);
+    expect(done).not.toContain("A new bid arrived");
+    expect(job.id).not.toBe(checkin.id);
+  } finally { d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 45_000);
+
+test("plan 7.12 TUI: a Needs-you row shows its band and reason, and Enter opens that conversation", async () => {
+  const own = await startHost();
+  const { job } = await conversationsOf(own);
+  // Precondition broken: start in a conversation that does not need you.
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length), job.id);
+  try {
+    const list = await d.until((frame) => frame.includes("NEEDS YOU · 1") && frame.includes("! Earlier conversation") && frame.includes("UNCERTAIN · bid_accept"));
+    expect(list).toContain("Task 22222222 [ASSIGNED]");
+    expect(list).not.toContain("Earlier conversation [");
+    d.keys.pressKey("l");
+    d.keys.pressKey("g"); // the first stop is the Needs-you row
+    await d.until(cursorOn("Earlier conversation"));
+    d.keys.pressEnter();
+    const opened = await d.until((frame) => frame.includes("Earlier conversation [UNCERTAIN] · needs you"));
+    expect(opened).toContain("A new bid arrived");
+  } finally { d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 45_000);
+
+test("plan 7.12 TUI: a draft stays with its conversation across a switch and never leaks into another", async () => {
+  const own = await startHost();
+  await conversationsOf(own);
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length));
+  try {
+    await d.until((frame) => frame.includes("Earlier conversation [UNCERTAIN]") && frame.includes("Task 22222222"));
+    d.keys.pressKey("m");
+    await d.until((frame) => frame.includes("Your message to the agent"));
+    await d.keys.typeText("Root draft text");
+    await closeLine(d);
+    d.keys.pressKey("]");
+    await d.until((frame) => !frame.includes("Earlier conversation [UNCERTAIN]") && frame.includes("[ASSIGNED]"));
+    d.keys.pressKey("m");
+    const other = await d.until((frame) => frame.includes("Your message to the agent"));
+    expect(other).not.toContain("Root draft text");
+    await d.keys.typeText("Other draft text");
+    await closeLine(d);
+    d.keys.pressKey("[");
+    await d.until((frame) => frame.includes("Earlier conversation [UNCERTAIN]"));
+    d.keys.pressKey("m");
+    const back = await d.until((frame) => frame.includes("Root draft text"));
+    expect(back).not.toContain("Other draft text");
+  } finally { d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 45_000);
+
+test("plan 7.12 TUI: [ and ] move only inside the visible list, so a folded Done section is skipped", async () => {
+  const own = await startHost();
+  await conversationsOf(own);
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length));
+  try {
+    await d.until((frame) => frame.includes("▸ DONE TODAY · 1") && frame.includes("Task 11111111"));
+    for (let n = 0; n < 4; n++) { d.keys.pressKey("]"); await d.until(() => true); }
+    // Past the last visible row, the selection stays; it never enters the folded Done row.
+    const last = await d.until((frame) => frame.includes("Task 11111111 ["));
+    expect(last).not.toContain("Check-in [DONE]");
+    d.keys.pressKey("l");
+    await moveTo(d, "DONE TODAY");
+    d.keys.pressEnter();
+    await d.until((frame) => frame.includes("▾ DONE TODAY") && frame.includes("Check-in"));
+    d.keys.pressEscape();
+    await d.until((frame) => !frame.includes("▶ ▾ DONE TODAY"));
+    d.keys.pressKey("]");
+    await d.until((frame) => frame.includes("Check-in [DONE]"));
+  } finally { d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 45_000);
+
+test("plan 7.12 TUI: a message sent from a job conversation names it and lands in its own timeline", async () => {
+  const own = await startHost();
+  const key = own.link.hash.slice("#token=".length);
+  const { job } = await conversationsOf(own);
+  const spy = spyFetch();
+  const d = await draw(130, 44, own.link.origin, key, job.id);
+  try {
+    await d.until((frame) => frame.includes("[ASSIGNED]") && frame.includes(JOB_REPLY));
+    d.keys.pressKey("m");
+    await d.until((frame) => frame.includes("Your message to the agent"));
+    await d.keys.typeText("Hello from the job");
+    d.keys.pressEnter();
+    await d.until((frame) => frame.includes("Understood. I will follow that from my next action."));
+    const posts = spy.sent.filter((request) => request.method === "POST" && request.url.endsWith("/api/agents/shop/messages"));
+    expect(posts.map((request) => request.body.conversation)).toEqual([job.id]);
+    expect(d.setup.captureCharFrame()).toContain("Hello from the job");
+    // Precondition broken: the root conversation does not hold the message.
+    const root = await (await fetch(`${own.link.origin}/api/agents/shop?c=1`, { headers: { authorization: `Bearer ${key}` } })).text();
+    expect(root).not.toContain("Hello from the job");
+  } finally { spy.restore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("plan 7.12 TUI: n starts a conversation from its first message, and Esc closes the line without a request", async () => {
+  const spy = spyFetch();
+  const own = await startHost();
+  const key = own.link.hash.slice("#token=".length);
+  const d = await draw(130, 44, own.link.origin, key);
+  try {
+    await d.until((frame) => frame.includes("Earlier conversation [UNCERTAIN]"));
+    // Precondition broken: Esc keeps the text and sends nothing.
+    d.keys.pressKey("n");
+    await d.until((frame) => frame.includes("New conversation · Enter start"));
+    await d.keys.typeText("Plan the weekend launch");
+    await closeLine(d);
+    expect(d.setup.captureCharFrame()).not.toContain("New conversation · Enter start");
+    expect(spy.sent.filter((request) => request.method === "POST" && request.url.endsWith("/conversations"))).toEqual([]);
+    d.keys.pressKey("n");
+    await d.until((frame) => frame.includes("New conversation · Enter start") && frame.includes("Plan the weekend launch"));
+    d.keys.pressEnter();
+    const made = await d.until((frame) => frame.includes("Understood. I will follow that from my next action."));
+    expect(made).toContain("Plan the weekend launch");
+    expect(made).not.toContain("Earlier conversation [UNCERTAIN]");
+    const posts = spy.sent.filter((request) => request.method === "POST" && request.url.endsWith("/api/agents/shop/conversations"));
+    expect(posts.map((request) => request.body.text)).toEqual(["Plan the weekend launch"]);
+  } finally { spy.restore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("plan 7.12 TUI: at 90 columns the list is folded behind i, and Enter opens a row and folds it again", async () => {
+  const own = await startHost();
+  await conversationsOf(own);
+  const d = await draw(90, 32, own.link.origin, own.link.hash.slice("#token=".length));
+  try {
+    const folded = await d.until((frame) => frame.includes("Earlier conversation [UNCERTAIN]"));
+    expect(folded).not.toContain("Conversations · n new");
+    d.keys.pressKey("i");
+    await d.until((frame) => frame.includes("Conversations · n new") && frame.includes("Task 22222222"));
+    d.keys.pressKey("j");
+    await d.until(cursorOn("Task 22222222"));
+    d.keys.pressEnter();
+    const opened = await d.until((frame) => frame.includes("[ASSIGNED]") && frame.includes(JOB_REPLY));
+    expect(opened).not.toContain("Conversations · n new");
+  } finally { d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 45_000);
+
+test("plan 7.12 TUI: search and the state filter send q and state to the list and mark Needs you as matching", async () => {
+  const own = await startHost();
+  await conversationsOf(own);
+  const spy = spyFetch();
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length));
+  try {
+    await d.until((frame) => frame.includes("NEEDS YOU · 1") && frame.includes("Task 22222222"));
+    const lists = () => spy.sent.filter((request) => request.method === "GET" && request.url.includes("/conversations?")).map((request) => new URL(request.url).searchParams);
+    expect(lists().some((query) => query.has("q") || query.has("state"))).toBe(false); // plain loads carry neither
+    d.keys.pressKey("/");
+    await d.until(() => d.setup.renderer.currentFocusedEditor !== null);
+    await d.keys.typeText("Task");
+    await d.until((frame) => frame.includes("NEEDS YOU · matching"));
+    await d.until(() => lists().some((query) => query.get("q") === "Task" && query.get("section") === "needs")); // After the search pause.
+    d.keys.pressEnter();
+    await d.until(() => d.setup.renderer.currentFocusedEditor === null);
+    d.keys.pressKey("t");
+    await d.until((frame) => frame.includes("▸Assigned"));
+    await d.until(() => lists().some((query) => query.get("state") === "assigned" && query.get("q") === "Task" && query.get("section") === "active"));
+  } finally { spy.restore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 45_000);
+
+// ---- plan 7.12 / decision 10 TUI: answer a question, archive a chat, keep a draft with its conversation ----
+// Starts a chat from its first message (n, text, Enter) and waits until the frame shows `seen`.
+async function startChat(d: Awaited<ReturnType<typeof draw>>, text: string, seen: string) {
+  d.keys.pressKey("n");
+  await d.until((frame) => frame.includes("New conversation · Enter start"));
+  await d.keys.typeText(text);
+  d.keys.pressEnter();
+  return d.until((frame) => frame.includes(seen) && !frame.includes("New conversation · Enter start"));
+}
+const conversationPosts = (spy: { sent: { method: string; url: string; body?: any }[] }) =>
+  spy.sent.filter((request) => request.method === "POST" && /\/api\/agents\/shop\/conversations\/\d+$/.test(request.url));
+
+test("plan 7.12 TUI: A answers the question the open chat asks with a picked option, and the row leaves Needs you", async () => {
+  const own = await startHost();
+  const spy = spyFetch();
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length));
+  try {
+    await d.until((frame) => frame.includes("Earlier conversation [UNCERTAIN]"));
+    await startChat(d, "Translate the menu [ask]", "Translate the names only");
+    const asked = await d.until((frame) => frame.includes("ASKED YOU · Translate the names only") && /NEEDS YOU · \d/.test(frame));
+    const needs = (frame: string) => Number(/NEEDS YOU · (\d+)/.exec(frame)![1]);
+    const before = needs(asked);
+    d.keys.pressKey("A");
+    const line = await d.until((frame) => frame.includes(" Answer"));
+    expect(line).toContain("1-2 pick");
+    d.keys.pressKey("2");
+    await d.until((frame) => frame.includes("Ask the poster"));
+    expect(conversationPosts(spy)).toEqual([]); // picking sends nothing
+    d.keys.pressEnter();
+    await d.until((frame) => frame.includes("Answered."));
+    const posts = conversationPosts(spy);
+    expect(posts).toHaveLength(1);
+    expect(posts[0].url).toMatch(/\/conversations\/\d+$/);
+    expect(posts[0].body).toEqual({ action: "answer", requestId: expect.any(String), text: "Ask the poster", revision: expect.any(Number) });
+    const after = await d.until((frame) => !frame.includes("ASKED YOU · Translate the names only") && /NEEDS YOU · \d/.test(frame));
+    expect(needs(after)).toBe(before - 1);
+  } finally { spy.restore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("plan 7.12 TUI: A on a chat with no question says so and sends nothing", async () => {
+  const own = await startHost();
+  const spy = spyFetch();
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length));
+  try {
+    await d.until((frame) => frame.includes("Earlier conversation [UNCERTAIN]"));
+    await startChat(d, "Plan the weekend launch", "Understood. I will follow that from my next action.");
+    d.keys.pressKey("A");
+    await d.until((frame) => frame.includes("No question to answer here."));
+    expect(d.setup.renderer.currentFocusedEditor).toBeNull();
+    expect(conversationPosts(spy)).toEqual([]);
+  } finally { spy.restore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("plan 7.12 TUI: a 409 on an answer shows the host's reason and is not sent again", async () => {
+  const own = await startHost();
+  const fetchReal = globalThis.fetch;
+  const answers: unknown[] = [];
+  const spy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    if (init?.method === "POST" && body?.action === "answer") {
+      answers.push(body);
+      return new Response(JSON.stringify({ error: "conversations changed; refresh" }), { status: 409, headers: { "content-type": "application/json" } });
+    }
+    return fetchReal(input, init);
+  }, { preconnect: fetchReal.preconnect }));
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length));
+  try {
+    await d.until((frame) => frame.includes("Earlier conversation [UNCERTAIN]"));
+    await startChat(d, "Translate the menu [ask]", "ASKED YOU · Translate the names only");
+    d.keys.pressKey("A");
+    await d.until((frame) => frame.includes(" Answer"));
+    d.keys.pressKey("1");
+    await d.until((frame) => frame.includes("Names only"));
+    d.keys.pressEnter();
+    await d.until((frame) => frame.includes("conversations changed"));
+    await Bun.sleep(300);
+    expect(answers).toHaveLength(1);
+  } finally { spy.mockRestore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("plan 7.12 TUI: X archives the open chat after y, and n cancels without a request", async () => {
+  const own = await startHost();
+  const spy = spyFetch();
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length));
+  try {
+    await d.until((frame) => frame.includes("Earlier conversation [UNCERTAIN]"));
+    await startChat(d, "Plan the weekend launch", "Understood. I will follow that from my next action.");
+    d.keys.pressKey("X");
+    const confirm = await d.until((frame) => frame.includes("Archive \"Plan the weekend launch\"?") && frame.includes("read-only"));
+    expect(confirm).toContain("Archive");
+    d.keys.pressKey("n");
+    await d.until((frame) => !frame.includes("read-only"));
+    await Bun.sleep(200);
+    expect(conversationPosts(spy)).toEqual([]);
+    d.keys.pressKey("X");
+    await d.until((frame) => frame.includes("Archive \"Plan the weekend launch\"?"));
+    d.keys.pressKey("y");
+    await d.until(() => conversationPosts(spy).length === 1);
+    expect(conversationPosts(spy)[0].body).toEqual({ action: "archive", revision: expect.any(Number) });
+    await d.until((frame) => !frame.includes("read-only"));
+    await d.until((frame) => !frame.includes("› Plan weekend")); // the chat left the list
+    await Bun.sleep(300);
+    expect(conversationPosts(spy)).toHaveLength(1);
+  } finally { spy.restore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("plan 7.12 TUI: X on the root conversation says it cannot be archived and sends nothing", async () => {
+  const own = await startHost();
+  const spy = spyFetch();
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length));
+  try {
+    await d.until((frame) => frame.includes("Earlier conversation [UNCERTAIN]"));
+    d.keys.pressKey("X");
+    await d.until((frame) => frame.includes("This conversation cannot be archived."));
+    await Bun.sleep(200);
+    expect(conversationPosts(spy)).toEqual([]);
+  } finally { spy.restore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("plan 7.12 TUI: a draft typed in a conversation opened by start stays with it across an agent switch", async () => {
+  const own = await startHost();
+  const { job } = await conversationsOf(own);
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length), job.id);
+  try {
+    await d.until((frame) => frame.includes("[ASSIGNED]") && frame.includes(JOB_REPLY));
+    d.keys.pressKey("m");
+    await d.until((frame) => frame.includes("Your message to the agent"));
+    await d.keys.typeText("Job only draft");
+    await closeLine(d);
+    d.keys.pressKey(">");
+    await d.until((frame) => !frame.includes("[ASSIGNED]"));
+    d.keys.pressKey("<");
+    // The agent shows again, and the conversation it showed (the job) comes back, not the default.
+    const back = await d.until((frame) => frame.includes("[ASSIGNED]") && frame.includes(JOB_REPLY) && !frame.includes("Loading conversation"));
+    await Bun.sleep(400);
+    d.keys.pressKey("m");
+    const composer = await d.until((frame) => frame.includes("Job only draft"));
+    expect(composer).toContain("JOB · you work · task 22222222");
+    expect(back).not.toContain("Earlier conversation [UNCERTAIN] ·");
+    // Precondition broken: another conversation never shows the draft.
+    await closeLine(d);
+    d.keys.pressKey("[");
+    await d.until((frame) => !frame.includes("[ASSIGNED]") || frame.includes("Earlier conversation [UNCERTAIN] ·"));
+    d.keys.pressKey("m");
+    const other = await d.until((frame) => frame.includes("Your message to the agent"));
+    expect(other).not.toContain("Job only draft");
+  } finally { d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("plan 7.12 TUI: an unlisted start keeps the list, shows no other conversation, and Enter on a row opens it", async () => {
+  const own = await startHost();
+  await conversationsOf(own);
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length), 999999);
+  try {
+    const frame = await d.until((text) => text.includes("Conversation 999999 is not on this agent's list") && text.includes("Task 22222222"));
+    expect(frame).toContain("Conversation not on this agent's list");
+    expect(frame).not.toContain("[seed:checkin]");
+    expect(frame).not.toContain("A new bid arrived");
+    d.keys.pressKey("l");
+    await moveTo(d, "Task 22222222");
+    d.keys.pressEnter();
+    const opened = await d.until((text) => text.includes("[ASSIGNED]") && text.includes(JOB_REPLY));
+    expect(opened).not.toContain("is not on this agent's list");
+  } finally { d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("plan 7.12 TUI: m with no conversation on screen opens no editor, so a draft never follows the operator to another conversation", async () => {
+  const own = await startHost();
+  await conversationsOf(own);
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length), 999999);
+  try {
+    await d.until((text) => text.includes("Conversation 999999 is not on this agent's list"));
+    d.keys.pressKey("m");
+    const notice = await d.until((text) => text.includes("Wait for the conversation to load, or pick one"));
+    expect(notice).not.toContain("Your message to the agent");
+    expect(d.setup.renderer.currentFocusedEditor).toBeNull();
+    d.keys.pressKey(">");
+    await Bun.sleep(300);
+    d.keys.pressKey("<");
+    await d.until((text) => text.includes("Task 22222222"));
+    d.keys.pressKey("l");
+    await moveTo(d, "Task 22222222");
+    d.keys.pressEnter();
+    await d.until((text) => text.includes("[ASSIGNED]") && text.includes(JOB_REPLY));
+    d.keys.pressKey("m");
+    const composer = await d.until((text) => text.includes("Your message to the agent"));
+    expect(composer).not.toContain("Ghost draft");
+  } finally { d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("plan 7.12 TUI: a draft typed in the default conversation stays out of a newer default after an agent switch", async () => {
+  const own = await startHost();
+  await conversationsOf(own);
+  const key = own.link.hash.slice("#token=".length);
+  const d = await draw(130, 44, own.link.origin, key, undefined);
+  // The conversation box's own title carries "[PILL] ·"; the header panel beside the list does not.
+  const boxOf = (text: string) => text.split("\n").find((line) => /\[[A-Z ]+\] · /.test(line)) ?? "";
+  try {
+    const first = boxOf(await d.until((text) => boxOf(text) !== "" && !text.includes("Loading conversation")));
+    expect(first).toContain("Earlier conversation [UNCERTAIN]");
+    d.keys.pressKey("m");
+    await d.until((text) => text.includes("Your message to the agent"));
+    await d.keys.typeText("Default draft");
+    await closeLine(d);
+    d.keys.pressKey(">");
+    await Bun.sleep(300);
+    const made = await (await fetch(`${own.link.origin}/api/agents/shop/conversations`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ requestId: crypto.randomUUID(), text: "Menu job [ask]" }) })).json() as { id: number };
+    let isDefault = false;
+    for (let i = 0; i < 100 && !isDefault; i++) {
+      const view = await (await fetch(`${own.link.origin}/api/agents/shop`, { headers: { authorization: `Bearer ${key}` } })).json() as { conversations: { default: number } };
+      isDefault = view.conversations.default === made.id;
+      if (!isDefault) await Bun.sleep(100);
+    }
+    expect(isDefault).toBe(true);
+    d.keys.pressKey("<");
+    await Bun.sleep(1500);
+    // The TUI returns to the conversation the operator was on, not to the newer default.
+    const back = await d.until((text) => boxOf(text) !== "" && !text.includes("Loading conversation"));
+    expect(boxOf(back)).toContain("Earlier conversation [UNCERTAIN]");
+    await Bun.sleep(400);
+    d.keys.pressKey("m");
+    await d.until(() => d.setup.renderer.currentFocusedEditor !== null);
+    // A draft shows only in the conversation it was typed in: it is here, and the new default never shows it.
+    const composer = await d.until((text) => text.includes("Default draft"));
+    expect(boxOf(composer)).toContain("Earlier conversation [UNCERTAIN]");
+    await closeLine(d);
+    d.keys.pressKey("]");
+    await d.until((text) => text.includes("[ASSIGNED]") && !text.includes("Loading conversation"));
+    await Bun.sleep(400);
+    d.keys.pressKey("m");
+    expect(await d.until(() => d.setup.renderer.currentFocusedEditor !== null)).not.toContain("Default draft");
+  } finally { d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
+test("plan 7.12 TUI: a 409 on an archive shows the host's reason and is not sent again", async () => {
+  const own = await startHost();
+  const fetchReal = globalThis.fetch;
+  const archives: unknown[] = [];
+  const spy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    if (init?.method === "POST" && body?.action === "archive") {
+      archives.push(body);
+      return new Response(JSON.stringify({ error: "conversations changed; refresh" }), { status: 409, headers: { "content-type": "application/json" } });
+    }
+    return fetchReal(input, init);
+  }, { preconnect: fetchReal.preconnect }));
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length));
+  try {
+    await d.until((frame) => frame.includes("Earlier conversation [UNCERTAIN]"));
+    await startChat(d, "Plan the weekend launch", "Understood. I will follow that from my next action.");
+    d.keys.pressKey("X");
+    await d.until((frame) => frame.includes("Archive \"Plan the weekend launch\"?"));
+    d.keys.pressKey("y");
+    await d.until((frame) => frame.includes("conversations changed"));
+    await Bun.sleep(300);
+    expect(archives).toHaveLength(1);
+  } finally { spy.mockRestore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);

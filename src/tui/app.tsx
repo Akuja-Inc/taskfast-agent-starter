@@ -3,14 +3,15 @@
 import type { KeyEvent } from "@opentui/core";
 import type { ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard, useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid";
-import { createEffect, createMemo, createSignal, For, Index, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Index, Match, onCleanup, Show, Switch, untrack } from "solid-js";
 import type { ConsoleView } from "../console.js";
+import type { ListPage } from "../core/conversations.js";
 import { consoleDrafts, type DraftOutcome } from "../console-drafts.js";
 import { follow } from "../console-live.js";
 import { markdown, type Block, type List, type Run } from "../console-markdown.js";
 import { consoleSession, type Listing } from "../console-session.js";
-import { FIELDS, fieldValue, initialUi, press, selectedOrder, setField, specError, type Effect, type Field, type MessageMode, type OrderRow, type Ui } from "./keys.js";
-import { clean, environmentBanner, projection, screen, startupScreen, type Screen } from "./screen.js";
+import { answerPick, FIELDS, fieldValue, initialUi, press, selectedOrder, setField, specError, type Effect, type Field, type MessageMode, type OrderRow, type Ui } from "./keys.js";
+import { clean, COLUMN, environmentBanner, filterLine, heading, listing, projection, screen, startupScreen, type Pages, type Screen } from "./screen.js";
 
 const TONE = { development: "#1d4ed8", staging: "#b45309", production: "#b91c1c" };
 const OUTCOME = { ok: "#22c55e", failed: "#f59e0b", uncertain: "#f59e0b", pending: "#9ca3af" };
@@ -30,7 +31,10 @@ export const HELP: [string, string][] = [
   ["f", "freeze spending (asks y/n) / unfreeze"], ["c", "mark the alert checked"], ["R", "ready: run an abandoned event again; stopped: retry startup"], ["x", "starting: cancel startup (not a running agent)"],
   ["a", "show alerts (Settings: add a standing order)"], ["d", "Settings: delete the standing order"], ["e", "Settings: use the kept order edit on the selected order"],
   ["ctrl+s", "Timeline composer: steer; Settings: save and reopen (asks y/n)"], ["esc", "discard the draft, close a line"],
-  ["i", "show the sidebar"], ["?", "this help"], ["q", "quit the TUI; the agents keep running"],
+  ["A", "answer the question the list cursor or the open conversation asks (1-4 pick an offered answer, Enter sends)"], ["X", "archive the open conversation (asks y/n)"],
+  ["[ / ]", "previous / next conversation in the list"], ["n", "new conversation: type its first message, Enter starts it"], ["/", "search conversations by title or task (Enter keeps it, esc clears it)"],
+  ["t", "next job-state filter (All, then each state with rows)"], ["l", "focus the conversation list: j/k move, Enter opens, c marks a Needs you row checked"],
+  ["i", "agent panel (narrow: list, then agent panel, then neither)"], ["?", "this help"], ["q", "quit the TUI; the agents keep running"],
 ];
 
 // A coloured span. @opentui/solid sets only href and style on text nodes, so fg and bg
@@ -88,7 +92,8 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 const time = (ms: number) => (ms ? new Date(ms).toTimeString().slice(0, 5) : "");
 const toggle = (list: string[], key: string) => (list.includes(key) ? list.filter((item) => item !== key) : [...list, key]);
 
-export interface AppProps { origin: string; token: string; open(url: string): void; quit(): void }
+// `start` is the conversation to open first, as a console link's `c` would; without it the first view names the default.
+export interface AppProps { origin: string; token: string; start?: number; open(url: string): void; quit(): void }
 export function App(p: AppProps) {
   const renderer = useRenderer();
   const dims = useTerminalDimensions();
@@ -112,7 +117,21 @@ export function App(p: AppProps) {
   let polling = false;
   const [selectedId, setSelectedId] = createSignal<string>();
   const [startupBusy, setStartupBusy] = createSignal(new Set<string>());
-  const drafts = new Map<string, Pick<Ui, "messageText" | "draft" | "draftLimits">>();
+  const drafts = new Map<string, Pick<Ui, "messageText" | "newText" | "draft" | "draftLimits">>();
+  // The conversation each agent last showed, so switching agents and back returns to it; a message draft per
+  // conversation, and the conversation whose draft is in the composer now.
+  const chosen = new Map<string, number>();
+  const texts = new Map<string, string>();
+  const textKey = (agent: string, conversation: number) => `${agent}\u0000${conversation}`;
+  let textFor: number | undefined;
+  let start = p.start;
+  // The list pages, loaded apart from the view: a pushed view or a conversation switch keeps them.
+  const [pages, setPages] = createSignal<Pages>({});
+  const [listError, setListError] = createSignal("");
+  const seq = { needs: 0, active: 0, done: 0 };
+  let flow = 0;
+  // A `c` the host does not list: the conversation number, while the TUI waits for the operator to pick another.
+  const [missing, setMissing] = createSignal<number>();
   // Standing-order writes, shared with the page: one draft per open line, one write per agent at a time.
   const writes = consoleDrafts({ id: () => crypto.randomUUID(), confirmUnsure: true });
   const [tick, setTick] = createSignal(0);
@@ -152,22 +171,73 @@ export function App(p: AppProps) {
     setUi({ ...ui(), confirm: undefined, editing: undefined });
     const entry = agent();
     if (entry?.state !== "ready") return;
+    open(entry, g);
+  }
+  // Another conversation of the same agent: the list, the agent panel and unsaved order edits stay; the timeline and
+  // the queue wait for the new conversation's own view, and nothing is sent in the meantime.
+  function switchTo() {
+    const entry = agent();
+    if (entry?.state !== "ready") return;
+    stop();
+    const shown = view();
+    if (shown) setView({ ...shown, selected: undefined, timeline: [], queuedMessages: [] });
+    open(entry, gen);
+  }
+  // Reads the selected conversation (`?c=`) and follows its stream. An old reply, stream or poll of an earlier call is ignored.
+  function open(entry: NonNullable<ReturnType<typeof agent>>, g: number) {
+    const f = ++flow;
+    const live = () => current(entry, g) && flow === f;
+    const picked = ui().conversation ?? start;
+    start = undefined;
+    if (picked !== undefined && ui().conversation === undefined) { setUi({ ...ui(), conversation: picked }); textFor = picked; }
+    if (picked !== undefined) chosen.set(entry.id, picked);
+    const hold = missing();
+    const query = picked === undefined ? "" : `?c=${picked}`;
     const revisions = (shown: ConsoleView) => ({ orders: shown.operator.orderRevision, notes: shown.notesRevision });
     const accept = (next: unknown) => {
-      if (!current(entry, g)) return;
+      if (!live()) return;
       const shown = view(), fresh = next as ConsoleView;
       if (shown && !writes.newer(revisions(shown), revisions(fresh))) return;
       writes.viewed("orders", fresh.operator.orders.length);
       touch();
-      setView(fresh);
       setDown(undefined);
+      // The conversation asked for is not listed: keep the list and counts, show no other conversation, and say where the default is.
+      if (hold !== undefined) {
+        setView({ ...fresh, selected: undefined, timeline: [], queuedMessages: [] });
+        setNotice(`Conversation ${hold} is not on this agent's list. The default is conversation ${fresh.conversations.default}: pick it from the list (l, then Enter).`);
+        return;
+      }
+      setView(fresh);
+      // The first view of an agent with no pick names where to start: the conversation that needs you, else the newest active one.
+      // Only this view decides; a later push never moves the operator.
+      if (ui().conversation === undefined && fresh.selected && hold === undefined) {
+        const want = fresh.conversations.default;
+        setUi({ ...ui(), conversation: want ?? fresh.selected.id });
+        textFor = want ?? fresh.selected.id;
+        chosen.set(entry.id, want ?? fresh.selected.id);
+        if (want !== undefined && want !== fresh.selected.id) queueMicrotask(() => { if (live()) switchTo(); });
+      }
     };
-    const fail = (error: unknown) => { if (current(entry, g)) { setView(undefined); setDown(message(error)); } };
-    void api("GET", agentPath(entry.id)).then((next) => {
-      if (!current(entry, g)) return;
+    const fail = (error: unknown) => {
+      if (!live()) return;
+      // A conversation this agent cannot show (the list does not name it: 404; the host has its row but no transcript: 500): drop the pick and keep the list.
+      if (error instanceof ApiError && (error.status === 404 || error.status === 500) && error.message.startsWith("no conversation") && picked !== undefined) {
+        chosen.delete(entry.id);
+        // The draft belongs to the conversation that is gone: keep it there, and leave the composer empty.
+        if (textFor !== undefined) texts.set(textKey(entry.id, textFor), ui().messageText);
+        textFor = undefined;
+        setUi({ ...ui(), conversation: undefined, messageText: "" });
+        setMissing(picked);
+        return open(entry, g);
+      }
+      setView(undefined);
+      setDown(message(error));
+    };
+    void api("GET", agentPath(entry.id) + query).then((next) => {
+      if (!live()) return;
       accept(next);
-      stop = follow(p.origin + agentPath(entry.id) + "/stream", p.token, accept, () => {
-        if (current(entry, g)) void api("GET", agentPath(entry.id)).then(accept, fail);
+      stop = follow(p.origin + agentPath(entry.id) + "/stream" + query, p.token, accept, () => {
+        if (live()) void api("GET", agentPath(entry.id) + query).then(accept, fail);
       });
     }, fail);
   }
@@ -181,9 +251,10 @@ export function App(p: AppProps) {
       let listing: Listing;
       try { listing = session.parseRoster(body); } catch (invalid) {
         const open = agent();
-        const unsaved = !!(ui().messageText || ui().draft || ui().draftLimits || (ui().editing && ui().editing !== "message") || writes.dirty());
+        const unsaved = !!(ui().messageText || ui().newText || ui().draft || ui().draftLimits || (ui().editing && ui().editing !== "message") || writes.dirty());
         if (open) drafts.delete(open.id);
-        setUi({ ...ui(), messageText: "", draft: undefined, draftLimits: undefined });
+        if (open) for (const key of [...texts.keys()]) if (key.startsWith(`${open.id}\u0000`)) texts.delete(key);
+        setUi({ ...ui(), messageText: "", newText: "", draft: undefined, draftLimits: undefined });
         setList(undefined);
         connect();
         setDown(message(invalid));
@@ -192,12 +263,13 @@ export function App(p: AppProps) {
       }
       const before = agent();
       const next = listing.agents.find((entry) => entry.id === selectedId()) ?? listing.agents[0];
-      if (before && before.id !== next?.id) drafts.set(before.id, { messageText: ui().messageText, draft: ui().draft, draftLimits: ui().draftLimits });
+      if (before && before.id !== next?.id) drafts.set(before.id, { messageText: ui().messageText, newText: ui().newText, draft: ui().draft, draftLimits: ui().draftLimits });
       setList(listing);
       if (next?.id !== selectedId()) { picks++; setNotice(""); }
       setSelectedId(next?.id);
       const index = Math.max(0, listing.agents.findIndex((entry) => entry.id === next?.id));
-      setUi(before?.id !== next?.id ? { ...initialUi(index), ...drafts.get(next?.id ?? "") } : { ...ui(), agent: index });
+      if (before?.id !== next?.id) textFor = chosen.get(next?.id ?? "");
+      setUi(before?.id !== next?.id ? { ...initialUi(index), ...drafts.get(next?.id ?? ""), conversation: chosen.get(next?.id ?? "") } : { ...ui(), agent: index });
       if (!session.sameAgent(before, next) || before?.state !== next?.state) connect();
       if (!next) setDown("the host shows no agents");
       else if (next.state !== "ready") setDown(undefined);
@@ -211,13 +283,30 @@ export function App(p: AppProps) {
     if (effect.kind === "notice") return setNotice(effect.text);
     if (effect.kind === "draft" || effect.kind === "carry") return;
     if (effect.kind === "message") return sendMessage(effect.text, effect.mode);
+    if (effect.kind === "create") return createChat(effect.text);
+    if (effect.kind === "answer") return answerQuestion(effect.id, effect.text, effect.revision);
+    if (effect.kind === "list") return refresh(effect.reset);
+    if (effect.kind === "more") return loadList(effect.section, true);
+    if (effect.kind === "conversation") {
+      // Each conversation keeps its own message draft: save the one in the composer, bring back the other's.
+      const who = agentId();
+      if (who && textFor !== undefined) texts.set(textKey(who, textFor), ui().messageText);
+      textFor = effect.id;
+      setUi({ ...ui(), conversation: effect.id, messageText: who ? texts.get(textKey(who, effect.id)) ?? "" : "" });
+      if (who) chosen.set(who, effect.id);
+      setNotice("");
+      setMissing(undefined);
+      return switchTo();
+    }
     if (effect.kind === "quit") { stop(); renderer.destroy(); return p.quit(); }
     if (effect.kind === "open") return p.open(effect.url);
     if (effect.kind === "retry") { connect(); return pollRoster(); }
     if (effect.kind === "agent") {
       picks++;
       setSelectedId(list()?.agents[effect.index]?.id);
-      setUi({ ...ui(), ...drafts.get(agentId() ?? "") });
+      setMissing(undefined);
+      textFor = chosen.get(agentId() ?? "");
+      setUi({ ...ui(), ...drafts.get(agentId() ?? ""), conversation: chosen.get(agentId() ?? "") });
       setNotice("");
       setLost("");
       return connect();
@@ -237,12 +326,14 @@ export function App(p: AppProps) {
     const entry = agent(), epoch = gen;
     const id = entry?.id;
     if (!id || entry?.state !== "ready" || !view()) return setNotice("Not sent: the agent is not ready.");
+    if (!view()!.selected) return setNotice("Wait for the conversation to load.");
     const requestId = (prefix: string) => effect.action.startsWith(prefix) ? decodeURIComponent(effect.action.slice(prefix.length)) : undefined;
     const steerId = effect.method === "POST" ? requestId("steer/") : undefined;
     const withdrawId = effect.method === "DELETE" ? requestId("messages/") : undefined;
     if (steerId !== undefined || withdrawId !== undefined) {
       const before = view()?.queuedMessages ?? [];
-      const result = steerId !== undefined ? await session.steer(id, steerId) : await session.withdraw(id, withdrawId!);
+      const conversation = view()?.selected?.id;
+      const result = steerId !== undefined ? await session.steer(id, steerId, conversation) : await session.withdraw(id, withdrawId!, conversation);
       if (result.status === "skipped" || !current(entry, epoch)) return;
       if (result.status === "failed") return setNotice(result.reason);
       if (result.status === "late") return setNotice("The agent already has this message.");
@@ -256,7 +347,7 @@ export function App(p: AppProps) {
         setUi({ ...ui(), panel: next ? "queue" : "timeline", queuedRequestId: next });
       }
       if (shown) setView({ ...shown, queuedMessages: after });
-      if (session.retire(id, withdrawId!)) withdrawn.add(withdrawId!);
+      if (session.retire(id, withdrawId!, conversation)) withdrawn.add(withdrawId!);
       return setNotice("Message withdrawn.");
     }
     if (effect.action.startsWith("orders/")) return changeOrders(effect.method, effect.action, effect.body);
@@ -288,21 +379,116 @@ export function App(p: AppProps) {
     const entry = agent(), pick = picks;
     const id = entry?.id;
     if (!id || entry?.state !== "ready" || !view()) return setNotice("Not queued: the agent is not ready. Your draft is kept.");
+    // The message goes to the conversation on screen, named in the request; none is on screen while one loads.
+    const conversation = view()!.selected?.id;
+    if (conversation === undefined) return setNotice("Not queued: the conversation is loading. Your draft is kept.");
     const label = `#${++sends} "${text.trim().slice(0, 12)}${text.trim().length > 12 ? "…" : ""}"`;
-    const sent = await session.send(id, text, mode);
+    const sent = await session.send(id, text, mode, conversation);
     if (sent.status === "skipped") return;
     const gone = withdrawn.delete(sent.attempt.requestId);
-    if (gone) session.retire(id, sent.attempt.requestId);
+    if (gone) session.retire(id, sent.attempt.requestId, conversation);
     if (sent.status === "failed") { if (!gone && !closed && selectedId() === id && pick === picks) showResult(`${label}: ${sent.reason}`); return; }
     const { attempt } = sent;
     // Admission belongs to this agent even if selection changed while awaiting ACK.
     // Keep the Settings draft, other agents' drafts and any newer message text.
     const saved = drafts.get(id);
-    if (saved?.messageText.trim() === attempt.text) drafts.set(id, { ...saved, messageText: "" });
-    if (!closed && agentId() === id && ui().messageText.trim() === attempt.text) setUi({ ...ui(), editing: undefined, messageText: "" });
+    if (saved?.messageText.trim() === attempt.text && textFor === conversation) drafts.set(id, { ...saved, messageText: "" });
+    if (texts.get(textKey(id, conversation))?.trim() === attempt.text) texts.delete(textKey(id, conversation));
+    if (!closed && agentId() === id && textFor === conversation && ui().messageText.trim() === attempt.text) setUi({ ...ui(), editing: undefined, messageText: "" });
     if (gone || closed || selectedId() !== id || pick !== picks) return;
     showResult(attempt.mode === "steer" ? `Steer queued for ${label}; read after the current tool round, or on resume.` : `Follow-up queued for ${label}; read on the next run, or on resume.`);
   }
+  // A new operator chat. The request ID stays with the text until the host answers, so a retry after a lost reply makes
+  // no second conversation; the text stays in the line until it is made.
+  const starting = new Set<string>();
+  const startIds = new Map<string, string>();
+  async function createChat(text: string) {
+    const entry = agent(), id = entry?.id;
+    if (!id || entry?.state !== "ready" || !view()) return setNotice("Not started: the agent is not ready. Your text is kept.");
+    const attempt = `${id}\u0000${text}`;
+    if (starting.has(attempt)) return;
+    starting.add(attempt);
+    const requestId = startIds.get(attempt) ?? crypto.randomUUID();
+    startIds.set(attempt, requestId);
+    try {
+      const made = await api("POST", `${agentPath(id)}/conversations`, { requestId, text }) as { id?: unknown };
+      if (typeof made?.id !== "number") throw new Error("The host named no conversation.");
+      startIds.delete(attempt);
+      if (closed || agentId() !== id) return;
+      if (ui().newText.trim() === text) setUi({ ...ui(), newText: "", editing: undefined });
+      setUi({ ...ui(), cursor: undefined, reply: 0, open: [], raw: [], queuedRequestId: undefined, panel: ui().panel === "queue" ? "timeline" : ui().panel });
+      void run({ kind: "conversation", id: made.id });
+    } catch (error) { if (!closed && agentId() === id) setNotice(`Not started: ${message(error)}. Your text is kept.`); }
+    finally { starting.delete(attempt); }
+  }
+  // An answer to a question. The request ID stays with the text until the host answers, so a retry after a lost reply
+  // is admitted once. A refusal (a stale list revision, say) is a notice: nothing is sent again until the operator presses Enter.
+  const answering = new Set<string>();
+  const answerIds = new Map<string, string>();
+  async function answerQuestion(conversation: number, text: string, revision: number) {
+    const entry = agent(), id = entry?.id;
+    if (!id || entry?.state !== "ready") return setNotice("Not sent: the agent is not ready. Your answer is kept.");
+    const attempt = `${id}\u0000${conversation}\u0000${text}`;
+    if (answering.has(attempt)) return;
+    answering.add(attempt);
+    const requestId = answerIds.get(attempt) ?? crypto.randomUUID();
+    answerIds.set(attempt, requestId);
+    try {
+      await api("POST", `${agentPath(id)}/conversations/${conversation}`, { action: "answer", requestId, text, revision });
+      answerIds.delete(attempt);
+      if (closed || agentId() !== id) return;
+      if (ui().answer?.id === conversation && ui().answer?.text.trim() === text) setUi({ ...ui(), editing: undefined, answer: undefined });
+      setNotice("Answered. The agent reads it on its next run.");
+    } catch (error) { if (!closed && agentId() === id) setNotice(error instanceof ApiError && error.status === 409 ? `Not sent: ${error.message}. Enter sends it again.` : `Not sent: ${message(error)}. Your answer is kept.`); }
+    finally { answering.delete(attempt); }
+  }
+  // The list's pages, one request per section; a newer request for a section, or another agent, drops an older answer.
+  const filtered = () => !!(ui().q.trim() || ui().state);
+  async function loadList(section: "needs" | "active" | "done", more = false) {
+    const entry = agent();
+    if (!entry || entry.state !== "ready") return;
+    const n = ++seq[section], shown = more ? pages()[section] : undefined;
+    const query = new URLSearchParams({ section });
+    if (ui().q.trim()) query.set("q", ui().q.trim());
+    if (ui().state) query.set("state", ui().state);
+    if (shown?.next) query.set("cursor", shown.next);
+    try {
+      const body = await api("GET", `${agentPath(entry.id)}/conversations?${query}`) as ListPage;
+      if (!Array.isArray(body?.rows)) throw new Error("The host sent no list.");
+      if (n !== seq[section] || closed || agentId() !== entry.id) return;
+      setPages({ ...pages(), [section]: { ...body, rows: [...(shown?.rows ?? []), ...body.rows] } });
+      setListError("");
+    } catch (error) { if (n === seq[section] && !closed && agentId() === entry.id) setListError(`Could not load the list. ${message(error)}`); }
+  }
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(searchTimer));
+  // A new filter or search drops every page; a fold only loads Done when it first opens.
+  function refresh(reset: boolean) {
+    clearTimeout(searchTimer);
+    const folded = ui().folds.today || ui().folds.earlier;
+    if (!reset) { if (folded && !pages().done) void loadList("done"); return; }
+    seq.needs++; seq.active++; seq.done++;
+    setPages({});
+    if (filtered()) void loadList("needs");
+    void loadList("active");
+    if (folded) void loadList("done");
+  }
+  const searching = (text: string) => { setUi({ ...ui(), q: text }); clearTimeout(searchTimer); searchTimer = setTimeout(() => refresh(true), 250); };
+  // The list reloads when the pushed list revision moves, and starts over for another agent or generation.
+  let listFor = "", listRevision = -1;
+  createEffect(() => {
+    const revision = view()?.conversations?.revision, entry = agent();
+    if (revision === undefined || !entry) return;
+    const key = `${entry.id}/${entry.generation}`;
+    if (key !== listFor) { listFor = key; listRevision = -1; seq.needs++; seq.active++; seq.done++; setPages({}); setListError(""); }
+    if (revision === listRevision) return;
+    listRevision = revision;
+    untrack(() => {
+      if (filtered()) void loadList("needs");
+      void loadList("active");
+      if (ui().folds.today || ui().folds.earlier) void loadList("done");
+    });
+  });
   async function changeOrders(method: string, action: string, body?: unknown, draftId?: string, confirmed = false) {
     const entry = agent(), epoch = gen, id = entry?.id;
     if (!id || entry?.state !== "ready" || !view()) return setNotice("Not sent: the agent is not ready.");
@@ -353,13 +539,18 @@ export function App(p: AppProps) {
   useKeyboard((event) => {
     const key = keyName(event);
     const id = agentId();
-    if (id) drafts.set(id, { messageText: ui().messageText, draft: ui().draft, draftLimits: ui().draftLimits });
+    if (id) drafts.set(id, { messageText: ui().messageText, newText: ui().newText, draft: ui().draft, draftLimits: ui().draftLimits });
     if (ui().editing) {
       if (ui().editing === "message" && ui().tab === "timeline" && (key === "ctrl+s" || key === "enter")) {
         // Global listeners run before focused renderables. Consume the shortcut so
         // OpenTUI neither swallows Ctrl+S nor inserts its control byte into the draft.
         event.preventDefault();
-        const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy());
+        const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy(), { narrow: narrow(), pages: pages() });
+        if (next.effect) void run(next.effect);
+      } else if ((ui().editing === "new" || ui().editing === "search" || ui().editing === "answer") && view() && (key === "enter" || key === "escape" || answerPick(ui(), key) !== undefined)) {
+        event.preventDefault();
+        const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy(), { narrow: narrow(), pages: pages() });
+        setUi(next.ui);
         if (next.effect) void run(next.effect);
       } else if (key === "ctrl+r" && ui().editing === "order") {
         event.preventDefault();
@@ -375,7 +566,7 @@ export function App(p: AppProps) {
       return;
     }
     if (key === "escape" && ui().tab === "settings" && !ui().confirm && !ui().help && kept()) { writes.cancel(kept()!.id); touch(); return; }
-    const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy());
+    const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy(), { narrow: narrow(), pages: pages() });
     if (next.effect?.kind === "draft" && !openDraft(next.effect.row)) return;
     if (next.effect?.kind === "carry") {
       event.preventDefault();
@@ -390,6 +581,14 @@ export function App(p: AppProps) {
 
   const drawn = createMemo(() => { const current = view(); return current && screen(current, dims().width); });
   const narrow = () => drawn()?.narrow ?? false;
+  const mainWidth = () => dims().width - (narrow() ? 0 : COLUMN) - (!narrow() && ui().sidebar ? 42 : 0) - 2;
+  const head = createMemo(() => heading(view()?.selected, mainWidth(), new Date(), missing() !== undefined));
+  const rows = createMemo(() => {
+    const shown = view();
+    return shown ? listing(shown, { pages: pages(), q: ui().q, state: ui().state, folds: ui().folds, open: ui().conversation ?? shown.selected?.id, cursor: ui().cursor, focused: ui().panel === "list", width: narrow() ? dims().width : COLUMN }) : [];
+  });
+  let listScroll: ScrollBoxRenderable | undefined;
+  createEffect(() => { const at = ui().cursor; if (at && ui().panel === "list" && listScroll) listScroll.scrollChildIntoView(`list-${at}`); });
   const items = createMemo(() => (drawn()?.turns ?? []).flatMap((turn) => (turn.replies.length ? turn.replies.map((reply) => reply.key) : [turn.key])));
   const selected = () => items()[Math.max(0, Math.min(ui().reply, items().length - 1))];
   let scroll: ScrollBoxRenderable | undefined;
@@ -436,7 +635,8 @@ export function App(p: AppProps) {
     const current = view(), id = agentId();
     if (!current || !id) return;
     // The session forgets rows the stream removed. A withdrawal it names leaves the selection.
-    const gone = session.observe(id, current.queuedMessages);
+    if (!current.selected) return;
+    const gone = session.observe(id, current.queuedMessages, current.selected.id);
     const selected = ui().queuedRequestId;
     if (ui().panel === "queue" && selected && gone.includes(selected)) setUi({ ...ui(), panel: "timeline", queuedRequestId: undefined });
   });
@@ -475,7 +675,7 @@ export function App(p: AppProps) {
                 <Span fg={MUTED}>‹ </Span><b>{clean(agent()?.id ?? "")}</b>{` (${clean(agent()?.role ?? "")})`}<Span fg={MUTED}> ›   </Span>
                 <Span fg={ui().tab === "timeline" ? ACCENT : MUTED}>{ui().tab === "timeline" ? "[1 Timeline]" : " 1 Timeline "}</Span>
                 <Span fg={ui().tab === "settings" ? ACCENT : MUTED}>{ui().tab === "settings" ? "[2 Settings]" : " 2 Settings "}</Span>
-                <Span fg={view()?.operator.paused ? WARN : OK}>{`   ● ${s().state}`}</Span>
+                <Span fg={view()?.operator.paused ? WARN : OK}>{`   ● ${s().state}${s().slots}`}</Span>
                 {`   spend ${s().spend.today}${s().spend.limit ? ` of ${s().spend.limit}` : ""}`}<Span fg={MUTED}>{"   ? help"}</Span>
               </text>
             </box>
@@ -488,7 +688,7 @@ export function App(p: AppProps) {
             <Show when={ui().confirm}>
               {(confirm: () => NonNullable<Ui["confirm"]>) => (
                 <box flexDirection="column" flexShrink={0} border borderColor={WARN} title=" Confirm " paddingX={1}>
-                  <Show when={confirm().kind === "freeze"} fallback={<text>Save agent.json and reopen only this agent? Saving mid-turn records a write in flight as uncertain.</text>}>
+                  <Show when={confirm().kind === "freeze"} fallback={<Show when={confirm().kind === "archive"} fallback={<text>Save agent.json and reopen only this agent? Saving mid-turn records a write in flight as uncertain.</text>}><text>{`Archive "${clean((confirm() as { title: string }).title)}"? It leaves the list and becomes read-only.`}</text></Show>}>
                     <text>{s().freeze.confirm}</text>
                   </Show>
                   <For each={(() => { const c = confirm(); return c.kind === "save" ? c.lines : []; })()}>{(line) => <text fg={WARN}>{`Confirm spending change: ${line}`}</text>}</For>
@@ -504,6 +704,35 @@ export function App(p: AppProps) {
             </Show>
             <Show when={!ui().help && ui().tab === "timeline"}>
               <box flexDirection={narrow() ? "column" : "row"} flexGrow={1} minHeight={0}>
+                <Show when={!narrow() || ui().listOpen}>
+                  <box flexDirection="column" flexShrink={0} height={narrow() ? "40%" : undefined} width={narrow() ? "100%" : COLUMN} border borderColor={ui().panel === "list" ? ACCENT : MUTED} title=" Conversations · n new ">
+                    <box flexShrink={0} flexDirection="column" paddingX={1}>
+                      <Show when={ui().editing === "search"} fallback={<text wrapMode="none" truncate fg={ui().q ? undefined : MUTED}>{`/ ${clean(ui().q) || "Search jobs"}`}</text>}>
+                        <box flexDirection="row" height={1}><text>/ </text><input focused flexGrow={1} placeholder="Search jobs" value={untrack(() => ui().q)} onInput={searching} /></box>
+                      </Show>
+                      <text wrapMode="none" truncate fg={ui().state ? ACCENT : MUTED}>{view() ? filterLine(view()!, ui().state, narrow() ? dims().width : COLUMN) : ""}</text>
+                    </box>
+                    <scrollbox ref={(box: ScrollBoxRenderable) => { listScroll = box; }} flexGrow={1} paddingX={1}>
+                      <For each={rows()}>{(item) => (
+                        <Switch>
+                          <Match when={item.kind === "band" && item}>{(band) => <text wrapMode="none" truncate>{" "}<b>{band().text}</b></text>}</Match>
+                          <Match when={item.kind === "note" && item}>{(note) => <text wrapMode="none" truncate fg={MUTED}>{`  ${note().text}`}</text>}</Match>
+                          <Match when={(item.kind === "fold" || item.kind === "more") && item}>{(line) => <box id={`list-${(line() as { key: string }).key}`}><text wrapMode="none" truncate fg={(line() as { cursor: boolean }).cursor ? ACCENT : MUTED}>{`${(line() as { cursor: boolean }).cursor ? "▶ " : "  "}${line().text}`}</text></box>}</Match>
+                          <Match when={item.kind === "row" && item}>{(entry) => {
+                            const r = () => entry() as Extract<typeof item, { kind: "row" }>;
+                            return (
+                              <box id={`list-${r().key}`} flexDirection="column" backgroundColor={r().open ? SELECTED : undefined}>
+                                <text wrapMode="none" truncate><Span fg={r().bang === "bad" ? BAD : r().bang === "warn" ? WARN : r().cursor ? ACCENT : undefined}>{r().lead}</Span>{r().title}{r().gap}<Span fg={r().live ? OK : MUTED}>{r().right}</Span></text>
+                                <text wrapMode="none" truncate fg={r().bang ? WARN : MUTED}>{r().sub}</text>
+                              </box>
+                            );
+                          }}</Match>
+                        </Switch>
+                      )}</For>
+                      <Show when={listError()}><text fg={WARN}>{listError()}</text></Show>
+                    </scrollbox>
+                  </box>
+                </Show>
                 <box flexDirection="column" flexGrow={1} minHeight={5}>
                   <Show when={s().attention.length > 0 && (!narrow() || ui().alerts)}>
                     <box flexDirection="column" flexShrink={0} border borderColor={ui().panel === "attention" ? ACCENT : WARN} title={` Needs attention · ${s().attention.length} `} paddingX={1}>
@@ -519,7 +748,11 @@ export function App(p: AppProps) {
                       )}</For>
                     </box>
                   </Show>
-                  <scrollbox ref={(box: ScrollBoxRenderable) => { scroll = box; }} flexGrow={1} border borderColor={ui().panel === "timeline" ? ACCENT : MUTED} title=" Timeline " stickyScroll stickyStart="bottom">
+                  <box flexDirection="column" flexGrow={1} border borderColor={ui().panel === "timeline" ? ACCENT : MUTED} title={` ${head().title} `}>
+                    <Show when={head().facts.length || head().note}>
+                      <box flexShrink={0} flexDirection="column" paddingX={1}><For each={head().facts}>{(line) => <text wrapMode="none" truncate fg={MUTED}>{line}</text>}</For><Show when={head().note}><text fg={WARN}>{head().note}</text></Show></box>
+                    </Show>
+                  <scrollbox ref={(box: ScrollBoxRenderable) => { scroll = box; }} flexGrow={1} stickyScroll stickyStart="bottom">
                     <For each={s().turns}>{(turn) => (
                       <box flexDirection="column" paddingX={1} marginBottom={1}>
                         <text><Span fg={TAG[turn.tag]}><b>{turn.tag}</b></Span><Span fg={MUTED}>{`  ${time(turn.at)}  `}</Span><Show when={turn.link} fallback={turn.title}><a href={turn.link!}>{turn.title}</a></Show></text>
@@ -561,13 +794,18 @@ export function App(p: AppProps) {
                       </box>
                     )}</For>
                   </scrollbox>
-                  <box height={3} flexShrink={0} border borderColor={ui().editing === "message" ? ACCENT : MUTED} title=" Message · Enter follow-up · Ctrl+S steer " paddingX={1}>
-                    <Show when={ui().editing === "message"} fallback={<text fg={MUTED}>{`m to write to ${clean(view()?.id ?? "the agent")}; Enter next run / Ctrl+S after tool round`}</text>}>
-                      <input focused placeholder="Your message to the agent" value={ui().messageText} onInput={(text: string) => setUi({ ...ui(), messageText: text })} />
+                  </box>
+                  <box height={3} flexShrink={0} border borderColor={ui().editing === "message" || ui().editing === "new" || ui().editing === "answer" ? ACCENT : MUTED} title={ui().editing === "new" ? " New conversation · Enter start · esc close " : ui().editing === "answer" ? ` Answer${ui().answer?.options.length ? ` · 1-${ui().answer!.options.length} pick` : ""} · Enter send · esc close ` : " Message · Enter follow-up · Ctrl+S steer "} paddingX={1}>
+                    <Show when={ui().editing === "message" || ui().editing === "new" || ui().editing === "answer"} fallback={<text fg={MUTED}>{`m to write to ${clean(view()?.id ?? "the agent")}; Enter next run / Ctrl+S after tool round`}</text>}>
+                      <Show when={ui().editing === "answer"} fallback={<Show when={ui().editing === "new"} fallback={<input focused placeholder="Your message to the agent" value={ui().messageText} onInput={(text: string) => setUi({ ...ui(), messageText: text })} />}>
+                        <input focused placeholder="First message of the new conversation" value={ui().newText} onInput={(text: string) => setUi({ ...ui(), newText: text })} />
+                      </Show>}>
+                        <input focused placeholder="Your answer" value={ui().answer?.text ?? ""} onInput={(text: string) => { const open = ui().answer; if (open) setUi({ ...ui(), answer: { ...open, text } }); }} />
+                      </Show>
                     </Show>
                   </box>
                 </box>
-                <Show when={!narrow() || ui().sidebar}>
+                <Show when={ui().sidebar}>
                   <scrollbox ref={(box: ScrollBoxRenderable) => { sidebarScroll = box; }} flexShrink={0} height={narrow() ? "50%" : undefined} width={narrow() ? "100%" : 42} border borderColor={ui().panel === "queue" ? ACCENT : MUTED} title=" Agent " paddingX={1}>
                     <text fg={ui().panel === "queue" ? ACCENT : undefined}><b>{`Queued messages · ${s().sidebar.queued.length}`}</b></text>
                     <text fg={MUTED}>Tab focus · j/k select · w withdraw</text>
@@ -649,8 +887,8 @@ export function App(p: AppProps) {
               <text fg={MUTED}>{(ui().tab === "settings"
                 ? "tab orders/fields · j/k move · a add · d delete · e use edit · enter edit · ctrl+s save · esc discard · 1 timeline · ? help · q quit"
                 : narrow()
-                ? `i sidebar · Tab queue · s steer · w withdraw · a alerts (${s().attention.length}) · m message · p pause · ? help · q quit`
-                : "j/k move · enter calls · r raw · o open · m message · Tab queue · s steer · w withdraw · p pause · f freeze · ? help · q quit")}</text>
+                ? `[ ] conv · n new · i list/agent · A answer · X archive · a alerts (${s().attention.length}) · ? help · q quit`
+                : "[ ] conversation · n new · / search · t filter · enter open · m message · A answer · X archive · i agent · ? help · q quit")}</text>
             </box>
           </>
         )}

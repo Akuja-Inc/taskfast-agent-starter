@@ -108,18 +108,27 @@ try {
         const asked = textOf(messages.findLast((m) => m.role === "user"));
         if (asked.includes("[seed:checkin]")) return messages.at(-1).role === "toolResult" ? afterTools : toolCalls;
         if (asked.includes("[seed:bid]")) return markdown;
+      // A chat that carries [ask] makes the model ask its operator once, then carry on: the question is the chat's Needs-you note.
+      if (asked.includes("[ask]")) return messages.at(-1).role === "toolResult" ? fauxAssistantMessage("Thanks, I will use your answer.") : fauxAssistantMessage([fauxToolCall("ask_operator", { question: "Translate the names only, or ask the poster?", options: "Names only|Ask the poster" }, { id: "q1" })], { stopReason: "toolUse" });
+        // The real check-in (agent.ping) and the real bid.created event each open a conversation of their own; neither may touch a keyed write.
+        if (asked.includes("Marketplace event:")) return fauxAssistantMessage("New bid on the copywriting job. I will leave it to the earlier conversation, where the acceptance is still uncertain.");
+        if (asked.includes("pursue the goals in your instructions")) return messages.at(-1).role === "toolResult" ? fauxAssistantMessage("Checked the marketplace: two open tasks, nothing new to bid on.") : fauxAssistantMessage([fauxToolCall("task_list", {}, { id: "k1" })], { stopReason: "toolUse" });
         return fauxAssistantMessage("Understood. I will follow that from my next action.");
       };
       faux.setResponses(id === "shop" ? Array.from({ length: 500 }, () => respond) : script);
       const agent = await openMarketplaceAgent({ spec: { ...spec, model: "faux:test" }, runtime, storePath, models, command, log: (line) => process.stdout.write(`${id}: ${line}\n`) });
       // Queue the scripted work before the console can read the root conversation.
       if (id === "shop") for (const [n, text] of SEEDS.entries()) await agent.operator.message({ requestId: `seed-${n}`, text });
+      // No ping here: the slot pings once as it opens, which opens the one real check-in conversation.
       return agent;
     },
-    // The stream connects at once and stays quiet: the scripted work arrives as the shop's seed messages.
+    // The stream connects at once and delivers one real event a moment later, which opens a job conversation.
     listen: ({ deliver, log, onStatus }) => {
       onStatus("connected");
-      return { close: async () => {} };
+      const timer = setTimeout(() => {
+        deliver({ event_id: "e1", event: "bid.created", task_id: OTHER }).catch((error) => log(`delivery failed: ${error instanceof Error ? error.message : String(error)}`));
+      }, 1500);
+      return { close: async () => clearTimeout(timer) };
     },
   });
 } finally {

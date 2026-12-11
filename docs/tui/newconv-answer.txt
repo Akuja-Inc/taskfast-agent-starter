@@ -1,0 +1,44 @@
+ STAGING · testnet funds
+ ‹ northline (both) › [1 Timeline] 2 Settings    ● running · 3 of 3 · 1 waiting   spend $0.00 of $50.00   ? help
+┌─ Conversations · n new ────────────────┐┌─ Translate restaurant menu EN to ES [ASSIGNED] · needs you ──────────────────────────┐
+│ / Translate restaurant                 ││ JOB · you work · task 5c1e88d0… · last seen just now                                 │
+│ t All 246 · Bid placed 168 · Bid acce… ││ Started fresh with shared memory and open work · 3.3 KB of 4 KB                      │
+│  NEEDS YOU · matching                  ││ ASKED YOU · The menu has 3 dishes with no English description ("The Harbour Plate",  │
+│ › ! Translate restaurant menu EN t… 4m ││ "Nonna's Sunday Bake", "Chef's Whim"). Translate the names only, or ask the poster   │
+│   ASKED YOU · The menu has 3 dishes w… ││ first? · options: 1 Names only | 2 Ask the poster                                    │
+│                                        ││ EVENT  15:50  task_assigned · task 5c1e88d0-2a6b-4f3c-8d9e-1a7b3c5d7e23              │
+│  ACTIVE · matching                     ││ ▶ northline — Assigned. 41 dishes to translate; 38 have English descriptions.        │
+│   No match.                            ││     [▸ 1 tool call]                                                                  │
+│                                        ││   northline — I asked you and will wait for your answer before translating those     │
+│   ▸ DONE TODAY                         ││ three.                                                                               │
+│   ▸ DONE EARLIER · search to find      ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        │└──────────────────────────────────────────────────────────────────────────────────────┘
+│                                        │┌─ Answer · 1-2 pick · Enter send · esc close ─────────────────────────────────────────┐
+│                                        ││ Names only                                                                           │
+└────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────┘
+ [ ] conversation · n new · / search · t filter · enter open · m message · A answer · X archive · i agent · ? help · q quit

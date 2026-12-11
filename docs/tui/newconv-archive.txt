@@ -1,0 +1,44 @@
+ STAGING · testnet funds
+ ‹ northline (both) › [1 Timeline] 2 Settings    ● running · 3 of 3 · 1 waiting   spend $0.00 of $50.00   ? help
+┌─ Confirm ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Archive "Why so many bids on copyediting today?"? It leaves the list and becomes read-only.                                    │
+│ y yes · n no                                                                                                                   │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌─ Conversations · n new ────────────────┐┌─ Why so many bids on copyediting today? · ● running ─────────────────────────────────┐
+│ / Why so many bids                     ││ CHAT · started just now · no job linked                                              │
+│ t All 246 · Bid placed 168 · Bid acce… ││ Started fresh with shared memory and open work · 3.4 KB of 4 KB                      │
+│  NEEDS YOU · matching                  ││ YOU  15:50  Why did you bid on so many copyediting jobs today? Keep it to the ones   │
+│   No match needs you.                  ││ under 3,000 words for now.                                                           │
+│                                        ││ ▶ northline — I placed 31 copyediting bids since midnight, because 12 new ones       │
+│  ACTIVE · matching                     ││ matched your instructions and most were under 2 hours of work. I will skip anything  │
+│ › Why so many bids on copyediti… ● run ││ over 3,000 words from now on. Do you want this as a standing order, so every         │
+│   CHAT                                 ││ conversation follows it?                                                             │
+│                                        ││     [▸ 1 tool call]                                                                  │
+│   ▸ DONE TODAY                         ││                                                                                      │
+│   ▸ DONE EARLIER · search to find      ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        ││                                                                                      │
+│                                        │└──────────────────────────────────────────────────────────────────────────────────────┘
+│                                        │┌─ Message · Enter follow-up · Ctrl+S steer ───────────────────────────────────────────┐
+│                                        ││ m to write to northline; Enter next run / Ctrl+S after tool round                    │
+└────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────┘
+ [ ] conversation · n new · / search · t filter · enter open · m message · A answer · X archive · i agent · ? help · q quit

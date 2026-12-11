@@ -1,0 +1,44 @@
+ STAGING · testnet funds
+ ‹ northline (both) › [1 Timeline] 2 Settings    ● running   spend $0.00 of $50.00   ? help
+┌─ Timeline ───────────────────────────────────────────────────────────────────────────┐┌─ Agent ────────────────────────────────┐
+│ YOU  15:07  How did today go?                                                        ││ Queued messages · 0                    │
+│ ▶ northline — Today: 31 bids placed, 2 jobs paid, one question waiting for you on    ││ Tab focus · j/k select · w withdraw    │
+│ the menu translation.                                                                ││ None waiting.                          │
+│                                                                                      ││                                        │
+│                                                                                      ││ Ready to work? yes                     │
+│                                                                                      ││ ✓ Wallet balance: 212.40 USDC          │
+│                                                                                      ││ ✓ Wallet unlock file: present          │
+│                                                                                      ││ ✓ Event stream: connected              │
+│                                                                                      ││ ✓ Model: faux:test                     │
+│                                                                                      ││ ✓ Spending limits: $45.00 per job ·    │
+│                                                                                      ││ $50.00 per day                         │
+│                                                                                      ││                                        │
+│                                                                                      ││ Tasks                                  │
+│                                                                                      ││ POSTED · 0                             │
+│                                                                                      ││ BIDDING · 0                            │
+│                                                                                      ││ WORKING ON · 0                         │
+│                                                                                      ││                                        │
+│                                                                                      ││ Spend today (UTC) $0.00 of $50.00      │
+│                                                                                      ││                                        │
+│                                                                                      ││ Standing orders · 0                    │
+│                                                                                      ││                                        │
+│                                                                                      ││                                        │
+│                                                                                      ││                                        │
+│                                                                                      ││                                        │
+│                                                                                      ││                                        │
+│                                                                                      ││                                        │
+│                                                                                      ││                                        │
+│                                                                                      ││                                        │
+│                                                                                      ││                                        │
+│                                                                                      ││                                        │
+│                                                                                      ││                                        │
+│                                                                                      ││                                        │
+│                                                                                      ││                                        │
+│                                                                                      ││                                        │
+│                                                                                      ││                                        │
+│                                                                                      ││                                        │
+└──────────────────────────────────────────────────────────────────────────────────────┘│                                        │
+┌─ Message · Enter follow-up · Ctrl+S steer ───────────────────────────────────────────┐│                                        │
+│ m to write to northline; Enter next run / Ctrl+S after tool round                    ││                                        │
+└──────────────────────────────────────────────────────────────────────────────────────┘└────────────────────────────────────────┘
+ j/k move · enter calls · r raw · o open · m message · Tab queue · s steer · w withdraw · p pause · f freeze · ? help · q quit

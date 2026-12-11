@@ -4,12 +4,12 @@
 import type { AgentRosterEntry, StartupAction } from "../console-lifecycle.js";
 import type { ConsoleView } from "../console.js";
 import type { AgentSpec } from "../core/types.js";
-import { projection, screen } from "./screen.js";
+import { chips, clean, listing, projection, screen, stops, taskLink, visibleIds, type Folds, type ListItem, type Pages } from "./screen.js";
 
 export interface Ui {
   tab: "timeline" | "settings";
   agent: number;
-  panel: "timeline" | "attention" | "queue" | "orders" | "fields";
+  panel: "list" | "timeline" | "attention" | "queue" | "orders" | "fields";
   // Never fall back to an index when a selected message leaves during a refresh.
   queuedRequestId?: string;
   // Selected timeline item (a reply, or a turn without one) and alert.
@@ -19,14 +19,25 @@ export interface Ui {
   open: string[];
   raw: string[];
   // A question waiting for y or n.
-  confirm?: { kind: "freeze" } | { kind: "save"; lines: string[] };
+  confirm?: { kind: "freeze" } | { kind: "save"; lines: string[] } | { kind: "archive"; id: number; title: string };
   help: boolean;
-  // Narrow terminals fold these away.
+  // Narrow terminals fold these away: the agent panel, the conversation list and the alerts. Wide ones always show the list.
   sidebar: boolean;
+  listOpen: boolean;
   alerts: boolean;
+  // The conversation shown; none until the first view names the default. The list's cursor is a stop key (`needs:5`, `fold:today`).
+  conversation?: number;
+  cursor?: string;
+  // Search text, the job-state filter and the folded sections of the list.
+  q: string;
+  state: string;
+  folds: Folds;
   // Which line has the keyboard. The message composer also handles Ctrl+S.
-  editing?: "message" | "order" | "orderEdit" | Field;
+  editing?: "message" | "new" | "search" | "answer" | "order" | "orderEdit" | Field;
   messageText: string;
+  newText: string;
+  // The question being answered: its conversation, the options it offers, and the text typed so far.
+  answer?: { id: number; options: string[]; text: string };
   // Settings: selected order and field, and the agent file being edited.
   order: { index: number; revision: number };
   field: number;
@@ -41,11 +52,17 @@ export type Effect =
   | { kind: "message"; text: string; mode: MessageMode }
   | { kind: "open"; url: string }
   | { kind: "agent"; index: number }
+  | { kind: "conversation"; id: number }
+  // `reset` drops the pages already loaded: a new filter or search; a fold only loads Done.
+  | { kind: "list"; reset: boolean }
+  | { kind: "more"; section: "active" | "done" }
+  | { kind: "create"; text: string }
+  | { kind: "answer"; id: number; text: string; revision: number }
   | { kind: "startup"; intent: StartupAction }
   | { kind: "retry" }
   | { kind: "quit" };
 export type OrderRow = { index: number; expect: string; revision: number };
-export const initialUi = (agent = 0): Ui => ({ agent, tab: "timeline", panel: "timeline", reply: 0, alert: 0, open: [], raw: [], help: false, sidebar: false, alerts: false, order: { index: 0, revision: -1 }, field: 0, messageText: "" });
+export const initialUi = (agent = 0): Ui => ({ agent, tab: "timeline", panel: "timeline", reply: 0, alert: 0, open: [], raw: [], help: false, sidebar: false, listOpen: false, alerts: false, q: "", state: "", folds: { today: false, earlier: false }, order: { index: 0, revision: -1 }, field: 0, messageText: "", newText: "" });
 
 export type MessageMode = ConsoleView["queuedMessages"][number]["mode"];
 const ALREADY_PLACED = "The agent already has this message.";
@@ -88,9 +105,19 @@ export function selectedOrder(ui: Ui, view: ConsoleView): OrderRow | undefined {
   if (ui.order.revision !== orderRevision || !Number.isInteger(index) || index < 0 || index >= orders.length) return undefined;
   return { index, expect: orders[index], revision: orderRevision };
 }
+// Tab steps through these; the list has its own key (`l`) and Tab or Escape leaves it.
 const PANELS: Ui["panel"][] = ["timeline", "attention", "queue"];
 
-export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents: number, lifecycle?: AgentRosterEntry, busy = false): { ui: Ui; effect?: Effect } {
+// The offered answer a digit picks on the answer line: only while the line is empty and an option has that number; any other digit is typed text.
+export const answerPick = (ui: Ui, key: string): string | undefined => (ui.editing === "answer" && ui.answer && /^[1-9]$/.test(key) && !ui.answer.text ? ui.answer.options[Number(key) - 1] : undefined);
+// What `press` also needs to know: whether the terminal is narrow, and the list pages the app has loaded.
+export type Context = { narrow?: boolean; pages?: Pages; now?: Date };
+// The stop key of the first row drawn for a conversation.
+const stopOf = (items: ListItem[], id: number | undefined) => items.flatMap((item) => (item.kind === "row" && item.id === id ? [item.key] : []))[0];
+// A conversation's own state starts over: its replies, raw events and queued selection belong to the one left.
+const fresh = (ui: Ui, id: number, items: ListItem[]): Ui => ({ ...ui, conversation: id, cursor: stopOf(items, id) ?? ui.cursor, reply: 0, open: [], raw: [], queuedRequestId: undefined, editing: undefined, panel: ui.panel === "queue" ? "timeline" : ui.panel });
+
+export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents: number, lifecycle?: AgentRosterEntry, busy = false, ctx: Context = {}): { ui: Ui; effect?: Effect } {
   if (!view) {
     if (ui.editing === "message") {
       if (key === "escape") return { ui: { ...ui, editing: undefined } };
@@ -109,7 +136,9 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
   const call = (method: "POST" | "PUT" | "DELETE", action: string, body?: unknown): Effect => ({ kind: "call", method, action, ...(body === undefined ? {} : { body }) });
   if (ui.confirm) {
     if (key === "y") {
-      const effect = ui.confirm.kind === "freeze" ? call("POST", "frozen", { value: true }) : call("PUT", "spec", ui.draft && projection.specBody(ui.draft, ui.draftLimits));
+      const effect = ui.confirm.kind === "freeze" ? call("POST", "frozen", { value: true })
+        : ui.confirm.kind === "archive" ? call("POST", `conversations/${ui.confirm.id}`, { action: "archive", revision: view.conversations.revision })
+        : call("PUT", "spec", ui.draft && projection.specBody(ui.draft, ui.draftLimits));
       return { ui: { ...ui, confirm: undefined }, effect };
     }
     return { ui: key === "n" || key === "escape" ? { ...ui, confirm: undefined } : ui };
@@ -121,7 +150,28 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
     if (text && (key === "enter" || key === "ctrl+s")) return { ui, effect: { kind: "message", text, mode: key === "ctrl+s" ? "steer" : "followUp" } };
     return { ui };
   }
+  if (ui.tab === "timeline" && ui.editing === "new") {
+    if (key === "escape") return { ui: { ...ui, editing: undefined } };
+    const text = ui.newText.trim();
+    return { ui, effect: text && key === "enter" ? { kind: "create", text } : undefined };
+  }
+  if (ui.editing === "answer" && ui.answer) {
+    const { id, options, text } = ui.answer;
+    if (key === "escape") return { ui: { ...ui, editing: undefined } };
+    // 1 to 4 pick an offered answer while the line is empty; Enter sends what the line holds.
+    const pick = answerPick(ui, key);
+    if (pick !== undefined) return { ui: { ...ui, answer: { id, options, text: clean(pick) } } };
+    return { ui, effect: key === "enter" && text.trim() ? { kind: "answer", id, text: text.trim(), revision: view.conversations.revision } : undefined };
+  }
+  if (ui.editing === "search") {
+    if (key === "escape") return { ui: { ...ui, editing: undefined, q: "" }, effect: ui.q ? { kind: "list", reset: true } : undefined };
+    return { ui: key === "enter" ? { ...ui, editing: undefined } : ui };
+  }
   const drawn = screen(view, 0);
+  const current = ui.conversation ?? view.selected?.id;
+  const listed = listing(view, { pages: ctx.pages ?? {}, q: ui.q, state: ui.state, folds: ui.folds, open: current, cursor: ui.cursor, focused: ui.panel === "list", now: ctx.now });
+  const rows = listed.flatMap((item) => (item.kind === "row" ? [item] : []));
+  const places = stops(listed);
   const items = drawn.turns.flatMap((turn): { turn: typeof turn; reply?: typeof turn.replies[number] }[] => (turn.replies.length ? turn.replies.map((reply) => ({ turn, reply })) : [{ turn }]));
   const selected = items[clamp(ui.reply, items.length)];
   const alert = drawn.attention[clamp(ui.alert, drawn.attention.length)];
@@ -131,8 +181,13 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
     const from = at < 0 ? (by < 0 ? queue.length : -1) : at;
     return { ...ui, queuedRequestId: queue[clamp(from + by, queue.length)]?.requestId };
   };
+  const moveList = (by: number): Ui => {
+    const at = places.indexOf(ui.cursor ?? "");
+    return { ...ui, cursor: places[clamp((at < 0 ? (by < 0 ? places.length : -1) : at) + by, places.length)] };
+  };
   const move = (by: number) => (ui.tab === "settings"
     ? (ui.panel === "orders" ? { ...ui, order: { index: clamp(ui.order.index + by, view.operator.orders.length), revision: view.operator.orderRevision } } : { ...ui, field: clamp(ui.field + by, FIELDS.length) })
+    : ui.panel === "list" ? moveList(by)
     : ui.panel === "queue" ? moveQueue(by)
     : ui.panel === "attention" ? { ...ui, alert: clamp(ui.alert + by, drawn.attention.length) } : { ...ui, reply: clamp(ui.reply + by, items.length) });
   switch (key) {
@@ -155,8 +210,10 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
     case "G": return { ui: move(Infinity) };
     case "p": return { ui, effect: call("POST", "paused", { value: !view.operator.paused }) };
     case "f": return view.operator.frozen ? { ui, effect: call("POST", "frozen", { value: false }) } : { ui: { ...ui, confirm: { kind: "freeze" } } };
-    case "m": return { ui: { ...ui, tab: "timeline", editing: "message" } };
-    case "escape": return { ui: { ...ui, editing: undefined, draft: ui.tab === "settings" ? undefined : ui.draft, draftLimits: ui.tab === "settings" ? undefined : ui.draftLimits } };
+    // No conversation on screen (one the host did not list, or still loading): a draft here would follow the operator to another one.
+    case "m": return view.selected ? { ui: { ...ui, tab: "timeline", editing: "message" } } : { ui, effect: { kind: "notice", text: "Wait for the conversation to load, or pick one (l, then Enter)." } };
+    case "escape": if (ui.panel === "list") return { ui: { ...ui, panel: "timeline" } };
+      return { ui: { ...ui, editing: undefined, draft: ui.tab === "settings" ? undefined : ui.draft, draftLimits: ui.tab === "settings" ? undefined : ui.draftLimits } };
   }
   if (ui.tab === "settings") {
     if (key === "a") return { ui: { ...ui, editing: "order" }, effect: { kind: "draft" } };
@@ -177,7 +234,38 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
     return { ui };
   }
   switch (key) {
-    case "i": return { ui: { ...ui, sidebar: !ui.sidebar, panel: ui.sidebar && ui.panel === "queue" ? "timeline" : ui.panel } };
+    // Wide: the list stays and `i` toggles the agent panel. Narrow: `i` steps through the list, the agent panel and neither.
+    case "i": {
+      const hideQueue = (next: Ui): Ui => ({ ...next, panel: !next.sidebar && next.panel === "queue" ? "timeline" : !next.listOpen && next.panel === "list" && ctx.narrow ? "timeline" : next.panel });
+      if (!ctx.narrow) return { ui: hideQueue({ ...ui, sidebar: !ui.sidebar }) };
+      if (!ui.listOpen && !ui.sidebar) return { ui: { ...ui, listOpen: true, panel: "list", cursor: ui.cursor ?? stopOf(listed, current) } };
+      return { ui: hideQueue(ui.listOpen ? { ...ui, listOpen: false, sidebar: true } : { ...ui, sidebar: false }) };
+    }
+    case "l": return { ui: { ...ui, listOpen: true, panel: "list", cursor: ui.cursor ?? stopOf(listed, current) } };
+    case "n": return { ui: { ...ui, editing: "new" } };
+    case "/": return { ui: { ...ui, editing: "search", listOpen: true } };
+    case "t": {
+      const keys = chips(view).map((chip) => chip.key);
+      return { ui: { ...ui, state: keys[(keys.indexOf(ui.state) + 1) % keys.length] ?? "" }, effect: { kind: "list", reset: true } };
+    }
+    case "A": case "X": {
+      // The conversation the key acts on: the list's cursor row, else the one on screen.
+      const row = ui.panel === "list" ? rows.find((item) => item.key === ui.cursor) : undefined;
+      const here = view.selected;
+      if (key === "A") {
+        const asked = row ? (row.needs === "question" ? { id: row.id, options: row.options ?? [] } : undefined)
+          : here?.needs?.kind === "question" && here.state !== "done" ? { id: here.id, options: here.needs.options ?? [] } : undefined;
+        return asked ? { ui: { ...ui, editing: "answer", answer: { ...asked, text: ui.answer?.id === asked.id ? ui.answer.text : "" } } } : { ui, effect: { kind: "notice", text: "No question to answer here." } };
+      }
+      if (row && row.id !== here?.id) return { ui, effect: { kind: "notice", text: "Open the conversation first, then press X." } };
+      return here?.archivable ? { ui: { ...ui, confirm: { kind: "archive", id: here.id, title: here.title } } } : { ui, effect: { kind: "notice", text: "This conversation cannot be archived." } };
+    }
+    case "[": case "]": {
+      const ids = visibleIds(listed);
+      const at = current === undefined ? -1 : ids.indexOf(current);
+      const id = at < 0 ? (key === "]" ? ids[0] : ids.at(-1)) : ids[at + (key === "]" ? 1 : -1)];
+      return id === undefined || id === current ? { ui } : { ui: fresh(ui, id, listed), effect: { kind: "conversation", id } };
+    }
     case "s": case "w": {
       const message = ui.panel === "queue" ? queue.find((item) => item.requestId === ui.queuedRequestId) : undefined;
       if (ui.panel === "queue" && ui.queuedRequestId && !message) return { ui, effect: { kind: "notice", text: ALREADY_PLACED } };
@@ -186,14 +274,29 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
       return message.mode === "followUp" ? { ui, effect: call("POST", `steer/${encodeURIComponent(message.requestId)}`) } : { ui };
     }
     case "a": return { ui: { ...ui, alerts: !ui.alerts } };
-    case "c": return alert && alert.kind !== "abandoned" ? { ui, effect: call("POST", "checked", { id: alert.id }) } : { ui };
+    case "c": {
+      if (ui.panel === "list") {
+        const row = rows.find((item) => item.key === ui.cursor);
+        if (!row?.needs) return { ui, effect: { kind: "notice", text: "Select a row under Needs you first." } };
+        if (row.needs === "question") return { ui, effect: { kind: "notice", text: "This conversation asked you a question. A answers it." } };
+        return { ui, effect: call("POST", `conversations/${row.id}`, { action: "checked", revision: view.conversations.revision }) };
+      }
+      return alert && alert.kind !== "abandoned" ? { ui, effect: call("POST", "checked", { id: alert.id }) } : { ui };
+    }
     case "R": return alert?.kind === "abandoned" ? { ui, effect: call("POST", "retry", { eventId: alert.id }) } : { ui };
     case "r":
       if (ui.panel === "attention") return { ui: alert?.raw ? { ...ui, raw: toggle(ui.raw, `alert:${alert.id}`) } : ui };
       return { ui: selected && selected.turn.raw ? { ...ui, raw: toggle(ui.raw, `turn:${selected.turn.key}`) } : ui };
-    case "enter": return { ui: selected?.reply?.badge ? { ...ui, open: toggle(ui.open, selected.reply.key) } : ui };
+    case "enter": {
+      if (ui.panel !== "list") return { ui: selected?.reply?.badge ? { ...ui, open: toggle(ui.open, selected.reply.key) } : ui };
+      const place = ui.cursor ?? "";
+      if (place.startsWith("fold:")) { const which = place.slice("fold:".length) as keyof Folds; return { ui: { ...ui, folds: { ...ui.folds, [which]: !ui.folds[which] } }, effect: { kind: "list", reset: false } }; }
+      if (place.startsWith("more:")) return { ui, effect: { kind: "more", section: place === "more:active" ? "active" : "done" } };
+      const row = rows.find((item) => item.key === place);
+      return row ? { ui: { ...fresh(ui, row.id, listed), panel: "timeline", listOpen: ctx.narrow ? false : ui.listOpen }, effect: { kind: "conversation", id: row.id } } : { ui };
+    }
     case "o": {
-      const link = selected?.reply?.tasks[0]?.link ?? selected?.turn.link;
+      const link = selected?.reply?.tasks[0]?.link ?? selected?.turn.link ?? (view.selected?.taskId ? taskLink(view.env, view.selected.taskId) : undefined);
       return link ? { ui, effect: { kind: "open", url: link } } : { ui };
     }
   }

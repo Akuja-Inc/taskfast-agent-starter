@@ -7,10 +7,11 @@ import { eventProblem } from "../src/core/event.js";
 import { initialOperator, MESSAGE_PREFIX } from "../src/core/operator.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import { buildTimeline } from "../src/core/timeline.js";
-import { initialUi, press, setField, specError, type Effect, type Ui } from "../src/tui/keys.js";
+import type { ListRow } from "../src/core/conversations.js";
+import { answerPick, initialUi, press, setField, specError, type Context, type Effect, type Ui } from "../src/tui/keys.js";
 import { parseLink } from "../src/tui/link.js";
 import { consoleSession } from "../src/console-session.js";
-import { clean, screen, startupScreen } from "../src/tui/screen.js";
+import { clean, filterLine, heading, listing, screen, startupScreen, visibleIds, type ListItem, type Pages } from "../src/tui/screen.js";
 import { example } from "./example.js";
 
 const { parseRoster: roster, sameAgent, startupAllowed } = consoleSession({ request: async () => null, id: () => "x" });
@@ -526,4 +527,237 @@ it("d, Enter and e after the selected order's revision moved say Select an order
   const later = keys(moved, k.ui);
   for (const key of ["d", "enter", "e"]) expect(later.run(key)).toEqual([{ kind: "notice", text: "Select an order first." }]);
   expect(keys(moved, later.ui).run("j", "e")).toEqual([{ kind: "carry", index: 0, expect: "Keep every job under $15.", revision: moved.operator.orderRevision }]);
+});
+
+// Slice 8: the conversation list, `c` selection and the pill (plan 7.12, "TUI", and the approved mockups a-list.txt, b-new-chat.txt, c-job.txt).
+const at = (hours: number) => new Date(NOW.getTime() - hours * 3600_000).toISOString();
+const row = (id: number, over: Partial<ListRow> = {}): ListRow => ({ id, kind: "job", title: `Job ${id}`, state: "idle", createdAt: at(30), activityAt: at(0.5), taskId: `${String(id).padStart(8, "0")}-1111-4111-8111-111111111111`, jobState: "assigned", ...over });
+const needs = (id: number, kind: "question" | "refused" | "uncertain", text: string) => row(id, { title: `Needs ${id}`, state: "needs-you", jobState: undefined, activityAt: at(0.1), needs: { kind, text, at: at(0.1) } });
+const COUNTS = { needs: 3, active: 243, doneToday: 58, running: 3, waiting: 1 };
+// The mockup's list: three rows under Needs you, a running chat, a running job, a waiting job and one more, Done folded.
+function listView(over: { selected?: number; line?: number } = {}): ConsoleView {
+  const view = fixtureView();
+  const asked = { ...needs(3, "question", "names only or ask poster"), needs: { kind: "question" as const, text: "names only or ask poster", options: ["Names only", "Ask the poster"], at: at(0.1) } }, stopped = needs(4, "refused", "daily limit $50"), unsure = needs(5, "uncertain", "counted, never retried");
+  const chat = row(6, { kind: "operator", title: "Copyediting bids today?", state: "running", jobState: undefined, taskId: undefined });
+  const running = row(7, { title: "Proofread 40-page grant report", state: "running", jobState: "in review" });
+  const waiting = row(8, { title: "Transcribe interview", state: "waiting", place: 1, jobState: "bid placed" });
+  view.conversations = {
+    revision: 9, default: 3, counts: COUNTS, byState: { "bid placed": 168, assigned: 21, "in review": 2, chats: 1 },
+    needs: [asked, stopped, unsure], slots: { limit: 3, running: [chat, running] }, line: { total: over.line ?? 1, rows: [waiting] },
+  };
+  view.selected = { ...running, archivable: false };
+  if (over.selected !== undefined) view.selected = { ...(over.selected === 6 ? chat : row(over.selected)), archivable: false };
+  return view;
+}
+const PAGES: Pages = {
+  active: { rows: [row(6, { kind: "operator", title: "Copyediting bids today?", state: "running", jobState: undefined, taskId: undefined }), row(7, { title: "Proofread 40-page grant report", state: "running", jobState: "in review" }), row(8, { title: "Transcribe interview", state: "waiting", place: 1, jobState: "bid placed" }), row(9, { title: "Caption 30 product photos", jobState: "bid placed", activityAt: at(0.2) })], next: "c1", counts: { needs: 3, active: 243, doneToday: 58, doneEarlier: 2914 }, byState: {} },
+  done: { rows: [row(20, { title: "Edit 12 product photos", state: "done", activityAt: at(2), done: { at: at(2), reason: "paid" } }), row(21, { title: "Old job", state: "done", activityAt: at(50), done: { at: at(50), reason: "paid" } })], counts: { needs: 3, active: 243, doneToday: 58, doneEarlier: 2914 }, byState: {} },
+};
+const draw = (view: ConsoleView, over: Partial<Parameters<typeof listing>[1]> = {}): ListItem[] => listing(view, { pages: PAGES, q: "", state: "", folds: { today: false, earlier: false }, focused: false, now: NOW, ...over });
+const text = (items: ListItem[]) => items.map((item) => item.kind === "row" ? `${item.lead}${item.title}${item.gap}${item.right}\n${item.sub}` : item.text);
+
+it("plan 7.12 TUI: the list shows Needs you, Active and folded Done as a-list.txt does", () => {
+  const lines = text(draw(listView(), { open: 7 }));
+  expect(lines.filter((line) => line && !line.includes("\n"))).toEqual(["NEEDS YOU · 3", "ACTIVE · 243 · 3 running · 1 waiting", "… 239 more · newest activity first · enter", "▸ DONE TODAY · 58", "▸ DONE EARLIER · 2,914 · search to find"]);
+  // A needs row leads with !, names what waits and shows its age; the open row leads with ›; running rows say so; a waiting row says its place.
+  // Each line is the column's 38 characters wide: the title on the left, its place or age on the right.
+  const fill = (left: string, right: string) => `${left}${" ".repeat(38 - left.length - right.length)}${right}`;
+  expect(lines).toContain(`${fill("  ! Needs 3", "6m")}\n  ASKED YOU · names only or ask poster`);
+  expect(lines).toContain(`${fill("  ! Needs 4", "6m")}\n  RULE STOPPED IT · daily limit $50`);
+  expect(lines).toContain(`${fill("  ! Needs 5", "6m")}\n  UNCERTAIN · counted, never retried`);
+  expect(lines).toContain(`${fill("› Proofread 40-page grant report", "● run")}\n  JOB · IN REVIEW · task 00000007…`);
+  expect(lines).toContain(`${fill("  Copyediting bids today?", "● run")}\n  CHAT`);
+  expect(lines).toContain(`${fill("  Transcribe interview", "wait #1")}\n  JOB · BID PLACED · task 00000008…`);
+  // Break one precondition at a time.
+  expect(text(draw(listView(), { q: "crm" }))).toContain("NEEDS YOU · matching");
+  expect(text(draw(listView(), { pages: { ...PAGES, active: undefined } }))).toContain("Loading…");
+  const open = text(draw(listView(), { folds: { today: true, earlier: false } }));
+  expect(open).toContain("▾ DONE TODAY · 58");
+  expect(open.some((line) => line.startsWith("  Edit 12 product photos"))).toBe(true);
+  expect(open.some((line) => line.startsWith("  Old job"))).toBe(false);
+});
+
+it("plan 7.12 TUI: the model slots and waiting line show only while the line is as long as the slots", () => {
+  const bands = (items: ListItem[]) => items.filter((item) => item.kind === "band").map((item) => item.text);
+  expect(bands(draw(listView({ line: 4 })))).toEqual(["NEEDS YOU · 3", "MODEL SLOTS · 2 of 3 running", "WAITING LINE · 4", "ACTIVE · 243 · 3 running · 1 waiting"]);
+  expect(bands(draw(listView({ line: 1 })))).toEqual(["NEEDS YOU · 3", "ACTIVE · 243 · 3 running · 1 waiting"]);
+  expect(bands(draw(listView({ line: 4 }), { q: "x" }))).toEqual(["NEEDS YOU · matching", "ACTIVE · matching"]);
+});
+
+it("plan 7.12 TUI: [ and ] step through the rows on screen only, once each, and stop at the ends", () => {
+  const ctx: Context = { pages: PAGES, now: NOW };
+  const step = (ui: Ui, key: string, view = listView()) => press(ui, key, view, 1, undefined, false, ctx);
+  const from = (id: number): Ui => ({ ...initialUi(), conversation: id });
+  // Passing example: from the middle, each key moves one row and asks for that conversation.
+  expect(step(from(4), "]")).toMatchObject({ effect: { kind: "conversation", id: 5 }, ui: { conversation: 5 } });
+  expect(step(from(4), "[")).toMatchObject({ effect: { kind: "conversation", id: 3 } });
+  // Row 7 is listed twice (Active, and the slots band when the line is long): it is one stop, not two.
+  expect(visibleIds(draw(listView({ line: 4 })))).toEqual([3, 4, 5, 6, 7, 8, 9]);
+  // Break one at a time: the first row has no previous, the last no next, and a folded Done section is not stepped into.
+  expect(step(from(3), "[").effect).toBeUndefined();
+  expect(step(from(9), "]").effect).toBeUndefined();
+  expect(step(from(9), "]").ui.conversation).toBe(9);
+  // Open the fold and the next row after Active is the first Done row.
+  expect(step({ ...from(9), folds: { today: true, earlier: false } }, "]")).toMatchObject({ effect: { kind: "conversation", id: 20 } });
+  // A conversation the list does not show (a filtered-out one): ] goes to the first row, [ to the last.
+  expect(step(from(99), "]").effect).toEqual({ kind: "conversation", id: 3 });
+  expect(step(from(99), "[").effect).toEqual({ kind: "conversation", id: 9 });
+  // The keys do nothing in Settings, and a line being typed gets them as text.
+  expect(step({ ...from(4), tab: "settings" }, "]").effect).toBeUndefined();
+  expect(step({ ...from(4), editing: "message", messageText: "x" }, "]").effect).toBeUndefined();
+});
+
+it("plan 7.12 TUI: Enter on a Needs you row opens that conversation, and on a fold or the more line does something else", () => {
+  const ctx: Context = { pages: PAGES, now: NOW };
+  const run = (ui: Ui, ...names: string[]) => { let at = ui; const effects: (Effect | undefined)[] = []; for (const name of names) { const next = press(at, name, listView(), 1, undefined, false, ctx); at = next.ui; effects.push(next.effect); } return { ui: at, effects }; };
+  // l focuses the list on the open conversation; k and j move; Enter opens the row under the cursor and returns to the timeline.
+  const focused = run({ ...initialUi(), conversation: 7 }, "l");
+  expect(focused.ui).toMatchObject({ panel: "list", cursor: "active:7" });
+  const onNeeds = run({ ...initialUi(), conversation: 7 }, "l", "g", "enter");
+  expect(onNeeds.effects.at(-1)).toEqual({ kind: "conversation", id: 3 });
+  expect(onNeeds.ui).toMatchObject({ conversation: 3, panel: "timeline", cursor: "needs:3" });
+  // Break one precondition: the list is not focused, so Enter shows tool calls and opens nothing.
+  expect(run({ ...initialUi(), conversation: 7 }, "enter").effects).toEqual([undefined]);
+  // The fold line toggles its section and loads Done; the more line asks for the next page.
+  const fold = run({ ...initialUi(), conversation: 7 }, "l", "G", "k", "enter");
+  expect(fold.ui.cursor).toBe("fold:today");
+  expect(fold.effects.at(-1)).toEqual({ kind: "list", reset: false });
+  expect(fold.ui.folds.today).toBe(true);
+  expect(run({ ...initialUi(), conversation: 7 }, "l", "G", "k", "k", "enter").effects.at(-1)).toEqual({ kind: "more", section: "active" });
+});
+
+it("plan 7.12 TUI: the box title carries a pill that follows the job state", () => {
+  const job = (over: Partial<ListRow>) => ({ ...row(7, { title: "Clean 2,000-row CRM export", ...over }), archivable: false });
+  expect(heading(job({ jobState: "working", state: "running" }), 100, NOW).title).toBe("Clean 2,000-row CRM export [WORKING] · ● running");
+  // Break one precondition at a time: the state, then no state with a refusal, then done, then a chat with neither.
+  expect(heading(job({ jobState: "paid", state: "done", done: { at: at(1) } }), 100, NOW).title).toBe("Clean 2,000-row CRM export [PAID] · job finished");
+  expect(heading(job({ jobState: "working", state: "waiting", place: 2 }), 100, NOW).title).toBe("Clean 2,000-row CRM export [WORKING] · waiting #2");
+  expect(heading(job({ jobState: undefined, state: "needs-you", needs: { kind: "refused", text: "limit", at: at(0) } }), 100, NOW).title).toBe("Clean 2,000-row CRM export [RULE STOPPED IT] · needs you");
+  expect(heading(job({ kind: "operator", jobState: undefined, taskId: undefined, state: "running" }), 100, NOW).title).toBe("Clean 2,000-row CRM export · ● running");
+  expect(heading(undefined, 100, NOW).title).toBe("Loading conversation…");
+  // A long title is cut so the pill still shows.
+  expect(heading(job({ title: "x".repeat(200), jobState: "working", state: "running" }), 60, NOW).title).toMatch(/…\s?\[WORKING\] · ● running$/);
+  // The facts line says what it is, which task, and when its state was last seen.
+  expect(heading(job({ jobState: "working", side: "work", jobStateAt: at(0.05) }), 100, NOW).facts[0]).toBe("JOB · you work · task 00000007… · last seen 3m ago");
+});
+
+it("plan 7.12 TUI: n, /, t and i act on the list; the filter line starts with the chosen state", () => {
+  const view = listView();
+  const ctx: Context = { pages: PAGES, now: NOW };
+  const press1 = (ui: Ui, key: string, over: Context = ctx) => press(ui, key, view, 1, undefined, false, over);
+  // n opens the new-conversation line; Enter with text asks to create it, with none asks nothing, Escape closes and keeps the text.
+  const typing = press1(initialUi(), "n").ui;
+  expect(typing.editing).toBe("new");
+  expect(press1({ ...typing, newText: "Why so many bids?" }, "enter").effect).toEqual({ kind: "create", text: "Why so many bids?" });
+  expect(press1({ ...typing, newText: "  " }, "enter").effect).toBeUndefined();
+  expect(press1({ ...typing, newText: "keep" }, "escape").ui).toMatchObject({ editing: undefined, newText: "keep" });
+  // / opens search; Enter keeps the text and asks nothing more, Escape clears it and asks for the list again only if there was text.
+  const searching = press1(initialUi(), "/").ui;
+  expect(searching.editing).toBe("search");
+  expect(press1({ ...searching, q: "CRM" }, "enter")).toEqual({ ui: { ...searching, q: "CRM", editing: undefined } });
+  expect(press1({ ...searching, q: "CRM" }, "escape")).toMatchObject({ ui: { q: "", editing: undefined }, effect: { kind: "list", reset: true } });
+  expect(press1(searching, "escape").effect).toBeUndefined();
+  // t steps All, then each state in life order, then All again.
+  const states: string[] = [];
+  let ui = initialUi();
+  for (let n = 0; n < 5; n++) { const next = press1(ui, "t"); ui = next.ui; states.push(ui.state); expect(next.effect).toEqual({ kind: "list", reset: true }); }
+  expect(states).toEqual(["bid placed", "assigned", "in review", "chats", ""]);
+  expect(filterLine(view, "")).toBe("t All 246 · Bid placed 168 · Assigned…");
+  expect(filterLine(view, "assigned")).toBe("t ▸Assigned 21 · All 246 · Bid placed…");
+  // Narrow, i steps through the list, the agent panel and neither; wide it toggles the agent panel and the list stays.
+  const narrow: Context = { ...ctx, narrow: true };
+  const first = press1(initialUi(), "i", narrow).ui;
+  expect(first).toMatchObject({ listOpen: true, sidebar: false, panel: "list" });
+  const second = press1(first, "i", narrow).ui;
+  expect(second).toMatchObject({ listOpen: false, sidebar: true, panel: "timeline" });
+  expect(press1(second, "i", narrow).ui).toMatchObject({ listOpen: false, sidebar: false });
+  expect(press1(initialUi(), "i").ui).toMatchObject({ sidebar: true, listOpen: false });
+});
+
+it("plan 7.12 TUI: c on a Needs you row marks it checked at the list revision; a question and a plain row refuse", () => {
+  const view = listView();
+  const ctx: Context = { pages: PAGES, now: NOW };
+  const at3 = (key: string) => ({ ...initialUi(), panel: "list" as const, cursor: key });
+  expect(press(at3("needs:4"), "c", view, 1, undefined, false, ctx).effect).toEqual({ kind: "call", method: "POST", action: "conversations/4", body: { action: "checked", revision: 9 } });
+  expect(press(at3("needs:3"), "c", view, 1, undefined, false, ctx).effect).toMatchObject({ kind: "notice", text: "This conversation asked you a question. A answers it." });
+  expect(press(at3("active:7"), "c", view, 1, undefined, false, ctx).effect).toEqual({ kind: "notice", text: "Select a row under Needs you first." });
+  // Off the list, c is still the alert's.
+  expect(press({ ...initialUi(), panel: "attention" }, "c", view, 1, undefined, false, ctx).effect).toMatchObject({ kind: "call", action: "checked" });
+});
+
+it("plan decision 10: A answers a question with a stable body and 1 to 4 pick an offered answer", () => {
+  const view = listView(), ctx: Context = { pages: PAGES, now: NOW };
+  const go = (ui: Ui, ...names: string[]) => { let at = ui; const effects: (Effect | undefined)[] = []; for (const name of names) { const next = press(at, name, view, 1, undefined, false, ctx); at = next.ui; effects.push(next.effect); } return { ui: at, effects }; };
+  const onList = (cursor: string): Ui => ({ ...initialUi(), conversation: 7, panel: "list", cursor });
+  // Passing example: the cursor is on the question row; 2 picks the second offered answer; Enter sends it at the list revision.
+  const picked = go(onList("needs:3"), "A", "2");
+  expect(picked.ui).toMatchObject({ editing: "answer", answer: { id: 3, options: ["Names only", "Ask the poster"], text: "Ask the poster" } });
+  expect(go(picked.ui, "enter").effects.at(-1)).toEqual({ kind: "answer", id: 3, text: "Ask the poster", revision: 9 });
+  // Break one precondition at a time: a row that is not a question, a digit with no such option, a digit once text is typed, empty text, and Escape.
+  expect(go(onList("needs:4"), "A").effects).toEqual([{ kind: "notice", text: "No question to answer here." }]);
+  expect(go(onList("active:7"), "A").effects).toEqual([{ kind: "notice", text: "No question to answer here." }]);
+  expect(go(onList("needs:3"), "A", "3").ui.answer?.text).toBe("");
+  // An offered answer is model text: a picked one never carries a terminal escape into the line.
+  const hostile = { ...view, conversations: { ...view.conversations, needs: [{ ...needs(3, "question", "q"), needs: { kind: "question" as const, text: "q", options: ["Yes\x1b]0;pwned\x07"], at: at(0) } }] } };
+  expect(press(press(onList("needs:3"), "A", hostile, 1, undefined, false, ctx).ui, "1", hostile, 1, undefined, false, ctx).ui.answer?.text).toBe("Yes");
+  expect(go({ ...onList("needs:3"), editing: "answer", answer: { id: 3, options: ["a"], text: "x" } }, "1").ui.answer?.text).toBe("x");
+  expect(go(go(onList("needs:3"), "A").ui, "enter").effects.at(-1)).toBeUndefined();
+  expect(go(picked.ui, "escape").ui).toMatchObject({ editing: undefined, answer: { text: "Ask the poster" } });
+  // From the conversation on screen: only an open question, not a done one.
+  const asked = { ...listView(), selected: { ...row(3, { state: "needs-you", jobState: undefined, needs: { kind: "question", text: "q", options: ["Yes"], at: at(0) } }), archivable: false } } as ConsoleView;
+  expect(press({ ...initialUi(), conversation: 3 }, "A", asked, 1, undefined, false, ctx).ui.answer).toEqual({ id: 3, options: ["Yes"], text: "" });
+  const done = { ...asked, selected: { ...asked.selected!, state: "done" as const } } as ConsoleView;
+  expect(press({ ...initialUi(), conversation: 3 }, "A", done, 1, undefined, false, ctx).effect).toEqual({ kind: "notice", text: "No question to answer here." });
+});
+
+it("plan decision 10: X archives the open chat after a y/n, at the list revision, and refuses the rest", () => {
+  const ctx: Context = { pages: PAGES, now: NOW };
+  const chat = (over: object = {}): ConsoleView => ({ ...listView(), selected: { ...row(6, { kind: "operator", title: "Copyediting bids today?", jobState: undefined, taskId: undefined }), archivable: true, ...over } } as ConsoleView);
+  const asked = press({ ...initialUi(), conversation: 6 }, "X", chat(), 1, undefined, false, ctx);
+  expect(asked.ui.confirm).toEqual({ kind: "archive", id: 6, title: "Copyediting bids today?" });
+  expect(asked.effect).toBeUndefined();
+  expect(press(asked.ui, "y", chat(), 1, undefined, false, ctx)).toMatchObject({ effect: { kind: "call", method: "POST", action: "conversations/6", body: { action: "archive", revision: 9 } }, ui: { confirm: undefined } });
+  const declined = press(asked.ui, "n", chat(), 1, undefined, false, ctx);
+  expect(declined.effect).toBeUndefined();
+  expect(declined.ui.confirm).toBeUndefined();
+  // Break one precondition at a time: not archivable, and a list cursor on another row.
+  expect(press({ ...initialUi(), conversation: 6 }, "X", chat({ archivable: false }), 1, undefined, false, ctx).effect).toEqual({ kind: "notice", text: "This conversation cannot be archived." });
+  expect(press({ ...initialUi(), conversation: 6, panel: "list", cursor: "active:7" }, "X", chat(), 1, undefined, false, ctx).effect).toEqual({ kind: "notice", text: "Open the conversation first, then press X." });
+});
+
+it("plan 7.12 TUI: a long question wraps as a note and narrow rows use the whole width", () => {
+  const long = "The menu has 3 dishes with no clear translation, so should I use names only or ask the poster what they want?";
+  const selected = { ...needs(3, "question", long), archivable: false };
+  const head = heading(selected, 60, NOW);
+  expect(head.note).toBe(`ASKED YOU · ${long}`);
+  expect(head.facts.join("\n")).not.toContain("ASKED YOU");
+  const longRow = listView();
+  longRow.conversations.needs = [needs(4, "refused", "the daily limit of $50 is reached: $30 already spent today")];
+  const sub = (width?: number) => (draw(longRow, { width }).find((item) => item.kind === "row" && item.id === 4) as { sub: string }).sub;
+  expect(sub().length).toBeLessThanOrEqual(38);
+  expect(sub(90).length).toBeGreaterThan(38);
+  expect(sub(90)).toContain("already spent today");
+  expect(heading(undefined, 60, NOW, true).title).toBe("Conversation not on this agent's list");
+});
+
+it("plan 7.12 TUI: m opens no editor while no conversation is on screen, and a digit is a pick only when that option exists", () => {
+  const ctx: Context = { pages: PAGES, now: NOW };
+  const open = listView();
+  // Passing example: a conversation is on screen, so m opens the message line.
+  expect(press(initialUi(), "m", open, 1, undefined, false, ctx).ui.editing).toBe("message");
+  // Break one precondition: nothing is selected (a conversation the host does not list), so no editor and a notice.
+  const none = { ...open, selected: undefined } as ConsoleView;
+  const held = press(initialUi(), "m", none, 1, undefined, false, ctx);
+  expect(held.ui.editing).toBeUndefined();
+  expect(held.effect).toEqual({ kind: "notice", text: "Wait for the conversation to load, or pick one (l, then Enter)." });
+  // The answer line: 1 picks an offered answer; with one option, 3 is text, so "30" stays "30"; an empty line sends nothing.
+  const line = (text: string): Ui => ({ ...initialUi(), editing: "answer", answer: { id: 3, options: ["Yes"], text } });
+  expect(press(line(""), "1", open, 1, undefined, false, ctx).ui.answer?.text).toBe("Yes");
+  expect(press(line(""), "3", open, 1, undefined, false, ctx).ui.answer?.text).toBe("");
+  expect(answerPick(line(""), "1")).toBe("Yes");
+  expect(answerPick(line(""), "3")).toBeUndefined();
+  expect(answerPick(line("3"), "1")).toBeUndefined();
+  expect(press(line("3"), "0", open, 1, undefined, false, ctx).ui.answer?.text).toBe("3");
+  // Enter trims what the line holds.
+  expect(press(line("  go ahead  "), "enter", open, 1, undefined, false, ctx).effect).toEqual({ kind: "answer", id: 3, text: "go ahead", revision: 9 });
 });

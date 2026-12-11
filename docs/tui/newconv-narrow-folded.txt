@@ -1,0 +1,32 @@
+ STAGING · testnet funds
+ ‹ northline (both) › [1 Timeline] 2 Settings    ● running · 3 of 3 · 1 waiting   spend
+┌─ Translate restaurant menu EN to ES [ASSIGNED] · needs you ────────────────────────────┐
+│ JOB · you work · task 5c1e88d0… · last seen just now                                   │
+│ Started fresh with shared memory and open work · 3.3 KB of 4 KB                        │
+│ ASKED YOU · The menu has 3 dishes with no English description ("The Harbour Plate",    │
+│ "Nonna's Sunday Bake", "Chef's Whim"). Translate the names only, or ask the poster     │
+│ first? · options: 1 Names only | 2 Ask the poster                                      │
+│ EVENT  15:50  task_assigned · task 5c1e88d0-2a6b-4f3c-8d9e-1a7b3c5d7e23                │
+│ ▶ northline — Assigned. 41 dishes to translate; 38 have English descriptions.          │
+│     [▸ 1 tool call]                                                                    │
+│   northline — I asked you and will wait for your answer before translating those       │
+│ three.                                                                                 │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+└────────────────────────────────────────────────────────────────────────────────────────┘
+┌─ Message · Enter follow-up · Ctrl+S steer ─────────────────────────────────────────────┐
+│ m to write to northline; Enter next run / Ctrl+S after tool round                      │
+└────────────────────────────────────────────────────────────────────────────────────────┘
+ [ ] conv · n new · i list/agent · A answer · X archive · a alerts (0) · ? help · q quit
