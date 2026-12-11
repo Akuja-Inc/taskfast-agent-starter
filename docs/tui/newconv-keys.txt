@@ -1,0 +1,35 @@
+nc-main l
+nc-main j
+nc-main j
+nc-main j
+nc-main j
+nc-main j
+nc-main Enter
+nc-main /
+nc-main "grant report"
+nc-main Enter
+nc-main l
+nc-main j
+nc-main Enter
+nc-main /
+nc-main Escape
+nc-main /
+nc-main "CRM"
+nc-main Enter
+nc-main t
+nc-main t
+nc-main t
+nc-main /
+nc-main Escape
+nc-main t
+nc-main t
+nc-main t
+nc-main t
+nc-main t
+nc-main t
+nc-main t
+nc-narrow i
+nc-main Escape
+nc-main n
+nc-main "How did today go?"
+nc-main Enter

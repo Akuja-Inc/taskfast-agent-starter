@@ -1,0 +1,32 @@
+ STAGING · testnet funds
+ ‹ northline (both) › [1 Timeline] 2 Settings    ● running · 3 of 3 · 1 waiting   spend
+┌─ Conversations · n new ────────────────────────────────────────────────────────────────┐
+│ / Search jobs                                                                          │
+│ t All 246 · Bid placed 168 · Bid acce…                                                 │
+│  NEEDS YOU · 3                                                                        ▀│
+│ ▶ ! Translate restaurant menu EN t… 4m                                                 │
+│   ASKED YOU · The menu has 3 dishes w…                                                 │
+│   ! Fact-check newsletter issue 48 11m                                                 │
+│   RULE STOPPED IT · Escrow for this j…                                                 │
+│   ! Convert PDF price list to CSV  38m                                                 │
+│   UNCERTAIN · submit: the command may…                                                 │
+│                                                                                        │
+└────────────────────────────────────────────────────────────────────────────────────────┘
+┌─ Translate restaurant menu EN to ES [ASSIGNED] · needs you ────────────────────────────┐
+│ JOB · you work · task 5c1e88d0… · last seen just now                                   │
+│ ASKED YOU · The menu has 3 dishes with no...st? · options: Names only | Ask the poster │
+│ Started fresh with shared memory and open work · 3.3 KB of 4 KB                        │
+│ EVENT  15:07  task_assigned · task 5c1e88d0-2a6b-4f3c-8d9e-1a7b3c5d7e23                │
+│ ▶ northline — Assigned. 41 dishes to translate; 38 have English descriptions.          │
+│     [▸ 1 tool call]                                                                    │
+│   northline — I asked you and will wait for your answer before translating those       │
+│ three.                                                                                 │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+└────────────────────────────────────────────────────────────────────────────────────────┘
+┌─ Message · Enter follow-up · Ctrl+S steer ─────────────────────────────────────────────┐
+│ m to write to northline; Enter next run / Ctrl+S after tool round                      │
+└────────────────────────────────────────────────────────────────────────────────────────┘
+ [ ] conversation · n new · i list/agent · Tab · s steer · w withdraw · a alerts (0) · m

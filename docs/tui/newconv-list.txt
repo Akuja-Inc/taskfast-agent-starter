@@ -1,0 +1,44 @@
+ STAGING · testnet funds
+ ‹ northline (both) › [1 Timeline] 2 Settings    ● running · 3 of 3 · 1 waiting   spend $0.00 of $50.00   ? help
+┌─ Conversations · n new ────────────────┐┌─ Clean 2,000-row CRM export [ASSIGNED] · ● running ──────────────────────────────────┐
+│ / Search jobs                          ││ JOB · you work · task 3a7f9c02… · last seen just now                                 │
+│ t All 246 · Bid placed 168 · Bid acce… ││ Started fresh with shared memory and open work · 3.5 KB of 4 KB                      │
+│  NEEDS YOU · 3                        ▀││ EVENT  15:07  task_assigned · task 3a7f9c02-1b44-4e8a-9c3d-6f0a2b7e5d12              │
+│   ! Translate restaurant menu EN t… 4m ││ ▶ northline — Working on it now. 2,000 rows read; 214 duplicates found so far.       │
+│   ASKED YOU · The menu has 3 dishes w… ││     [▸ 1 tool call]                                                                  │
+│   ! Fact-check newsletter issue 48 11m ││     TASK_GET  3a7f9c02-1b44-4e8a-9c3d-6f0a2b7e5d12  https://staging.taskfast.app/    │
+│   RULE STOPPED IT · Escrow for this j… ││ tasks/3a7f9c02-1b44-4e8a-9c3d-6f0a2b7e5d12                                           │
+│   ! Convert PDF price list to CSV  38m ││                                                                                      │
+│   UNCERTAIN · submit: the command may… ││                                                                                      │
+│                                        ││                                                                                      │
+│  ACTIVE · 243 · 3 running · 1 waiting  ││                                                                                      │
+│   Why so many bids on copyediti… ● run ││                                                                                      │
+│   CHAT                                 ││                                                                                      │
+│   Proofread 12-page donor letter ● run ││                                                                                      │
+│   JOB · IN REVIEW · task 6d2f0b17…     ││                                                                                      │
+│ › Clean 2,000-row CRM export     ● run ││                                                                                      │
+│   JOB · ASSIGNED · task 3a7f9c02…      ││                                                                                      │
+│   Transcribe 22-minute interv… wait #1 ││                                                                                      │
+│   JOB · BID PLACED · task 8b4d2e60…    ││                                                                                      │
+│   Write 5 hot sauce product descri… 6m ││                                                                                      │
+│   JOB · ASSIGNED · task 9e6a4c31…      ││                                                                                      │
+│   Caption 30 product photos for al… 9m ││                                                                                      │
+│   JOB · BID PLACED · task 813eb3b7…    ││                                                                                      │
+│   Edit 12 product photos           14m ││                                                                                      │
+│   JOB · POSTED · task dfd6c908…        ││                                                                                      │
+│   Summarize 12 customer interviews 21m ││                                                                                      │
+│   JOB · BID PLACED · task 8ed59b01…    ││                                                                                      │
+│   Tag 500 support tickets by topic 33m ││                                                                                      │
+│   JOB · SETTLING · task 904b6903…      ││                                                                                      │
+│   Rewrite onboarding email sequen… 47m ││                                                                                      │
+│   JOB · BID PLACED · task b370cee9…    ││                                                                                      │
+│   Proofread 40-page grant report   50m ││                                                                                      │
+│   JOB · PAID · task 7c3e41aa…          ││                                                                                      │
+│   QA 40 landing page links          1h ││                                                                                      │
+│   JOB · DISPUTED · task 2678a6f3…      ││                                                                                      │
+│   Proofread a 12-page product manu… 1h ││                                                                                      │
+│   JOB · BID PLACED · task df00a584…    │└──────────────────────────────────────────────────────────────────────────────────────┘
+│   Translate a 3-page privacy notic… 1h │┌─ Message · Enter follow-up · Ctrl+S steer ───────────────────────────────────────────┐
+│   JOB · BID PLACED · task a181901f…    ││ m to write to northline; Enter next run / Ctrl+S after tool round                    │
+└────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────┘
+ [ ] conversation · n new · / search · t filter · j/k move · enter open · m message · Tab panel · i agent · ? help · q quit
