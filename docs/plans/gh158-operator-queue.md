@@ -66,3 +66,5 @@ pnpm exec vitest run src/core/operator-queue.test.ts src/core/steering.test.ts s
 pnpm check
 pnpm build
 ```
+
+Slice 4 of the new-conversation work (#252): every transition in the table above now holds per conversation. `Operator.messages[].conversation` and `pendingSteers[].conversation` name the chat (absent means the root), request IDs are unique across conversations, and `test/operator-queue.test.ts` style cases run each transition in two conversations at once (`src/core/operator-queue.test.ts`, "two conversations"). A message to a conversation the run cap holds stays buffered and is offered again on the next pass.

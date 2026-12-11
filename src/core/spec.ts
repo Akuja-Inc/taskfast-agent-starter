@@ -5,7 +5,8 @@ import type { AgentFile, AgentSpec, Limits } from "./types.js";
 export const INSTRUCTIONS_PATH = "INSTRUCTIONS.md";
 export const MAX_INSTRUCTIONS = 20_000;
 export const POLL_MINUTES = { min: 1, max: 1440, default: 15 } as const;
-const FILE_KEYS = ["role", "model", "dials", "limits", "pollIntervalMinutes"] as const;
+const FILE_KEYS = ["role", "model", "dials", "limits", "pollIntervalMinutes", "conversations"] as const;
+export const RUNNING = { min: 1, max: 32, default: 3 } as const;
 
 const fail = (why: string): never => {
   throw new Error(`invalid agent file: ${why}`);
@@ -75,8 +76,15 @@ export function parseAgentFile(raw: unknown): AgentFile {
   if (pollIntervalMinutes !== undefined && (typeof pollIntervalMinutes !== "number" || !Number.isInteger(pollIntervalMinutes) || pollIntervalMinutes < POLL_MINUTES.min || pollIntervalMinutes > POLL_MINUTES.max)) {
     fail(`pollIntervalMinutes must be a whole number from ${POLL_MINUTES.min} to ${POLL_MINUTES.max}`);
   }
+  let conversations: AgentFile["conversations"];
+  if (o.conversations !== undefined) {
+    const c = record(o.conversations, "conversations", ["running"]);
+    if (c.running !== undefined && (typeof c.running !== "number" || !Number.isInteger(c.running) || c.running < RUNNING.min || c.running > RUNNING.max)) fail(`conversations.running must be a whole number from ${RUNNING.min} to ${RUNNING.max}`);
+    conversations = c.running === undefined ? {} : { running: c.running as number };
+  }
   return {
     ...(limits ? { limits } : {}),
+    ...(conversations ? { conversations } : {}),
     ...(typeof pollIntervalMinutes === "number" ? { pollIntervalMinutes } : {}),
     role,
     model,

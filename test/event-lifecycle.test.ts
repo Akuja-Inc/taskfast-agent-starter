@@ -344,7 +344,7 @@ it("keeps an event's retry delay across a restart", async () => {
   await expect.poll(() => recovered.faux.state.callCount, { timeout: 4000 }).toBe(1);
 });
 
-it("queues one resume input however many recovery passes see the same stall", async () => {
+it("resumes each kept input once however many recovery passes see the same stall", async () => {
   const dir = directory();
   const started = marker();
   const release = marker();
@@ -358,13 +358,17 @@ it("queues one resume input however many recovery passes see the same stall", as
   await agent.ping();
   await started.promise;
   for (const id of ["stalled-one", "stalled-two", "stalled-three"]) await agent.deliver(event(id));
-  await agent.recover(); // Persist the queued submissions while the first run is blocked.
+  await agent.recover(); // Joins the pass already in flight, which read the events before the third admission.
+  await agent.recover(); // A fresh pass: all three events are queued in Pi while the first run is blocked.
   release.resolve();
   for (let tick = 0; tick < 5; tick++) {
     await sleep(100); // Several recovery timer ticks while every run fails.
     await agent.waitForIdle();
   }
-  expect(submit.mock.calls.filter(([draft]) => draft.requestId?.startsWith("resume:"))).toHaveLength(1);
+  // One resume note per head input, each with its own request ID, and then the passes go quiet: three kept events, three notes.
+  const resumes = submit.mock.calls.filter(([draft]) => draft.requestId?.startsWith("resume-note:")).map(([draft]) => draft.requestId);
+  expect(resumes).toHaveLength(3);
+  expect(new Set(resumes).size).toBe(3);
 });
 
 function hostAgent({ root, id }: { root: string; id: string }) {

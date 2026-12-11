@@ -907,7 +907,7 @@ it("inherits Pi's background threshold without blocking the normal request", asy
   expect(kit.faux.state.callCount).toBe(3);
 });
 
-it("a failed blocking compaction fails the run with model_error and queues at most one resume input", async () => {
+it("a failed blocking compaction fails the run with model_error and resumes each kept input once", async () => {
   let at = Date.parse("2026-06-20T12:00:00Z");
   const kit = await open({ now: () => new Date(at), recoverEveryMs: 20 });
   // Past the faux model's 128000-token window, so every generation prepares a blocking compaction.
@@ -925,6 +925,8 @@ it("a failed blocking compaction fails the run with model_error and queues at mo
   await asked; // The doomed generation is held by its blocking compaction's summary request.
   for (const id of ["evt-compaction-a", "evt-compaction-b"]) await kit.agent.deliver({ event_id: id, event: "task.updated", task_id: task });
   await kit.agent.recover(); // Both events queue behind the busy conversation.
+  // Pin it: whether the second event lands before or after the run fails changes what Pi places, so wait for both.
+  await expect.poll(async () => Object.values(await kit.agent.operator.events()).filter((work) => work.kind === "submitted").length).toBe(2);
   release();
   await kit.agent.waitForIdle();
   // The queued inputs drain one doomed generation each, then the passes go quiet.
@@ -934,10 +936,11 @@ it("a failed blocking compaction fails the run with model_error and queues at mo
   const outcomes = JSON.stringify(generations.items);
   expect(outcomes).toContain("Compaction failed");
   expect(outcomes).toContain("summary unavailable");
-  // Three model requests in total, every one a failed compaction summary: the ping
-  // run, one queued event and the single resume input. Nothing spins afterwards.
+  // Three model requests in total, each a failed compaction summary: the ping run, then one run per kept event,
+  // each placed by its own resume note (`resume-note:<head input>`). A note places one kept input and leaves nothing queued,
+  // so the passes go quiet once the inbox is empty. Nothing spins afterwards.
   expect(kit.faux.state.callCount).toBe(3);
-  expect(submit.mock.calls.filter(([draft]) => draft.requestId?.startsWith("resume:"))).toHaveLength(1);
+  expect(submit.mock.calls.filter(([draft]) => draft.requestId?.startsWith("resume-note:"))).toHaveLength(2);
 });
 
 it("reports a throwing commit listener through onReport and the operation it ran in still succeeds", async () => {

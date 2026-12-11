@@ -3,8 +3,8 @@ import { StringEnum, type Message, type Models } from "@earendil-works/pi-ai";
 import { arr, num, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import * as piDurable from "@earendil-works/pi-durable";
 import { parseWalletPasswordFile, taskfastBin } from "./cli.js";
-import { createRegistry, defineExtension, defineTool, section, type Conversation, type ConversationId, type SessionEnd, type Storage, type ToolRegistration } from "@earendil-works/pi-durable";
-import { openConversations, type ConversationControls } from "./conversations.js";
+import { createRegistry, defineExtension, defineTool, section, type Conversation, type ConversationId, type SessionEnd, type Storage, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
+import { Conversations, openConversations, type ConversationControls, type RunClass } from "./conversations.js";
 import { openEventWork, type EventWork } from "./events.js";
 import { openSchedulingGate } from "./gate.js";
 import { createAgentModels } from "./model.js";
@@ -19,7 +19,8 @@ import { CleanupError } from "./cleanup-error.js";
 import { loadMcpConfig } from "./mcp-config.js";
 import { installCapability } from "./capability.js";
 import { loadSkills, skillCapability } from "./skills.js";
-import { parseAgentSpec, splitModel } from "./spec.js";
+import { CLASS_RANK, openRunCap } from "./run-cap.js";
+import { parseAgentSpec, RUNNING, splitModel } from "./spec.js";
 import { openAgentStorage } from "./storage.js";
 import { checkCli, type CheckedCli } from "./listener.js";
 import { INPUT_FILE_TOOLS, TOOLS } from "./tools.js";
@@ -84,7 +85,8 @@ export interface OperatorControls {
   setFrozen(frozen: boolean): Promise<void>;
   setPaused(paused: boolean): Promise<void>;
   // Queues the user's words as the next input; the same requestId is delivered once.
-  message(message: { requestId: string; text: string; steer?: true }): Promise<void>;
+  // `conversation` names the chat it goes to; omitted, the root.
+  message(message: { requestId: string; text: string; steer?: true; conversation?: ConversationId }): Promise<void>;
   queued(): Promise<QueuedOperatorMessage[]>;
   steer(requestId: string): Promise<SteerResult>;
   withdraw(requestId: string): Promise<WithdrawResult>;
@@ -190,30 +192,61 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
     policy = marketplacePolicy({ conversation, read: owner, limits: spec.limits, runtime, command: o.command, now: o.now });
     const activePolicy = policy;
     await activePolicy.initialize();
+    // At most `conversations.running` conversations run at once; the rest wait in a line, operator work first.
+    const cap = openRunCap({ harness: owner, root: conversation, context, limit: spec.conversations?.running ?? RUNNING.default, now: () => new Date(now()), log });
+    const classOf = async (id: ConversationId): Promise<RunClass> => id === conversation.id ? "event" : (await owner.snapshot(Conversations, context))?.open[String(id)]?.kind ?? "event";
+    // Conversations that have a queued input and no run: a failed run left them stalled.
+    const stalled = async (): Promise<{ id: ConversationId; queued: SubmissionId }[]> => {
+      const [work, running] = await Promise.all([owner.inspect(context), cap.running()]);
+      const found = new Map<ConversationId, SubmissionId>();
+      for (const item of work.submissions) if (item.status === "queued" && !running.has(item.conversationId as number) && !found.has(item.conversationId)) found.set(item.conversationId, item.id);
+      return [...found].map(([id, queued]) => ({ id, queued }));
+    };
+    // True while some conversation waits for a run slot.
+    let holding = false;
     const gate = openSchedulingGate({
       read: owner, context, log, startHeld: o.startHeld,
       pass: async () => {
+        try { await pass(); } finally { holding = (await cap.waiting()).length > 0; }
+      },
+    });
+    async function pass(): Promise<void> {
         // Finish withdrawal before any submit() can wake Pi's pre-crash inbox.
         await operatorQueue.recoverSteers();
+        // Rebuild the waiting line before any source offers work, so work ranks by class however the sources below are ordered.
+        const wants = new Map<number, RunClass>();
+        const want = (id: number, cls: RunClass) => { const held = wants.get(id); if (!held || CLASS_RANK[cls] < CLASS_RANK[held]) wants.set(id, cls); };
+        for (const id of await operatorQueue.wanting()) want(id, "operator");
+        for (const id of await opened.wanting()) want(id, "operator");
+        if (await eventWork.due()) want(conversation.id, "event");
+        await cap.reconcile(wants);
         await eventWork.advance();
         // Withdrawal may finish while paused; its replacement must wait for resume.
         await operatorQueue.drain();
         await opened.advance();
         if (!(await gate.mayStart())) return;
         owner.resume();
-        const stalled = await owner.inspect(context);
-        const queued = stalled.submissions.find((item) => item.status === "queued");
-        // One resume input per stall: none while an earlier one is still queued or placed.
-        if (!stalled.tasks.length && queued && !stalled.submissions.some((item) => item.requestId?.startsWith("resume:")) && await gate.mayStart()) {
-          await conversation.submit({ type: "input", requestId: `resume:${queued.id}`, content: "Resume your queued marketplace work after the failed run. Read current state before any write." }, context);
+        // One resume note per stalled conversation and head input, through the run cap.
+        // The note is a model write: on an idle chat with kept inputs Pi queues it and runs a final boundary, which
+        // places the note and the oldest kept input and starts the run. Its request ID gives each head input one note.
+        for (const { id, queued } of await stalled()) {
+          if (!(await gate.mayStart())) return;
+          const target = id === conversation.id ? conversation : await owner.conversation(id, context);
+          if (target) await cap.start(id, await classOf(id), () => target.submit({ type: "write", requestId: `resume-note:${queued}`, entry: { kind: "app.resume", model: [{ role: "user", content: "Resume your queued marketplace work after the failed run. Read current state before any write.", timestamp: now() }] } }, context), false);
         }
-      },
+    }
+    const operatorQueue = openOperatorQueue({
+      root: conversation, read: owner, context, log, maySchedule: gate.mayStart,
+      conversation: async (id) => id === conversation.id ? conversation : owner.conversation(id, context),
+      ids: async () => [conversation.id, ...Object.keys((await owner.snapshot(Conversations, context))?.open ?? {}).map(Number).filter((id) => id !== conversation.id) as ConversationId[]],
+      start: (id, submit) => cap.start(id, "operator", submit),
     });
-    const operatorQueue = openOperatorQueue({ conversation, read: owner, context, log, maySchedule: gate.mayStart });
-    const eventWork = await openEventWork({ conversation, read: owner, context, now, log, maySchedule: gate.mayStart });
-    const opened = openConversations({ harness: owner, root: conversation, context, model: splitModel(spec.model), now: () => new Date(now()), maySchedule: gate.mayStart, fresh: gate.fresh });
+    const eventWork = await openEventWork({ conversation, read: owner, context, now, log, maySchedule: gate.mayStart, start: (submit) => cap.start(conversation.id, "event", submit) });
+    const opened = openConversations({ harness: owner, root: conversation, context, model: splitModel(spec.model), now: () => new Date(now()), maySchedule: gate.mayStart, fresh: gate.fresh, queue: operatorQueue, cap });
     await opened.initialize();
     const conversations = opened.controls;
+    // A run that ends frees a slot: offer the waiting work then, not at the next poll.
+    owner.observeCommits({ advance: () => { if (holding) void gate.runLogged("run cap"); }, end: () => {} });
     const recover = gate.run;
     async function deliver(event: MarketEvent): Promise<void> {
       // Commit durable admission only. The event pump can ACK immediately; a slow
@@ -225,8 +258,11 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       await recover();
       if (!(await gate.mayStart())) return;
       const work = await owner.inspect(context);
-      if (work.tasks.length || work.submissions.length || !(await gate.mayStart())) return;
-      await conversation.submit({ type: "input", content: `Check your marketplace work in your ${spec.role} role and pursue the goals in your instructions. Read current state before acting; do not repeat uncertain writes.` }, context);
+      // Only this conversation's own work stops a check-in; peers running elsewhere do not. A check-in is not
+      // kept for later: when the run cap has no free place for it, the next poll asks again.
+      const own = (item: { conversationId: unknown }) => item.conversationId === conversation.id;
+      if (work.tasks.some((task) => own(task.record)) || work.submissions.some(own) || !(await gate.mayStart())) return;
+      await cap.start(conversation.id, "background", () => conversation.submit({ type: "input", content: `Check your marketplace work in your ${spec.role} role and pursue the goals in your instructions. Read current state before acting; do not repeat uncertain writes.` }, context), false);
     }
     // Restore admitted events even if the process died before submitting to Pi;
     // retry failed model runs and keep queued inputs progressing without repair.
@@ -248,7 +284,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         await Promise.race([(async () => {
           await gate.settled();
           await operatorQueue.idle();
-          await conversation.waitForIdle(context);
+          await owner.waitForIdle(context);
         })(), cancelled]);
         signal.throwIfAborted();
         return release;
@@ -263,8 +299,9 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         if (paused) return;
         await gate.fresh();
       },
-      message: async ({ requestId, text, steer }) => {
-        await operatorQueue.admit({ requestId, text, steer });
+      message: async ({ requestId, text, steer, conversation: at }) => {
+        if (at !== undefined && at !== conversation.id && !(await owner.snapshot(Conversations, context))?.open[String(at)]) throw new Error(`no conversation ${String(at)}`);
+        await operatorQueue.admit({ requestId, text, steer, conversation: at });
         await gate.fresh();
       },
       queued: operatorQueue.read,
@@ -349,7 +386,15 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       closed: owner.closed,
       capabilityConnections: () => capabilities.flatMap((cap) => cap.status()),
       releaseInitialHold: gate.releaseInitial,
-      waitForIdle: () => conversation.waitForIdle(context),
+      waitForIdle: async () => {
+        // Idle means no conversation runs and no work waits for a place: Pi alone can report idle while the line holds work.
+        for (;;) {
+          await owner.waitForIdle(context);
+          if (!(await cap.waiting()).length || !(await gate.mayStart())) return;
+          await gate.fresh();
+          if (!(await cap.running()).size) return;
+        }
+      },
       quiesce,
       conversations,
       close: async () => {

@@ -312,7 +312,7 @@ it("stops a recovery pass's remaining submissions when the operator pauses mid-p
   expect(kit.faux.state.callCount).toBe(32);
   expect(inputs).toHaveLength(32);
   expect(inputs.filter((input) => input.includes('"event_id":"last"'))).toHaveLength(1);
-});
+}, 20_000); // 32 events each pass through the run cap; the spin on events() alone takes about 3 s.
 
 it("runs held work promptly when a resume joins a pass that started while paused", async () => {
   const kit = await open();

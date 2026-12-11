@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import { consoleNavigation } from "./console-navigation.js";
 import { PAGE } from "./console-page.js";
 import type { MarketplaceAgent } from "./core/agent.js";
@@ -104,7 +105,11 @@ async function act(controls: ConsoleAgent["agent"]["operator"], action: string |
       if (!validRequestId(requestId)) return REQUEST_ID_PROBLEM;
       if (!words(text)) return `text must be 1-${MAX_TEXT} characters`;
       if (steer !== undefined && steer !== true) return "steer must be true or omitted";
-      await controls.message({ requestId, text, ...(steer === true ? { steer } : {}) });
+      const conversation = field(body, "conversation");
+      if (conversation !== undefined && (typeof conversation !== "number" || !Number.isSafeInteger(conversation) || conversation < 0)) return "conversation must be a conversation ID or omitted";
+      // An ID the agent does not list is a refused request, not a server failure.
+      try { await controls.message({ requestId, text, ...(steer === true ? { steer } : {}), ...(conversation === undefined ? {} : { conversation: conversation as ConversationId }) }); }
+      catch (error) { if (conversation !== undefined && error instanceof Error && error.message.startsWith("no conversation")) return `no conversation ${conversation}`; throw error; }
       return undefined;
     }
     case "orders": {

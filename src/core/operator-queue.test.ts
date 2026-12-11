@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { createRegistry, Harness, type Conversation } from "@earendil-works/pi-durable";
 import { afterEach, expect, it } from "vitest";
 import { MESSAGE_PREFIX, openOperatorQueue, Operator, type OperatorQueue, type OperatorQueueHost } from "./operator.js";
 import { openAgentStorage } from "./storage.js";
@@ -31,7 +31,7 @@ async function open(options: {
   dir?: string;
   faux?: ReturnType<typeof fauxProvider>;
   allow?: { value: boolean };
-  wrap?: (conversation: OperatorQueueHost["conversation"]) => OperatorQueueHost["conversation"];
+  wrap?: (conversation: Conversation) => OperatorQueueHost["root"] & Pick<Conversation, "submit">;
 } = {}) {
   const dir = options.dir ?? mkdtempSync(join(tmpdir(), "operator-queue-"));
   if (!dirs.includes(dir)) dirs.push(dir);
@@ -45,11 +45,14 @@ async function open(options: {
   const conversation = await harness.root(context, { agent: { model: { provider: "faux", modelId: "test" } } });
   const allow = options.allow ?? { value: true };
   const logs: string[] = [];
+  const root = options.wrap?.(conversation) ?? conversation;
+  const ids = [conversation.id];
   const queue = openOperatorQueue({
-    conversation: options.wrap?.(conversation) ?? conversation, read: harness, context,
-    maySchedule: async () => allow.value, log: (line) => logs.push(line),
+    root, conversation: async (id) => id === conversation.id ? root : harness.conversation(id, context), ids: async () => [...ids],
+    start: async (_id, submit) => ({ started: true, value: await submit() }),
+    read: harness, context, maySchedule: async () => allow.value, log: (line) => logs.push(line),
   });
-  return { harness, conversation, queue, faux, allow, dir, logs };
+  return { harness, conversation, queue, faux, allow, dir, logs, ids };
 }
 // What the model was asked, oldest first: the operator's words only.
 async function delivered(kit: Pick<Kit, "conversation">): Promise<string[]> {
@@ -376,4 +379,57 @@ it("keeps the store owned by one handle while the queue is open, and frees it on
   await expect(openAgentStorage(join(kit.dir, "state.sqlite"))).rejects.toThrow(/already owned/);
   const reopened = await reopen(kit, { allow: { value: false } });
   expect(await reopened.queue.read()).toEqual([{ requestId: "a", text: "A.", mode: "followUp" }]);
+});
+
+// gh#158 transitions in two conversations at once (plan 7.8): one queue, one document, request IDs unique across conversations.
+it("runs every transition in two conversations at once: admit, steer, withdraw, tombstone and drain stay with their own conversation", async () => {
+  const kit = await open();
+  const peer = await kit.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "test" } } }, context);
+  kit.ids.push(peer.id);
+  kit.allow.value = false;
+  kit.faux.setResponses([fauxAssistantMessage("Root done."), fauxAssistantMessage("Peer done.")]);
+  await kit.queue.admit({ requestId: "r-1", text: "Root one." });
+  await kit.queue.admit({ requestId: "p-1", text: "Peer one.", conversation: peer.id });
+  await kit.queue.admit({ requestId: "r-2", text: "Root two." });
+  await kit.queue.admit({ requestId: "p-2", text: "Peer two.", conversation: peer.id });
+  // The same request ID retried in the other conversation is the same message.
+  await kit.queue.admit({ requestId: "p-1", text: "Peer one.", conversation: peer.id });
+  // Retried with no conversation, once buffered, it stays one message.
+  await kit.queue.admit({ requestId: "p-1", text: "Peer one." });
+  expect((await kit.queue.read()).map(({ requestId, conversation, mode }) => [requestId, conversation ?? "root", mode])).toEqual([["r-1", "root", "followUp"], ["p-1", peer.id, "followUp"], ["r-2", "root", "followUp"], ["p-2", peer.id, "followUp"]]);
+  // Steer promotes the peer's message in the peer, and withdrawal removes the root's without touching the peer.
+  expect(await kit.queue.promote("p-2")).toBe("steered");
+  expect(await kit.queue.withdraw("r-2")).toBe("withdrawn");
+  expect(await kit.queue.withdraw("r-2")).toBe("withdrawn");
+  expect(await kit.queue.withdraw("nope")).toBe("not_found");
+  expect((await kit.queue.read()).map(({ requestId, mode }) => [requestId, mode])).toEqual([["r-1", "followUp"], ["p-1", "followUp"], ["p-2", "steer"]]);
+  // A tombstoned request ID stays withdrawn when it is retried, in either conversation.
+  await kit.queue.admit({ requestId: "r-2", text: "Root two.", conversation: peer.id });
+  expect((await kit.queue.read()).map((message) => message.requestId)).not.toContain("r-2");
+  expect([...(await kit.queue.wanting())].sort()).toEqual([Number(kit.conversation.id), Number(peer.id)].sort());
+  // Each message is delivered to its own conversation, the steer first inside the peer.
+  kit.allow.value = true;
+  await kit.queue.drain();
+  await kit.conversation.waitForIdle(context);
+  await peer.waitForIdle(context);
+  const said = async (target: Pick<Conversation, "context">) => (await target.context(context)).messages.filter((message) => message.role === "user")
+    .map((message) => typeof message.content === "string" ? message.content : message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join(""))
+    .filter((content) => content.startsWith(MESSAGE_PREFIX)).map((content) => content.slice(MESSAGE_PREFIX.length));
+  expect(await said(kit.conversation)).toEqual(["Root one."]);
+  expect((await said(peer)).sort()).toEqual(["Peer one.", "Peer two."]);
+  expect(await kit.queue.wanting()).toEqual(new Set());
+  // A request ID already sent to the peer, retried for the root, is not admitted again.
+  await kit.queue.admit({ requestId: "p-1", text: "Peer one." });
+  expect(await kit.queue.wanting()).toEqual(new Set());
+  expect(await said(kit.conversation)).toEqual(["Root one."]);
+  // The same for a request ID that was promoted to a steer in the peer.
+  await kit.queue.admit({ requestId: "p-2", text: "Peer two." });
+  expect(await kit.queue.wanting()).toEqual(new Set());
+  // A promoted steer's replacement is sent as `operator-steer:<id>` and may be the only submission left under that ID,
+  // so the steer half of the check must stop its retry for the root on its own.
+  await peer.submit({ type: "input", requestId: "operator-steer:p-4", content: MESSAGE_PREFIX + "Peer four.", whenBusy: "steer" }, context);
+  await peer.waitForIdle(context);
+  await kit.queue.admit({ requestId: "p-4", text: "Peer four." });
+  expect(await kit.queue.wanting()).toEqual(new Set());
+  expect(await said(kit.conversation)).toEqual(["Root one."]);
 });
