@@ -939,4 +939,21 @@ describe("conversations.keepDays hides finished conversations (plan 7.11)", () =
     expect(await k.agent.conversations.page({ section: "done", cursor })).toMatchObject({ rows: [] });
     await expect(k.agent.conversations.page({ section: "done", cursor: "2030-01-01T00:00:00.000Z|1" })).rejects.toThrow(RangeError);
   });
+
+  it("an event before any pass uses the current keepDays: reopened without keepDays it reaches the old conversation", async () => {
+    const first = await closed(30);
+    first.clock.at += 3 * MONTH;
+    await ping(first.k);
+    const none = await reopen(first.k, first.clock);
+    expect(await send(none, { event: "message_received", task_id: TASK })).toBe(first.job.id);
+    expect(await none.agent.conversation.commit(async (tx) => (await tx.doc(Route, `task:${TASK}`, 0)).conversation, context)).toBe(first.job.id);
+  });
+
+  it("an event after the clock jumps back, before the next pass, uses the lower cutoff", async () => {
+    const first = await closed(30);
+    first.clock.at += 3 * MONTH;
+    await ping(first.k);
+    first.clock.at = Date.parse("2026-06-20T12:00:00Z");
+    expect(await send(first.k, { event: "message_received", task_id: TASK })).toBe(first.job.id);
+  });
 });

@@ -449,7 +449,17 @@ export function openConversations(host: ConversationsHost) {
   // This month and the one before it, always: the only months a page reads again.
   const pageMonths = (): string[] => [month(host.now().getTime()), month(Date.UTC(host.now().getUTCFullYear(), host.now().getUTCMonth() - 1, 1))];
   const recentMonths = (): string[] => [...new Set([month(host.now().getTime()), month(host.now().getTime() - DAY_MS)])];
-  const retiredThrough = async (): Promise<string> => (await harness.snapshot(Retention, context))?.through ?? "";
+  const storedThrough = async (): Promise<string> => (await harness.snapshot(Retention, context))?.through ?? "";
+  const cutoffMonth = (keep: number): string => {
+    const cutoff = new Date(host.now().getTime() - keep * DAY_MS);
+    return month(Date.UTC(cutoff.getUTCFullYear(), cutoff.getUTCMonth() - 1, 1));
+  };
+  const retiredThrough = async (): Promise<string> => {
+    const stored = await storedThrough();
+    if (!host.keepDays || !stored) return "";
+    const bound = cutoffMonth(host.keepDays);
+    return stored < bound ? stored : bound;
+  };
   const kept = async (months: string[]): Promise<string[]> => { const through = await retiredThrough(); return months.filter((key) => key > through); };
   const doneRows = async (months: string[]): Promise<DoneRow[]> => (await Promise.all((await kept(months)).map((key) => harness.snapshot(Done, key, context)))).flatMap((doc) => doc?.items ?? []);
   async function hidden(id: number): Promise<boolean> {
@@ -579,13 +589,12 @@ export function openConversations(host: ConversationsHost) {
     },
     retire: async (): Promise<void> => {
       const keep = host.keepDays;
-      if (!keep && !(await retiredThrough())) return;
+      if (!keep && !(await storedThrough())) return;
       await root.commit(async (tx) => {
         const doc = await tx.doc(Retention);
         const today = iso().slice(0, 10);
         if (keep && doc.ranOn === today && doc.keep === keep) return;
-        const cutoff = new Date(host.now().getTime() - (keep ?? 0) * DAY_MS);
-        const through = keep ? month(Date.UTC(cutoff.getUTCFullYear(), cutoff.getUTCMonth() - 1, 1)) : "";
+        const through = keep ? cutoffMonth(keep) : "";
         if (doc.through !== through) doc.through = through;
         if (keep) { doc.ranOn = today; doc.keep = keep; }
       }, context);
