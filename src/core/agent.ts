@@ -243,7 +243,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       start: (id, submit) => cap.start(id, "operator", submit),
     });
     const eventWork = await openEventWork({ conversation, read: owner, context, now, log, maySchedule: gate.mayStart, start: (id, cls, submit) => cap.start(id, cls, submit), route: (event) => opened.route(event), target: (id) => opened.target(id) });
-    const opened = openConversations({ harness: owner, root: conversation, context, model: splitModel(spec.model), now: () => new Date(now()), maySchedule: gate.mayStart, fresh: gate.fresh, queue: operatorQueue, cap, limits: spec.limits,
+    const opened = openConversations({ harness: owner, root: conversation, context, model: splitModel(spec.model), now: () => new Date(now()), maySchedule: gate.mayStart, fresh: gate.fresh, queue: operatorQueue, cap, limits: spec.limits, keepDays: spec.conversations?.keepDays,
       work: async () => ({ actions: (await owner.snapshot(Policy, context))?.actions ?? {}, spend: (await owner.snapshot(Policy, context))?.spend ?? {}, events: await eventWork.read() }),
       kick: () => { void gate.runLogged("job link"); },
       readTask: (taskId) => activePolicy.read(["task", "get", "--", taskId]),
@@ -265,6 +265,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       if (!(await gate.mayStart())) return;
       // A bid nobody answered for 7 days is closed, then one check-in conversation opens unless one is still open or waiting.
       await opened.closeStale();
+      await opened.retire();
       if (await opened.checkin(`Check your marketplace work in your ${spec.role} role and pursue the goals in your instructions. Read current state before acting; do not repeat uncertain writes.`) !== undefined) await gate.fresh();
     }
     // Restore admitted events even if the process died before submitting to Pi;

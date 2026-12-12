@@ -25,7 +25,7 @@ export interface AgentFile {
   // Delay after each host work check, in whole minutes (1..1440). Omitted means 15.
   pollIntervalMinutes?: number;
   // The most conversations whose model runs at once (1..32). Omitted means 3. Others wait in line.
-  // `keepDays` (1..36,500) is how long a finished conversation is kept; absent keeps it forever. It has no effect yet.
+  // `keepDays` (1..36,500) is how many days a finished conversation stays listed; absent lists it forever. It hides, not deletes.
   conversations?: { running?: number; keepDays?: number };
 }
 
