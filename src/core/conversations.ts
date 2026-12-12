@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Context } from "@earendil-works/chord/context";
 import { defineDocFamily, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type Tx } from "@earendil-works/pi-durable";
 import { oneLine } from "./notes.js";
-import { Conversations, Done, Route, type ConversationKind, type ConversationRow, type DoneRow, type Index, type Needs, type RunClass } from "./conversation-list.js";
+import { Conversations, Done, Retention, Route, type ConversationKind, type ConversationRow, type DoneRow, type Index, type Needs, type RunClass } from "./conversation-list.js";
 import type { CliResult } from "./cli.js";
 import { Events, type EventWork } from "./events.js";
 import type { Action } from "./money.js";
@@ -66,6 +66,7 @@ export interface ConversationsHost {
   // The ledger and event documents the open-work summary reads, and the owner's limits. Local documents only.
   work(): Promise<{ actions: Record<string, Action>; spend: Record<string, number>; events: Record<string, EventWork> }>;
   limits?: Limits;
+  keepDays?: number;
   // Starts a gate pass without waiting for it: a job link runs inside a tool call and must not wait on a pass.
   kick(): void;
   // One read of a task, for closing a bid nobody answered; and this agent's own account ID.
@@ -177,13 +178,13 @@ export function openConversations(host: ConversationsHost) {
   async function openJob(job: Omit<JobStart, "state"> & { state?: string; first?: boolean }): Promise<{ id: ConversationId; created: boolean }> {
     const known = await taskRoute(job.taskId);
     const title = oneLine(job.title ?? `Task ${job.taskId.slice(0, 8)}`).trim().slice(0, TITLE_MAX) || "Job";
-    if (known) { await touch(job.taskId, known.conversation, { title: known.title ?? title, side: job.side, state: job.state }); return { id: known.conversation as ConversationId, created: false }; }
+    if (known && !(await hidden(known.conversation))) { await touch(job.taskId, known.conversation, { title: known.title ?? title, side: job.side, state: job.state }); return { id: known.conversation as ConversationId, created: false }; }
     const made = await harness.createConversation({
       ownership: ownerless, agent: { model: host.model },
       init: async (tx, id) => {
         const at = iso();
         const index = await tx.doc(Conversations);
-        index.open[String(id)] = { kind: "job", title, taskId: job.taskId, side: job.side, jobState: job.state, jobStateAt: at, createdAt: at, activityAt: at, ...(job.first ? { first: { requestId: `first:${id}`, text: job.line } } : {}) };
+        index.open[String(id)] = { kind: "job", title, taskId: job.taskId, side: job.side, jobState: job.state ?? (job.side === "hire" ? "posted" : "assigned"), jobStateAt: at, createdAt: at, activityAt: at, ...(job.first ? { first: { requestId: `first:${id}`, text: job.line } } : {}) };
         index.revision++;
         const route = await tx.doc(Route, `task:${job.taskId}`, id);
         route.conversation = id; route.at = at; route.title = title;
@@ -362,6 +363,7 @@ export function openConversations(host: ConversationsHost) {
       }
       // Done goes newest month first, newest row first, at most 12 months a request.
       const start = key ? all.indexOf(key[1]!.slice(0, 7)) : 0;
+      if (start < 0 && key && key[1]!.slice(0, 7) <= await retiredThrough()) return { rows: [], counts, byState };
       if (start < 0) throw new RangeError("cursor is not one this list gave");
       const found: ListRow[] = [];
       for (const key of all.slice(start, start + PAGE_MONTHS)) {
@@ -384,7 +386,7 @@ export function openConversations(host: ConversationsHost) {
     const listed = rows.find((row) => row.id === id);
     let found: ListRow | undefined = listed && listRow(listed);
     // A job listed again keeps its old archive row, so the open row wins, then the newest archived one.
-    for (const month of found ? [] : o.recent ? recentMonths() : await allMonths()) {
+    for (const month of found ? [] : o.recent ? await kept(recentMonths()) : await allMonths()) {
       const item = [...((await harness.snapshot(Done, month, context))?.items ?? [])].reverse().find((row) => row.id === id);
       if (item) { found = doneRow(item); break; }
     }
@@ -431,11 +433,13 @@ export function openConversations(host: ConversationsHost) {
   const month = (ms: number) => new Date(ms).toISOString().slice(0, 7);
   async function allMonths(): Promise<string[]> {
     const now = host.now();
+    const through = await retiredThrough();
     const first = (await read()).open[String(root.id)]?.createdAt.slice(0, 7) ?? month(now.getTime());
     const out: string[] = [];
     for (let y = now.getUTCFullYear(), m = now.getUTCMonth(); ; m--) {
       if (m < 0) { m = 11; y--; }
       const key = `${String(y).padStart(4, "0")}-${String(m + 1).padStart(2, "0")}`;
+      if (key <= through) return out;
       out.push(key);
       if (key <= first) return out;
     }
@@ -445,7 +449,24 @@ export function openConversations(host: ConversationsHost) {
   // This month and the one before it, always: the only months a page reads again.
   const pageMonths = (): string[] => [month(host.now().getTime()), month(Date.UTC(host.now().getUTCFullYear(), host.now().getUTCMonth() - 1, 1))];
   const recentMonths = (): string[] => [...new Set([month(host.now().getTime()), month(host.now().getTime() - DAY_MS)])];
-  const doneRows = async (months: string[]): Promise<DoneRow[]> => (await Promise.all(months.map((key) => harness.snapshot(Done, key, context)))).flatMap((doc) => doc?.items ?? []);
+  const storedThrough = async (): Promise<string> => (await harness.snapshot(Retention, context))?.through ?? "";
+  const cutoffMonth = (keep: number): string => {
+    const cutoff = new Date(host.now().getTime() - keep * DAY_MS);
+    return month(Date.UTC(cutoff.getUTCFullYear(), cutoff.getUTCMonth() - 1, 1));
+  };
+  const retiredThrough = async (): Promise<string> => {
+    const stored = await storedThrough();
+    if (!host.keepDays || !stored) return "";
+    const bound = cutoffMonth(host.keepDays);
+    return stored < bound ? stored : bound;
+  };
+  const kept = async (months: string[]): Promise<string[]> => { const through = await retiredThrough(); return months.filter((key) => key > through); };
+  const doneRows = async (months: string[]): Promise<DoneRow[]> => (await Promise.all((await kept(months)).map((key) => harness.snapshot(Done, key, context)))).flatMap((doc) => doc?.items ?? []);
+  async function hidden(id: number): Promise<boolean> {
+    if (!(await retiredThrough()) || (await read()).open[String(id)]) return false;
+    for (const key of await allMonths()) if ((await harness.snapshot(Done, key, context))?.items.some((row) => row.id === id)) return false;
+    return true;
+  }
   // The UTF-8 size of the open-work summary that opened the conversation: its first input starts with the summary,
   // then a blank line. The summary is lines joined by single line breaks, so the first blank line ends it.
   async function startedWith(id: ConversationId): Promise<number | undefined> {
@@ -564,6 +585,18 @@ export function openConversations(host: ConversationsHost) {
           if (row.kind !== "event" || row.first || row.needs || row.pendingRun || live.has(Number(key)) || busy.has(Number(key))) continue;
           (await tx.doc(Done, at.slice(0, 7), "")).items.push(finish(index, key, at));
         }
+      }, context);
+    },
+    retire: async (): Promise<void> => {
+      const keep = host.keepDays;
+      if (!keep && !(await storedThrough())) return;
+      await root.commit(async (tx) => {
+        const doc = await tx.doc(Retention);
+        const today = iso().slice(0, 10);
+        if (keep && doc.ranOn === today && doc.keep === keep) return;
+        const through = keep ? cutoffMonth(keep) : "";
+        if (doc.through !== through) doc.through = through;
+        if (keep) { doc.ranOn = today; doc.keep = keep; }
       }, context);
     },
     // A bid with no answer for 7 days is read once; if the server shows nothing for us, it is done as "no reply".

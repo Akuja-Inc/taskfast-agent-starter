@@ -964,7 +964,7 @@ function listBody() {
     active ? el("div", { class: "rows" }, active.rows.length ? active.rows.map((row) => convRow(row, "active")) : el("div", { class: "empty", text: picked ? "No match." : "No active conversations." }),
       el("div", { class: "more" }, el("span", { class: "num", text: "Showing " + active.rows.length.toLocaleString() + (picked ? "" : " of " + counts.active.toLocaleString()) + " · newest activity first" }), active.next ? moreButton("active", "active") : null))
       : el("div", { class: "small", text: "Loading…" }),
-    fold("today", "Done today", "paid, rejected or closed · folds after a day", picked ? undefined : counts.doneToday),
+    fold("today", "Done today", "paid, rejected or closed · last 24 hours", picked ? undefined : counts.doneToday),
     fold("earlier", "Done earlier", "search to find", !picked && earlierCounts ? earlierCounts.doneEarlier : undefined),
   ];
 }
@@ -1727,7 +1727,7 @@ function settingsTab() {
         el("label", {}, "Conversations running at once", el("input", { id: "conversations-running", type: "number", min: ${RUNNING.min}, max: ${RUNNING.max}, step: 1, placeholder: "${RUNNING.default}", "aria-describedby": "conversations-running-help", value: draft.conversations?.running ?? "", onchange: (e) => setConversations("running", e.target.value) })),
         el("div", { id: "conversations-running-help", class: "small", text: "Whole number from ${RUNNING.min} to ${RUNNING.max}; blank means ${RUNNING.default}. Others wait in line, operator chats first." }),
         el("label", {}, "Hide finished conversations after N days", el("input", { id: "conversations-keep-days", type: "number", min: ${KEEP_DAYS.min}, max: ${KEEP_DAYS.max}, step: 1, placeholder: "Kept forever", "aria-describedby": "conversations-keep-days-help", value: draft.conversations?.keepDays ?? "", onchange: (e) => setConversations("keepDays", e.target.value) })),
-        el("div", { id: "conversations-keep-days-help", class: "small", text: "Hides, never deletes. Takes effect with the retention change. Blank keeps them." }),
+        el("div", { id: "conversations-keep-days-help", class: "small", text: "Hides, never deletes. A finished conversation stays listed at least this many days; hiding goes by UTC calendar month, checked once a day. Blank keeps them." }),
         el("div", { class: "grid" },
           el("label", {}, "Temperament", el("select", { onchange: (e) => set(["dials", "temperament"], e.target.value) },
             ["patient", "brisk", "exacting", "easygoing", "curt"].map((t) => el("option", { value: t, selected: draft.dials.temperament === t, text: t })))),

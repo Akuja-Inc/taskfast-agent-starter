@@ -9,8 +9,9 @@ import { example } from "../../test/example.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import type { CliResult } from "./cli.js";
 import { Conversations } from "./conversations.js";
+import { Retention } from "./conversation-list.js";
 import { Operator } from "./operator.js";
-import { Route } from "./policy.js";
+import { Policy, Route } from "./policy.js";
 import { parseAgentSpec } from "./spec.js";
 import { openWorkSummary, SUMMARY_MAX_BYTES, SUMMARY_OPENING } from "./summary.js";
 import type { MarketEvent } from "./types.js";
@@ -35,7 +36,7 @@ const ACCOUNT = taskRead.assigned_account_id as string;
 const unassigned = async (): Promise<CliResult> => ({ outcome: "ok", data: { task: { ...taskRead, status: "open", worker_agent_id: null, assigned_account_id: null } } });
 const posted = (JSON.parse(readFileSync(join(import.meta.dirname, "../../test/fixtures/cli/gh252/post.json"), "utf8")) as { data: { task_id: string } }).data;
 
-async function kit(options: { dir?: string; running?: number; clock?: { at: number }; command?: (args: string[]) => Promise<CliResult> } = {}) {
+async function kit(options: { dir?: string; running?: number; keepDays?: number; clock?: { at: number }; command?: (args: string[]) => Promise<CliResult> } = {}) {
   let dir = options.dir;
   if (!dir) { dir = mkdtempSync(join(tmpdir(), "routing-")); dirs.push(dir); }
   const faux = fauxProvider({ models: [{ id: "test" }] });
@@ -43,7 +44,7 @@ async function kit(options: { dir?: string; running?: number; clock?: { at: numb
   models.setProvider(faux.provider);
   const calls: string[][] = [];
   const agent = await openMarketplaceAgent({
-    storePath: join(dir, "state.sqlite"), spec: { ...parseAgentSpec(example("brisk-poster")), model: "faux:test", ...(options.running ? { conversations: { running: options.running } } : {}) },
+    storePath: join(dir, "state.sqlite"), spec: { ...parseAgentSpec(example("brisk-poster")), model: "faux:test", ...(options.running || options.keepDays ? { conversations: { ...(options.running ? { running: options.running } : {}), ...(options.keepDays ? { keepDays: options.keepDays } : {}) } } : {}) },
     runtime: { env: "staging", configPath: join(dir, "config.json") }, models, recoverEveryMs: 60_000,
     ...(options.clock ? { now: () => new Date(options.clock!.at) } : {}),
     command: async (_runtime, args): Promise<CliResult> => {
@@ -789,5 +790,170 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
     await k.agent.waitForIdle();
     expect(reads(k)).toEqual([]);
     expect(await jobRow(k)).toMatchObject({ jobState: "bid accepted" });
+  });
+});
+
+describe("conversations.keepDays hides finished conversations (plan 7.11)", () => {
+  const MONTH = 30 * DAY;
+  async function closed(keepDays?: number) {
+    const clock = { at: Date.parse("2026-06-01T12:00:00Z") };
+    const k = await kit({ clock, keepDays, command: unassigned });
+    await placeBid(k);
+    const job = (await jobRow(k))!;
+    clock.at += 8 * DAY;
+    k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
+    await k.agent.ping();
+    await k.agent.waitForIdle();
+    expect(await jobRow(k)).toBeUndefined();
+    return { k, clock, job };
+  }
+  const ping = async (k: Kit) => { k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]); await k.agent.ping(); await k.agent.waitForIdle(); };
+  const doneIds = async (k: Kit) => (await k.agent.conversations.page({ section: "done" })).rows.map((row) => row.id);
+  const through = (k: Kit) => k.agent.conversation.commit(async (tx) => (await tx.doc(Retention)).through, context);
+
+  it("a retired month leaves the list and search while its route and the ledger stay", async () => {
+    const { k, clock, job } = await closed(30);
+    const ledger = await k.agent.conversation.commit(async (tx) => JSON.stringify((await tx.doc(Policy)).actions), context);
+    expect(await doneIds(k)).toContain(job.id);
+    clock.at += 3 * MONTH;
+    await ping(k);
+    expect(await through(k)).toBe("2026-07");
+    expect(await doneIds(k)).not.toContain(job.id);
+    expect(await k.agent.conversations.page({ section: "done", q: job.title })).toMatchObject({ rows: [], counts: { doneEarlier: 0 } });
+    expect(await k.agent.conversations.find(job.id as never)).toBeUndefined();
+    expect(await k.agent.conversation.commit(async (tx) => (await tx.doc(Route, `task:${TASK}`, 0)).conversation, context)).toBe(job.id);
+    expect(await k.agent.conversation.commit(async (tx) => JSON.stringify((await tx.doc(Policy)).actions), context)).toBe(ledger);
+  });
+
+  it("a month retired inside the last two months leaves the counts and the open conversation lookup", async () => {
+    const { k, clock, job } = await closed(1);
+    clock.at = Date.parse("2026-07-02T12:00:00Z");
+    await ping(k);
+    expect(await through(k)).toBe("2026-06");
+    const page = await k.agent.conversations.page({ section: "done" });
+    expect(page.rows.map((row) => row.id)).not.toContain(job.id);
+    expect(page.counts.doneToday + page.counts.doneEarlier).toBe(page.rows.length);
+    expect(await k.agent.conversations.find(job.id as never, { recent: true })).toBeUndefined();
+  });
+
+  it("a late event for a retired task opens a new job conversation and moves the route to it", async () => {
+    const { k, clock, job } = await closed(30);
+    clock.at += 3 * MONTH;
+    await ping(k);
+    const id = await send(k, { event: "message_received", task_id: TASK });
+    expect(id).not.toBe(job.id);
+    expect(await jobRow(k)).toMatchObject({ id, taskId: TASK });
+    expect(await k.agent.conversation.commit(async (tx) => (await tx.doc(Route, `task:${TASK}`, 0)).conversation, context)).toBe(id);
+    expect(await send(k, { event: "message_received", task_id: TASK })).toBe(id);
+  });
+
+  it("without keepDays nothing is retired, however old", async () => {
+    const { k, clock, job } = await closed();
+    clock.at += 3 * MONTH;
+    await ping(k);
+    expect(await through(k)).toBe("");
+    expect(await doneIds(k)).toContain(job.id);
+    expect(await send(k, { event: "message_received", task_id: TASK })).toBe(job.id);
+  });
+
+  it("the pass runs once a UTC day and a second run changes nothing", async () => {
+    const { k, clock } = await closed(30);
+    clock.at += 3 * MONTH;
+    await ping(k);
+    const set = (value: string) => k.agent.conversation.commit(async (tx) => { (await tx.doc(Retention)).through = value; }, context);
+    expect(await through(k)).toBe("2026-07");
+    await set("");
+    clock.at += 3600_000;
+    await ping(k);
+    expect(await through(k)).toBe("");
+    clock.at += 30 * DAY;
+    await ping(k);
+    expect(await through(k)).toBe("2026-08");
+    await ping(k);
+    expect(await through(k)).toBe("2026-08");
+  });
+
+  it("a done conversation is Done today for 24 hours, then Done earlier", async () => {
+    const { k, clock } = await closed();
+    const counts = async () => (await k.agent.conversations.page({ section: "done" })).counts;
+    expect(await counts()).toMatchObject({ doneToday: 1, doneEarlier: 0 });
+    clock.at += 23 * 3600_000;
+    expect(await counts()).toMatchObject({ doneToday: 1, doneEarlier: 0 });
+    clock.at += 2 * 3600_000;
+    expect(await counts()).toMatchObject({ doneToday: 0, doneEarlier: 1 });
+  });
+
+  const reopen = async (k: Kit, clock: { at: number }, keepDays?: number) => {
+    await k.agent.close();
+    return kit({ dir: k.dir, clock, keepDays, command: unassigned });
+  };
+
+  it("hiding follows the current keepDays: reopened without keepDays the row is listed again, and a larger keepDays lowers the cutoff", async () => {
+    const first = await closed(30);
+    first.clock.at += 3 * MONTH;
+    await ping(first.k);
+    expect(await doneIds(first.k)).not.toContain(first.job.id);
+    const larger = await reopen(first.k, first.clock, 365);
+    await ping(larger);
+    expect(await through(larger)).toBe("2025-08");
+    expect(await doneIds(larger)).toContain(first.job.id);
+    const smaller = await reopen(larger, first.clock, 30);
+    await ping(smaller);
+    expect(await doneIds(smaller)).not.toContain(first.job.id);
+    const none = await reopen(smaller, first.clock);
+    await ping(none);
+    expect(await through(none)).toBe("");
+    expect(await doneIds(none)).toContain(first.job.id);
+    expect(await none.agent.conversations.find(first.job.id as never)).toBeDefined();
+  });
+
+  it("a clock that jumps back lowers the cutoff on the next day's pass", async () => {
+    const { k, clock, job } = await closed(30);
+    clock.at += 3 * MONTH;
+    await ping(k);
+    expect(await through(k)).toBe("2026-07");
+    clock.at = Date.parse("2026-06-20T12:00:00Z");
+    await ping(k);
+    expect(await through(k)).toBe("2026-04");
+    expect(await doneIds(k)).toContain(job.id);
+  });
+
+  it("taskfast.retention survives a restart on the real store: the hidden month stays hidden and the pass does not rerun the same day", async () => {
+    const first = await closed(30);
+    first.clock.at += 3 * MONTH;
+    await ping(first.k);
+    const second = await reopen(first.k, first.clock, 30);
+    expect(await through(second)).toBe("2026-07");
+    expect(await doneIds(second)).not.toContain(first.job.id);
+    await second.agent.conversation.commit(async (tx) => { (await tx.doc(Retention)).through = "2026-01"; }, context);
+    await ping(second);
+    expect(await through(second)).toBe("2026-01");
+  });
+
+  it("a done cursor into a month a pass retired between pages returns no rows", async () => {
+    const { k, clock, job } = await closed(30);
+    const cursor = `2026-06-09T12:00:00.000Z|${job.id}`;
+    expect((await k.agent.conversations.page({ section: "done", cursor })).rows.map((row) => row.id)).not.toContain(job.id);
+    clock.at += 3 * MONTH;
+    await ping(k);
+    expect(await k.agent.conversations.page({ section: "done", cursor })).toMatchObject({ rows: [] });
+    await expect(k.agent.conversations.page({ section: "done", cursor: "2030-01-01T00:00:00.000Z|1" })).rejects.toThrow(RangeError);
+  });
+
+  it("an event before any pass uses the current keepDays: reopened without keepDays it reaches the old conversation", async () => {
+    const first = await closed(30);
+    first.clock.at += 3 * MONTH;
+    await ping(first.k);
+    const none = await reopen(first.k, first.clock);
+    expect(await send(none, { event: "message_received", task_id: TASK })).toBe(first.job.id);
+    expect(await none.agent.conversation.commit(async (tx) => (await tx.doc(Route, `task:${TASK}`, 0)).conversation, context)).toBe(first.job.id);
+  });
+
+  it("an event after the clock jumps back, before the next pass, uses the lower cutoff", async () => {
+    const first = await closed(30);
+    first.clock.at += 3 * MONTH;
+    await ping(first.k);
+    first.clock.at = Date.parse("2026-06-20T12:00:00Z");
+    expect(await send(first.k, { event: "message_received", task_id: TASK })).toBe(first.job.id);
   });
 });
