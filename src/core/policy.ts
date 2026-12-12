@@ -68,17 +68,24 @@ function skipped(prior: Action): Json {
   return { skipped: prior.status === "done" ? "already done" : "outcome unknown; read the current state", at: prior.at };
 }
 
+export const READ_LIMIT = 4;
+
 export function marketplacePolicy(o: PolicyOptions) {
   const command: Command = o.command ?? runCli;
   const now = o.now ?? (() => new Date());
   const commit = <T>(change: (tx: Tx) => Promise<T>) => o.conversation.commit(change, context);
-  // The write lane: Pi serializes a tool round, not all conversations. Every conversation's
-  // calls queue here, so admission and dispatch stay together for the whole store.
   let tail: Promise<unknown> = Promise.resolve();
   function serialized<T>(work: () => Promise<T>): Promise<T> {
     const next = tail.then(work);
     tail = next.catch(() => {});
     return next;
+  }
+  let reading = 0;
+  const waiting: (() => void)[] = [];
+  async function limited<T>(work: () => Promise<T>): Promise<T> {
+    while (reading >= READ_LIMIT) await new Promise<void>((resolve) => waiting.push(resolve));
+    reading++;
+    try { return await work(); } finally { reading--; waiting.shift()?.(); }
   }
   async function snapshot() {
     const state = await o.read.snapshot(Policy, context);
@@ -119,9 +126,11 @@ export function marketplacePolicy(o: PolicyOptions) {
     signal?: AbortSignal;
   }): Promise<Json> {
     const { tool, input: value, conversation, commit, signal } = call;
-    return serialized(async () => {
+    signal?.throwIfAborted();
+    const prepared = prepare(tool, value);
+    const run = async (): Promise<Json> => {
       signal?.throwIfAborted();
-      const { spec, args, key, files, input } = prepare(tool, value);
+      const { spec, args, key, files, input } = prepared;
       if (spec.kind === "memory") {
         return commit(async (tx): Promise<Json> => {
           const state = await tx.doc(Policy);
@@ -256,10 +265,10 @@ export function marketplacePolicy(o: PolicyOptions) {
         if (!linked.own && typeof result.data === "object" && result.data !== null && !Array.isArray(result.data)) return { ...result.data, note: `Job ${job.taskId} continues in its own conversation.` };
       } catch (error) { o.log?.(`could not open a conversation for task ${job.taskId}: ${error instanceof Error ? error.message : String(error)}`); }
       return result.data ?? null;
-    });
+    };
+    return prepared.spec.kind === "read" && !prepared.spec.via ? limited(run) : serialized(run);
   }
-  // A read the kit itself makes, in the write lane like every other CLI call.
-  const read = (args: string[]): Promise<CliResult> => serialized(() => command(o.runtime, args));
+  const read = (args: string[]): Promise<CliResult> => limited(() => command(o.runtime, args));
   return { initialize, execute, snapshot, read };
 }
 export type MarketplacePolicy = ReturnType<typeof marketplacePolicy>;
