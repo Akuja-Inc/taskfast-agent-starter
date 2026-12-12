@@ -363,6 +363,7 @@ export function openConversations(host: ConversationsHost) {
       }
       // Done goes newest month first, newest row first, at most 12 months a request.
       const start = key ? all.indexOf(key[1]!.slice(0, 7)) : 0;
+      if (start < 0 && key && key[1]!.slice(0, 7) <= await retiredThrough()) return { rows: [], counts, byState };
       if (start < 0) throw new RangeError("cursor is not one this list gave");
       const found: ListRow[] = [];
       for (const key of all.slice(start, start + PAGE_MONTHS)) {
@@ -578,15 +579,15 @@ export function openConversations(host: ConversationsHost) {
     },
     retire: async (): Promise<void> => {
       const keep = host.keepDays;
-      if (!keep) return;
+      if (!keep && !(await retiredThrough())) return;
       await root.commit(async (tx) => {
         const doc = await tx.doc(Retention);
         const today = iso().slice(0, 10);
-        if (doc.ranOn === today) return;
-        doc.ranOn = today;
-        const cutoff = new Date(host.now().getTime() - keep * DAY_MS);
-        const through = month(Date.UTC(cutoff.getUTCFullYear(), cutoff.getUTCMonth() - 1, 1));
-        if (through > doc.through) doc.through = through;
+        if (keep && doc.ranOn === today && doc.keep === keep) return;
+        const cutoff = new Date(host.now().getTime() - (keep ?? 0) * DAY_MS);
+        const through = keep ? month(Date.UTC(cutoff.getUTCFullYear(), cutoff.getUTCMonth() - 1, 1)) : "";
+        if (doc.through !== through) doc.through = through;
+        if (keep) { doc.ranOn = today; doc.keep = keep; }
       }, context);
     },
     // A bid with no answer for 7 days is read once; if the server shows nothing for us, it is done as "no reply".

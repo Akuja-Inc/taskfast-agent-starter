@@ -3069,7 +3069,7 @@ describe("console page with many conversations", () => {
     expect(list.querySelector('.row[data-focus="conv:active:20"] .run')!.textContent).toBe("Running");
     expect(list.querySelector('.row[data-focus="conv:active:21"]')!.getAttribute("aria-current")).toBe("true");
     expect(list.querySelector(".more")!.textContent).toContain("Showing 4 of 243");
-    expect(list.querySelectorAll("details.fold summary").map(text)).toEqual(["Done todaypaid, rejected or closed · folds after a day58", "Done earliersearch to find2,914"]);
+    expect(list.querySelectorAll("details.fold summary").map(text)).toEqual(["Done todaypaid, rejected or closed · last 24 hours58", "Done earliersearch to find2,914"]);
     // No amount or due time is stored, so none is shown.
     expect(list.querySelectorAll(".meta").map(text).join(" ")).not.toMatch(/\$|due /);
     // Broken precondition: no one waits, so the slot and line bands go.

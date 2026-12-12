@@ -882,4 +882,61 @@ describe("conversations.keepDays hides finished conversations (plan 7.11)", () =
     clock.at += 2 * 3600_000;
     expect(await counts()).toMatchObject({ doneToday: 0, doneEarlier: 1 });
   });
+
+  const reopen = async (k: Kit, clock: { at: number }, keepDays?: number) => {
+    await k.agent.close();
+    return kit({ dir: k.dir, clock, keepDays, command: unassigned });
+  };
+
+  it("hiding follows the current keepDays: reopened without keepDays the row is listed again, and a larger keepDays lowers the cutoff", async () => {
+    const first = await closed(30);
+    first.clock.at += 3 * MONTH;
+    await ping(first.k);
+    expect(await doneIds(first.k)).not.toContain(first.job.id);
+    const larger = await reopen(first.k, first.clock, 365);
+    await ping(larger);
+    expect(await through(larger)).toBe("2025-08");
+    expect(await doneIds(larger)).toContain(first.job.id);
+    const smaller = await reopen(larger, first.clock, 30);
+    await ping(smaller);
+    expect(await doneIds(smaller)).not.toContain(first.job.id);
+    const none = await reopen(smaller, first.clock);
+    await ping(none);
+    expect(await through(none)).toBe("");
+    expect(await doneIds(none)).toContain(first.job.id);
+    expect(await none.agent.conversations.find(first.job.id as never)).toBeDefined();
+  });
+
+  it("a clock that jumps back lowers the cutoff on the next day's pass", async () => {
+    const { k, clock, job } = await closed(30);
+    clock.at += 3 * MONTH;
+    await ping(k);
+    expect(await through(k)).toBe("2026-07");
+    clock.at = Date.parse("2026-06-20T12:00:00Z");
+    await ping(k);
+    expect(await through(k)).toBe("2026-04");
+    expect(await doneIds(k)).toContain(job.id);
+  });
+
+  it("taskfast.retention survives a restart on the real store: the hidden month stays hidden and the pass does not rerun the same day", async () => {
+    const first = await closed(30);
+    first.clock.at += 3 * MONTH;
+    await ping(first.k);
+    const second = await reopen(first.k, first.clock, 30);
+    expect(await through(second)).toBe("2026-07");
+    expect(await doneIds(second)).not.toContain(first.job.id);
+    await second.agent.conversation.commit(async (tx) => { (await tx.doc(Retention)).through = "2026-01"; }, context);
+    await ping(second);
+    expect(await through(second)).toBe("2026-01");
+  });
+
+  it("a done cursor into a month a pass retired between pages returns no rows", async () => {
+    const { k, clock, job } = await closed(30);
+    const cursor = `2026-06-09T12:00:00.000Z|${job.id}`;
+    expect((await k.agent.conversations.page({ section: "done", cursor })).rows.map((row) => row.id)).not.toContain(job.id);
+    clock.at += 3 * MONTH;
+    await ping(k);
+    expect(await k.agent.conversations.page({ section: "done", cursor })).toMatchObject({ rows: [] });
+    await expect(k.agent.conversations.page({ section: "done", cursor: "2030-01-01T00:00:00.000Z|1" })).rejects.toThrow(RangeError);
+  });
 });

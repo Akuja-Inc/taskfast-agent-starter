@@ -52,9 +52,9 @@ export const Done = defineDocFamily<{ items: DoneRow[] }, string>({
   initial: () => ({ items: [] }),
 });
 
-export const Retention = defineDoc<{ through: string; ranOn: string }>({
+export const Retention = defineDoc<{ through: string; ranOn: string; keep: number }>({
   kind: "taskfast.retention", version: 1, scope: "session", checkpointWhen: () => false,
-  initial: () => ({ through: "", ranOn: "" }),
+  initial: () => ({ through: "", ranOn: "", keep: 0 }),
 });
 
 // Records what waits on the operator, in the caller's commit. A conversation the list does not name
