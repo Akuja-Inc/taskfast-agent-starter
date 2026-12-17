@@ -33,6 +33,7 @@ it.each(["submit", "remedy"] as const)("dispatches the pre-reservation bytes for
       models,
       command: async (_runtime, args, files): Promise<CliResult> => {
         if (args[0] === "me") return { outcome: "ok", data: { profile: { id: agentId } } };
+        if (args[0] === "discover") return { outcome: "ok", data: { tasks: [] } };
         if (args[0] === "artifact") {
           expect(Object.keys((await agent!.status()).actions)).toEqual([]);
           expect(files).toBeUndefined();
@@ -84,6 +85,7 @@ it.each(["submit", "remedy"] as const)("refuses an input file handle on another 
       models,
       command: async (_runtime, args, files): Promise<CliResult> => {
         if (args[0] === "me") return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
+        if (args[0] === "discover") return { outcome: "ok", data: { tasks: [] } };
         calls.push(args);
         if (args[0] === "artifact") return { outcome: "ok", data: { artifacts: [] } };
         results.push(files);

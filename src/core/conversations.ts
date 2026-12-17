@@ -196,6 +196,10 @@ export function openConversations(host: ConversationsHost) {
     const work = await harness.inspect(context);
     return new Set<number>([...work.tasks.map((task) => task.record.conversationId as number), ...work.submissions.filter((item) => item.status === "placed" || item.status === "queued").map((item) => item.conversationId as number)]);
   };
+  const checkinBlocked = async (id: ConversationId): Promise<boolean> => {
+    const row = (await read()).open[String(id)];
+    return !row || !!row.first || !!row.pendingRun || row.needs?.kind === "question" || (await liveIds()).has(id);
+  };
   async function openBackground(): Promise<ConversationId> {
     const today = iso().slice(0, 10);
     const found = Object.entries((await read()).open).find(([, row]) => row.kind === "background");
@@ -560,17 +564,21 @@ export function openConversations(host: ConversationsHost) {
       if (made.created) host.kick();
       return { ...made, own: made.id === from };
     }),
-    checkin: (text: string): Promise<ConversationId | undefined> => onLine(async () => {
+    checkinReady: (): Promise<boolean> => onLine(async () => !(await checkinBlocked(await openBackground()))),
+    checkin: (text: string, within?: (tx: Tx) => Promise<void>): Promise<ConversationId | undefined> => onLine(async () => {
       const id = await openBackground();
-      const row = (await read()).open[String(id)];
-      if (!row || row.first || row.pendingRun || (row.needs && row.needs.kind === "question") || (await liveIds()).has(id)) return undefined;
+      if (await checkinBlocked(id)) return undefined;
+      let delivered = false;
       await root.commit(async (tx) => {
         const index = await tx.doc(Conversations);
         const current = index.open[String(id)];
         if (!current || current.first) return;
         current.first = { requestId: `checkin:${randomUUID()}`, text };
         index.revision++;
+        await within?.(tx);
+        delivered = true;
       }, context);
+      if (!delivered) return undefined;
       host.kick();
       return id;
     }),

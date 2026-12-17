@@ -3,7 +3,7 @@ import { StringEnum, type Message, type Models } from "@earendil-works/pi-ai";
 import { arr, num, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import * as piDurable from "@earendil-works/pi-durable";
 import { parseWalletPasswordFile, taskfastBin } from "./cli.js";
-import { createRegistry, defineExtension, defineTool, section, type Conversation, type ConversationId, type SessionEnd, type Storage, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
+import { createRegistry, defineExtension, defineTool, section, type Conversation, type ConversationId, type SessionEnd, type Storage, type SubmissionId, type ToolRegistration, type Tx } from "@earendil-works/pi-durable";
 import { Conversations, openConversations, type ConversationControls, type RunClass } from "./conversations.js";
 import { openEventWork, type EventWork } from "./events.js";
 import { openSchedulingGate } from "./gate.js";
@@ -15,6 +15,7 @@ import type { Command } from "./cli.js";
 import { marketplacePolicy, Policy, type MarketplacePolicy } from "./policy.js";
 import { marketplacePrompt } from "./prompt.js";
 import { connectMcp } from "./mcp.js";
+import { discoverNew, SeenTasks, withSeen } from "./checkin.js";
 import { CleanupError } from "./cleanup-error.js";
 import { loadMcpConfig } from "./mcp-config.js";
 import { installCapability } from "./capability.js";
@@ -266,7 +267,13 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       // A bid nobody answered for 7 days is closed, then one check-in conversation opens unless one is still open or waiting.
       await opened.closeStale();
       await opened.retire();
-      if (await opened.checkin(`Check your marketplace work in your ${spec.role} role and pursue the goals in your instructions. Read current state before acting; do not repeat uncertain writes.`) !== undefined) await gate.fresh();
+      const base = `Check your marketplace work in your ${spec.role} role and pursue the goals in your instructions. Read current state before acting; do not repeat uncertain writes.`;
+      const worker = spec.role !== "poster";
+      if (worker && !(await opened.checkinReady())) return;
+      const found = worker ? await discoverNew(activePolicy.read, new Set((await owner.snapshot(SeenTasks, context))?.ids)) : undefined;
+      const marksSeen = found?.listed.length ? async (tx: Tx) => { const doc = await tx.doc(SeenTasks); doc.ids = withSeen(doc.ids, found.listed); } : undefined;
+      if (await opened.checkin(found ? `${base}\n\n${found.text}` : base, marksSeen) === undefined) return;
+      await gate.fresh();
     }
     // Restore admitted events even if the process died before submitting to Pi;
     // retry failed model runs and keep queued inputs progressing without repair.
