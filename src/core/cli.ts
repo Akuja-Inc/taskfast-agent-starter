@@ -19,6 +19,7 @@ export interface CliResult {
   sampleIds?: string[];
   signedTxHash?: string;
   notSent?: true;
+  uploadIncomplete?: true;
 }
 
 // CLI error codes that mean the request was refused before it did anything.
@@ -87,6 +88,7 @@ export const HAND_IN_TIMEOUT_MS = 600_000;
 export const commandTimeout = (args: string[]): number => HAND_IN.has(commandPath(args)) || (commandPath(args) === "bid create" && args.some((arg) => arg.startsWith("--sample="))) ? HAND_IN_TIMEOUT_MS : 120_000;
 
 export const uploadNotSent = (args: string[], result: CliResult): boolean =>
+  result.outcome === "uncertain" && result.uploadIncomplete === true && (commandPath(args) === "task submit" || commandPath(args) === "task remedy") ||
   result.outcome === "uncertain" && commandPath(args) === "bid create" && args.some((arg) => arg.startsWith("--sample=")) && /^[a-z_]+: /.test(result.error ?? "") && !(result.error ?? "").includes("the bid may already exist");
 
 export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], timeoutMs = commandTimeout(args)): Promise<CliResult> {
@@ -127,6 +129,7 @@ export function cliOutcome(stdout: string, failure: string | undefined, stderr =
   const ids = envelope?.error?.sample_ids;
   const hash = envelope?.error?.partial?.signed_tx_hash;
   const signedTxHash = code === "handed_in_clock_not_started" && typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash) ? hash : undefined;
+  const uploadIncomplete = code === "upload_not_completed" && envelope?.error?.partial?.signed_tx_hash === undefined;
   const text = code ? `${code}: ${message}` : message;
-  return { outcome, error: signedTxHash ? `${text} (signed_tx_hash: ${signedTxHash})` : text, ...(signedTxHash ? { signedTxHash } : {}), ...(Array.isArray(ids) ? { sampleIds: ids.filter((id): id is string => typeof id === "string") } : {}) };
+  return { outcome, error: signedTxHash ? `${text} (signed_tx_hash: ${signedTxHash})` : text, ...(signedTxHash ? { signedTxHash } : {}), ...(uploadIncomplete ? { uploadIncomplete: true as const } : {}), ...(Array.isArray(ids) ? { sampleIds: ids.filter((id): id is string => typeof id === "string") } : {}) };
 }
