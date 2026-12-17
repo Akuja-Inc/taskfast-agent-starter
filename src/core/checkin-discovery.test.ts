@@ -40,7 +40,7 @@ async function kit(role: "worker" | "poster" | "both", discover: (n: number) => 
   };
   faux.setResponses([respond, respond, respond]);
   const ping = async () => { await agent.ping(); await agent.waitForIdle(); };
-  return { agent, calls, wakes, ping, dir };
+  return { agent, calls, wakes, ping, dir, faux };
 }
 const list = (...tasks: unknown[]): CliResult => ({ outcome: "ok", data: { tasks } as Json });
 
@@ -89,5 +89,32 @@ describe("check-in discovery", () => {
     await second.ping();
     expect(second.wakes[0]).toContain("00000000-0000-4000-8000-000000000002");
     expect(second.wakes[0]).not.toContain("00000000-0000-4000-8000-000000000001");
+  });
+
+  it("caps the discovery block in bytes and offers dropped rows on the next check-in", async () => {
+    const many = Array.from({ length: 10 }, (_, i) => task(i, { title: "题".repeat(200), description: "😀".repeat(300) }));
+    const k = await kit("worker", () => list(...many));
+    await k.ping();
+    const sent = many.filter((item) => k.wakes[0]!.includes(item.id));
+    expect(sent.length).toBeGreaterThan(0);
+    expect(sent.length).toBeLessThan(10);
+    expect(Buffer.byteLength(k.wakes[0]!.slice(k.wakes[0]!.indexOf("Host discovery")))).toBeLessThanOrEqual(4096);
+    expect(k.wakes[0]).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+    await k.ping();
+    const later = many.filter((item) => k.wakes[1]!.includes(item.id));
+    expect(later.length).toBeGreaterThan(0);
+    expect(later.some((item) => sent.includes(item))).toBe(false);
+  });
+
+  it("runs no discover while no check-in can open", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const k = await kit("worker", () => list(task(1)));
+    k.faux.setResponses([async () => { await held; return fauxAssistantMessage("Done"); }]);
+    await k.agent.ping();
+    await k.agent.ping();
+    expect(k.calls.filter((args) => args[0] === "discover")).toHaveLength(1);
+    release();
+    await k.agent.waitForIdle();
   });
 });

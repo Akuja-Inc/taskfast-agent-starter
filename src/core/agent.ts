@@ -3,7 +3,7 @@ import { StringEnum, type Message, type Models } from "@earendil-works/pi-ai";
 import { arr, num, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import * as piDurable from "@earendil-works/pi-durable";
 import { parseWalletPasswordFile, taskfastBin } from "./cli.js";
-import { createRegistry, defineExtension, defineTool, section, type Conversation, type ConversationId, type SessionEnd, type Storage, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
+import { createRegistry, defineExtension, defineTool, section, type Conversation, type ConversationId, type SessionEnd, type Storage, type SubmissionId, type ToolRegistration, type Tx } from "@earendil-works/pi-durable";
 import { Conversations, openConversations, type ConversationControls, type RunClass } from "./conversations.js";
 import { openEventWork, type EventWork } from "./events.js";
 import { openSchedulingGate } from "./gate.js";
@@ -268,9 +268,11 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       await opened.closeStale();
       await opened.retire();
       const base = `Check your marketplace work in your ${spec.role} role and pursue the goals in your instructions. Read current state before acting; do not repeat uncertain writes.`;
-      const found = spec.role === "poster" ? undefined : await discoverNew(activePolicy.read, new Set((await owner.snapshot(SeenTasks, context))?.ids));
-      if (await opened.checkin(found ? `${base}\n\n${found.text}` : base) === undefined) return;
-      if (found?.listed.length) await conversation.commit(async (tx) => { const doc = await tx.doc(SeenTasks); doc.ids = withSeen(doc.ids, found.listed); }, context);
+      const worker = spec.role !== "poster";
+      if (worker && !(await opened.checkinReady())) return;
+      const found = worker ? await discoverNew(activePolicy.read, new Set((await owner.snapshot(SeenTasks, context))?.ids)) : undefined;
+      const marksSeen = found?.listed.length ? async (tx: Tx) => { const doc = await tx.doc(SeenTasks); doc.ids = withSeen(doc.ids, found.listed); } : undefined;
+      if (await opened.checkin(found ? `${base}\n\n${found.text}` : base, marksSeen) === undefined) return;
       await gate.fresh();
     }
     // Restore admitted events even if the process died before submitting to Pi;
