@@ -146,7 +146,7 @@ describe("agentHost", () => {
     const view = await (await get(h, "/api/agents/my-agent")).json() as { actions: Record<string, { status: string }> };
     // The CLI refused the bid, so policy released it as failed. It went out once.
     expect(Object.values(view.actions).map((action) => action.status)).toEqual(["failed"]);
-    expect(sent.map((body) => body.args.slice(2, 4))).toEqual([["me"], ["bid", "create"]]);
+    expect(sent.map((body) => body.args.slice(2, 4))).toEqual([["me"], ["discover"], ["bid", "create"]]);
   });
 
   it("adapter coverage with a stand-in Container, not a real Container run: a bond turn reserves the quote before the paid bond post goes out once", async () => {
@@ -171,9 +171,9 @@ describe("agentHost", () => {
     view = async () => await (await get(h, "/api/agents/my-agent")).json() as Awaited<ReturnType<typeof view>>;
     await h.alarm();
     expect(faux.state.callCount).toBe(2);
-    expect(sent.map((body) => body.args.slice(2, 4).join(" "))).toEqual(["me", "bond post", "cast call", "bond post"]);
-    expect(sent[3]!.args.slice(2)).toEqual(["bond", "post", "--amount=2500000", "--token=0x20c0000000000000000000000000000000000000", "--", task]);
-    expect(sent.map((body) => body.keystore !== undefined)).toEqual([false, true, false, true]);
+    expect(sent.map((body) => body.args.slice(2, 4).join(" "))).toEqual(["me", "discover", "bond post", "cast call", "bond post"]);
+    expect(sent[4]!.args.slice(2)).toEqual(["bond", "post", "--amount=2500000", "--token=0x20c0000000000000000000000000000000000000", "--", task]);
+    expect(sent.map((body) => body.keystore !== undefined)).toEqual([false, false, true, false, true]);
     expect(reservedWhenPaid).toEqual([["reserved", 2.5]]);
     expect(Object.values((await view()).actions)).toEqual([expect.objectContaining({ status: "done", amount: 2.5 })]);
   });
