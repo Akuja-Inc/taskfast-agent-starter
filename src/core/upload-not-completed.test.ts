@@ -19,19 +19,23 @@ describe("upload not completed", () => {
   });
 
   it("keeps every other submit failure uncertain", () => {
-    const others = [
-      envelope("server"),
-      envelope("network"),
-      envelope("rate_limited"),
-      envelope("decode"),
-      envelope("handed_in_clock_not_started", { partial: { signed_tx_hash: HASH } }),
-      envelope("upload_not_completed", { partial: { signed_tx_hash: HASH } }),
-      "not json",
-      "",
-      JSON.stringify({ ok: false, error: { message: "upload_not_completed: text only" } }),
+    const others: Array<[string, "uncertain" | "failed"]> = [
+      [envelope("server"), "uncertain"],
+      [envelope("network"), "uncertain"],
+      [envelope("rate_limited"), "failed"],
+      [envelope("decode"), "uncertain"],
+      [envelope("handed_in_clock_not_started", { partial: { signed_tx_hash: HASH } }), "uncertain"],
+      [envelope("upload_not_completed", { partial: { signed_tx_hash: HASH } }), "uncertain"],
+      ["not json", "uncertain"],
+      ["", "uncertain"],
+      [JSON.stringify({ ok: false, error: { message: "upload_not_completed: text only" } }), "uncertain"],
     ];
     for (const args of [submit, remedy]) {
-      for (const stdout of others) expect(sent(args, stdout).notSent).toBeUndefined();
+      for (const [stdout, outcome] of others) {
+        const result = sent(args, stdout);
+        expect(result.outcome).toBe(outcome);
+        expect(result.notSent).toBeUndefined();
+      }
     }
   });
 

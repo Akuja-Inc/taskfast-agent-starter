@@ -591,6 +591,24 @@ it("upload not completed > releases a submit the CLI reports as not sent, so the
   expect((await kit.agent.status()).actions[`submit:${task}`]!.status).toBe("done");
 });
 
+it("upload not completed > releases a remedy the CLI reports as not sent, so the agent may remedy again", async () => {
+  const sent: string[][] = [];
+  const answers: CliResult[] = [{ outcome: "uncertain", error: "upload_not_completed: upload did not finish", notSent: true }, { outcome: "ok", data: { submission: { status: "under_review" } } }];
+  const kit = await open({ command: Object.assign(async (_rt: unknown, args: string[]): Promise<CliResult> => {
+    if (args[0] === "me") return me;
+    sent.push(args);
+    return answers.shift()!;
+  }, { bytesOnly: true as const }) });
+  kit.faux.setResponses([
+    fauxAssistantMessage([fauxToolCall("task_remedy", { task_id: task, summary: "Revised", artifacts: [results] }, { id: "first" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall("task_remedy", { task_id: task, summary: "Revised", artifacts: [results] }, { id: "second" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage("Done"),
+  ]);
+  await run(kit.agent);
+  expect(sent.map((args) => args.slice(0, 2))).toEqual([["task", "remedy"], ["task", "remedy"]]);
+  expect(Object.values((await kit.agent.status()).actions).map((action) => action.status)).toEqual(["done"]);
+});
+
 it("refuses a submit whose local destination cannot be written before it clears uploads or reserves", async () => {
   const commands: string[][] = [];
   const kit = await open({ command: async (_rt, args): Promise<CliResult> => {
