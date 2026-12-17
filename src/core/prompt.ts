@@ -31,5 +31,6 @@ export function buildSystemPrompt({ role, instructions, dials }: AgentSpec, inpu
     `You are ${MANNER[dials.temperament]}.`,
     `${MARKET[role]}, writing the way you normally would.`,
     ...(role === "poster" || !inputFiles ? [] : ["Before you bid on a task, call task_files."]),
+    ...(role === "both" ? ["While jobs you posted wait on a worker or a review, keep calling discover and bidding on other work."] : []),
   ].join("\n");
 }

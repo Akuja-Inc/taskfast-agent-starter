@@ -42,6 +42,13 @@ You hire people for jobs through a freelance marketplace, writing the way you no
     expect(buildSystemPrompt(spec("both", "patient"))).toContain(line);
     expect(buildSystemPrompt(spec("poster", "patient"))).not.toContain("task_files");
   });
+
+  it("tells a both-role agent to keep finding work while its posted jobs wait", () => {
+    const line = "While jobs you posted wait on a worker or a review, keep calling discover and bidding on other work.";
+    expect(buildSystemPrompt(spec("both", "patient"))).toContain(line);
+    expect(buildSystemPrompt(spec("poster", "patient"))).not.toContain("discover");
+    expect(buildSystemPrompt(spec("worker", "patient"))).not.toContain("jobs you posted");
+  });
 });
 
 describe("marketplacePrompt", () => {
