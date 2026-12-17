@@ -8,6 +8,7 @@ import { example } from "../../test/example.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import type { CliResult } from "./cli.js";
 import { parseAgentSpec } from "./spec.js";
+import type { Json } from "./types.js";
 
 const dirs: string[] = [];
 const opened: MarketplaceAgent[] = [];
@@ -41,7 +42,7 @@ async function kit(role: "worker" | "poster" | "both", discover: (n: number) => 
   const ping = async () => { await agent.ping(); await agent.waitForIdle(); };
   return { agent, calls, wakes, ping, dir };
 }
-const list = (...tasks: unknown[]): CliResult => ({ outcome: "ok", data: { tasks } });
+const list = (...tasks: unknown[]): CliResult => ({ outcome: "ok", data: { tasks } as Json });
 
 describe("check-in discovery", () => {
   it("gives a worker check-in the open tasks that are new since the last check-in", async () => {
