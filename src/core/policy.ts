@@ -150,7 +150,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       if (spec.kind === "ask") {
         const options = askOptions(input);
         if (o.unattended) {
-          o.log?.(`ask_operator (unattended, answered at once): ${String(input.question)}`);
+          o.log?.(`ask_operator (unattended, answered at once): ${JSON.stringify(String(input.question).slice(0, 500))}`);
           return { ok: true, note: UNATTENDED_ANSWER };
         }
         return commit(async (tx): Promise<Json> => {

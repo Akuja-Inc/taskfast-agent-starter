@@ -807,7 +807,10 @@ it("policy (gh#271): unattended ask_operator returns the fixed answer, sets no q
   const result = await kit.run("ask_operator", { question: "Translate the names only?", options: "Yes|No" });
   expect(result).toMatchObject({ ok: true, note: expect.stringContaining("No operator is watching") });
   expect(await needsOf(kit)).toBeUndefined();
-  expect(lines.join("\n")).toContain("Translate the names only?");
+  expect(lines.join("\n")).toContain('"Translate the names only?"');
+  // Model text never forges a log line or sends a terminal escape.
+  await kit.run("ask_operator", { question: "x\n[fake] line\u001b[2J" });
+  expect(lines.at(-1)).not.toMatch(/[\n\u001b]/);
   expect(kit.writes()).toEqual([]);
 });
 
