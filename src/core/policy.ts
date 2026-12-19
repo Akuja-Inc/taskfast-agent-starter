@@ -37,6 +37,7 @@ function jobOf(starts: "bid" | "claim" | "post", input: Record<string, unknown>,
   return { taskId, side: "hire", state: "posted", title: String(input.title), line: `You posted task ${taskId}: ${String(input.title)}.` };
 }
 const context = BACKGROUND_CONTEXT;
+const UNATTENDED_ANSWER = "No operator is watching this run, so nobody will answer. Decide for yourself: take the safest choice that stays within your instructions and limits, note your reasoning, and carry on.";
 const UNCERTAIN = "the command may have reached the server. Counted, never retried.";
 export interface PolicyOptions {
   // The Session commit for the policy's own writes (identity, settling an interrupted action).
@@ -51,6 +52,8 @@ export interface PolicyOptions {
   // the write already happened, and the task's first event opens the conversation if this fails.
   link?(job: JobStart, from: ConversationId): Promise<{ id: ConversationId; own: boolean }>;
   log?(line: string): void;
+  // Host flag --unattended: nobody answers ask_operator, so it answers itself at once and parks nothing.
+  unattended?: boolean;
 }
 
 // Command unwraps the CLI envelope; me's data.profile.id is the stable account
@@ -146,6 +149,10 @@ export function marketplacePolicy(o: PolicyOptions) {
       }
       if (spec.kind === "ask") {
         const options = askOptions(input);
+        if (o.unattended) {
+          o.log?.(`ask_operator (unattended, answered at once): ${String(input.question)}`);
+          return { ok: true, note: UNATTENDED_ANSWER };
+        }
         return commit(async (tx): Promise<Json> => {
           const listed = await setNeeds(tx, conversation, { kind: "question", text: input.question as string, ...(options.length ? { options } : {}), at: now().toISOString() });
           return listed ? { ok: true, note: "Your operator has been asked. Carry on with other work; the answer reaches you as a message." } : { refused: "this conversation is not listed, so your operator cannot answer it" };

@@ -24,8 +24,10 @@ export interface RunOptions {
   walletPasswordFile?: string;
   console?: { port: number };
   command?: Command;
-  openAgent?(agent: { id: string; spec: AgentSpec; runtime: Runtime; storePath: string; signal?: AbortSignal; startHeld?: boolean }): Promise<AgentHandle>;
+  openAgent?(agent: { id: string; spec: AgentSpec; runtime: Runtime; storePath: string; signal?: AbortSignal; startHeld?: boolean; unattended?: boolean }): Promise<AgentHandle>;
   listen?: typeof startListener;
+  // Host flag --unattended: ask_operator answers at once instead of waiting for a person.
+  unattended?: boolean;
   signal: AbortSignal;
   log(line: string): void;
   // Explicit embedding/test override. Takes precedence over each saved agent interval.
@@ -90,8 +92,8 @@ export async function runAgents(o: RunOptions): Promise<void> {
     ended, log: (line) => o.log(line), load, selectConfig: (id) => void selectedConfig(id),
     recover: (id) => recoverCapabilities(resolve(o.agentsDir, id)),
     open: (item, signal, startHeld) => o.openAgent
-      ? o.openAgent({ ...item, signal, startHeld })
-      : openMarketplaceAgent({ spec: item.spec, runtime: item.runtime, storePath: item.storePath, signal, startHeld, log: (line) => o.log(`${item.id}: ${line}`) }),
+      ? o.openAgent({ ...item, signal, startHeld, ...(o.unattended ? { unattended: true } : {}) })
+      : openMarketplaceAgent({ spec: item.spec, runtime: item.runtime, storePath: item.storePath, signal, startHeld, ...(o.unattended ? { unattended: true } : {}), log: (line) => o.log(`${item.id}: ${line}`) }),
     listen: (item, agent, hooks) => (o.listen ?? startListener)({ runtime: item.runtime, checked: agent.checkedCli, deliver: (event) => agent.deliver(event), ...hooks }),
     closeStreams: async (id) => { await consoleServer?.closeStreams(id); },
     factSource: (item) => ({
@@ -158,8 +160,10 @@ export async function runAgents(o: RunOptions): Promise<void> {
   }
 }
 
+export const hostArgs = (values: { unattended?: boolean }) => (values.unattended ? { unattended: true } : {});
+
 async function main(): Promise<void> {
-  const { values } = parseArgs({ options: { help: { type: "boolean", short: "h" }, env: { type: "string", default: "production" }, "wallet-password-file": { type: "string" }, console: { type: "boolean", default: false }, "console-port": { type: "string", default: "7070" } } });
+  const { values } = parseArgs({ options: { help: { type: "boolean", short: "h" }, env: { type: "string", default: "production" }, "wallet-password-file": { type: "string" }, console: { type: "boolean", default: false }, "console-port": { type: "string", default: "7070" }, unattended: { type: "boolean", default: false } } });
   if (values.help) {
     process.stdout.write(`Usage: bun run agents [options]
 
@@ -167,6 +171,7 @@ Run only agents associated with the selected TaskFast environment.
   --env production|staging|development  Select production (default), staging or development
   --console                            Open the local browser console
   --console-port <port>                 Console port (default 7070)
+  --unattended                          No person answers ask_operator: it answers itself at once (default off)
   --wallet-password-file <path>         Fallback for folders without their own unlock file
   --help, -h                           Show this help without opening agents
 
@@ -183,7 +188,7 @@ Production is real money. Mismatched agents are skipped, not retargeted.
   const stop = new AbortController();
   process.once("SIGINT", () => stop.abort());
   process.once("SIGTERM", () => stop.abort());
-  await runAgents({ agentsDir: "agents", env: taskfastEnv(values.env), ...(file === undefined ? {} : { walletPasswordFile: resolve(file) }), ...(values.console ? { console: { port } } : {}), signal: stop.signal, log: (line) => process.stdout.write(`${line}\n`) }).catch((error) => {
+  await runAgents({ agentsDir: "agents", env: taskfastEnv(values.env), ...(file === undefined ? {} : { walletPasswordFile: resolve(file) }), ...(values.console ? { console: { port } } : {}), ...hostArgs(values), signal: stop.signal, log: (line) => process.stdout.write(`${line}\n`) }).catch((error) => {
     // A wrong --env is a usage mistake, not a crash: print the fix, no stack.
     if (!(error instanceof NoMatchingAgents)) throw error;
     process.stderr.write(`${error.message}\n`);
