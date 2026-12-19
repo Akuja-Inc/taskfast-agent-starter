@@ -406,5 +406,10 @@ it("conversations (gh#271): an unattended ask_operator does not park the convers
   const row = (await agent.conversations.list()).find((r) => r.kind === "background");
   expect(row?.needs).toBeUndefined();
   expect(row?.state).not.toBe("needs-you");
-  expect(JSON.stringify(await agent.transcript(20, row!.id as never))).toContain("Carrying on alone.");
+  const messages = await agent.transcript(20, row!.id as never);
+  const asked = messages.find((m) => m.role === "assistant" && JSON.stringify(m.content).includes("ask_operator"));
+  expect(JSON.stringify(asked?.content)).toContain("Translate the names only?");
+  const result = messages.find((m) => m.role === "toolResult");
+  expect(JSON.stringify((result as { content: unknown } | undefined)?.content)).toBe(JSON.stringify([{ type: "text", text: JSON.stringify({ ok: true, note: "No operator is watching. Decide from your instructions." }) }]));
+  expect(JSON.stringify(messages)).toContain("Carrying on alone.");
 });

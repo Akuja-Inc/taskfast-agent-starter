@@ -511,7 +511,7 @@ export const TOOLS: Record<string, ToolSpec> = {
 
   remember: { kind: "memory", description: "Keep a note for later turns.", schema: obj({ note: s("the note") }, ["note"]), args: (i) => (text(i.note, "note"), []) },
   ask_operator: {
-    kind: "ask", description: "Ask your operator a question you cannot settle yourself. Your operator sees it, and their answer reaches you as a message. Ask once, then carry on with other work.",
+    kind: "ask", description: "Ask your operator a question you cannot settle yourself. Your operator sees it, and their answer reaches you as a message. Ask once, then carry on with other work. If the host runs unattended, nobody answers: the reply says so at once and you decide from your instructions.",
     schema: obj({ question: s("the question, in your own words"), options: s("optional answers to offer, separated by |, at most 4") }, ["question"]),
     args: (i) => (text(i.question, "question", 1000), askOptions(i), []),
   },
