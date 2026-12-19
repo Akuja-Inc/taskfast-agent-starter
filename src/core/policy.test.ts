@@ -799,27 +799,39 @@ it("read lane (plan Q6): reads aborted while they wait give their slots back, so
   expect(later).toEqual({ task: { id: task } });
 });
 
-it("policy (gh#271): unattended ask_operator returns the fixed answer, sets no question need and logs the question", async () => {
+// AGENTS.md:64 (a question is a note on the calling conversation; unattended it is not) and AGENTS.md:51,53 (the fake matches the whole request).
+const startup = [["me"]];
+
+it("policy (AGENTS.md:64, gh#271): unattended ask_operator returns exactly the fixed answer, sets no question need and logs the whole question", async () => {
   const lines: string[] = [];
   const kit = await open({ unattended: true, log: (line) => lines.push(line) });
   await kit.policy.initialize();
+  const afterStart = kit.calls.length;
   await kit.commit(async (tx) => { (await tx.doc(Conversations)).open[String(kit.conversation.id)] = { ...chatRow }; });
-  const result = await kit.run("ask_operator", { question: "Translate the names only?", options: "Yes|No" });
-  expect(result).toMatchObject({ ok: true, note: expect.stringContaining("No operator is watching") });
+  expect(await kit.run("ask_operator", { question: "Translate the names only?", options: "Yes|No" })).toEqual({ ok: true, note: "No operator is watching. Decide from your instructions." });
   expect(await needsOf(kit)).toBeUndefined();
-  expect(lines.join("\n")).toContain('"Translate the names only?"');
+  expect(lines).toEqual(['ask_operator (unattended, answered at once): "Translate the names only?"']);
+  // A question past 500 characters is logged whole.
+  const long = "q".repeat(900);
+  await kit.run("ask_operator", { question: long });
+  expect(lines.at(-1)).toBe(`ask_operator (unattended, answered at once): "${long}"`);
   // Model text never forges a log line or sends a terminal escape.
   await kit.run("ask_operator", { question: "x\n[fake] line\u001b[2J" });
   expect(lines.at(-1)).not.toMatch(/[\n\u001b]/);
   await kit.run("ask_operator", { question: "a\u009b31m b\u202e c\u2028 d" });
   expect(lines.at(-1)).not.toMatch(/[\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/);
-  expect(kit.writes()).toEqual([]);
+  // Only the startup reads ran; asking sent no CLI command.
+  expect(kit.calls.slice(afterStart)).toEqual([]);
+  expect(kit.calls).toEqual(startup);
 });
 
-it("policy (gh#271): without the flag ask_operator still parks the conversation with the question", async () => {
+it("policy (AGENTS.md:64, gh#271): without the flag ask_operator still parks the conversation with an answerable question", async () => {
   const kit = await open();
   await kit.policy.initialize();
+  const afterStart = kit.calls.length;
   await kit.commit(async (tx) => { (await tx.doc(Conversations)).open[String(kit.conversation.id)] = { ...chatRow }; });
-  expect(await kit.run("ask_operator", { question: "Translate the names only?" })).toMatchObject({ ok: true, note: expect.stringContaining("Your operator has been asked") });
+  expect(await kit.run("ask_operator", { question: "Translate the names only?" })).toEqual({ ok: true, note: "Your operator has been asked. Carry on with other work; the answer reaches you as a message." });
   expect(await needsOf(kit)).toMatchObject({ kind: "question", text: "Translate the names only?" });
+  expect(kit.calls.slice(afterStart)).toEqual([]);
+  expect(kit.calls).toEqual(startup);
 });
