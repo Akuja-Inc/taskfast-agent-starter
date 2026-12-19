@@ -39,9 +39,13 @@ async function read(args: string[], dir: string, agentDir: string, run: Run, tas
   let type = data.content_type.split(";")[0]!.trim().toLowerCase();
   if (source === "artifact") {
     // The server sends application/octet-stream for types outside its safe list (HTML, CSS, JavaScript, SVG), so ask for the stored type.
-    if (type === "application/octet-stream") type = await storedType(run, task, label) ?? type;
-    // A type is a label, not proof: only bytes that are UTF-8 text without NUL become a preview.
-    const bytes = src.text.has(type) ? readRegularFile(folderFile({ agentDir, path: join(dir, name), resource: "input file" }), "input file", name) : undefined;
+    if (type === "application/octet-stream") {
+      const stored = await storedType(run, task, label);
+      if (typeof stored === "object") return refusal(`artifact ${label} was sent as application/octet-stream and artifact get could not name its type (${stored.error}); call artifact_read again`);
+      type = stored ?? type;
+    }
+    // A type is a label, not proof: only bytes that are UTF-8 text without NUL become a preview. Any text/* type counts for a delivery.
+    const bytes = type.startsWith("text/") || src.text.has(type) ? readRegularFile(folderFile({ agentDir, path: join(dir, name), resource: "input file" }), "input file", name) : undefined;
     if (!bytes || !isText(bytes)) return { content_type: type, size_bytes: data.size_bytes ?? null, checksum: data.checksum ?? null };
     return preview(label, type, bytes, src);
   }
@@ -68,10 +72,12 @@ export function countRecords(bytes: Buffer, quoted: boolean): number {
   return filled ? count + 1 : count;
 }
 
-async function storedType(run: Run, task: string, artifact: string): Promise<string | undefined> {
+// The stored type, undefined when the server holds none, or the failure when artifact get did not answer.
+async function storedType(run: Run, task: string, artifact: string): Promise<string | undefined | { error: string }> {
   const got = await run(["artifact", "get", "--", task, artifact]);
+  if (got.outcome !== "ok") return { error: got.error ?? got.outcome };
   const stored = (got.data as { artifact?: { content_type?: unknown } } | undefined)?.artifact?.content_type;
-  return got.outcome === "ok" && typeof stored === "string" ? stored.split(";")[0]!.trim().toLowerCase() : undefined;
+  return typeof stored === "string" ? stored.split(";")[0]!.trim().toLowerCase() : undefined;
 }
 
 function isText(bytes: Buffer): boolean {

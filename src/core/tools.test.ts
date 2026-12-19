@@ -356,7 +356,10 @@ import { dirname, join } from "node:path";
 const here = dirname(process.argv[1]);
 const meta = JSON.parse(readFileSync(join(here, "meta.json"), "utf8"));
 appendFileSync(join(here, "calls.jsonl"), JSON.stringify(process.argv.slice(2)) + "\\n");
-if (process.argv[4] === "artifact" && process.argv[5] === "get") {
+if (process.argv[4] === "artifact" && process.argv[5] === "get" && meta.getFails) {
+  process.stdout.write(JSON.stringify({ ok: false, error: { code: "network", message: "connection reset" } }));
+  process.exit(1);
+} else if (process.argv[4] === "artifact" && process.argv[5] === "get") {
   process.stdout.write(JSON.stringify({ ok: true, data: { artifact: { id: process.argv.at(-1), content_type: meta.stored } } }));
 } else {
   const out = process.argv.find((arg) => arg.startsWith("--out=")).slice(6);
@@ -391,8 +394,8 @@ function artifactHost() {
   return {
     agentDir, calls,
     // `sent` is the type the server put on the download, `stored` the one `artifact get` reports.
-    async read(sent: string, payload: Buffer | string, stored = sent, ids: { task_id?: string; artifact_id?: string } = {}) {
-      writeFileSync(join(bin, "meta.json"), JSON.stringify({ sent, stored, checksum: SUM }));
+    async read(sent: string, payload: Buffer | string, stored: string | null = sent, ids: { task_id?: string; artifact_id?: string } = {}, getFails = false) {
+      writeFileSync(join(bin, "meta.json"), JSON.stringify({ sent, stored, checksum: SUM, getFails }));
       writeFileSync(join(bin, "payload"), payload);
       return TOOLS.artifact_read!.via!({ task_id: T, artifact_id: A, ...ids }, agentDir, (args) => runCli(rt, args));
     },
@@ -434,14 +437,39 @@ describe("artifact_read", () => {
     expect(host.left()).toBe(false);
   });
 
-  it("returns only metadata for a masked type that is binary, and for a masked type artifact get cannot name", async () => {
+  it("returns only metadata for a masked type that is binary, and for a masked type artifact get reports as none", async () => {
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2]);
     const masked = artifactHost();
     expect(await masked.read("application/octet-stream", png, "image/png")).toEqual({ content_type: "image/png", size_bytes: png.length, checksum: SUM });
     expect(masked.calls()).toEqual([DOWNLOAD, GET]);
     const unknown = artifactHost();
-    expect(await unknown.read("application/octet-stream", "<p>x</p>", undefined as never)).toEqual({ content_type: "application/octet-stream", size_bytes: 8, checksum: SUM });
+    expect(await unknown.read("application/octet-stream", "<p>x</p>", null)).toEqual({ content_type: "application/octet-stream", size_bytes: 8, checksum: SUM });
     expect(unknown.calls()).toEqual([DOWNLOAD, GET]);
+  });
+
+  it.each([
+    ["Markdown", "text/markdown", "text/markdown", "# Title\n\nBody\n"],
+    ["TSV", "text/tab-separated-values", "text/tab-separated-values", "a\tb\n1\t2\n"],
+    ["Python the server masked", "application/octet-stream", "text/x-python", "print('hi')\n"],
+    ["Java the server masked", "application/octet-stream", "text/x-java-source", "class A {}\n"],
+  ])("reads delivered %s as untrusted text", async (_name, sent, stored, text) => {
+    const host = artifactHost();
+    expect(await host.read(sent, text, stored)).toEqual({ untrusted_artifact: A, warning: WARNING, preview: text });
+    expect(host.calls()).toEqual(sent === "application/octet-stream" ? [DOWNLOAD, GET] : [DOWNLOAD]);
+  });
+
+  it("cuts a delivered Markdown file at 32 KiB like any text", async () => {
+    const md = "word ".repeat(10000);
+    const host = artifactHost();
+    expect(await host.read("text/markdown", md)).toMatchObject({ untrusted_artifact: A, preview: md.slice(0, 32768), truncated: { shown_bytes: 32768, total_bytes: 50000 } });
+  });
+
+  it("returns a retryable failure, not binary metadata, when artifact get fails after a masked download", async () => {
+    const host = artifactHost();
+    const result = await host.read("application/octet-stream", "<p>x</p>", "text/html", {}, true);
+    expect(result).toEqual({ error: `artifact ${A} was sent as application/octet-stream and artifact get could not name its type (network: connection reset); call artifact_read again` });
+    expect(host.calls()).toEqual([DOWNLOAD, GET]);
+    expect(host.left()).toBe(false);
   });
 
   it.each([
