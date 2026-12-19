@@ -37,6 +37,8 @@ function jobOf(starts: "bid" | "claim" | "post", input: Record<string, unknown>,
   return { taskId, side: "hire", state: "posted", title: String(input.title), line: `You posted task ${taskId}: ${String(input.title)}.` };
 }
 const context = BACKGROUND_CONTEXT;
+// Model text in a host log line: JSON quoting plus \u escapes for the controls JSON leaves (C1, line separators, bidi marks).
+const quoted = (text: unknown) => JSON.stringify(String(text).slice(0, 500)).replace(/[\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 const UNATTENDED_ANSWER = "No operator is watching this run, so nobody will answer. Decide for yourself: take the safest choice that stays within your instructions and limits, note your reasoning, and carry on.";
 const UNCERTAIN = "the command may have reached the server. Counted, never retried.";
 export interface PolicyOptions {
@@ -150,7 +152,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       if (spec.kind === "ask") {
         const options = askOptions(input);
         if (o.unattended) {
-          o.log?.(`ask_operator (unattended, answered at once): ${JSON.stringify(String(input.question).slice(0, 500))}`);
+          o.log?.(`ask_operator (unattended, answered at once): ${quoted(input.question)}`);
           return { ok: true, note: UNATTENDED_ANSWER };
         }
         return commit(async (tx): Promise<Json> => {

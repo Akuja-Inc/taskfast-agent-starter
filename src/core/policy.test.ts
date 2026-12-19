@@ -811,6 +811,8 @@ it("policy (gh#271): unattended ask_operator returns the fixed answer, sets no q
   // Model text never forges a log line or sends a terminal escape.
   await kit.run("ask_operator", { question: "x\n[fake] line\u001b[2J" });
   expect(lines.at(-1)).not.toMatch(/[\n\u001b]/);
+  await kit.run("ask_operator", { question: "a\u009b31m b\u202e c\u2028 d" });
+  expect(lines.at(-1)).not.toMatch(/[\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/);
   expect(kit.writes()).toEqual([]);
 });
 
