@@ -23,8 +23,8 @@ import { loadSkills, skillCapability } from "./skills.js";
 import { CLASS_RANK, openRunCap } from "./run-cap.js";
 import { parseAgentSpec, RUNNING, splitModel } from "./spec.js";
 import { openAgentStorage } from "./storage.js";
-import { checkCli, type CheckedCli } from "./listener.js";
-import { INPUT_FILE_TOOLS, TOOLS } from "./tools.js";
+import { checkArtifactDownload, checkCli, type CheckedCli } from "./listener.js";
+import { ARTIFACT_READ_NOTE, INPUT_FILE_TOOLS, TOOLS } from "./tools.js";
 import { ENVS, type AgentSpec, type MarketEvent, type Runtime } from "./types.js";
 
 // The pinned package exports exactly one runtime factory with this public contract.
@@ -143,8 +143,11 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
   const registry = createRegistry();
   let policy: MarketplacePolicy | undefined;
   const inputFiles = !o.command?.bytesOnly;
-  const tools: ToolRegistration[] = Object.entries(TOOLS).filter(([name]) => inputFiles || !INPUT_FILE_TOOLS.includes(name)).map(([name, tool]) => defineTool({
-    name, description: tool.description, parameters: parameters(tool.schema),
+  // artifact_read also needs a CLI that has `artifact download`; an older one keeps every other tool.
+  const artifactRead = inputFiles && (o.command ? true : await checkArtifactDownload(cliBin, runtime, { signal: o.signal }));
+  if (inputFiles && !artifactRead) log("artifact_read is off: this taskfast has no `artifact download`; upgrade the CLI to read deliveries");
+  const tools: ToolRegistration[] = Object.entries(TOOLS).filter(([name]) => (inputFiles || !INPUT_FILE_TOOLS.includes(name)) && (artifactRead || name !== "artifact_read")).map(([name, tool]) => defineTool({
+    name, description: name === "artifact_get" && artifactRead ? tool.description + ARTIFACT_READ_NOTE : tool.description, parameters: parameters(tool.schema),
     replay: tool.kind === "read" ? "safe" : "unsafe", executionMode: "sequential",
     execute: async (args, api, ctx) => {
       if (!policy) throw new Error("marketplace policy is unavailable");
@@ -160,7 +163,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
     }, { tag: false })],
   }));
   // Only an agent with skills gets the reader; Pi answers a stored call to it as unavailable.
-  const skillsCap = skillCapability(skills);
+  const skillsCap = skillCapability(skills, artifactRead);
   installCapability(registry, skillsCap);
   // Every MCP server is connected and its approved tools checked before the store opens;
   // any failure closes the servers already started and stops this agent. Pi lets a later

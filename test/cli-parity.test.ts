@@ -22,7 +22,7 @@ const BEFORE: Record<string, ToolSpec> = {
 
 describe("tool and CLI parity", () => {
   it("reads the captured CLI's commands, its own options and their allowed values", () => {
-    expect(capture.version).toBe("taskfast 2.0.0");
+    expect(capture.version).toBe("taskfast 3.0.1");
     expect(surface.get("bid list")!.options.get("status")).toEqual(["pending", "accepted-pending-escrow", "accepted", "rejected", "withdrawn"]);
     expect(surface.get("discover")!.options.get("status")).toEqual(["open", "bidding"]);
     expect(surface.get("task list")!.options.get("kind")).toEqual(["mine", "queue", "posted"]);
@@ -89,7 +89,7 @@ describe("tool and CLI parity", () => {
     expect(Object.keys(EXCLUDED)).toEqual([
       "init", "config", "skills", "ping", "events", "webhook", "cast", "agent update-me", "escalate", "fee retry",
       "artifact upload", "artifact delete", "artifact cid", "artifact cid-status",
-      "task file add", "task file delete", "bid sample download", "escrow submit-work", "escrow payout-approval",
+      "task file add", "task file delete", "escrow refund", "bid sample download", "escrow submit-work", "escrow payout-approval",
     ]);
     expect(Object.values(EXCLUDED).some((reason) => reason.includes("planned"))).toBe(false);
   });
