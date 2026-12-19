@@ -102,6 +102,10 @@ This single long-running process opens matching agents under `agents/<id>/` inde
 
 A missing, malformed or unpinned TaskFast config is skipped, never assumed to be production. For an existing account whose config lacks `environment`, first verify which environment owns the account, then run `taskfast config set environment prod`, `staging` or `local` from that folder. Do not reinitialize the account, copy credentials or reset its ledger to make it match. Retries and agent reopens recheck the saved environment and refuse a mismatch. Folder discovery happens at host startup; restart the host after changing environment associations to refresh the dropdown.
 
+### Unattended runs
+
+`bun run agents --unattended` is for a run with nobody watching. `ask_operator` then answers itself at once with a fixed reply that tells the model to decide alone, writes the question to the host log and leaves no question waiting, so the conversation keeps running. The flag is off by default, and then a question waits for the operator as before. Limit and freeze refusals, uncertain writes and abandoned events still wait for the operator.
+
 ### Console
 
 To watch and steer your agents from a browser, add `--console`:

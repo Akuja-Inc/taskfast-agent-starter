@@ -115,7 +115,7 @@ An entry in `tools.ts`:
 - **write:** changes server state; registered unsafe to replay and guarded by an action key.
 - **money:** a write that commits funds, with an amount from the server.
 - **memory:** changes only notes; also registered unsafe to replay.
-- **ask:** puts a question to the operator (`ask_operator`); no CLI command, no money; also registered unsafe to replay.
+- **ask:** puts a question to the operator (`ask_operator`); no CLI command, no money; also registered unsafe to replay. With the host flag `--unattended` it answers itself at once and parks nothing.
 
 **Artifact:**
 A file the kit writes: captured media with its issued `media:` handle, or a text file the model wrote in a tool call. `artifacts.ts` owns capture, handles, validation, content-addressed file plans, in-memory resolution, the disk write the local adapter uses and upload cleanup. Policy resolves files in memory and verifies media digests before reservation, then passes the resolved `{ path, bytes }` files explicitly through `Command`.

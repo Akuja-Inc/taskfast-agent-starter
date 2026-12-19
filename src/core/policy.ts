@@ -37,6 +37,9 @@ function jobOf(starts: "bid" | "claim" | "post", input: Record<string, unknown>,
   return { taskId, side: "hire", state: "posted", title: String(input.title), line: `You posted task ${taskId}: ${String(input.title)}.` };
 }
 const context = BACKGROUND_CONTEXT;
+// Model text in a host log line: JSON quoting plus \u escapes for the controls JSON leaves (C1, line separators, bidi marks).
+const quoted = (text: unknown) => JSON.stringify(String(text)).replace(/[\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+const UNATTENDED_ANSWER = "No operator is watching. Decide from your instructions.";
 const UNCERTAIN = "the command may have reached the server. Counted, never retried.";
 export interface PolicyOptions {
   // The Session commit for the policy's own writes (identity, settling an interrupted action).
@@ -51,6 +54,8 @@ export interface PolicyOptions {
   // the write already happened, and the task's first event opens the conversation if this fails.
   link?(job: JobStart, from: ConversationId): Promise<{ id: ConversationId; own: boolean }>;
   log?(line: string): void;
+  // Host flag --unattended: nobody answers ask_operator, so it answers itself at once and parks nothing.
+  unattended?: boolean;
 }
 
 // Command unwraps the CLI envelope; me's data.profile.id is the stable account
@@ -146,6 +151,10 @@ export function marketplacePolicy(o: PolicyOptions) {
       }
       if (spec.kind === "ask") {
         const options = askOptions(input);
+        if (o.unattended) {
+          o.log?.(`ask_operator (unattended, answered at once): ${quoted(input.question)}`);
+          return { ok: true, note: UNATTENDED_ANSWER };
+        }
         return commit(async (tx): Promise<Json> => {
           const listed = await setNeeds(tx, conversation, { kind: "question", text: input.question as string, ...(options.length ? { options } : {}), at: now().toISOString() });
           return listed ? { ok: true, note: "Your operator has been asked. Carry on with other work; the answer reaches you as a message." } : { refused: "this conversation is not listed, so your operator cannot answer it" };

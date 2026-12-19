@@ -49,6 +49,8 @@ export interface AgentOptions {
   // A management reopen validates/commits its registry before scheduling work.
   startHeld?: boolean;
   log?: (line: string) => void;
+  // Host flag --unattended: ask_operator answers at once instead of parking the conversation.
+  unattended?: boolean;
   // Tests substitute a wrapping opener to inject storage failures.
   openStorage?: (file: string) => Promise<Storage>;
 }
@@ -190,7 +192,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
     const owner = pi;
     const conversation = await owner.root(context, { agent: { model: splitModel(spec.model) } });
     await conversation.configure({ model: splitModel(spec.model) }, context);
-    policy = marketplacePolicy({ conversation, read: owner, limits: spec.limits, runtime, command: o.command, now: o.now, log, link: (job, from) => opened.link(job, from) });
+    policy = marketplacePolicy({ conversation, read: owner, limits: spec.limits, runtime, command: o.command, now: o.now, log, ...(o.unattended ? { unattended: true } : {}), link: (job, from) => opened.link(job, from) });
     const activePolicy = policy;
     await activePolicy.initialize();
     // At most `conversations.running` conversations run at once; the rest wait in a line, operator work first.

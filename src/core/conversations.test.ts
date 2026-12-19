@@ -28,7 +28,7 @@ afterEach(async () => {
 });
 const agentId = "33333333-3333-4333-8333-333333333333";
 const post = { title: "Edit the guide", description: "Copy edit the short guide.", budget: "10.00", pickup_deadline_hours: 24 };
-async function kit(options: { dir?: string; limits?: Limits; command?: (args: string[]) => Promise<CliResult>; now?: () => Date } = {}) {
+async function kit(options: { dir?: string; limits?: Limits; command?: (args: string[]) => Promise<CliResult>; now?: () => Date; unattended?: boolean } = {}) {
   const counts = { commits: 0, batches: [] as string[] };
   let dir = options.dir;
   if (!dir) { dir = mkdtempSync(join(tmpdir(), "conversations-")); dirs.push(dir); }
@@ -39,7 +39,7 @@ async function kit(options: { dir?: string; limits?: Limits; command?: (args: st
   const agent = await openMarketplaceAgent({
     storePath: join(dir, "state.sqlite"),
     spec: { ...parseAgentSpec(example("brisk-poster")), model: "faux:test", ...(options.limits ? { limits: options.limits } : {}) },
-    runtime: { env: "staging", configPath: join(dir, "config.json") }, models, ...(options.now ? { now: options.now, recoverEveryMs: 60_000 } : {}),
+    runtime: { env: "staging", configPath: join(dir, "config.json") }, models, ...(options.unattended ? { unattended: true } : {}), ...(options.now ? { now: options.now, recoverEveryMs: 60_000 } : {}),
     openStorage: async (file) => new Proxy(await openAgentStorage(file), {
       get(target, key) {
         const value: unknown = Reflect.get(target, key);
@@ -393,4 +393,23 @@ it("needs (plan 7.12: one slot): a write that goes uncertain under an open quest
   // Mark checked then clears both.
   expect(await k.agent.conversations.clear(id, { revision: await revisionOf(k.agent) })).toBe("done");
   expect(Object.keys((await k.agent.operator.state()).checked).sort()).toEqual(["event:stuck", "message:late"]);
+});
+
+it("conversations (gh#271): an unattended ask_operator does not park the conversation and the model's next turn runs", async () => {
+  const { agent, faux } = await kit({ unattended: true });
+  faux.setResponses([
+    fauxAssistantMessage([fauxToolCall("ask_operator", { question: "Translate the names only?" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage("Carrying on alone."),
+  ]);
+  await agent.ping();
+  await agent.waitForIdle();
+  const row = (await agent.conversations.list()).find((r) => r.kind === "background");
+  expect(row?.needs).toBeUndefined();
+  expect(row?.state).not.toBe("needs-you");
+  const messages = await agent.transcript(20, row!.id as never);
+  const asked = messages.find((m) => m.role === "assistant" && JSON.stringify(m.content).includes("ask_operator"));
+  expect(JSON.stringify(asked?.content)).toContain("Translate the names only?");
+  const result = messages.find((m) => m.role === "toolResult");
+  expect(JSON.stringify((result as { content: unknown } | undefined)?.content)).toBe(JSON.stringify([{ type: "text", text: JSON.stringify({ ok: true, note: "No operator is watching. Decide from your instructions." }) }]));
+  expect(JSON.stringify(messages)).toContain("Carrying on alone.");
 });
