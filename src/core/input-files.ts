@@ -36,10 +36,14 @@ async function read(args: string[], dir: string, agentDir: string, run: Run, tas
   if (typeof data.path !== "string" || typeof data.content_type !== "string") return refusal(`taskfast returned no ${src.noun} path`);
   const name = basename(data.path);
   const label = basename(dir);
-  const type = data.content_type.split(";")[0]!.trim().toLowerCase();
-  // A binary artifact is never read: the model gets its type, size and checksum from the envelope.
-  if (source === "artifact" && !src.text.has(type)) {
-    return { artifact: label, content_type: type, size_bytes: data.size_bytes ?? null, checksum: data.checksum ?? null, note: "Binary content is not returned. Only its type, size and checksum are." };
+  let type = data.content_type.split(";")[0]!.trim().toLowerCase();
+  if (source === "artifact") {
+    // The server sends application/octet-stream for types outside its safe list (HTML, CSS, JavaScript, SVG), so ask for the stored type.
+    if (type === "application/octet-stream") type = await storedType(run, task, label) ?? type;
+    // A type is a label, not proof: only bytes that are UTF-8 text without NUL become a preview.
+    const bytes = src.text.has(type) ? readRegularFile(folderFile({ agentDir, path: join(dir, name), resource: "input file" }), "input file", name) : undefined;
+    if (!bytes || !isText(bytes)) return { content_type: type, size_bytes: data.size_bytes ?? null, checksum: data.checksum ?? null };
+    return preview(label, type, bytes, src);
   }
   const bytes = readRegularFile(folderFile({ agentDir, path: join(dir, name), resource: "input file" }), "input file", name);
   if (!bytes) return refusal(`${src.noun} ${label} was not saved`);
@@ -64,13 +68,27 @@ export function countRecords(bytes: Buffer, quoted: boolean): number {
   return filled ? count + 1 : count;
 }
 
+async function storedType(run: Run, task: string, artifact: string): Promise<string | undefined> {
+  const got = await run(["artifact", "get", "--", task, artifact]);
+  const stored = (got.data as { artifact?: { content_type?: unknown } } | undefined)?.artifact?.content_type;
+  return got.outcome === "ok" && typeof stored === "string" ? stored.split(";")[0]!.trim().toLowerCase() : undefined;
+}
+
+function isText(bytes: Buffer): boolean {
+  if (bytes.includes(0)) return false;
+  try { new TextDecoder("utf-8", { fatal: true }).decode(bytes); return true; } catch { return false; }
+}
+
 function preview(file: string, type: string, bytes: Buffer, src: (typeof SOURCES)[Source]): Json {
   const cut = bytes.length > TEXT_CAP;
+  // Stop before a character the cap would split: back off over UTF-8 continuation bytes.
+  let end = cut ? TEXT_CAP : bytes.length;
+  while (cut && end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
   const csv = type === "text/csv";
   return {
     [src.field]: file,
     warning: src.warning,
-    preview: (cut ? bytes.subarray(0, TEXT_CAP) : bytes).toString("utf8"),
-    ...(cut ? { truncated: { shown_bytes: TEXT_CAP, total_bytes: bytes.length, [csv ? "records" : "lines"]: countRecords(bytes, csv) } } : {}),
+    preview: bytes.subarray(0, end).toString("utf8"),
+    ...(cut ? { truncated: { shown_bytes: end, total_bytes: bytes.length, [csv ? "records" : "lines"]: countRecords(bytes, csv) } } : {}),
   };
 }

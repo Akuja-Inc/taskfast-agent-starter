@@ -59,6 +59,17 @@ export function checkCli(bin: string, runtime: Runtime, o: { signal?: AbortSigna
   });
 }
 
+// Whether this CLI has `artifact download` (taskfast-cli 3.1 or later, taskfast-cli PR #432): the help of a
+// command it lacks exits non-zero. Asked once at open; an answer of no only hides artifact_read.
+export function checkArtifactDownload(bin: string, runtime: Runtime, o: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    execFile(bin, ["artifact", "download", "--help"], { env: cliEnv(runtime), cwd: agentDirectory(runtime), timeout: o.timeoutMs ?? CHECK_MS, signal: o.signal }, (error) => {
+      if (o.signal?.aborted) return reject(o.signal.reason ?? new Error("cancelled"));
+      resolve(!error);
+    });
+  });
+}
+
 // Runs one `taskfast events stream --ack-stdin` child for one agent until the
 // signal aborts or the child exits. The server pushes one event at a time and holds
 // the rest until that one is acked, so events are delivered in order and each is

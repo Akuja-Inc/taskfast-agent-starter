@@ -248,7 +248,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   },
   artifact_get: {
     kind: "read", command: "artifact get",
-    description: "One delivered file's metadata: name, type, size and when it was uploaded. Use artifact_read for its content.",
+    description: "One delivered file's metadata: name, type, size and when it was uploaded.",
     schema: obj({ task_id: s("task UUID"), artifact_id: s("artifact UUID") }, ["task_id", "artifact_id"]),
     args: (i) => ["artifact", "get", "--", uuid(i.task_id, "task_id"), uuid(i.artifact_id, "artifact_id")],
   },
@@ -547,6 +547,8 @@ export function prepare(tool: string, input: unknown): { spec: ToolSpec; args: s
 }
 
 export const INTERNAL_COMMANDS = ["artifact delete", "cast call"];
+// Added to artifact_get only on a host that registered artifact_read.
+export const ARTIFACT_READ_NOTE = " Use artifact_read for its content.";
 export const INPUT_FILE_TOOLS = ["task_files", "task_file_read", "artifact_read"];
 export const HAND_IN = new Set(["task submit", "task remedy"]);
 export const OPTIONAL_SIGNING = new Set(["task submit", "task remedy", "task approve"]);

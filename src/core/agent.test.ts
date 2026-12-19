@@ -491,7 +491,7 @@ it.each([
 ])("%s: offers the input file tools and the pre-bid line only when it can return a downloaded file", async (_name, bytesOnly) => {
   const commands: string[][] = [];
   const command = Object.assign(async (_rt: unknown, args: string[]): Promise<CliResult> => { commands.push(args); return args[0] === "me" ? me : { outcome: "ok", data: {} }; }, bytesOnly ? { bytesOnly: true as const } : {});
-  const kit = await open({ command, spec: { ...spec(), role: "worker" } });
+  const kit = await open({ command, spec: { ...spec(), role: "worker" }, dir: agentFolder() });
   const requests: string[] = [];
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("task_files", { task_id: task })], { stopReason: "toolUse" }),
@@ -499,11 +499,48 @@ it.each([
   ]);
   await run(kit.agent);
   const request = requests[0]!;
+  // artifact_read is a tool, a skill mapping and a line in artifact_get's text only where the host registered it.
+  expect(request.includes('"name":"artifact_read"')).toBe(!bytesOnly);
+  expect(request.includes("`taskfast artifact download` is artifact_read")).toBe(!bytesOnly);
+  expect(request.includes("Use artifact_read for its content")).toBe(!bytesOnly);
+  expect(request.includes("`taskfast escrow payout-approval`, `taskfast artifact download`")).toBe(bytesOnly);
   expect(request.includes('"name":"task_file_read"')).toBe(!bytesOnly);
   expect(request.includes("Before you bid on a task, call task_files.")).toBe(!bytesOnly);
   expect(request.includes("Tool task_files is not available")).toBe(bytesOnly);
   expect(commands.some((args) => args[0] === "task" && args[1] === "files")).toBe(!bytesOnly);
   expect(kit.agent.inputFiles).toBe(!bytesOnly);
+});
+
+it.each([
+  ["a CLI with artifact download", 0, true],
+  ["a CLI without artifact download, released 3.0.1", 2, false],
+])("%s: offers artifact_read, its skill mapping and its artifact_get line only when the CLI can download", async (_name, helpExit, offered) => {
+  const binDir = mkdtempSync(join(tmpdir(), "agent-download-bin-"));
+  dirs.push(binDir);
+  const bin = join(binDir, "taskfast");
+  writeFileSync(bin, `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === "--version") { process.stdout.write("taskfast 3.0.1\\n"); process.exit(0); }
+if (args.join(" ") === "artifact download --help") process.exit(${helpExit});
+process.stdout.write(JSON.stringify({ ok: true, data: { profile: { id: "${agentId}" } } }));
+`, { mode: 0o700 });
+  vi.stubEnv("TASKFAST_BIN", bin);
+  try {
+    const logs: string[] = [];
+    const kit = await open({ command: undefined, spec: { ...spec(), role: "worker" }, dir: agentFolder(), log: (line) => logs.push(line) });
+    const requests: string[] = [];
+    kit.faux.setResponses([seen(requests, fauxAssistantMessage("Done"))]);
+    await run(kit.agent);
+    const request = requests[0]!;
+    expect(request.includes('"name":"artifact_read"')).toBe(offered);
+    expect(request.includes("`taskfast artifact download` is artifact_read")).toBe(offered);
+    expect(request.includes("Use artifact_read for its content")).toBe(offered);
+    // Every other tool stays, so an older CLI still works for everything else.
+    for (const name of ["task_get", "artifact_get", "artifact_list", "task_file_read", "bid_create"]) expect(request.includes(`"name":"${name}"`), name).toBe(true);
+    expect(logs.some((line) => line.startsWith("artifact_read is off"))).toBe(!offered);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 it("stops on an old default CLI before opening the store or running any recovery", async () => {
