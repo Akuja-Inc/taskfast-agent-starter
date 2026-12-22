@@ -212,7 +212,7 @@ it("signs exactly the tools that declare it, a dry run included, and nothing int
     if (tool.kind === "memory" || tool.kind === "ask") continue;
     for (const input of [SAMPLES[name]].flat()) expect(signs(tool.args(input as never)), name).toBe(tool.signs === true);
   }
-  expect(Object.entries(TOOLS).filter(([, tool]) => tool.signs).map(([name]) => name).sort()).toEqual(["bond_post", "escrow_sign", "post_task", "settle", "task_approve", "task_remedy", "task_submit"]);
+  expect(Object.entries(TOOLS).filter(([, tool]) => tool.signs).map(([name]) => name).sort()).toEqual(["bond_post", "escrow_sign", "post_task", "settle", "task_approve", "task_remedy", "task_retry_fee", "task_submit"]);
   expect(signs(["bond", "post", "--dry-run", "--", TASK])).toBe(true);
   expect(signs(["cast", "call", "--", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"])).toBe(false);
   expect(signs(["artifact", "delete", "--", TASK, TASK])).toBe(false);

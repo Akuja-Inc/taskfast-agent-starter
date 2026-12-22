@@ -82,7 +82,7 @@ describe("prepare", () => {
   it("marks exactly the four tools that commit funds as money, each with a code-side amount source", () => {
     const money = Object.entries(TOOLS).filter(([, t]) => t.kind === "money");
     expect(money.map(([n, t]) => [n, t.amount])).toEqual([["bond_post", "bondStake"], ["post_task", "submissionFee"], ["task_retry_fee", "submissionFee"], ["escrow_sign", "bidPrice"]]);
-    expect(prepare("task_retry_fee", { task_id: T })).toMatchObject({ args: ["task", "retry-fee", "--", T], key: `retry-fee:${T}` });
+    expect(prepare("task_retry_fee", { task_id: T })).toMatchObject({ args: ["fee", "retry", "--", T], key: `retry-fee:${T}` });
     expect(Object.values(TOOLS).filter((t) => t.kind !== "money").every((t) => t.amount === undefined)).toBe(true);
     // The model cannot hand escrow a price: the tool has no such field.
     expect(Object.keys(TOOLS.escrow_sign!.schema.properties)).toEqual(["task_id", "bid_id"]);
