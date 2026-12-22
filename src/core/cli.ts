@@ -118,14 +118,15 @@ export const stageArtifacts = (rt: Runtime, files: ResolvedFile[]): void => writ
 // One finished command's stdout as an outcome. `failure` is set when the process
 // did not exit 0 (or never ran); only a known refusal code becomes `failed`.
 export function cliOutcome(stdout: string, failure: string | undefined, stderr = ""): CliResult {
-  let envelope: { ok?: unknown; data?: Json; error?: { code?: unknown; message?: unknown; sample_ids?: unknown; partial?: { signed_tx_hash?: unknown } | null } } | null = null;
+  let envelope: { ok?: unknown; data?: Json; error?: { code?: unknown; message?: unknown; sample_ids?: unknown; partial?: { operation?: unknown; signed_tx_hash?: unknown } | null } } | null = null;
   try {
     envelope = JSON.parse(stdout);
   } catch {}
   if (failure === undefined && envelope?.ok === true) return { outcome: "ok", data: envelope.data ?? null };
   const code = typeof envelope?.error?.code === "string" ? envelope.error.code : null;
   const message = (typeof envelope?.error?.message === "string" ? envelope.error.message : (failure ?? stderr).slice(0, 500) || "taskfast gave no readable result").replace(/claim_token=[^&\s"']+/g, "claim_token=***");
-  const outcome: Outcome = code && REFUSED.has(code) ? "failed" : "uncertain";
+  const feeSent = envelope?.error?.partial?.operation === "fee_transfer";
+  const outcome: Outcome = code && REFUSED.has(code) && !feeSent ? "failed" : "uncertain";
   const ids = envelope?.error?.sample_ids;
   const hash = envelope?.error?.partial?.signed_tx_hash;
   const signedTxHash = code === "handed_in_clock_not_started" && typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash) ? hash : undefined;

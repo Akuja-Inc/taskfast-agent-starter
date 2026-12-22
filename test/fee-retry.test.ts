@@ -43,7 +43,7 @@ const accepted: CliResult = { outcome: "ok", data: { accepted: true } };
 
 function marketplace(answer: (args: string[]) => CliResult = () => accepted) {
   const writes: string[][] = [];
-  const command: Command = async (_runtime, args) => {
+  const command: Command = async (_runtime, args): Promise<CliResult> => {
     if (args[0] === "me") return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
     if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
     if (args[0] === "task" && args[1] === "bids") return { outcome: "ok", data: { bids: [{ id: bid, price: "2.00" }] } };
@@ -59,7 +59,7 @@ async function open(command: Command, dir = folder()) {
   const spec = { ...parseAgentSpec(example("brisk-poster")), model: "faux:test", limits: { dailyUsd: 20, perJobUsd: 4 } };
   const agent = await openMarketplaceAgent({ storePath: join(dir, "state.sqlite"), spec, runtime: { env: "staging", configPath: join(dir, "config.json") }, models, command });
   opened.push(agent);
-  const call = async (name: string, input: Record<string, unknown>) => {
+  const call = async (name: string, input: Record<string, string | number>) => {
     faux.setResponses([fauxAssistantMessage([fauxToolCall(name, input)], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
     await agent.ping();
     await agent.waitForIdle();

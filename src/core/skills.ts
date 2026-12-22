@@ -228,7 +228,7 @@ export const SKILL_COMMANDS: Record<string, string> = Object.fromEntries(Object.
 // test/cli-parity.ts gives each reason).
 export const UNSUPPORTED_COMMANDS = [
   "init", "config", "skills", "ping", "webhook", "events", "cast", "escalate", "agent update-me",
-  "artifact upload", "artifact delete", "artifact cid", "artifact cid-status", "fee retry",
+  "artifact upload", "artifact delete", "artifact cid", "artifact cid-status", "task retry-fee",
   "task file add", "task file delete", "escrow refund", "bid sample download", "escrow submit-work", "escrow payout-approval",
 ];
 
