@@ -1,8 +1,11 @@
 import { expect, it } from "vitest";
 import { consoleProjection } from "../src/console-projection.js";
 import type { ConsoleView } from "../src/console.js";
+import { parseAgentSpec } from "../src/core/spec.js";
 import { TOOLS } from "../src/core/tools.js";
-import { payoutPostedFixture, payoutTask } from "./payout-posted-fixture.js";
+import { screen } from "../src/tui/screen.js";
+import { example } from "./example.js";
+import { payoutPostedFixture, payoutTask, payoutTimeline } from "./payout-posted-fixture.js";
 
 const projection = consoleProjection();
 const { mentionsMoney, ORDER_SAMPLES } = projection;
@@ -79,6 +82,36 @@ it("docs/payout-approval-posted: a repair keeps one card and retains only succes
       });
     }
   }
+});
+
+const later = "22222222-2222-4222-8222-222222222222";
+const post = (task: string) => ["post_task", { task: { id: task } }, task] as const;
+const postPostRepair = () => payoutTimeline([post(payoutTask), post(later), ["escrow_payout_approval", { action: "payout_approval_recorded" }]], { separate: true });
+
+it("gh#290: a repair keeps a listed task in its first Posted position", () => {
+  expect(projection.taskGroups({ timeline: postPostRepair() })).toEqual({
+    POSTED: [{ id: payoutTask, via: "escrow_payout_approval" }, { id: later, via: "post_task" }], BIDDING: [], "WORKING ON": [],
+  });
+});
+
+it("gh#290: a task listed by its repair stays above a task posted later", () => {
+  const first = payoutPostedFixture("task_get");
+  const posted = (timeline: typeof first) => projection.taskGroups({ timeline }).POSTED.map(({ id }) => id);
+  expect(posted(first)).toEqual([payoutTask]);
+  expect(posted([...first, ...payoutTimeline([post(later)])])).toEqual([payoutTask, later]);
+});
+
+it("gh#290: a repair adds a task that was only read below the tasks already listed", () => {
+  const timeline = payoutTimeline([["task_get", { task: { id: payoutTask } }], post(later), ["escrow_payout_approval", { action: "payout_approval_recorded" }]], { separate: true });
+  expect(projection.taskGroups({ timeline }).POSTED).toEqual([{ id: later, via: "post_task" }, { id: payoutTask, via: "escrow_payout_approval" }]);
+});
+
+it("gh#290: the browser copy and the terminal sidebar list the repaired task first", () => {
+  const timeline = postPostRepair();
+  const browser = (new Function(`return (${consoleProjection.toString()})()`) as typeof consoleProjection)();
+  const view = { ...pausedView(), env: "local", queuedMessages: [], spec: parseAgentSpec(example("brisk-poster")), attention: [], timeline, conversations: { counts: { needs: 0 }, slots: { running: [] }, line: { rows: [] } } } as unknown as ConsoleView;
+  expect(browser.taskGroups({ timeline }).POSTED.map(({ id }) => id)).toEqual([payoutTask, later]);
+  expect(screen(view, 120, new Date(0)).sidebar.tasks.POSTED.map(({ id }) => id)).toEqual([payoutTask, later]);
 });
 
 it("docs/payout-approval-posted: a refused claim without a repair retains merge-base grouping", () => {

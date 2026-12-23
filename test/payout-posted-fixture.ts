@@ -7,14 +7,14 @@ const result = (id: string, toolName: string, data: object): ToolResultMessage =
   role: "toolResult", toolCallId: id, toolName, content: [{ type: "text", text: JSON.stringify(data) }], isError: false, timestamp: 2,
 });
 
-type FixtureCall = readonly [name: string, body?: object];
+type FixtureCall = readonly [name: string, body?: object, task?: string];
 type Layout = { reverse?: boolean; separate?: boolean; uppercaseEvent?: boolean };
 
 export function payoutTimeline(pair: readonly FixtureCall[], options: Layout = {}) {
   const ordered = options.reverse ? [...pair].reverse() : pair;
   const id = options.uppercaseEvent ? payoutTask.toUpperCase() : payoutTask;
   const replies = (specs: readonly FixtureCall[], start: number) => [
-    fauxAssistantMessage(specs.map(([name], i) => fauxToolCall(name, { task_id: id }, { id: String(start + i) })), { stopReason: "toolUse" }),
+    fauxAssistantMessage(specs.map(([name, , task = id], i) => fauxToolCall(name, { task_id: task }, { id: String(start + i) })), { stopReason: "toolUse" }),
     ...specs.flatMap(([name, data], i) => data === undefined ? [] : [result(String(start + i), name, data)]),
   ];
   return buildTimeline([

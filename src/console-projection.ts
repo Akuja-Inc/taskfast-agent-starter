@@ -93,8 +93,13 @@ export function consoleProjection() {
       const group = Object.hasOwn(TASK_GROUPS, via) ? TASK_GROUPS[via] : undefined;
       if (group && !groups[group].some((seen) => seen.id === id)) groups[group].push({ id, via });
     };
-    for (const reply of replies) for (const ref of reply.tasks) if (!repairs.has(ref.id)) add(ref.id, ref.via);
-    for (const id of repairs) add(id, repair);
+    for (const reply of replies) {
+      for (const ref of reply.tasks) {
+        if (!repairs.has(ref.id)) add(ref.id, ref.via);
+        else if (TASK_GROUPS[ref.via] === "POSTED") add(ref.id, repair);
+      }
+      for (const call of reply.calls) if (call.name === repair && call.outcome !== "pending") for (const id of callTaskIds(call)) add(id, repair);
+    }
     if (repairs.size) for (const call of calls) {
       if (!Object.hasOwn(TASK_GROUPS, call.name) || call.name === repair || (call.name === "task_claim" && call.outcome === "failed")) continue;
       for (const id of callTaskIds(call)) if (repairs.has(id)) add(id, call.name);
