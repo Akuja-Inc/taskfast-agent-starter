@@ -26,7 +26,7 @@ async function command(runtime, args, files) {
     if (request === JSON.stringify(["task", "get", "--", TASK])) return { outcome: "ok", data: { task: { id: TASK, title: "Edit the shop's product guide", status: "complete", budget_max: "9.00", settlement: { payment_status: "disbursement_pending" } } } };
     if (request === JSON.stringify(["escrow", "payout-approval", "--", TASK])) {
       approvals++;
-      if (approvals === 1) return cliOutcome(JSON.stringify({ ok: false, error: { code: "validation", message: "validation [approval_lifetime_out_of_range]: check this machine's clock" } }), "exit 7", "", "escrow payout-approval");
+      if (approvals === 1) return cliOutcome(JSON.stringify({ ok: false, dry_run: false, error: { code: "validation", message: "validation [approval_lifetime_out_of_range]: check this machine's clock" } }), "exit 7", "", "escrow payout-approval");
       if (approvals === 2) return { outcome: "ok", data: { action: "payout_approval_recorded", task_id: TASK, escrow_id: `0x${"ab".repeat(32)}`, from: `0x${"12".repeat(20)}`, deadline: 1800129600 } };
       if (approvals === 3 && showUncertain) return { outcome: "uncertain", error: "connection lost after the CLI sent its request" };
     }

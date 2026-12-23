@@ -1,7 +1,7 @@
 import type { AgentSpec, Role } from "./core/types.js";
 
 type Env = "local" | "staging" | "prod";
-type TaskRef = { id: string; via: string; payoutApproval?: true };
+type TaskRef = { id: string; via: string; payoutApproval?: true; claimOutcome?: "ok" | "failed" };
 export interface ProjectionView {
   events: Record<string, { kind: string }>;
   queuedMessages: readonly unknown[];
@@ -73,10 +73,17 @@ export function consoleProjection() {
   }
   function taskGroups(view: Pick<ProjectionView, "timeline">) {
     const groups: Record<Group, TaskRef[]> = { POSTED: [], BIDDING: [], "WORKING ON": [] };
-    for (const turn of view.timeline) for (const reply of turn.replies) for (const ref of reply.tasks) {
-      const via = ref.payoutApproval ? "escrow_payout_approval" : ref.via;
+    const refs = view.timeline.flatMap((turn) => turn.replies.flatMap((reply) => reply.tasks));
+    const isRepair = (ref: TaskRef) => ref.payoutApproval || ref.via === "escrow_payout_approval";
+    const repairs = new Set(refs.filter(isRepair).map((ref) => ref.id));
+    const add = (id: string, via: string) => {
       const group = Object.hasOwn(TASK_GROUPS, via) ? TASK_GROUPS[via] : undefined;
-      if (group && !groups[group].some((seen) => seen.id === ref.id)) groups[group].push({ id: ref.id, via });
+      if (group && !groups[group].some((seen) => seen.id === id)) groups[group].push({ id, via });
+    };
+    for (const ref of refs) {
+      const via = ref.payoutApproval && TASK_GROUPS[ref.via] !== "POSTED" ? "escrow_payout_approval" : ref.via;
+      if (via !== "task_claim" || ref.claimOutcome !== "failed" || !repairs.has(ref.id)) add(ref.id, via);
+      if (isRepair(ref) && ref.claimOutcome === "ok") add(ref.id, "task_claim");
     }
     return groups;
   }

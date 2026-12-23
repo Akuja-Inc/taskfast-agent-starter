@@ -1,11 +1,12 @@
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { createRegistry, Harness, type TaskId } from "@earendil-works/pi-durable";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { cliOutcome, type Command } from "../src/core/cli.js";
+import { describe, expect, it, vi } from "vitest";
+import { containerCommand, type ContainerCall } from "../cloudflare/src/container.js";
+import { cliOutcome, runCli, type Command } from "../src/core/cli.js";
 import { marketplacePolicy } from "../src/core/policy.js";
 import { openAgentStorage } from "../src/core/storage.js";
 import { prepare } from "../src/core/tools.js";
@@ -17,7 +18,7 @@ const args = ["escrow", "payout-approval", "--", T];
 const fields = { task_id: T, escrow_id: `0x${"ab".repeat(32)}`, from: `0x${"12".repeat(20)}`, deadline: 1800129600 };
 const recorded = { ...fields, action: "payout_approval_recorded" };
 const ok = (data: unknown, dry_run = false) => JSON.stringify({ ok: true, dry_run, data });
-const error = (code: string, message: string, delay?: unknown) => JSON.stringify({ ok: false, error: { code, message, retry_after_seconds: delay } });
+const error = (code: string, message: string, delay?: unknown) => JSON.stringify({ ok: false, dry_run: false, error: { code, message, retry_after_seconds: delay } });
 const captured = (name: string) => readFileSync(join(import.meta.dirname, "fixtures/cli/gh1047", name), "utf8");
 const check = `Call task_get with task_id ${T} and check task.settlement.payment_status. Only disbursed confirms payment. If pending, wait. Report settled without disbursed or a persistently missing or conflicting payment status to the operator.`;
 const absent = { action: "not_needed", task_id: T, note: `No new payout approval was saved. ${check}` };
@@ -75,7 +76,7 @@ const validation = (label: string, message = "refused"): Reply => [error("valida
 
 it("AGENTS.md payout approval is not payment: an incomplete CLI envelope never closes the action as done or failed", async () => {
   const success = { ok: true, dry_run: false, data: recorded };
-  const refusal = { ok: false, error: { code: "validation", message: "validation [task_not_approved]: refused" } };
+  const refusal = { ok: false, dry_run: false, error: { code: "validation", message: "validation [task_not_approved]: refused" } };
   const broken: Reply[] = [
     [JSON.stringify({ ...success, dry_run: undefined })],
     [JSON.stringify({ ...success, dry_run: "false" })],
@@ -123,6 +124,67 @@ it("AGENTS.md only a refusal is retried: partial execution alone makes the payou
     { skipped: "outcome unknown; read the current state", at: expect.any(String), note: unknown.note },
   ]);
   expect(statuses).toEqual(["failed", "uncertain"]);
+}, 30_000);
+
+it.each(["local", "container"] as const)("AGENTS.md only a refusal is retried: %s rejects contradictory payout exits and dry_run values", async (adapter) => {
+  const dir = mkdtempSync(join(tmpdir(), "payout-adapter-"));
+  const dirFile = (file: string) => join(dir, file);
+  const runtime = { env: "local" as const, configPath: dirFile("config.json"), walletPasswordFile: dirFile("wallet-password") };
+  const identity = ok({ profile: { id: "33333333-3333-4333-8333-333333333333" } });
+  const refusal = JSON.parse(captured("unapproved.json"));
+  const realExit = JSON.parse(captured("provenance.json")).captures["unapproved.json"].exit as number;
+  const cases = [
+    [refusal, realExit], [refusal, 0], [{ ...refusal, dry_run: undefined }, realExit],
+    [{ ...refusal, dry_run: true }, realExit], [{ ...refusal, dry_run: "false" }, realExit],
+  ] as const;
+  const wallet = { keystore: "dummy keystore", password: "dummy unlock" };
+  const config = '{"api_key":"fixture"}';
+  const requests: ContainerCall[] = [];
+  let reply = { stdout: "", exit: 0 };
+  let harness: Harness | undefined;
+  try {
+    const bin = dirFile("taskfast");
+    writeFileSync(bin, `#!${process.execPath}
+const { appendFileSync, readFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(dirFile("requests"))}, JSON.stringify(args) + '\\n');
+const reply = args[2] === 'me' ? { stdout: ${JSON.stringify(identity)}, exit: 0 } : JSON.parse(readFileSync(${JSON.stringify(dirFile("reply"))}, 'utf8'));
+process.stdout.write(reply.stdout);
+process.exitCode = reply.exit;
+`, { mode: 0o700 });
+    vi.stubEnv("TASKFAST_BIN", bin);
+    const command = adapter === "local" ? runCli : containerCommand({
+      ready: async () => true, secrets: () => ({ config, wallet }),
+      call: async (request) => {
+        requests.push(request);
+        return request.args[2] === "me" ? Response.json({ stdout: identity, stderr: "" })
+          : Response.json({ stdout: reply.stdout, stderr: "", ...(reply.exit ? { failure: `exit ${reply.exit}` } : {}) });
+      },
+    });
+    const store = await Harness.open(await openAgentStorage(dirFile("state.sqlite")), { models: createModels(), registry: createRegistry() }, context);
+    harness = store;
+    const conversation = await store.root(context);
+    const policy = marketplacePolicy({ conversation, read: store, command, runtime });
+    await policy.initialize();
+    const dispatches = () => adapter === "local" ? readFileSync(dirFile("requests"), "utf8").trim().split("\n").map((line) => JSON.parse(line)) : requests;
+    const expected = adapter === "local" ? ["--env", "local", "escrow", "payout-approval", `--wallet-password-file=${runtime.walletPasswordFile}`, "--", T]
+      : { args: ["--env", "local", ...args], config, ...wallet };
+    const opener = adapter === "local" ? ["--env", "local", "me"] : { args: ["--env", "local", "me"], config };
+    for (const [index, [envelope, exit]] of cases.entries()) {
+      reply = { stdout: JSON.stringify(envelope), exit };
+      writeFileSync(dirFile("reply"), JSON.stringify(reply));
+      const taskId = (index + 1) as TaskId;
+      const execute = () => policy.execute({ tool: "escrow_payout_approval", input: { task_id: T }, conversation: conversation.id, taskId, commit: (change) => conversation.commit(change, context) });
+      expect(await execute(), `case ${index}`).toEqual(index ? unknown : failed(`Only tasks in complete or disbursement_pending qualify. ${check}`));
+      expect((await policy.snapshot()).actions[`payout-approval:${T}:${taskId}`]?.status).toBe(index ? "uncertain" : "failed");
+      if (index) expect(await execute()).toEqual({ skipped: "outcome unknown; read the current state", at: expect.any(String), note: unknown.note });
+      expect(dispatches()).toEqual([opener, ...Array.from({ length: index + 1 }, () => expected)]);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    await harness?.close(context);
+    rmSync(dir, { recursive: true, force: true });
+  }
 }, 30_000);
 
 describe("CLI 3.1.0 payout approval", { timeout: 30_000 }, () => {

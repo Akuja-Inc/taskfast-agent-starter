@@ -137,7 +137,8 @@ export function cliOutcome(stdout: string, failure: string | undefined, stderr =
   } catch {}
   if (payout) {
     const success = failure === undefined && envelope?.ok === true && envelope.error === undefined;
-    const refusal = envelope?.ok === false && envelope.data == null && envelope.error?.partial == null &&
+    const refusal = failure !== undefined && envelope?.ok === false && envelope.dry_run === false &&
+      envelope.data == null && envelope.error?.partial == null &&
       typeof envelope.error?.code === "string" && typeof envelope.error.message === "string";
     if (!(success && envelope?.dry_run === false) && !refusal) {
       return success && envelope?.dry_run === true ? { outcome: "uncertain", dryRun: true } : { outcome: "uncertain" };

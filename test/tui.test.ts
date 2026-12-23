@@ -71,6 +71,18 @@ it.each(["task_get", "task_claim"] as const)("docs/payout-approval-posted: the t
   expect(drawn.sidebar.tasks["WORKING ON"]).toEqual([]);
 });
 
+it.each([false, true])("docs/payout-approval-posted: the terminal omits only a refused claim across replies (reverse: %s)", (reverse) => {
+  for (const claimed of [false, true]) {
+    const drawn = screen({ ...fixtureView(), timeline: payoutPostedFixture("task_claim", { reverse, claimed, separate: true }) }, 120, NOW);
+    expect(drawn.turns[0].replies.map(({ tasks }) => tasks.map(({ id, via }) => [id, via]))).toEqual(
+      (reverse ? ["ESCROW_PAYOUT_APPROVAL", "TASK_CLAIM"] : ["TASK_CLAIM", "ESCROW_PAYOUT_APPROVAL"]).map((via) => [[payoutTask, via]]),
+    );
+    expect(drawn.sidebar.tasks.POSTED.map(({ id }) => id)).toEqual([payoutTask]);
+    expect(drawn.sidebar.tasks["WORKING ON"].map(({ id }) => id)).toEqual(claimed ? [payoutTask] : []);
+    expect(Object.values(drawn.sidebar.tasks).flat()).toHaveLength(claimed ? 2 : 1);
+  }
+});
+
 it("AGENTS.md payout approval is not payment: the terminal alert keeps zero-spend and money wording distinct", () => {
   const task = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
   const base = fixtureView();

@@ -66,7 +66,7 @@ it("AGENTS.md payout approval appears once under Posted", () => {
   expect([...projection.MONEY_TOOLS].sort()).toEqual(["bond_post", "escrow_sign", "post_task", "task_retry_fee"]);
 });
 
-it("docs/payout-approval-posted: a repair has one card and one sidebar entry in either tool order", () => {
+it("docs/payout-approval-posted: a repair keeps one card and retains only successful claim membership in either tool order", () => {
   for (const reverse of [false, true]) {
     for (const [first, claimed] of [["task_get", false], ["task_claim", false], ["task_claim", true], ["escrow_refund", false]] as const) {
       const timeline = payoutPostedFixture(first, { reverse, claimed });
@@ -75,10 +75,23 @@ it("docs/payout-approval-posted: a repair has one card and one sidebar entry in 
       const groups = projection.taskGroups({ timeline });
       expect(groups, label).toEqual({
         POSTED: [{ id: payoutTask, via: first === "escrow_refund" && !reverse ? "escrow_refund" : "escrow_payout_approval" }],
-        BIDDING: [], "WORKING ON": [],
+        BIDDING: [], "WORKING ON": claimed ? [{ id: payoutTask, via: "task_claim" }] : [],
       });
     }
   }
+});
+
+it("docs/payout-approval-posted: a refused claim without a repair retains merge-base grouping", () => {
+  const [turn] = payoutPostedFixture("task_claim", { separate: true });
+  const timeline = [{ ...turn, replies: turn.replies.slice(0, 1) }];
+  expect(projection.taskGroups({ timeline })).toEqual({ POSTED: [], BIDDING: [], "WORKING ON": [{ id: payoutTask, via: "task_claim" }] });
+});
+
+it("docs/payout-approval-posted: a repair still counts behind a refund card", () => {
+  const [claim] = payoutPostedFixture("task_claim", { separate: true });
+  const [refund] = payoutPostedFixture("escrow_refund");
+  const timeline = [{ ...claim, replies: [claim.replies[0], ...refund.replies] }];
+  expect(projection.taskGroups({ timeline })).toEqual({ POSTED: [{ id: payoutTask, via: "escrow_refund" }], BIDDING: [], "WORKING ON": [] });
 });
 
 it("docs/payout-approval-posted: refund grouping without a repair stays first-tool-only", () => {

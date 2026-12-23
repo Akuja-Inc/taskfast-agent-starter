@@ -11,7 +11,7 @@ export interface Turn { id: string; kind: TurnKind; at: number; text: string; ev
 export interface Reply { text: string; calls: Call[]; tasks: TaskRef[] }
 export type Outcome = "ok" | "failed" | "uncertain" | "pending";
 export interface Call { id: string; name: string; arguments: unknown; outcome: Outcome; result?: string; error?: string; note?: string; comparable?: boolean }
-export interface TaskRef { id: string; via: string; payoutApproval?: true }
+export interface TaskRef { id: string; via: string; payoutApproval?: true; claimOutcome?: "ok" | "failed" }
 
 const EVENT_PREFIX = "Marketplace event:\n";
 const { TASK_GROUPS } = consoleProjection();
@@ -106,11 +106,13 @@ export function buildTimeline(messages: readonly Message[]): Turn[] {
     settle(call, message);
     for (const id of taskIds(call)) {
       const existing = reply.tasks.find((task) => task.id === id);
-      if (!existing) reply.tasks.push({ id, via: call.name });
+      const ref: TaskRef = existing ?? { id, via: call.name };
+      if (!existing) reply.tasks.push(ref);
       else if (call.name === "escrow_payout_approval") {
-        if (!Object.hasOwn(TASK_GROUPS, existing.via)) existing.via = call.name;
-        else if (TASK_GROUPS[existing.via] !== "POSTED") existing.payoutApproval = true;
+        if (!Object.hasOwn(TASK_GROUPS, ref.via)) ref.via = call.name;
+        else if (ref.via !== call.name) ref.payoutApproval = true;
       }
+      if (call.name === "task_claim" && (call.outcome === "ok" || (call.outcome === "failed" && ref.claimOutcome !== "ok"))) ref.claimOutcome = call.outcome;
     }
   }
   return turns;

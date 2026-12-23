@@ -1296,6 +1296,20 @@ it.each(["task_get", "task_claim"] as const)("docs/payout-approval-posted: the b
   expect(posted?.parentElement?.querySelectorAll(".task").map((card) => card.getAttribute("href"))).toEqual([`http://localhost:4000/tasks/${payoutTask}`]);
 });
 
+it.each([false, true])("docs/payout-approval-posted: the browser omits only a refused claim across replies (reverse: %s)", (reverse) => {
+  for (const claimed of [false, true]) {
+    const page = bootPage();
+    page.setView({ ...demoView(), timeline: payoutPostedFixture("task_claim", { reverse, claimed, separate: true }) });
+    page.render();
+    expect(page.app.querySelectorAll(".reply .task").map((card) => card.textContent.match(/Claim|Escrow Payout Approval/)?.[0])).toEqual(
+      reverse ? ["Escrow Payout Approval", "Claim"] : ["Claim", "Escrow Payout Approval"],
+    );
+    for (const label of ["POSTED · 1", `WORKING ON · ${Number(claimed)}`, `${claimed ? 2 : 1} in play`]) {
+      expect(nodes(page.app).some((node) => node.textContent === label), label).toBe(true);
+    }
+  }
+});
+
 it("AGENTS.md console links: an uppercase event and tool call render one task card without changing the raw event", () => {
   const page = bootPage();
   const timeline = payoutPostedFixture("task_get", { uppercaseEvent: true });
