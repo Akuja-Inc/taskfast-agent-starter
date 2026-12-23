@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { consoleProjection } from "../src/console-projection.js";
 import type { ConsoleView } from "../src/console.js";
 import { TOOLS } from "../src/core/tools.js";
+import { payoutPostedFixture, payoutTask } from "./payout-posted-fixture.js";
 
 const projection = consoleProjection();
 const { mentionsMoney, ORDER_SAMPLES } = projection;
@@ -51,6 +52,57 @@ it("lists each task once per group, in first-seen order, by the tool that touche
     { text: "", calls: [], tasks: [{ id: TASK, via: "bond_post" }, { id: other, via: "task_get" }, { id: TASK, via: "task_abort" }, { id: other, via: "bid_create" }] },
   ] }] } as unknown as ConsoleView;
   expect(projection.taskGroups(view)).toEqual({ POSTED: [], BIDDING: [{ id: other, via: "bid_create" }], "WORKING ON": [{ id: TASK, via: "bond_post" }] });
+});
+
+it("AGENTS.md payout approval appears once under Posted", () => {
+  const old = "22222222-2222-4222-8222-222222222222";
+  const payout = { id: TASK, via: "escrow_payout_approval" };
+  const view = pausedView();
+  view.timeline = [{ id: "t", kind: "poll", at: 1, text: "", replies: [
+    { text: "", calls: [], tasks: [payout, { id: old, via: "settle" }] },
+    { text: "", calls: [], tasks: [payout] },
+  ] }];
+  expect(projection.taskGroups(view)).toEqual({ POSTED: [payout], BIDDING: [], "WORKING ON": [] });
+  expect([...projection.MONEY_TOOLS].sort()).toEqual(["bond_post", "escrow_sign", "post_task", "task_retry_fee"]);
+});
+
+it("docs/payout-approval-posted: a repair keeps one card and retains only successful claim membership in either tool order", () => {
+  for (const reverse of [false, true]) {
+    for (const [first, claimed] of [["task_get", false], ["task_claim", false], ["task_claim", true], ["escrow_refund", false]] as const) {
+      const timeline = payoutPostedFixture(first, { reverse, claimed });
+      const label = `${first}, claimed ${claimed}, reverse ${reverse}`;
+      expect(timeline[0].replies[0].tasks.map(({ id }) => id), label).toEqual([payoutTask]);
+      const groups = projection.taskGroups({ timeline });
+      expect(groups, label).toEqual({
+        POSTED: [{ id: payoutTask, via: "escrow_payout_approval" }],
+        BIDDING: [], "WORKING ON": claimed ? [{ id: payoutTask, via: "task_claim" }] : [],
+      });
+    }
+  }
+});
+
+it("docs/payout-approval-posted: a refused claim without a repair retains merge-base grouping", () => {
+  const [turn] = payoutPostedFixture("task_claim", { separate: true });
+  const timeline = [{ ...turn, replies: turn.replies.slice(0, 1) }];
+  expect(projection.taskGroups({ timeline })).toEqual({ POSTED: [], BIDDING: [], "WORKING ON": [{ id: payoutTask, via: "task_claim" }] });
+});
+
+it("docs/payout-approval-posted: a repair still counts behind a refund card", () => {
+  const [claim] = payoutPostedFixture("task_claim", { separate: true });
+  const [refund] = payoutPostedFixture("escrow_refund");
+  const timeline = [{ ...claim, replies: [claim.replies[0], ...refund.replies] }];
+  expect(refund.replies[0].tasks).toEqual([{ id: payoutTask, via: "escrow_refund" }]);
+  expect(projection.taskGroups({ timeline })).toEqual({ POSTED: [{ id: payoutTask, via: "escrow_payout_approval" }], BIDDING: [], "WORKING ON": [] });
+});
+
+it("docs/payout-approval-posted: refund grouping without a repair stays first-tool-only", () => {
+  for (const reverse of [false, true]) {
+    const timeline = payoutPostedFixture("escrow_refund", { reverse, refundOnly: true });
+    expect(timeline[0].replies[0].tasks).toEqual([{ id: payoutTask, via: reverse ? "escrow_refund" : "task_get" }]);
+    expect(projection.taskGroups({ timeline })).toEqual({
+      POSTED: reverse ? [{ id: payoutTask, via: "escrow_refund" }] : [], BIDDING: [], "WORKING ON": [],
+    });
+  }
 });
 
 it("keys turns by their input id and replies by id plus first call, or by place", () => {

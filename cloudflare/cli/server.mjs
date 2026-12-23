@@ -34,7 +34,7 @@ function artifact(file) {
     && /^\.pi-state\/artifacts\/[\w-]+\/[0-9a-f]+\/[\w.-]+$/.test(file.path) && !file.path.split("/").includes("..");
 }
 
-export function run({ args, config, keystore, password, files = [] }, bin = "/usr/local/bin/taskfast") {
+export function run({ args, config, keystore, password, files = [] }, bin = "/usr/local/bin/taskfast", timeoutMs = timeoutFor(args)) {
   const home = mkdtempSync(join(tmpdir(), "taskfast-"));
   const dir = join(home, ".taskfast");
   mkdirSync(dir, { mode: 0o700 });
@@ -60,9 +60,11 @@ export function run({ args, config, keystore, password, files = [] }, bin = "/us
   }
   return new Promise((resolve) => {
     // The same child environment as src/core/cli.ts: PATH, HOME and TASKFAST_CONFIG only.
-    execFile(bin, argv, { cwd: home, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: home, TASKFAST_CONFIG: configPath }, timeout: timeoutFor(args), maxBuffer: 8 << 20 }, (error, stdout, stderr) => {
+    const child = execFile(bin, argv, { cwd: home, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: home, TASKFAST_CONFIG: configPath }, timeout: timeoutMs, maxBuffer: 8 << 20 }, (error, stdout, stderr) => {
+      const code = error ? error.code : 0;
+      const exitCode = typeof code === "number" && !child.killed && !error?.killed && !error?.signal ? code : undefined;
       rmSync(home, { recursive: true, force: true });
-      resolve({ stdout, stderr: stderr.slice(0, 2000), ...(error ? { failure: error.message.slice(0, 500) } : {}) });
+      resolve({ stdout, stderr: stderr.slice(0, 2000), ...(error ? { failure: error.message.slice(0, 500) } : {}), ...(exitCode === undefined ? {} : { exitCode }) });
     });
   });
 }

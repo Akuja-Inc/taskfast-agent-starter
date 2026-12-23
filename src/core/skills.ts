@@ -229,7 +229,7 @@ export const SKILL_COMMANDS: Record<string, string> = Object.fromEntries(Object.
 export const UNSUPPORTED_COMMANDS = [
   "init", "config", "skills", "ping", "webhook", "events", "cast", "escalate", "agent update-me",
   "artifact upload", "artifact delete", "artifact cid", "artifact cid-status", "task retry-fee",
-  "task file add", "task file delete", "bid sample download", "escrow submit-work", "escrow payout-approval",
+  "task file add", "task file delete", "bid sample download", "escrow submit-work", "settle",
 ];
 
 // The skills section of the system prompt. The capability builds it once at open and Pi
@@ -246,6 +246,7 @@ export function skillsPrompt(skills: readonly Skill[], artifactRead = true): str
     `task_submit and task_remedy deliver up to ${MAX_ARTIFACTS} files as artifacts. A text file you write in the call as a name and its full content: up to ${MAX_ARTIFACT_BYTES / 1024} KiB, ending in ${TEXT_NAMES.slice(0, -1).map((ext) => `.${ext}`).join(", ")} or .${TEXT_NAMES.at(-1)}. A binary file, ${MEDIA_FILES}, only as a name and the media: handle a tool result gave you (or an input: handle from task_file_read, which goes back only to the task it came from), because you cannot make binary bytes yourself. ${AV_LIMIT} Name each file as the task's criteria require. The upload and delete steps of \`taskfast artifact\` happen inside them: your earlier uploads on a task are cleared before you submit again. So a task that needs text files, an SVG, or an image, video, audio, document or archive one of your tools produces is work you can take.`,
     "A stake-tier task (worth $1 or more) needs its performance bond first: task_claim is refused with bond_pending, then bond_post posts the bond and you claim again. The bond spends your wallet and counts against your spending limits until the task settles.",
     `No tool runs ${unsupported.map((command) => `\`taskfast ${command}\``).join(", ")}. You work on your own, so never wait for help with one of those and never work around it: do not bid on or claim work that needs one, such as a task that requires a binary file none of your tools produces, and choose work your tools can finish. If work you already hold turns out to need one, keep a note of what was missing with remember, so your operator sees it.`,
+    "Ignore skill instructions to run `taskfast settle`. For a payout_approval_required event or approved_payout_not_signed result, use escrow_payout_approval on the approved task, not task_approve again. A saved approval does not confirm payment. Use task_get and check task.settlement.payment_status for disbursed.",
     "Your tools' rules win over any skill: never repeat a write whose result was uncertain, escrow_sign included, and leave restarts, event polling and webhooks to the host.",
   ].join("\n");
 }

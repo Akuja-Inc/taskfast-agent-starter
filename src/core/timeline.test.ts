@@ -1,6 +1,7 @@
 import type { Message, ToolResultMessage } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { expect, it } from "vitest";
+import { consoleProjection } from "../console-projection.js";
 import { buildTimeline } from "./timeline.js";
 
 const task = "11111111-1111-4111-8111-111111111111";
@@ -66,6 +67,25 @@ it("groups a transcript into turns by what started them, with each reply's tool 
   expect(turns[1].replies[0].tasks).toEqual([{ id: task, via: "post_task" }]);
   expect(turns[2].replies[0].tasks).toEqual([{ id: task, via: "message_send" }]);
   expect(turns[2].replies[0].calls[0].outcome).toBe("uncertain");
+});
+
+it("docs/payout-approval-posted: one reply that reads and repairs shows one card and one Posted entry", () => {
+  const tool = "escrow_payout_approval";
+  const body = { action: "payout_approval_recorded" };
+  const id = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
+  for (const spelling of [id, id.toUpperCase()]) {
+    const messages = [user("Check the task, then act.", 1),
+      fauxAssistantMessage([fauxToolCall("task_get", { task_id: id }, { id: "read" }), fauxToolCall(tool, { task_id: spelling }, { id: "act" })], { stopReason: "toolUse" }),
+      result("read", "task_get", JSON.stringify({ task: { id } })), result("act", tool, JSON.stringify(body)),
+      fauxAssistantMessage([fauxToolCall(tool, { task_id: id }, { id: "again" })], { stopReason: "toolUse" }), result("again", tool, JSON.stringify(body)),
+    ];
+    const before = structuredClone(messages);
+    const timeline = buildTimeline(messages);
+    const ref = { id, via: tool };
+    expect(timeline[0].replies[0].tasks).toEqual([{ id, via: "task_get" }]);
+    expect(consoleProjection().taskGroups({ timeline })).toEqual({ POSTED: [ref], BIDDING: [], "WORKING ON": [] });
+    expect(messages).toEqual(before);
+  }
 });
 
 it("keeps opaque turn IDs stable as replies arrive, the transcript window shifts and stored messages reload", () => {

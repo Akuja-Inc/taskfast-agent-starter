@@ -152,7 +152,7 @@ export async function view(env: Env, { id, spec, agent, host }: ConsoleAgent, at
   // A queued message with no conversation is the root's.
   const queuedMessages = queued.filter((message) => (message.conversation ?? ROOT_CONVERSATION_ID) === chosen);
   const timeline = buildTimeline(transcript);
-  const taskIds = [...new Set(timeline.flatMap((turn) => [field(turn.event, "task_id"), ...turn.replies.flatMap((reply) => reply.tasks.map((task) => task.id))].filter((id): id is string => typeof id === "string")))].slice(-TASK_READS);
+  const taskIds = [...new Set(timeline.flatMap((turn) => [turn.eventTaskId, ...turn.replies.flatMap((reply) => reply.tasks.map((task) => task.id))].filter((id): id is string => typeof id === "string")))].slice(-TASK_READS);
   const facts = await host?.(taskIds, { actions: policy.actions, events });
   const deadLetters = (facts?.deadLetters ?? []).map((record) => ({ kind: "dead-letter" as const, ...record }));
   const uncertain = await Promise.all(Object.entries(policy.actions).filter(([key, action]) => action.status === "uncertain" && !operator.checked[key])

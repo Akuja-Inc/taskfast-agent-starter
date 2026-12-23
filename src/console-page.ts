@@ -872,10 +872,13 @@ function attention() {
       el("span", { class: "band-title" }, el("span", { text: "Needs your attention" }), el("span", { class: "msg", text: "holds until you dismiss it" })),
       el("span", { class: "band-plate num", text: view.attention.length })),
     view.attention.map((item) => {
-      if (item.kind === "uncertain") return el("div", { class: "card attn" },
-        el("div", { class: "attn-head" }, el("span", { class: "sq warn" }, pict("exclaim", 16)), el("span", { class: "tag warn", text: "UNCERTAIN" }), el("strong", { class: "mono", text: item.id }),
-          attnActions(item.id, () => draftInto("The action " + item.id + " is uncertain and counted as spent. Read the current marketplace state, tell me whether it reached the server, and do not repeat the write."))),
-        el("div", { text: money(item.amount) + " is counted as spent and the agent will not retry it. The command may or may not have reached the server." }), convLink(item.conversation));
+      if (item.kind === "uncertain") {
+        const payout = projection.payoutApprovalAlert(item.id);
+        return el("div", { class: "card attn" },
+          el("div", { class: "attn-head" }, el("span", { class: "sq warn" }, pict("exclaim", 16)), el("span", { class: "tag warn", text: "UNCERTAIN" }), el("strong", { class: "mono", text: item.id }),
+            attnActions(item.id, () => draftInto(payout ?? "The action " + item.id + " is uncertain and counted as spent. Read the current marketplace state, tell me whether it reached the server, and do not repeat the write."))),
+          el("div", { text: payout ?? money(item.amount) + " is counted as spent and the agent will not retry it. The command may or may not have reached the server." }), convLink(item.conversation));
+      }
       if (item.kind === "abandoned") return el("div", { class: "card attn" },
         el("div", { class: "attn-head" }, el("span", { class: "sq bad" }, pict("exclaim", 16)), el("span", { class: "tag bad", text: "ABANDONED" }), el("strong", { text: (item.event && item.event.event) || item.id }), el("span", { class: "small", text: " · " + item.attempts + " attempts failed" })),
         el("div", { style: "display:flex;gap:10px;flex-wrap:wrap" },
@@ -1142,7 +1145,7 @@ function turnCard(turn, index) {
   const key = turn.id;
   const isEvent = turn.kind === "event";
   // The head is a button, so an event's task gets its own card unless a reply already shows it.
-  const id = isEvent && turn.event && turn.event.task_id;
+  const id = isEvent && (turn.eventTaskId ?? turn.event?.task_id);
   // Admission does not validate task IDs; malformed Unicode must stay out of URL encoding.
   const eventTask = typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) && !turn.replies.some((reply) => reply.tasks.some((ref) => ref.id === id)) ? id : null;
   return el("article", { class: "card turn", "data-i": index, "data-timeline-anchor": "turn:" + key },

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { createRegistry, Harness, type TaskId } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cliEnv, cliOutcome, type CliResult, type Command } from "./cli.js";
 import { view } from "../console.js";
@@ -448,6 +448,108 @@ it("runs model turns of two ownerless conversations at once on one real store (p
 
 const bid = { task_id: task, price: "40.00" };
 const routeOf = async (kit: Awaited<ReturnType<typeof open>>, key: string) => kit.harness.snapshot(Route, `action:${key}`, context);
+
+const payoutTask = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
+const payoutArgs = ["escrow", "payout-approval", "--", payoutTask];
+const savedPayout: CliResult = { outcome: "ok", data: {
+  action: "payout_approval_recorded", task_id: payoutTask, escrow_id: `0x${"ab".repeat(32)}`, from: `0x${"12".repeat(20)}`, deadline: 1800129600,
+} };
+const runPayout = (kit: Awaited<ReturnType<typeof open>>, taskId?: number, from = kit.conversation, taskIdInput = payoutTask) => kit.policy.execute({
+  tool: "escrow_payout_approval", input: { task_id: taskIdInput }, conversation: from.id, taskId: taskId as TaskId | undefined,
+  commit: (change) => from.commit(change, context),
+});
+const payoutBarrier = () => {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+};
+
+it("AGENTS.md reserve before dispatch separates payout renewals by Pi task", async () => {
+  const unexpected: string[][] = [];
+  const pending = payoutBarrier();
+  const dispatch = payoutBarrier();
+  let live = 0, most = 0;
+  const clock = { at: DAY1 };
+  const kit = await open({ clock, respond: async (args) => {
+    if (JSON.stringify(args) !== JSON.stringify(payoutArgs)) { unexpected.push(args); return { outcome: "failed" }; }
+    most = Math.max(most, ++live);
+    dispatch.resolve();
+    await pending.promise;
+    live--;
+    return savedPayout;
+  } });
+  await kit.policy.initialize();
+  const peer = await kit.peer();
+  const first = runPayout(kit, 81);
+  await dispatch.promise;
+  const dup = runPayout(kit, 81, peer.conversation, payoutTask.toUpperCase());
+  expect((await kit.policy.snapshot()).actions[`payout-approval:${payoutTask}:81`]).toMatchObject({ status: "reserved", amount: 0 });
+  pending.resolve();
+  expect(await first).toMatchObject({ action: "payout_approval_recorded", task_id: payoutTask });
+  expect(await dup).toMatchObject({ skipped: "already done" });
+  expect(await runPayout(kit)).toEqual({ refused: "No payout approval was requested. The host did not supply a tool invocation ID. Ask the operator to check the host." });
+  clock.at = new Date(Date.parse(DAY1) + 37 * 3600_000).toISOString();
+  expect(await runPayout(kit, 82, peer.conversation, payoutTask.toUpperCase())).toMatchObject({ action: "payout_approval_recorded", task_id: payoutTask });
+  expect(kit.calls).toEqual([["me"], payoutArgs, payoutArgs]);
+  expect(unexpected).toEqual([]);
+  expect(most).toBe(1);
+  expect(await routeOf(kit, `payout-approval:${payoutTask}:81`)).toMatchObject({ conversation: kit.conversation.id });
+  expect(await routeOf(kit, `payout-approval:${payoutTask}:82`)).toMatchObject({ conversation: peer.conversation.id });
+  const state = await kit.policy.snapshot();
+  expect(Object.keys(state.actions)).toEqual([`payout-approval:${payoutTask}:81`, `payout-approval:${payoutTask}:82`]);
+  expect(Object.values(state.spend)).toEqual([0, 0]);
+}, 30_000);
+
+it("AGENTS.md interrupted payout approval stays uncertain on reopen", async () => {
+  const dispatch = payoutBarrier();
+  const held = payoutBarrier();
+  const unexpected: string[][] = [];
+  const approveKey = `approve:${payoutTask}`, settleKey = `settle:${payoutTask}`, payoutKey = `payout-approval:${payoutTask}:91`;
+  const day = DAY1.slice(0, 10);
+  const clock = { at: DAY1 };
+  const first = await open({ clock, respond: async (args) => {
+    if (JSON.stringify(args) !== JSON.stringify(payoutArgs)) unexpected.push(args);
+    dispatch.resolve();
+    await held.promise;
+    return savedPayout;
+  } });
+  await first.policy.initialize();
+  const peer = await first.peer();
+  const row = { kind: "operator" as const, title: "Payout repair", createdAt: DAY1, activityAt: DAY1 };
+  const old = { status: "done" as const, amount: 0, at: DAY1, day };
+  await first.commit(async (tx) => {
+    const state = await tx.doc(Policy);
+    state.actions[approveKey] = old;
+    state.actions[settleKey] = old;
+    state.spend[day] = 4;
+    (await tx.doc(Conversations)).open[String(peer.conversation.id)] = row;
+  });
+  const interrupted = runPayout(first, 91, peer.conversation).catch(() => undefined);
+  await dispatch.promise;
+  expect((await first.policy.snapshot()).actions[payoutKey]).toMatchObject({ status: "reserved", amount: 0 });
+  await expect(openAgentStorage(join(first.dir, "state.sqlite"))).rejects.toThrow(/already owned/);
+  await first.harness.close(context);
+  held.resolve();
+  await interrupted;
+  const again = await open({ dir: first.dir, clock, respond: (args) => {
+    if (JSON.stringify(args) !== JSON.stringify(payoutArgs)) unexpected.push(args);
+    return savedPayout;
+  } });
+  await again.policy.initialize();
+  expect((await again.policy.snapshot()).actions).toEqual({
+    [approveKey]: old, [settleKey]: old, [payoutKey]: { ...old, at: new Date(DAY1).toISOString(), status: "uncertain" },
+  });
+  expect(await routeOf(again, payoutKey)).toMatchObject({ conversation: peer.conversation.id });
+  const needs = (await again.harness.snapshot(Conversations, context))?.open[String(peer.conversation.id)]?.needs;
+  expect(needs).toMatchObject({ kind: "uncertain", keys: [payoutKey], text: expect.stringContaining(`task_get with task_id ${payoutTask}`) });
+  expect(await runPayout(again, 91)).toMatchObject({ skipped: "outcome unknown; read the current state", note: needs!.text });
+  expect(again.calls).toEqual([["me"]]);
+  expect(await runPayout(again, 92)).toMatchObject({ action: "payout_approval_recorded" });
+  expect(again.calls).toEqual([["me"], payoutArgs]);
+  expect(first.calls).toEqual([["me"], payoutArgs]);
+  expect(unexpected).toEqual([]);
+  expect((await again.policy.snapshot()).spend).toEqual({ [day]: 4 });
+}, 30_000);
 
 it("write lane (AGENTS.md, Reserve before dispatch): two conversations bidding on one task dispatch it once", async () => {
   const kit = await open();

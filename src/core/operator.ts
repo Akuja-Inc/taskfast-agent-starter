@@ -1,6 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, InboxDoc, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type InboxItem, type SubmissionId, type Tx } from "@earendil-works/pi-durable";
 import type { Started } from "./run-cap.js";
+import { MESSAGE_PREFIX } from "./timeline-markers.js";
 
 // `conversation` is the chat the words go to; absent means the root.
 export type QueuedOperatorMessage = { requestId: string; conversation?: ConversationId; text: string; mode: "followUp" | "steer" };
@@ -31,7 +32,7 @@ export type OperatorState = {
 };
 export const initialOperator = (): OperatorState & { orderRevision: number } => ({ frozen: false, paused: false, messages: [], orders: [], orderRevision: 0, checked: {} });
 // How the conversation tells the user's words from the host's own inputs.
-export const MESSAGE_PREFIX = "Message from your operator:\n";
+export { MESSAGE_PREFIX };
 export const Operator = defineDoc<OperatorState>({
   kind: "taskfast.operator", version: 1, scope: "session", checkpointWhen: () => false, initial: initialOperator,
 });
