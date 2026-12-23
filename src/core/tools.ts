@@ -448,15 +448,15 @@ export const TOOLS: Record<string, ToolSpec> = {
   },
   task_cancel: {
     kind: "write", command: "task cancel", signs: true, refunds: "request",
-    description: "Cancel a task of yours before work starts (open, bidding, assigned, unassigned, awaiting stake or abandoned). The same call requests the refund of a funded task. If the result says the task IS cancelled but the refund is not requested or is unconfirmed, do not cancel again: call escrow_refund, which sends nothing while an earlier refund transaction is unconfirmed.",
+    description: "Cancel a task of yours before work starts (open, bidding, assigned, unassigned, awaiting stake or abandoned). The same call requests the refund of a funded task. Call it once per task. The reply's note says what was sent and what to call next. If the task IS cancelled but the refund is not requested or is unconfirmed, do not cancel again: call escrow_refund with the task_id and attempt 1. It sends nothing while an earlier refund transaction is unconfirmed.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
     args: (i) => ["task", "cancel", "--", uuid(i.task_id, "task_id")],
     key: (i) => `cancel:${uuid(i.task_id, "task_id")}`,
   },
   escrow_refund: {
     kind: "write", command: "escrow refund", signs: true, refunds: "step",
-    description: "Get back the escrow of a cancelled task of yours (`taskfast escrow refund`), also for a task you cancelled earlier. Each call takes one step: it requests the refund, or finds it still waiting, or executes it. Use attempt 1 first and the next number for each later call. A skipped reply means that number was used, not that the refund is done. While an earlier refund transaction is unconfirmed, the call is refused and sends nothing: call again later, and the kit reads the refund state on chain first. If the refusal says no transaction hash was saved, or it repeats, ask your operator: a person must check the payment on the explorer. action waiting means nothing was sent and the number is not used: call again with the same attempt number after executable_at. Stop on already_refunded or refund_not_pending.",
-    schema: obj({ task_id: s("task UUID"), attempt: { type: "number", description: "which call this is for the task, from 1 to 100" } }, ["task_id", "attempt"]),
+    description: "Get back the escrow of a cancelled task of yours (`taskfast escrow refund`), also for a task you cancelled earlier. Each call takes one step at most: it requests the refund, finds it still waiting, or executes it. Start with attempt 1. The reply's note says whether anything was sent and which attempt to call next. action waiting means nothing was sent and the number is not used: call again with the same attempt number after executable_at. A skipped reply means that number was used, not that the refund is done. A refusal about an earlier transaction means nothing was sent: do what it says, and if it says not to call again, do not. Stop on already_refunded or refund_not_pending.",
+    schema: obj({ task_id: s("task UUID"), attempt: { type: "number", description: "start at 1, then the number the last reply's note names; up to 100" } }, ["task_id", "attempt"]),
     args: (i) => (attempt(i.attempt), ["escrow", "refund", "--", uuid(i.task_id, "task_id")]),
     key: (i) => `refund:${uuid(i.task_id, "task_id")}:${attempt(i.attempt)}`,
   },

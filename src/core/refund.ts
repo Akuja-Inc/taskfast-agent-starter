@@ -1,0 +1,63 @@
+import type { Action } from "./money.js";
+import type { Env } from "./types.js";
+
+export type Unresolved = NonNullable<Action["unresolved"]>;
+const MODERATO = 42431;
+const SUPPORT = "Do not send it again by hand; report the task to TaskFast support.";
+
+export function nextAttempt(actions: Record<string, Action>, task: string): number {
+  let attempt = 1;
+  for (;;) {
+    const used = actions[`refund:${task}:${attempt}`];
+    if (!used || used.status === "failed" || used.reusable) return attempt;
+    attempt++;
+  }
+}
+
+const call = (task: string, attempt: number) => `call escrow_refund with task_id ${task} and attempt ${attempt}`;
+const read = (task: string, env: Env) => `\`taskfast --env ${env} task get -- ${task}\` in the agent folder (it sends nothing) and read data.refund`;
+
+export function openText(o: { task: string; open: Unresolved; env: Env; attempt: number; sent: boolean; chainId?: unknown }): string {
+  const { task, open, env } = o;
+  const lead = o.sent ? "This call may have sent a transaction." : "Nothing was sent by this call.";
+  if (open.tx && open.step) {
+    const where = o.chainId === MODERATO ? ` (https://explore.testnet.tempo.xyz/tx/${open.tx})` : "";
+    const shows = open.step === "execute" ? "paid" : "requested or paid";
+    return `${lead} The refund ${open.step === "execute" ? "execution" : "request"} for task ${task} is not confirmed: transaction ${open.tx}${where}. Next: later, ${call(task, o.attempt)}. The kit reads the chain first and sends nothing until the chain shows the refund ${shows}. Operator: if this repeats, run ${read(task, env)}, and look up the transaction on the explorer. If it is pending, wait. If it failed or is not there, do not send it again by hand; report the task and hash to TaskFast support.`;
+  }
+  const hash = open.tx ? `an unconfirmed transaction ${open.tx} of an unknown step` : "no transaction hash saved";
+  return `${lead} The refund of task ${task} has ${hash}, so the kit cannot check it. Do not call escrow_refund or task_cancel for this task again. Operator: run ${read(task, env)}. No data.refund means no refund is waiting, and next_step wait or execute means it is requested: nothing to do. If next_step is request, look on the explorer for a transaction from the agent's wallet. ${SUPPORT}`;
+}
+
+export function noteFor(o: { tool: "task_cancel" | "escrow_refund"; task: string; attempt: number; next: number; outcome: "ok" | "failed" | "uncertain"; data?: unknown; error?: string }): string | undefined {
+  const { task, next } = o;
+  const cancel = o.tool === "task_cancel";
+  if (o.outcome === "failed") return cancel
+    ? `Nothing was cancelled and nothing was sent. Fix the error, then call task_cancel with task_id ${task} again.`
+    : `Nothing was sent. Fix the error, then ${call(task, o.attempt)}.`;
+  if (o.outcome === "uncertain") {
+    if (!cancel) return `No refund transaction was sent. Next: ${call(task, next)}.`;
+    return o.error?.startsWith("cancelled_refund_not_requested")
+      ? `Task ${task} IS cancelled. No refund transaction was sent. Do not call task_cancel again. Next: ${call(task, next)}.`
+      : `No refund transaction was sent. It is not known if task ${task} was cancelled. Do not call task_cancel again. Next: call task_get with task_id ${task}; if it shows cancelled, ${call(task, next)}.`;
+  }
+  const data = o.data as { action?: unknown; executable_at?: unknown; refund?: { action?: unknown; executable_at?: unknown } } | null | undefined;
+  const step = cancel ? data?.refund : data;
+  const after = typeof step?.executable_at === "number" ? `after ${new Date(step.executable_at * 1000).toISOString()}` : "after executable_at";
+  const stop = "Do not call escrow_refund again for this task.";
+  switch (step?.action) {
+    case "waiting": return `Nothing was sent, and attempt ${o.attempt} is not used. Next: ${after}, ${call(task, o.attempt)}.`;
+    case "refund_submitted": return `The refund request was sent and confirmed. TaskFast executes it after the delay. Next: ${after}, ${call(task, next)} to check.`;
+    case "refund_already_requested": return `No refund transaction was sent. The refund is already requested. Next: ${after}, ${call(task, next)}.`;
+    case "execute_refund_submitted": return `The refund was executed and confirmed. ${stop}`;
+    case "already_refunded": return `Nothing was sent. The deposit is already refunded. ${stop}`;
+    case "refund_not_pending": return `No refund transaction was sent. No refund is waiting for task ${task}. ${stop}`;
+    default: return undefined;
+  }
+}
+
+export function skippedNote(tool: "task_cancel" | "escrow_refund", task: string, attempt: number, next: number): string {
+  return tool === "task_cancel"
+    ? `Nothing was sent by this call. task_cancel already ran for task ${task}; do not call it again. To check or finish the refund, ${call(task, next)}.`
+    : `Nothing was sent by this call. Attempt ${attempt} for task ${task} is used. Next: ${call(task, next)}. The kit sends nothing while an earlier transaction is unconfirmed.`;
+}
