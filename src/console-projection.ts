@@ -1,6 +1,8 @@
 import type { AgentSpec, Role } from "./core/types.js";
 
 type Env = "local" | "staging" | "prod";
+type TaskRef = { id: string; via: string };
+type TaskCall = { name: string; arguments: unknown; outcome: string; result?: string };
 export interface ProjectionView {
   events: Record<string, { kind: string }>;
   queuedMessages: readonly unknown[];
@@ -8,7 +10,7 @@ export interface ProjectionView {
   actions: Record<string, { status: string; day: string; amount: number }>;
   spec: { model: string; limits?: AgentSpec["limits"] };
   host?: { wallet?: unknown; unlockFile?: boolean; stream?: string; tasks: Record<string, unknown> };
-  timeline: readonly { replies: readonly { tasks: readonly { id: string; via: string }[] }[] }[];
+  timeline: readonly { replies: readonly { tasks: readonly TaskRef[]; calls: readonly TaskCall[] }[] }[];
 }
 
 export function consoleProjection() {
@@ -25,13 +27,13 @@ export function consoleProjection() {
   type Group = "POSTED" | "BIDDING" | "WORKING ON";
   const TASK_GROUPS: Record<string, Group> = {
     post_task: "POSTED", escrow_sign: "POSTED", bid_accept: "POSTED", bid_reject: "POSTED", task_open: "POSTED", task_edit: "POSTED",
-    task_cancel: "POSTED", escrow_refund: "POSTED", task_reopen: "POSTED", task_approve: "POSTED", task_dispute: "POSTED", task_retry_fee: "POSTED",
+    task_cancel: "POSTED", escrow_refund: "POSTED", task_reopen: "POSTED", task_approve: "POSTED", escrow_payout_approval: "POSTED", task_dispute: "POSTED", task_retry_fee: "POSTED",
     bid_create: "BIDDING", bid_cancel: "BIDDING",
     task_claim: "WORKING ON", task_submit: "WORKING ON", bond_post: "WORKING ON", task_remedy: "WORKING ON", task_refuse: "WORKING ON", task_abort: "WORKING ON", task_concede: "WORKING ON",
   };
   const UNGROUPED = [
     "task_get", "task_bids", "message_list", "message_conversations", "dispute_get", "artifact_list", "artifact_get", "artifact_read", "task_files", "task_file_read", "payment_get",
-    "review_list", "message_send", "review_create", "settle",
+    "review_list", "message_send", "review_create",
   ];
 
   const BANNER = {
@@ -41,6 +43,17 @@ export function consoleProjection() {
   } as const;
   const WEB = { local: "http://localhost:4000", staging: "https://staging.taskfast.app", prod: "https://taskfast.app" } as const;
   const field = (value: unknown, key: string): unknown => (typeof value === "object" && value !== null ? (value as Record<string, unknown>)[key] : undefined);
+  const taskUuid = (id: unknown): string | undefined => typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? id.toLowerCase() : undefined;
+  function callTaskIds(call: TaskCall): string[] {
+    const ids = [field(call.arguments, "task_id")];
+    if (call.name === "post_task" && call.result) {
+      try {
+        const posted: unknown = JSON.parse(call.result);
+        ids.push(field(field(posted, "task"), "id"), field(posted, "task_id"), field(posted, "id"));
+      } catch {}
+    }
+    return ids.map(taskUuid).filter((id) => id !== undefined);
+  }
   const money = (n: unknown) => "$" + Number(n || 0).toFixed(2);
   function usdc(wallet: unknown): string {
     const raw = field(field(wallet, "balance"), "available_balance");
@@ -65,11 +78,26 @@ export function consoleProjection() {
       { label: "Spending limits", detail: capped ? [limits.perJobUsd !== undefined ? money(limits.perJobUsd) + " per job" : "", limits.dailyUsd !== undefined ? money(limits.dailyUsd) + " per day" : ""].filter(Boolean).join(" · ") : "none: nothing caps commitments", ok: capped },
     ];
   }
-  function taskGroups(view: ProjectionView) {
-    const groups: Record<Group, { id: string; via: string }[]> = { POSTED: [], BIDDING: [], "WORKING ON": [] };
-    for (const turn of view.timeline) for (const reply of turn.replies) for (const ref of reply.tasks) {
-      const group = Object.hasOwn(TASK_GROUPS, ref.via) ? TASK_GROUPS[ref.via] : undefined;
-      if (group && !groups[group].some((seen) => seen.id === ref.id)) groups[group].push({ id: ref.id, via: ref.via });
+  function payoutApprovalAlert(id: string): string | undefined {
+    if (!id.startsWith("payout-approval:")) return undefined;
+    const task = id.split(":")[1];
+    return `Payout approval is unconfirmed. This action did not spend money. Do not repeat it. Call task_get with task_id ${task} and check task.settlement.payment_status for disbursed.`;
+  }
+  function taskGroups(view: Pick<ProjectionView, "timeline">) {
+    const groups: Record<Group, TaskRef[]> = { POSTED: [], BIDDING: [], "WORKING ON": [] };
+    const replies = view.timeline.flatMap((turn) => turn.replies);
+    const calls = replies.flatMap((reply) => reply.calls).filter((call) => call.outcome !== "pending");
+    const repair = "escrow_payout_approval";
+    const repairs = new Set(calls.filter((call) => call.name === repair).flatMap(callTaskIds));
+    const add = (id: string, via: string) => {
+      const group = Object.hasOwn(TASK_GROUPS, via) ? TASK_GROUPS[via] : undefined;
+      if (group && !groups[group].some((seen) => seen.id === id)) groups[group].push({ id, via });
+    };
+    for (const reply of replies) for (const ref of reply.tasks) if (!repairs.has(ref.id)) add(ref.id, ref.via);
+    for (const id of repairs) add(id, repair);
+    if (repairs.size) for (const call of calls) {
+      if (!Object.hasOwn(TASK_GROUPS, call.name) || call.name === repair || (call.name === "task_claim" && call.outcome === "failed")) continue;
+      for (const id of callTaskIds(call)) if (repairs.has(id)) add(id, call.name);
     }
     return groups;
   }
@@ -103,6 +131,6 @@ export function consoleProjection() {
     MONEY_TOOLS, MONEY_LABELS, frozen, TASK_GROUPS, UNGROUPED, ORDER_SAMPLES,
     banner: (env: Env) => BANNER[env],
     taskLink: (env: Env, id: string) => `${WEB[env]}/tasks/${encodeURIComponent(id)}`,
-    money, usdc, waiting, spend, readiness, taskGroups, taskParts, turnKey, replyKey, rowKey, specBody, mentionsMoney,
+    money, usdc, waiting, spend, readiness, payoutApprovalAlert, taskGroups, taskParts, taskUuid, callTaskIds, turnKey, replyKey, rowKey, specBody, mentionsMoney,
   };
 }

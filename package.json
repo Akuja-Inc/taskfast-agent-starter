@@ -10,7 +10,10 @@
   "license": "MIT",
   "files": [
     "dist/src/core",
-    "src/core"
+    "dist/src/console-projection.js",
+    "dist/src/console-projection.d.ts",
+    "src/core",
+    "src/console-projection.ts"
   ],
   "exports": {
     "./*": {

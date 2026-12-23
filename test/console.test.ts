@@ -1,7 +1,8 @@
 import { stubConversations } from "./agent-stub.js";
 import { createServer, request } from "node:http";
 import type { Message } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { consoleProjection } from "../src/console-projection.js";
 import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { consoleSession } from "../src/console-session.js";
@@ -444,6 +445,26 @@ it("reads the task an event names, so its card shows the title", async () => {
   const { port } = await serve([agent]);
   await call(port, "/api/agents/foo", { headers: auth });
   expect(asked).toEqual([[task]]);
+});
+
+it("AGENTS.md console readiness: mixed-case payout tool references use the same cached host facts", async () => {
+  const id = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
+  const tool = "escrow_payout_approval";
+  const transcript: Message[] = [{ role: "user", content: `Marketplace event:\n${JSON.stringify({ event_id: "approval-request", event: "payout_approval_required", task_id: id.toUpperCase() })}`, timestamp: 1 }];
+  for (const [i, spelling] of [id.toUpperCase(), id].entries()) {
+    transcript.push(fauxAssistantMessage([fauxToolCall(tool, { task_id: spelling }, { id: `approval-${i}` })], { stopReason: "toolUse" }),
+      { role: "toolResult", toolCallId: `approval-${i}`, toolName: tool, content: [{ type: "text", text: '{}' }], isError: false, timestamp: i + 2 });
+  }
+  const { agent } = fakeAgent({ transcript });
+  const asked: string[][] = [];
+  agent.host = async (taskIds) => { asked.push(taskIds); return { tasks: { [id]: { task: { id, title: "Product guide" } } } } as never; };
+  const { port } = await serve([agent]);
+  const view = JSON.parse((await call(port, "/api/agents/foo", { headers: auth })).text);
+  const projection = consoleProjection();
+  expect(asked).toEqual([[id]]);
+  expect(projection.taskGroups(view).POSTED).toEqual([{ id, via: tool }]);
+  expect(projection.taskParts(view, view.timeline[0].replies[0].tasks[0].id).title).toBe("Product guide");
+  expect(view.timeline[0].event.task_id).toBe(id.toUpperCase());
 });
 
 it("turns console actions into the agent's operator controls and refuses malformed ones", async () => {

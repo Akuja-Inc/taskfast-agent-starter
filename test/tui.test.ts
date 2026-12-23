@@ -13,6 +13,7 @@ import { parseLink } from "../src/tui/link.js";
 import { consoleSession } from "../src/console-session.js";
 import { clean, filterLine, heading, listing, screen, startupScreen, visibleIds, type ListItem, type Pages } from "../src/tui/screen.js";
 import { example } from "./example.js";
+import { payoutGroupingCases, payoutGroupingLayouts, payoutPostedFixture, payoutTask } from "./payout-posted-fixture.js";
 
 const { parseRoster: roster, sameAgent, startupAllowed } = consoleSession({ request: async () => null, id: () => "x" });
 
@@ -61,6 +62,41 @@ function fixtureView(env: ConsoleView["env"] = "local"): ConsoleView {
     },
   };
 }
+
+it.each(["task_get", "task_claim"] as const)("docs/payout-approval-posted: the terminal shows one repair card and one Posted entry after %s", (first) => {
+  const drawn = screen({ ...fixtureView(), timeline: payoutPostedFixture(first) }, 120, NOW);
+  const via = first === "task_claim" ? "TASK_CLAIM" : "TASK_GET";
+  expect(drawn.turns[0].replies[0].tasks).toEqual([expect.objectContaining({ id: payoutTask, via })]);
+  expect(drawn.sidebar.tasks.POSTED).toEqual([expect.objectContaining({ id: payoutTask })]);
+  expect(drawn.sidebar.tasks["WORKING ON"]).toEqual([]);
+});
+
+it.each(payoutGroupingCases)("docs/payout-approval-posted: terminal groups for $name in either reply layout and order", (row) => {
+  for (const { label, timeline, groups } of payoutGroupingLayouts(row)) {
+    const drawn = screen({ ...fixtureView(), timeline }, 120, NOW);
+    expect(Object.fromEntries(Object.entries(drawn.sidebar.tasks).map(([group, tasks]) => [group, tasks.map(({ id }) => id)])), label).toEqual(
+      Object.fromEntries(Object.entries(groups).map(([group, count]) => [group, Array.from({ length: count }, () => payoutTask)])),
+    );
+    expect(Object.values(drawn.sidebar.tasks).flat(), label).toHaveLength(Object.values(groups).reduce((sum, n) => sum + n, 0));
+    expect(drawn.turns[0].replies.map(({ tasks }) => tasks.map(({ id }) => id)), label).toEqual(
+      timeline[0].replies.map((reply) => reply.calls.some((call) => call.outcome !== "pending") ? [payoutTask] : []),
+    );
+  }
+});
+
+it("AGENTS.md payout approval is not payment: the terminal alert keeps zero-spend and money wording distinct", () => {
+  const task = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
+  const base = fixtureView();
+  const at = "2026-10-13T00:00:00Z";
+  base.attention = [
+    { kind: "uncertain", id: `payout-approval:${task}:42`, amount: 0, at },
+    { kind: "uncertain", id: `escrow:${task}`, amount: 15, at },
+  ];
+  expect(screen(base, 120, NOW).attention.map((item) => item.detail)).toEqual([
+    `Payout approval is unconfirmed. This action did not spend money. Do not repeat it. Call task_get with task_id ${task} and check task.settlement.payment_status for disbursed.`,
+    "$15.00 is counted as spent and will not be retried. Check the task on TaskFast, then mark it checked.",
+  ]);
+});
 
 it("draws a view: banner, state, alerts, badges, task cards, sidebar", () => {
   const drawn = screen(fixtureView(), 120, NOW);
@@ -243,7 +279,11 @@ it("names every money tool when spending is frozen", () => {
 
 it("lists tasks the newer tools touched under the group the shared table gives them", () => {
   const view = fixtureView();
-  view.timeline[0].replies[0].tasks.push({ id: "33333333-3333-4333-8333-333333333333", via: "bond_post" });
+  view.timeline.push(...buildTimeline([
+    { role: "user", content: "Post a bond.", timestamp: 3 },
+    fauxAssistantMessage([fauxToolCall("bond_post", { task_id: "33333333-3333-4333-8333-333333333333" }, { id: "bond" })], { stopReason: "toolUse" }),
+    result("bond", "bond_post", {}),
+  ]));
   const tasks = screen(view, 120, NOW).sidebar.tasks;
   expect(tasks["WORKING ON"].map((ref) => ref.id)).toEqual(["33333333-3333-4333-8333-333333333333"]);
 });

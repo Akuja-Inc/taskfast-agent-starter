@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
 import { isAbsolute } from "node:path";
-import type { Json, Runtime } from "./types.js";
+import type { Env, Json, Runtime } from "./types.js";
 import { agentDirectory } from "./folder.js";
 import { writeArtifactFiles, type ResolvedFile } from "./artifacts.js";
-import { HAND_IN, KIT_COMMANDS, SIGNING_COMMANDS } from "./tools.js";
+import { cliEnvironment } from "./environment.js";
+import { HAND_IN, KIT_COMMANDS, SIGNING_COMMANDS, TOOLS, UUID } from "./tools.js";
 
 // How a command ended, from the agent's side:
 // - ok: the CLI reported success.
@@ -16,6 +17,9 @@ export interface CliResult {
   outcome: Outcome;
   data?: Json;
   error?: string;
+  errorCode?: string;
+  retryAfterSeconds?: number;
+  dryRun?: true;
   sampleIds?: string[];
   signedTxHash?: string;
   sentTx?: string;
@@ -105,7 +109,7 @@ export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], 
     const at = delimiter < 0 ? list.length : delimiter;
     return [...list.slice(0, at), option, ...list.slice(at)];
   };
-  let commandArgs = CHAIN_WAIT.has(commandPath(args)) ? beforeOperands(args, `--receipt-timeout=${Math.floor(timeoutMs / 2000)}s`) : args;
+  let commandArgs = CHAIN_WAIT.has(commandPath(args)) ? beforeOperands(args, `--receipt-timeout=${Math.floor(timeoutMs / 2000)}s`) : [...args];
   if (rt.walletPasswordFile !== undefined) {
     let file: string;
     try { file = parseWalletPasswordFile(rt.walletPasswordFile); }
@@ -114,9 +118,12 @@ export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], 
   }
   try { writeArtifactFiles(agentDirectory(rt), files); }
   catch (error) { return Promise.resolve({ outcome: "failed", error: `could not write the artifact files: ${error instanceof Error ? error.message : String(error)}` }); }
+  const env = rt.env;
   return new Promise((resolve) => {
-    execFile(taskfastBin(), ["--env", rt.env, ...commandArgs], { env: cliEnv(rt), cwd: agentDirectory(rt), timeout: timeoutMs, maxBuffer: 8 << 20 }, (err, stdout, stderr) => {
-      const result = cliOutcome(stdout, err ? err.message : undefined, stderr);
+    const child = execFile(taskfastBin(), ["--env", env, ...commandArgs], { env: cliEnv(rt), cwd: agentDirectory(rt), timeout: timeoutMs, maxBuffer: 8 << 20 }, (err, stdout, stderr) => {
+      const code = err ? err.code : 0;
+      const exitCode = typeof code === "number" && !child.killed && !err?.killed && !err?.signal ? code : undefined;
+      const result = cliOutcome(stdout, err?.message, stderr, { env, args: commandArgs, exitCode });
       resolve(uploadNotSent(commandArgs, result) ? { ...result, notSent: true } : result);
     });
   });
@@ -124,16 +131,61 @@ export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], 
 
 export const stageArtifacts = (rt: Runtime, files: ResolvedFile[]): void => writeArtifactFiles(agentDirectory(rt), files);
 
+export type PayoutData =
+  | { task_id: string; action: "not_needed" | "no_review_clock" }
+  | { task_id: string; action: "payout_approval_recorded"; escrow_id: string; from: string; deadline: number };
+
+export function payoutData(task: string, data: CliResult["data"]): PayoutData | "preview" | undefined {
+  if (!data || typeof data !== "object" || Array.isArray(data) || data.task_id !== task) return;
+  const { action, escrow_id, from, deadline } = data;
+  if (action === "would_record_payout_approval") return "preview";
+  if (action === "not_needed" || action === "no_review_clock") return { action, task_id: task };
+  if (action === "payout_approval_recorded" && typeof escrow_id === "string" && /^0x[a-f0-9]{64}$/i.test(escrow_id) &&
+      typeof from === "string" && /^0x[a-f0-9]{40}$/i.test(from) && typeof deadline === "number" && Number.isSafeInteger(deadline) && deadline > 0) {
+    return { action, task_id: task, escrow_id, from, deadline };
+  }
+}
+
+type Envelope = { ok?: unknown; environment?: unknown; dry_run?: unknown; data?: Json; error?: { code?: unknown; message?: unknown; retry_after_seconds?: unknown; sample_ids?: unknown; partial?: { operation?: unknown; signed_tx_hash?: unknown } | null } };
+type Invocation = { env: Env; args: string[]; exitCode?: number };
+const redactClaimToken = (message: string) => message.replace(/claim_token=[^&\s"']+/g, "claim_token=***");
+
+// Only refusal classes in the released CLI's CmdError::exit_code (cmd/mod.rs, exit.rs).
+const PAYOUT_REFUSAL_EXIT = new Map([
+  ["usage", 2], ["missing_api_key", 2], ["config", 2], ["auth", 3], ["rate_limited", 4],
+  ["keystore", 5], ["signing", 5], ["validation", 7], ["unimplemented", 70],
+]);
+function verifyPayoutReply(envelope: Envelope | null, invocation: Invocation, failure: string | undefined): CliResult {
+  const { env, args, exitCode } = invocation;
+  const task = args.at(-1);
+  const uncertain = { outcome: "uncertain" } as const;
+  if (!envelope || !task || args.at(-2) !== "--" || !UUID.test(task) || cliEnvironment(envelope.environment) !== env) return uncertain;
+  if (exitCode === 0 && failure === undefined && envelope.ok === true && envelope.error === undefined) {
+    const data = payoutData(task.toLowerCase(), envelope.data);
+    if (typeof envelope.dry_run !== "boolean") return uncertain;
+    if (envelope.dry_run || data === "preview") return { ...uncertain, dryRun: true };
+    return data ? { outcome: "ok", data } : uncertain;
+  }
+  // Released refusal envelopes have no task data. A partial result is not a refusal.
+  const error = envelope.error;
+  if (exitCode !== undefined && envelope.ok === false && envelope.dry_run === false && envelope.data === undefined &&
+      error?.partial === undefined && typeof error?.code === "string" && typeof error.message === "string" && PAYOUT_REFUSAL_EXIT.get(error.code) === exitCode) {
+    const delay = error.retry_after_seconds;
+    return { outcome: "failed", errorCode: error.code, error: `${error.code}: ${redactClaimToken(error.message)}`,
+      ...(error.code === "rate_limited" && typeof delay === "number" && Number.isSafeInteger(delay) && delay >= 0 ? { retryAfterSeconds: delay } : {}) };
+  }
+  return uncertain;
+}
+
 // One finished command's stdout as an outcome. `failure` is set when the process
 // did not exit 0 (or never ran); only a known refusal code becomes `failed`.
-export function cliOutcome(stdout: string, failure: string | undefined, stderr = ""): CliResult {
-  let envelope: { ok?: unknown; data?: Json; error?: { code?: unknown; message?: unknown; sample_ids?: unknown; partial?: { operation?: unknown; signed_tx_hash?: unknown } | null } } | null = null;
-  try {
-    envelope = JSON.parse(stdout);
-  } catch {}
+export function cliOutcome(stdout: string, failure: string | undefined, stderr = "", invocation?: Invocation): CliResult {
+  let envelope: Envelope | null = null;
+  try { envelope = JSON.parse(stdout); } catch {}
+  if (invocation && commandPath(invocation.args) === TOOLS.escrow_payout_approval!.command) return verifyPayoutReply(envelope, invocation, failure);
   if (failure === undefined && envelope?.ok === true) return { outcome: "ok", data: envelope.data ?? null };
   const code = typeof envelope?.error?.code === "string" ? envelope.error.code : null;
-  const message = (typeof envelope?.error?.message === "string" ? envelope.error.message : (failure ?? stderr).slice(0, 500) || "taskfast gave no readable result").replace(/claim_token=[^&\s"']+/g, "claim_token=***");
+  const message = redactClaimToken(typeof envelope?.error?.message === "string" ? envelope.error.message : (failure ?? stderr).slice(0, 500) || "taskfast gave no readable result");
   const feeSent = envelope?.error?.partial?.operation === "fee_transfer";
   const outcome: Outcome = code && REFUSED.has(code) && !feeSent ? "failed" : "uncertain";
   const ids = envelope?.error?.sample_ids;

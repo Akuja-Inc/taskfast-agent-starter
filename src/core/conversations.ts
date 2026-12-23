@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import type { Context } from "@earendil-works/chord/context";
 import { defineDocFamily, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type Tx } from "@earendil-works/pi-durable";
 import { oneLine } from "./notes.js";
-import { Conversations, Done, Retention, Route, type ConversationKind, type ConversationRow, type DoneRow, type Index, type Needs, type RunClass } from "./conversation-list.js";
+import { Conversations, Done, Retention, Route, type ConversationKind, type ConversationRow, type DoneRow, type Index, type JobStart, type Needs, type RunClass } from "./conversation-list.js";
 import type { CliResult } from "./cli.js";
 import { Events, type EventWork } from "./events.js";
 import type { Action } from "./money.js";
 import { MESSAGE_PREFIX, Operator, type OperatorQueue } from "./operator.js";
+import { payoutTaskFromKey, payoutUncertain } from "./payout-approval.js";
+import { Policy } from "./policy.js";
 import type { RunCap } from "./run-cap.js";
 import { openWorkSummary, SUMMARY_MAX_BYTES, SUMMARY_OPENING } from "./summary.js";
 import type { Limits, MarketEvent } from "./types.js";
@@ -17,6 +19,22 @@ import type { Limits, MarketEvent } from "./types.js";
 // compaction keep it, and bounded by open work: a finished conversation moves to `Done`.
 export const EARLIER = "Earlier conversation";
 const HELD = "A write in this conversation is uncertain. It is counted as spent and never retried.";
+const HELD_NO_SPEND = "A write in this conversation is uncertain and never retried.";
+function heldNotice(keys: readonly string[], actions: Readonly<Record<string, Action>>): string {
+  const payouts = new Set<string>();
+  let other = false, spent = false;
+  for (const key of keys) {
+    const task = payoutTaskFromKey(key);
+    if (task) payouts.add(task);
+    else other = true;
+    if ((actions[key]?.amount ?? 0) > 0) spent = true;
+  }
+  if (!payouts.size) return spent ? HELD : HELD_NO_SPEND;
+  const notes = [...payouts].map(payoutUncertain);
+  if (spent) notes.push("Other held writes are counted as spent and never retried.");
+  else if (other) notes.push("Other held writes are uncertain and never retried.");
+  return notes.join("\n");
+}
 const TITLE_MAX = 120;
 export const FIRST_MAX = 20_000;
 
@@ -75,7 +93,7 @@ export interface ConversationsHost {
 }
 
 // Where a job came from, and how its last seen state reads in the list (plan 7.1).
-export type JobStart = { taskId: string; side: "work" | "hire"; state: string; title?: string; line: string };
+export type { JobStart } from "./conversation-list.js";
 export type EventTarget = { cls: RunClass; submit: Conversation["submit"]; opening(): Promise<string> };
 export const NO_REPLY = "no reply";
 export const BACKGROUND = "Background";
@@ -294,7 +312,7 @@ export function openConversations(host: ConversationsHost) {
             // Writes that went uncertain while the question was open still wait on the operator, unchecked.
             const held = row.needs?.kind === "question" ? row.needs.keys : undefined;
             const at = iso();
-            if (held?.length) row.needs = { kind: "uncertain", text: HELD, at, keys: held };
+            if (held?.length) row.needs = { kind: "uncertain", text: heldNotice(held, (await tx.doc(Policy)).actions), at, keys: held };
             else delete row.needs;
             row.activityAt = at;
             index.revision++;

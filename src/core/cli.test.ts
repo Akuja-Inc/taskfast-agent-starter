@@ -18,7 +18,7 @@ function commandFixture() {
   const dir = mkdtempSync(join(tmpdir(), "agent-cli-"));
   directories.push(dir);
   const bin = join(dir, "taskfast");
-  writeFileSync(bin, `#!${process.execPath}\nprocess.stdout.write(JSON.stringify({ok:true,data:{args:process.argv.slice(2),environmentNames:Object.keys(process.env).sort()}}));\n`, { mode: 0o700 });
+  writeFileSync(bin, `#!${process.execPath}\nprocess.stdout.write(JSON.stringify({ok:true,environment:"local",dry_run:false,data:{args:process.argv.slice(2),environmentNames:Object.keys(process.env).sort()}}));\n`, { mode: 0o700 });
   vi.stubEnv("TASKFAST_BIN", bin);
   vi.stubEnv("TASKFAST_WALLET_PASSWORD", "not-a-real-password");
   vi.stubEnv("DEEPSEEK_API_KEY", "not-a-real-key");
@@ -49,13 +49,35 @@ it("passes the host unlock file before positionals without adding child environm
   } });
 });
 
-it.each([
-  { args: ["post", "--title=Edit the guide"], before: ["post", "--title=Edit the guide"], after: [] },
-  { args: ["settle", "--", "00000000-0000-4000-8000-000000000001"], before: ["settle"], after: ["--", "00000000-0000-4000-8000-000000000001"] },
-])("supplies the same host-only option for $args", async ({ args, before, after }) => {
+it("supplies the host-only wallet option for post", async () => {
   const runtime = commandFixture();
-  const result = await runCli(runtime, args);
-  expect(result.data).toMatchObject({ args: ["--env", "local", ...before, `--wallet-password-file=${runtime.walletPasswordFile}`, ...after] });
+  const result = await runCli(runtime, ["post", "--title=Edit the guide"]);
+  expect(result.data).toMatchObject({ args: ["--env", "local", "post", "--title=Edit the guide", `--wallet-password-file=${runtime.walletPasswordFile}`] });
+});
+
+it("AGENTS.md one CLI child signs payout approval but not settle", async () => {
+  const runtime = commandFixture();
+  const args = ["escrow", "payout-approval", "--", TASK];
+  const environmentNames = ["HOME", "PATH", "TASKFAST_CONFIG"];
+  expect(signs(args)).toBe(true);
+  expect(exactCommand(args)).toBe("escrow payout-approval");
+  const record = join(dirname(runtime.configPath), "payout-argv");
+  const recorded = { task_id: TASK, action: "not_needed" };
+  writeFileSync(join(dirname(runtime.configPath), "taskfast"), `#!${process.execPath}
+const { writeFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+const processFacts = { args, environmentNames: Object.keys(process.env).sort() };
+if (args[2] === 'escrow') writeFileSync(${JSON.stringify(record)}, JSON.stringify(processFacts));
+process.stdout.write(JSON.stringify({ ok: true, environment: 'local', dry_run: false, data: args[2] === 'escrow' ? ${JSON.stringify(recorded)} : processFacts }));
+`, { mode: 0o700 });
+  expect(await runCli(runtime, args)).toEqual({ outcome: "ok", data: recorded });
+  expect(JSON.parse(readFileSync(record, "utf8"))).toEqual({
+    args: ["--env", "local", "escrow", "payout-approval", `--wallet-password-file=${runtime.walletPasswordFile}`, "--", TASK], environmentNames,
+  });
+  const retired = ["settle", "--", TASK];
+  expect(signs(retired)).toBe(false);
+  expect(exactCommand(retired)).toBeUndefined();
+  expect(await runCli(runtime, ["me"])).toEqual({ outcome: "ok", data: { args: ["--env", "local", "me"], environmentNames } });
 });
 
 it("leaves unsigned reads and unconfigured signing commands unchanged", async () => {
@@ -212,7 +234,7 @@ it("signs exactly the tools that declare it, a dry run included, and nothing int
     if (tool.kind === "memory" || tool.kind === "ask") continue;
     for (const input of [SAMPLES[name]].flat()) expect(signs(tool.args(input as never)), name).toBe(tool.signs === true);
   }
-  expect(Object.entries(TOOLS).filter(([, tool]) => tool.signs).map(([name]) => name).sort()).toEqual(["bond_post", "escrow_refund", "escrow_sign", "post_task", "settle", "task_approve", "task_cancel", "task_remedy", "task_retry_fee", "task_submit"]);
+  expect(Object.entries(TOOLS).filter(([, tool]) => tool.signs).map(([name]) => name).sort()).toEqual(["bond_post", "escrow_payout_approval", "escrow_refund", "escrow_sign", "post_task", "task_approve", "task_cancel", "task_remedy", "task_retry_fee", "task_submit"]);
   expect(signs(["bond", "post", "--dry-run", "--", TASK])).toBe(true);
   expect(signs(["cast", "call", "--", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"])).toBe(false);
   expect(signs(["artifact", "delete", "--", TASK, TASK])).toBe(false);

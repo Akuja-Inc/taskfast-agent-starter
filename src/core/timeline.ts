@@ -1,18 +1,18 @@
 import { createHash } from "node:crypto";
 import type { Message, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
-import { MESSAGE_PREFIX } from "./operator.js";
-import { SUMMARY_OPENING } from "./summary.js";
-import { UUID } from "./tools.js";
+import { consoleProjection } from "../console-projection.js";
+import { MESSAGE_PREFIX, SUMMARY_OPENING } from "./timeline-markers.js";
 
 // What the console shows: each input the agent received, then its replies.
 export type TurnKind = "poll" | "event" | "operator" | "resume" | "other";
-export interface Turn { id: string; kind: TurnKind; at: number; text: string; event?: unknown; replies: Reply[]; complete?: boolean }
+export interface Turn { id: string; kind: TurnKind; at: number; text: string; event?: unknown; eventTaskId?: string; replies: Reply[]; complete?: boolean }
 export interface Reply { text: string; calls: Call[]; tasks: TaskRef[] }
 export type Outcome = "ok" | "failed" | "uncertain" | "pending";
 export interface Call { id: string; name: string; arguments: unknown; outcome: Outcome; result?: string; error?: string; note?: string; comparable?: boolean }
 export interface TaskRef { id: string; via: string }
 
 const EVENT_PREFIX = "Marketplace event:\n";
+const { taskUuid, callTaskIds } = consoleProjection();
 const text = (content: UserMessage["content"] | ToolResultMessage["content"]) =>
   typeof content === "string" ? content : content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
 function parse(value: string): unknown {
@@ -21,10 +21,14 @@ function parse(value: string): unknown {
 const field = (value: unknown, key: string): unknown =>
   typeof value === "object" && value !== null && key in value ? (value as Record<string, unknown>)[key] : undefined;
 
-function classify(whole: string): Pick<Turn, "kind" | "text" | "event"> {
+function classify(whole: string): Pick<Turn, "kind" | "text" | "event" | "eventTaskId"> {
   // A new conversation's first input starts with the open-work summary, which has no blank line; the input follows it.
   const content = whole.startsWith(SUMMARY_OPENING) && whole.includes("\n\n") ? whole.slice(whole.indexOf("\n\n") + 2) : whole;
-  if (content.startsWith(EVENT_PREFIX)) return { kind: "event", text: content.slice(EVENT_PREFIX.length), event: parse(content.slice(EVENT_PREFIX.length)) };
+  if (content.startsWith(EVENT_PREFIX)) {
+    const text = content.slice(EVENT_PREFIX.length), event = parse(text);
+    const eventTaskId = taskUuid(field(event, "task_id"));
+    return { kind: "event", text, event, ...(eventTaskId ? { eventTaskId } : {}) };
+  }
   if (content.startsWith(MESSAGE_PREFIX)) return { kind: "operator", text: content.slice(MESSAGE_PREFIX.length) };
   if (content.startsWith("Check your marketplace work")) return { kind: "poll", text: content };
   if (content.startsWith("Resume your queued marketplace work")) return { kind: "resume", text: content };
@@ -58,15 +62,6 @@ function settle(call: Call, message: ToolResultMessage): void {
     if (typeof note === "string") call.note = note;
   }
 }
-function taskIds(call: Call): string[] {
-  const ids = [field(call.arguments, "task_id")];
-  if (call.name === "post_task" && call.result) {
-    const posted = parse(call.result);
-    ids.push(field(field(posted, "task"), "id"), field(posted, "task_id"), field(posted, "id"));
-  }
-  return ids.filter((id): id is string => typeof id === "string" && UUID.test(id));
-}
-
 export function buildTimeline(messages: readonly Message[]): Turn[] {
   const turns: Turn[] = [];
   const calls = new Map<string, { call: Call; reply: Reply }>();
@@ -94,9 +89,10 @@ export function buildTimeline(messages: readonly Message[]): Turn[] {
     if (message.role !== "toolResult") continue;
     const match = calls.get(message.toolCallId);
     if (!match) continue;
-    settle(match.call, message);
-    for (const id of taskIds(match.call)) {
-      if (!match.reply.tasks.some((task) => task.id === id)) match.reply.tasks.push({ id, via: match.call.name });
+    const { call, reply } = match;
+    settle(call, message);
+    for (const id of callTaskIds(call)) {
+      if (!reply.tasks.some((task) => task.id === id)) reply.tasks.push({ id, via: call.name });
     }
   }
   return turns;
