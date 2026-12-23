@@ -49,7 +49,7 @@ const modelsForTest = () => {
 const tool = (name: string, input: Record<string, Json>, id: string) => fauxAssistantMessage([fauxToolCall(name, input, { id })], { stopReason: "toolUse" });
 const call = (v: ConsoleView, id: string) => v.timeline.flatMap((turn) => turn.replies.flatMap((reply) => reply.calls)).find((call) => call.id === id);
 const err = (code: string, message: string, exit: number, name = "escrow payout-approval") =>
-  cliOutcome(JSON.stringify({ ok: false, dry_run: false, error: { code, message } }), `exit ${exit}`, "", name);
+  cliOutcome(JSON.stringify({ ok: false, dry_run: false, error: { code, message } }), `exit ${exit}`, "", name, exit);
 
 async function open(steps: Array<[string[], CliResult]>, dir = directory()) {
   const { models, faux } = modelsForTest();

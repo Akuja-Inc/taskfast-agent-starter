@@ -118,8 +118,10 @@ export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], 
   try { writeArtifactFiles(agentDirectory(rt), files); }
   catch (error) { return Promise.resolve({ outcome: "failed", error: `could not write the artifact files: ${error instanceof Error ? error.message : String(error)}` }); }
   return new Promise((resolve) => {
-    execFile(taskfastBin(), ["--env", rt.env, ...commandArgs], { env: cliEnv(rt), cwd: agentDirectory(rt), timeout: timeoutMs, maxBuffer: 8 << 20 }, (err, stdout, stderr) => {
-      const result = cliOutcome(stdout, err ? err.message : undefined, stderr, commandPath(commandArgs));
+    const child = execFile(taskfastBin(), ["--env", rt.env, ...commandArgs], { env: cliEnv(rt), cwd: agentDirectory(rt), timeout: timeoutMs, maxBuffer: 8 << 20 }, (err, stdout, stderr) => {
+      const code = err ? err.code : 0;
+      const exitCode = typeof code === "number" && !child.killed && !err?.killed && !err?.signal ? code : undefined;
+      const result = cliOutcome(stdout, err?.message, stderr, commandPath(commandArgs), exitCode);
       resolve(uploadNotSent(commandArgs, result) ? { ...result, notSent: true } : result);
     });
   });
@@ -129,15 +131,15 @@ export const stageArtifacts = (rt: Runtime, files: ResolvedFile[]): void => writ
 
 // One finished command's stdout as an outcome. `failure` is set when the process
 // did not exit 0 (or never ran); only a known refusal code becomes `failed`.
-export function cliOutcome(stdout: string, failure: string | undefined, stderr = "", command?: string): CliResult {
+export function cliOutcome(stdout: string, failure: string | undefined, stderr = "", command?: string, exitCode?: number): CliResult {
   const payout = command === TOOLS.escrow_payout_approval!.command;
   let envelope: { ok?: unknown; dry_run?: unknown; data?: Json; error?: { code?: unknown; message?: unknown; retry_after_seconds?: unknown; sample_ids?: unknown; partial?: { operation?: unknown; signed_tx_hash?: unknown } | null } } | null = null;
   try {
     envelope = JSON.parse(stdout);
   } catch {}
   if (payout) {
-    const success = failure === undefined && envelope?.ok === true && envelope.error === undefined;
-    const refusal = failure !== undefined && envelope?.ok === false && envelope.dry_run === false &&
+    const success = exitCode === 0 && failure === undefined && envelope?.ok === true && envelope.error === undefined;
+    const refusal = Number.isSafeInteger(exitCode) && exitCode !== 0 && envelope?.ok === false && envelope.dry_run === false &&
       envelope.data == null && envelope.error?.partial == null &&
       typeof envelope.error?.code === "string" && typeof envelope.error.message === "string";
     if (!(success && envelope?.dry_run === false) && !refusal) {

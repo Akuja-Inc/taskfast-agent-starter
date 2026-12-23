@@ -12,7 +12,7 @@ export const COMMANDS = KIT_COMMANDS;
 // config text, and the wallet only for a command that signs. The Container writes
 // them to a per-call folder and deletes it.
 export interface ContainerCall { args: string[]; config: string; keystore?: string; password?: string; files?: { path: string; base64: string }[] }
-export interface ContainerReply { stdout: string; stderr: string; failure?: string }
+export interface ContainerReply { stdout: string; stderr: string; failure?: string; exitCode?: number }
 export interface Wallet { keystore: string; password: string }
 
 export function containerCommand(o: { ready(): Promise<boolean>; call(body: ContainerCall): Promise<Response>; secrets(): { config: string; wallet?: Wallet } | undefined }): Command {
@@ -37,6 +37,6 @@ export function containerCommand(o: { ready(): Promise<boolean>; call(body: Cont
     let reply: ContainerReply;
     try { reply = await response.json() as ContainerReply; }
     catch { return { outcome: "uncertain", error: "container gave no readable reply" }; }
-    return cliOutcome(String(reply.stdout ?? ""), reply.failure, String(reply.stderr ?? ""), name);
+    return cliOutcome(String(reply.stdout ?? ""), reply.failure, String(reply.stderr ?? ""), name, reply.exitCode);
   }, { bytesOnly: true as const });
 }

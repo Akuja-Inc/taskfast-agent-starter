@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { containerCommand, type ContainerCall } from "../cloudflare/src/container.js";
+import { run as runContainerChild } from "../cloudflare/cli/server.mjs";
 import { cliOutcome, runCli, type Command } from "../src/core/cli.js";
 import { marketplacePolicy } from "../src/core/policy.js";
 import { openAgentStorage } from "../src/core/storage.js";
@@ -48,7 +49,7 @@ async function runReplies(replies: Reply[], repeatLast = false) {
     }
     if (calls.length === 1) return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
     if (next instanceof Error) throw next;
-    return cliOutcome(next![0], next![1] === undefined ? undefined : `exit ${next![1]}`, "", commandName);
+    return cliOutcome(next![0], next![1] === undefined ? undefined : `exit ${next![1]}`, "", commandName, next![1] ?? 0);
   };
   try {
     const conversation = await harness.root(context);
@@ -126,21 +127,21 @@ it("AGENTS.md only a refusal is retried: partial execution alone makes the payou
   expect(statuses).toEqual(["failed", "uncertain"]);
 }, 30_000);
 
-it.each(["local", "container"] as const)("AGENTS.md only a refusal is retried: %s rejects contradictory payout exits and dry_run values", async (adapter) => {
+type Adapter = "local" | "container";
+type Ending = "timeout" | "timeout with handler" | "signal" | "buffer overflow" | "missing status" | "string status";
+type AdapterCase = { stdout: string; exit: number; ending?: Ending; expected: "failed" | "uncertain" };
+
+async function checkAdapter(adapter: Adapter, cases: readonly AdapterCase[]) {
   const dir = mkdtempSync(join(tmpdir(), "payout-adapter-"));
   const dirFile = (file: string) => join(dir, file);
   const runtime = { env: "local" as const, configPath: dirFile("config.json"), walletPasswordFile: dirFile("wallet-password") };
   const identity = ok({ profile: { id: "33333333-3333-4333-8333-333333333333" } });
-  const refusal = JSON.parse(captured("unapproved.json"));
-  const realExit = JSON.parse(captured("provenance.json")).captures["unapproved.json"].exit as number;
-  const cases = [
-    [refusal, realExit], [refusal, 0], [{ ...refusal, dry_run: undefined }, realExit],
-    [{ ...refusal, dry_run: true }, realExit], [{ ...refusal, dry_run: "false" }, realExit],
-  ] as const;
   const wallet = { keystore: "dummy keystore", password: "dummy unlock" };
   const config = '{"api_key":"fixture"}';
   const requests: ContainerCall[] = [];
-  let reply = { stdout: "", exit: 0 };
+  const containerReplies: Awaited<ReturnType<typeof runContainerChild>>[] = [];
+  let reply: AdapterCase | undefined;
+  const timeout = () => reply?.ending?.startsWith("timeout") ? 1800 : undefined;
   let harness: Harness | undefined;
   try {
     const bin = dirFile("taskfast");
@@ -149,16 +150,26 @@ const { appendFileSync, readFileSync } = require('node:fs');
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(dirFile("requests"))}, JSON.stringify(args) + '\\n');
 const reply = args[2] === 'me' ? { stdout: ${JSON.stringify(identity)}, exit: 0 } : JSON.parse(readFileSync(${JSON.stringify(dirFile("reply"))}, 'utf8'));
-process.stdout.write(reply.stdout);
-process.exitCode = reply.exit;
+process.stdout.write(reply.stdout, () => {
+  if (reply.ending === 'timeout' || reply.ending === 'timeout with handler') {
+    const wait = setInterval(() => {}, 1000);
+    if (reply.ending === 'timeout with handler') process.on('SIGTERM', () => { process.exitCode = reply.exit; clearInterval(wait); });
+  } else if (reply.ending === 'signal') process.kill(process.pid, 'SIGTERM');
+  else if (reply.ending === 'buffer overflow') process.stderr.write(Buffer.alloc((8 << 20) + 1, 120));
+  else process.exitCode = reply.exit;
+});
 `, { mode: 0o700 });
     vi.stubEnv("TASKFAST_BIN", bin);
-    const command = adapter === "local" ? runCli : containerCommand({
+    const command: Command = adapter === "local" ? (rt, argv, files) => runCli(rt, argv, files, timeout()) : containerCommand({
       ready: async () => true, secrets: () => ({ config, wallet }),
       call: async (request) => {
         requests.push(request);
-        return request.args[2] === "me" ? Response.json({ stdout: identity, stderr: "" })
-          : Response.json({ stdout: reply.stdout, stderr: "", ...(reply.exit ? { failure: `exit ${reply.exit}` } : {}) });
+        const result = await runContainerChild(request, bin, timeout());
+        const ending = reply?.ending;
+        containerReplies.push(result);
+        if (ending === "missing status") return Response.json({ ...result, exitCode: undefined });
+        if (ending === "string status") return Response.json({ ...result, exitCode: String(reply!.exit) });
+        return Response.json(result);
       },
     });
     const store = await Harness.open(await openAgentStorage(dirFile("state.sqlite")), { models: createModels(), registry: createRegistry() }, context);
@@ -170,21 +181,48 @@ process.exitCode = reply.exit;
     const expected = adapter === "local" ? ["--env", "local", "escrow", "payout-approval", `--wallet-password-file=${runtime.walletPasswordFile}`, "--", T]
       : { args: ["--env", "local", ...args], config, ...wallet };
     const opener = adapter === "local" ? ["--env", "local", "me"] : { args: ["--env", "local", "me"], config };
-    for (const [index, [envelope, exit]] of cases.entries()) {
-      reply = { stdout: JSON.stringify(envelope), exit };
+    for (const [index, item] of cases.entries()) {
+      reply = item;
       writeFileSync(dirFile("reply"), JSON.stringify(reply));
       const taskId = (index + 1) as TaskId;
       const execute = () => policy.execute({ tool: "escrow_payout_approval", input: { task_id: T }, conversation: conversation.id, taskId, commit: (change) => conversation.commit(change, context) });
-      expect(await execute(), `case ${index}`).toEqual(index ? unknown : failed(`Only tasks in complete or disbursement_pending qualify. ${check}`));
-      expect((await policy.snapshot()).actions[`payout-approval:${T}:${taskId}`]?.status).toBe(index ? "uncertain" : "failed");
-      if (index) expect(await execute()).toEqual({ skipped: "outcome unknown; read the current state", at: expect.any(String), note: unknown.note });
+      const uncertain = item.expected === "uncertain";
+      expect(await execute(), `case ${index}: ${item.ending ?? "normal exit"}`).toEqual(uncertain ? unknown : failed(`Only tasks in complete or disbursement_pending qualify. ${check}`));
+      const state = await policy.snapshot();
+      expect(state.actions[`payout-approval:${T}:${taskId}`]).toMatchObject({ status: item.expected, amount: 0 });
+      expect(Object.values(state.spend)).toEqual([0]);
+      if (uncertain) expect(await execute()).toEqual({ skipped: "outcome unknown; read the current state", at: expect.any(String), note: unknown.note });
       expect(dispatches()).toEqual([opener, ...Array.from({ length: index + 1 }, () => expected)]);
+      if (adapter === "container") {
+        expect(containerReplies.map(({ stdout }) => stdout)).toEqual([identity, ...cases.slice(0, index + 1).map((c) => c.stdout)]);
+        const exitCode = interruptions.some((ending) => ending === item.ending) ? undefined : item.exit;
+        expect(containerReplies.at(-1)?.exitCode).toBe(exitCode);
+      }
     }
   } finally {
     vi.unstubAllEnvs();
     await harness?.close(context);
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+const realRefusal = () => ({ stdout: captured("unapproved.json"), exit: JSON.parse(captured("provenance.json")).captures["unapproved.json"].exit as number });
+it.each(["local", "container"] as const)("AGENTS.md only a refusal is retried: %s rejects contradictory payout exits and dry_run values", async (adapter) => {
+  const real = realRefusal();
+  const refusal = JSON.parse(real.stdout);
+  await checkAdapter(adapter, [
+    { ...real, expected: "failed" }, { ...real, exit: 0, expected: "uncertain" },
+    ...[undefined, true, "false"].map((dry_run) => ({ ...real, stdout: JSON.stringify({ ...refusal, dry_run }), expected: "uncertain" as const })),
+  ]);
+}, 30_000);
+
+const interruptions = ["timeout", "timeout with handler", "signal", "buffer overflow"] as const;
+const ambiguousEndings = [
+  ...(["local", "container"] as const).flatMap((adapter) => interruptions.map((ending) => ({ adapter, ending }))),
+  ...(["missing status", "string status"] as const).map((ending) => ({ adapter: "container" as const, ending })),
+];
+it.each(ambiguousEndings)("AGENTS.md only a refusal is retried: $adapter cannot replay a payout after $ending", async ({ adapter, ending }) => {
+  await checkAdapter(adapter, [{ ...realRefusal(), ending, expected: "uncertain" }]);
 }, 30_000);
 
 describe("CLI 3.1.0 payout approval", { timeout: 30_000 }, () => {

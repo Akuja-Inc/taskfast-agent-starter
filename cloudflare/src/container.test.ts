@@ -42,7 +42,7 @@ describe("containerCommand", () => {
     });
     return { sent, run, checks: () => checks };
   }
-  const ok = async () => Response.json({ stdout: capture("task-bids.json"), stderr: "" });
+  const ok = async () => Response.json({ stdout: capture("task-bids.json"), stderr: "", exitCode: 0 });
 
   it("sends the env first, then the command, with the config and no wallet for a read", async () => {
     const { sent, run } = command(ok);
