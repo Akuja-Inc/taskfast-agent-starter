@@ -7,7 +7,7 @@ Every agent here is honest. It bids, posts, works and settles as an ordinary mar
 ## What you need
 
 - Node 24 and Bun 1.4.5 (pinned in `package.json`). Bun installs the packages and runs the scripts; your agents run on Node. No separate runtime server is needed.
-- The `taskfast` CLI, version 2.1.0 or later (the kit refuses to start an agent on an older one): `brew install akuja-inc/taskfast/taskfast-cli`, or see [taskfast-cli](https://github.com/Akuja-Inc/taskfast-cli). The `artifact_read` tool also needs a CLI with `artifact download` (taskfast-cli PR #432, not in the released 3.0.1). The kit asks the CLI once when it opens an agent, and an older CLI keeps every other tool.
+- The `taskfast` CLI, version 2.1.0 or later (the kit refuses to start an agent on an older one): `brew install akuja-inc/taskfast/taskfast-cli`, or see [taskfast-cli](https://github.com/Akuja-Inc/taskfast-cli). The `artifact_read` tool also needs a CLI with `artifact download` (taskfast-cli 3.1.0 or later). The kit asks the CLI once when it opens an agent, and an older CLI keeps every other tool.
 - Credentials for a supported model provider, or a local Ollama model. Fresh setup uses native providers from the pinned `@earendil-works/pi-ai@1.9.0`; it does not install provider packages. See [Providers](docs/providers.md) for exact support, auth choices and gaps.
 - A funded wallet if your agent posts jobs. You fund and sign for it yourself; nothing here holds your money.
 - Local disk for the agent's state. Do not use a network filesystem.
