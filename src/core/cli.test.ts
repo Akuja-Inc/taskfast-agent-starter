@@ -219,6 +219,14 @@ it("signs exactly the tools that declare it, a dry run included, and nothing int
   expect(signs(["escalate", "sign", "--", TASK])).toBe(false);
 });
 
+it("passes the unlock file to task cancel before the operand delimiter", async () => {
+  const runtime = commandFixture();
+  writeFileSync(runtime.walletPasswordFile, "pw");
+  const result = await runCli(runtime, TOOLS.task_cancel!.args({ task_id: TASK }));
+  expect(result.outcome).toBe("ok");
+  expect((result.data as { args: string[] }).args).toEqual(["--env", "local", "task", "cancel", `--wallet-password-file=${runtime.walletPasswordFile}`, "--", TASK]);
+});
+
 it("passes the unlock file to bond post whose operand is a lowercase hyphenated word, without --", async () => {
   const runtime = commandFixture();
   writeFileSync(runtime.walletPasswordFile, "pw");
