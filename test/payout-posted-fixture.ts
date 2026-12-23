@@ -28,20 +28,22 @@ export const payoutGroupingCases = [
   { name: "successful submit", calls: [["task_submit", { task: {} }]], bidding: 0, working: 1 },
   { name: "successful claim", calls: [["task_claim", { task: {} }]], bidding: 0, working: 1 },
   { name: "uncertain claim", calls: [["task_claim", { uncertain: "Reply lost." }]], bidding: 0, working: 1 },
-  { name: "pending claim", calls: [["task_claim"]], bidding: 0, working: 1 },
+  { name: "pending claim", calls: [["task_claim"]], bidding: 0, working: 0 },
+  { name: "pending repair", calls: [["task_get", {}], ["escrow_payout_approval"]], posted: 0, bidding: 0, working: 0 },
   { name: "refused claim", calls: [["task_claim", { failed: "Only the worker can claim." }]], bidding: 0, working: 0 },
   { name: "no other call", calls: [], bidding: 0, working: 0 },
   { name: "refund only", calls: [["task_get", {}], ["escrow_refund", { action: "refund_submitted" }]], refundOnly: true, bidding: 0, working: 0 },
-] as const satisfies readonly { name: string; calls: readonly FixtureCall[]; refundOnly?: true; bidding: number; working: number }[];
+] as const satisfies readonly { name: string; calls: readonly FixtureCall[]; refundOnly?: true; posted?: number; bidding: number; working: number }[];
 
 type GroupingCase = typeof payoutGroupingCases[number];
 export function payoutGroupingLayouts(row: GroupingCase) {
   const refundOnly = "refundOnly" in row;
-  const calls: readonly FixtureCall[] = refundOnly ? row.calls : [...row.calls, ["escrow_payout_approval", { failed: "Approval refused." }]];
+  const pendingRepair = "posted" in row;
+  const calls: readonly FixtureCall[] = refundOnly || pendingRepair ? row.calls : [...row.calls, ["escrow_payout_approval", { failed: "Approval refused." }]];
   return [false, true].flatMap((separate) => [false, true].map((reverse) => ({
     label: `separate=${separate}, reverse=${reverse}`,
     timeline: payoutTimeline(calls, { separate, reverse }),
-    groups: { POSTED: refundOnly && !separate && !reverse ? 0 : 1, BIDDING: row.bidding, "WORKING ON": row.working },
+    groups: { POSTED: pendingRepair ? row.posted : refundOnly && !separate && !reverse ? 0 : 1, BIDDING: row.bidding, "WORKING ON": row.working },
   })));
 }
 

@@ -11,15 +11,14 @@ import { cliOutcome, runCli, type Command } from "../src/core/cli.js";
 import { marketplacePolicy } from "../src/core/policy.js";
 import { openAgentStorage } from "../src/core/storage.js";
 import { prepare } from "../src/core/tools.js";
-import type { Json } from "../src/core/types.js";
+import type { Env, Json } from "../src/core/types.js";
 
 const T = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
-const commandName = "escrow payout-approval";
 const args = ["escrow", "payout-approval", "--", T];
 const fields = { task_id: T, escrow_id: `0x${"ab".repeat(32)}`, from: `0x${"12".repeat(20)}`, deadline: 1800129600 };
 const recorded = { ...fields, action: "payout_approval_recorded" };
-const ok = (data: unknown, dry_run = false) => JSON.stringify({ ok: true, dry_run, data });
-const error = (code: string, message: string, delay?: unknown) => JSON.stringify({ ok: false, dry_run: false, error: { code, message, retry_after_seconds: delay } });
+const ok = (data: unknown, dry_run = false) => JSON.stringify({ ok: true, environment: "local", dry_run, data });
+const error = (code: string, message: string, delay?: unknown) => JSON.stringify({ ok: false, environment: "local", dry_run: false, error: { code, message, retry_after_seconds: delay } });
 const captured = (name: string) => readFileSync(join(import.meta.dirname, "fixtures/cli/gh1047", name), "utf8");
 const check = `Call task_get with task_id ${T} and check task.settlement.payment_status. Only disbursed confirms payment. If pending, wait. Report settled without disbursed or a persistently missing or conflicting payment status to the operator.`;
 const absent = { action: "not_needed", task_id: T, note: `No new payout approval was saved. ${check}` };
@@ -49,7 +48,7 @@ async function runReplies(replies: Reply[], repeatLast = false) {
     }
     if (calls.length === 1) return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
     if (next instanceof Error) throw next;
-    return cliOutcome(next![0], next![1] === undefined ? undefined : `exit ${next![1]}`, "", commandName, next![1] ?? 0);
+    return cliOutcome(next![0], next![1] === undefined ? undefined : `exit ${next![1]}`, "", { env: rt.env, args: actual, exitCode: next![1] ?? 0 });
   };
   try {
     const conversation = await harness.root(context);
@@ -76,8 +75,8 @@ async function runReplies(replies: Reply[], repeatLast = false) {
 const validation = (label: string, message = "refused"): Reply => [error("validation", `validation [${label}]: ${message}`), 7];
 
 it("AGENTS.md payout approval is not payment: an incomplete CLI envelope never closes the action as done or failed", async () => {
-  const success = { ok: true, dry_run: false, data: recorded };
-  const refusal = { ok: false, dry_run: false, error: { code: "validation", message: "validation [task_not_approved]: refused" } };
+  const success = JSON.parse(ok(recorded));
+  const refusal = JSON.parse(error("validation", "validation [task_not_approved]: refused"));
   const broken: Reply[] = [
     [JSON.stringify({ ...success, dry_run: undefined })],
     [JSON.stringify({ ...success, dry_run: "false" })],
@@ -100,7 +99,7 @@ it("AGENTS.md payout approval is not payment: an incomplete CLI envelope never c
 }, 30_000);
 
 it("AGENTS.md only a refusal is retried: a payout refusal with save data stays uncertain and cannot dispatch twice", async () => {
-  const refusal = { ok: false, dry_run: false, error: { code: "validation", message: "validation [task_not_approved]: refused" } };
+  const refusal = JSON.parse(error("validation", "validation [task_not_approved]: refused"));
   const { results, statuses } = await runReplies([
     [JSON.stringify(refusal), 7],
     [JSON.stringify({ ...refusal, data: recorded }), 7],
@@ -114,7 +113,7 @@ it("AGENTS.md only a refusal is retried: a payout refusal with save data stays u
 }, 30_000);
 
 it("AGENTS.md only a refusal is retried: partial execution alone makes the payout refusal uncertain", async () => {
-  const refusal = { ok: false, dry_run: false, error: { code: "validation", message: "validation [task_not_approved]: refused" } };
+  const refusal = JSON.parse(error("validation", "validation [task_not_approved]: refused"));
   const { results, statuses } = await runReplies([
     [JSON.stringify(refusal), 7],
     [JSON.stringify({ ...refusal, error: { ...refusal.error, partial: { operation: "payout_approval" } } }), 7],
@@ -129,12 +128,12 @@ it("AGENTS.md only a refusal is retried: partial execution alone makes the payou
 
 type Adapter = "local" | "container";
 type Ending = "timeout" | "timeout with handler" | "signal" | "buffer overflow" | "missing status" | "string status";
-type AdapterCase = { stdout: string; exit: number; ending?: Ending; expected: "failed" | "uncertain" };
+type AdapterCase = { name?: string; stdout: string; exit: number; ending?: Ending; expected: "done" | "failed" | "uncertain" };
 
-async function checkAdapter(adapter: Adapter, cases: readonly AdapterCase[]) {
+async function checkAdapter(adapter: Adapter, cases: readonly AdapterCase[], env: Env = "local") {
   const dir = mkdtempSync(join(tmpdir(), "payout-adapter-"));
   const dirFile = (file: string) => join(dir, file);
-  const runtime = { env: "local" as const, configPath: dirFile("config.json"), walletPasswordFile: dirFile("wallet-password") };
+  const runtime = { env, configPath: dirFile("config.json"), walletPasswordFile: dirFile("wallet-password") };
   const identity = ok({ profile: { id: "33333333-3333-4333-8333-333333333333" } });
   const wallet = { keystore: "dummy keystore", password: "dummy unlock" };
   const config = '{"api_key":"fixture"}';
@@ -178,16 +177,17 @@ process.stdout.write(reply.stdout, () => {
     const policy = marketplacePolicy({ conversation, read: store, command, runtime });
     await policy.initialize();
     const dispatches = () => adapter === "local" ? readFileSync(dirFile("requests"), "utf8").trim().split("\n").map((line) => JSON.parse(line)) : requests;
-    const expected = adapter === "local" ? ["--env", "local", "escrow", "payout-approval", `--wallet-password-file=${runtime.walletPasswordFile}`, "--", T]
-      : { args: ["--env", "local", ...args], config, ...wallet };
-    const opener = adapter === "local" ? ["--env", "local", "me"] : { args: ["--env", "local", "me"], config };
+    const expected = adapter === "local" ? ["--env", env, "escrow", "payout-approval", `--wallet-password-file=${runtime.walletPasswordFile}`, "--", T]
+      : { args: ["--env", env, ...args], config, ...wallet };
+    const opener = adapter === "local" ? ["--env", env, "me"] : { args: ["--env", env, "me"], config };
     for (const [index, item] of cases.entries()) {
       reply = item;
       writeFileSync(dirFile("reply"), JSON.stringify(reply));
       const taskId = (index + 1) as TaskId;
       const execute = () => policy.execute({ tool: "escrow_payout_approval", input: { task_id: T }, conversation: conversation.id, taskId, commit: (change) => conversation.commit(change, context) });
       const uncertain = item.expected === "uncertain";
-      expect(await execute(), `case ${index}: ${item.ending ?? "normal exit"}`).toEqual(uncertain ? unknown : failed(`Only tasks in complete or disbursement_pending qualify. ${check}`));
+      const answer = uncertain ? unknown : item.expected === "done" ? absent : failed(`Only tasks in complete or disbursement_pending qualify. ${check}`);
+      expect(await execute(), item.name ?? `case ${index}: ${item.ending ?? "normal exit"}`).toEqual(answer);
       const state = await policy.snapshot();
       expect(state.actions[`payout-approval:${T}:${taskId}`]).toMatchObject({ status: item.expected, amount: 0 });
       expect(Object.values(state.spend)).toEqual([0]);
@@ -214,6 +214,39 @@ it.each(["local", "container"] as const)("AGENTS.md only a refusal is retried: %
     { ...real, expected: "failed" }, { ...real, exit: 0, expected: "uncertain" },
     ...[undefined, true, "false"].map((dry_run) => ({ ...real, stdout: JSON.stringify({ ...refusal, dry_run }), expected: "uncertain" as const })),
   ]);
+}, 30_000);
+
+const settled = { stdout: captured("settled.json"), exit: 0 };
+const mismatchedReplies = [
+  { name: "validation with server exit", baseline: "refusal", exit: 6 },
+  { name: "auth with validation exit", baseline: "refusal", code: "auth" },
+  { name: "unknown refusal code", baseline: "refusal", code: "unknown" },
+  { name: "save data in a refusal", baseline: "refusal", patch: { data: recorded } },
+  { name: "refusal from staging", baseline: "refusal", patch: { environment: "staging" } },
+  { name: "refusal without environment", baseline: "refusal", patch: { environment: undefined } },
+  { name: "matching task in production", baseline: "success", patch: { environment: "production" } },
+  { name: "matching task without environment", baseline: "success", patch: { environment: undefined } },
+  { name: "mistyped environment", baseline: "success", patch: { environment: ["local"] } },
+  { name: "kit alias is not a CLI environment", baseline: "success", patch: { environment: "development" } },
+  { name: "different task", baseline: "success", task: "11111111-1111-4111-8111-111111111111" },
+  { name: "success with a nonzero exit", baseline: "success", exit: 7 },
+] as const;
+it.each((["local", "container"] as const).flatMap((adapter) => mismatchedReplies.map((row) => ({ adapter, row, name: row.name }))))(
+  "AGENTS.md only a refusal is retried: $adapter binds a payout reply to its invocation ($name)", async ({ adapter, row }) => {
+    const refusal = row.baseline === "refusal";
+    const baseline = refusal ? realRefusal() : settled;
+    const body = JSON.parse(baseline.stdout);
+    const patch = "patch" in row ? row.patch : "code" in row ? { error: { ...body.error, code: row.code } }
+      : "task" in row ? { data: { ...body.data, task_id: row.task } } : {};
+    const changed = { stdout: JSON.stringify({ ...body, ...patch }), exit: "exit" in row ? row.exit : baseline.exit };
+    await checkAdapter(adapter, [{ ...baseline, expected: refusal ? "failed" : "done" }, { ...changed, expected: "uncertain" }]);
+  }, 30_000,
+);
+
+it.each(["local", "container"] as const)("AGENTS.md payout approval is not payment: %s accepts the released production environment spelling", async (adapter) => {
+  await checkAdapter(adapter, ["production", "prod"].map((environment) => ({
+    ...settled, stdout: JSON.stringify({ ...JSON.parse(settled.stdout), environment }), expected: "done",
+  })), "prod");
 }, 30_000);
 
 const interruptions = ["timeout", "timeout with handler", "signal", "buffer overflow"] as const;
@@ -340,8 +373,8 @@ describe("CLI 3.1.0 payout approval", { timeout: 30_000 }, () => {
       ["bond_post", { task_id: T }, ["bond", "post", "--", T], `bond:${T}`],
     ] as const;
     for (const [tool, input, argv, key] of cases) expect(prepare(tool, input)).toMatchObject({ args: argv, key });
-    expect(cliOutcome(error("approved_payout_not_signed", "not recorded"), "exit 9", "", "task approve")).toEqual({ outcome: "uncertain", error: "approved_payout_not_signed: not recorded" });
-    expect(cliOutcome(error("validation", "refused"), "exit 7", "", "escrow refund")).toEqual({ outcome: "failed", error: "validation: refused", noSend: true });
-    expect(cliOutcome(error("network", "connection lost"), "exit 6", "", "fee retry")).toEqual({ outcome: "uncertain", error: "network: connection lost", noSend: true });
+    expect(cliOutcome(error("approved_payout_not_signed", "not recorded"), "exit 9", "", { env: "local", args: [...cases[0][2]], exitCode: 9 })).toEqual({ outcome: "uncertain", error: "approved_payout_not_signed: not recorded" });
+    expect(cliOutcome(error("validation", "refused"), "exit 7", "", { env: "local", args: [...cases[1][2]], exitCode: 7 })).toEqual({ outcome: "failed", error: "validation: refused", noSend: true });
+    expect(cliOutcome(error("network", "connection lost"), "exit 6", "", { env: "local", args: [...cases[2][2]], exitCode: 6 })).toEqual({ outcome: "uncertain", error: "network: connection lost", noSend: true });
   });
 });

@@ -1,4 +1,4 @@
-import type { CliResult } from "./cli.js";
+import { payoutData, type CliResult, type PayoutData } from "./cli.js";
 import { PAYOUT_APPROVAL_KEY_PREFIX } from "./tools.js";
 
 export const payoutTaskFromKey = (key: string) => key.startsWith(PAYOUT_APPROVAL_KEY_PREFIX) ? key.split(":")[1] : undefined;
@@ -49,28 +49,23 @@ function refusal(task: string, result: CliResult): string {
 }
 
 type PayoutResult =
-  | { outcome: "ok"; body: { task_id: string; action: "not_needed" | "no_review_clock"; note: string } }
-  | { outcome: "ok"; body: { task_id: string; action: "payout_approval_recorded"; escrow_id: string; from: string; deadline: number; note: string } }
+  | { outcome: "ok"; body: PayoutData & { note: string } }
   | { outcome: "failed"; body: { failed: string; note: string } }
   | { outcome: "uncertain"; body: { uncertain: string; note: string } };
 
 export function payoutResult(task: string, result: CliResult): PayoutResult {
   if (result.outcome === "failed") return { outcome: "failed", body: { failed: "The CLI refused to record the payout approval.", note: refusal(task, result) } };
-  const data = result.data;
+  const accepted = result.outcome === "ok" ? payoutData(task, result.data) : undefined;
   const check = payoutPaymentCheck(task);
-  const accepted = result.outcome === "ok" && data && typeof data === "object" && !Array.isArray(data) && data.task_id === task ? data : undefined;
-  if (result.dryRun || accepted?.action === "would_record_payout_approval") return { outcome: "uncertain", body: {
+  if (result.dryRun || accepted === "preview") return { outcome: "uncertain", body: {
     uncertain: "The CLI returned a preview, not a saved payout approval.",
     note: `Do not repeat this call. Ask the operator to check why the CLI returned a preview. ${check}`,
   } };
   if (accepted) {
-    const { action, escrow_id, from, deadline } = accepted;
-    if (action === "not_needed") return { outcome: "ok", body: { action, task_id: task, note: `No new payout approval was saved. ${check}` } };
-    if (action === "no_review_clock") return { outcome: "ok", body: { action, task_id: task, note: `This escrow has no review clock and needs no payout approval. ${check}` } };
-    if (action === "payout_approval_recorded" && typeof escrow_id === "string" && /^0x[a-f0-9]{64}$/i.test(escrow_id) &&
-        typeof from === "string" && /^0x[a-f0-9]{40}$/i.test(from) && typeof deadline === "number" && Number.isSafeInteger(deadline) && deadline > 0) {
-      return { outcome: "ok", body: { action, task_id: task, escrow_id, from, deadline, note: `Payout approval saved. No funds moved in this call. Wait for TaskFast to process the payout. ${check}` } };
-    }
+    const note = accepted.action === "not_needed" ? "No new payout approval was saved."
+      : accepted.action === "no_review_clock" ? "This escrow has no review clock and needs no payout approval."
+      : "Payout approval saved. No funds moved in this call. Wait for TaskFast to process the payout.";
+    return { outcome: "ok", body: { ...accepted, note: `${note} ${check}` } };
   }
   return { outcome: "uncertain", body: { uncertain: "The CLI did not give a verifiable payout approval result.", note: payoutUncertain(task) } };
 }

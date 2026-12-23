@@ -16,7 +16,9 @@ export interface ContainerReply { stdout: string; stderr: string; failure?: stri
 export interface Wallet { keystore: string; password: string }
 
 export function containerCommand(o: { ready(): Promise<boolean>; call(body: ContainerCall): Promise<Response>; secrets(): { config: string; wallet?: Wallet } | undefined }): Command {
-  return Object.assign(async (runtime: Runtime, args: string[], suppliedFiles?: ResolvedFile[]): Promise<CliResult> => {
+  return Object.assign(async (runtime: Runtime, argv: string[], suppliedFiles?: ResolvedFile[]): Promise<CliResult> => {
+    const args = [...argv];
+    const env = runtime.env;
     const name = exactCommand(args);
     if (!name) return { outcome: "failed", error: "unsupported: invalid command header" };
     const secrets = o.secrets();
@@ -31,12 +33,12 @@ export function containerCommand(o: { ready(): Promise<boolean>; call(body: Cont
     if (!ready) return { outcome: "failed", error: "unavailable: the CLI Container did not start" };
     let response: Response;
     // Anything after the request leaves the DO may have reached the server.
-    try { response = await o.call({ args: ["--env", runtime.env, ...args], config: secrets.config, ...(signing && secrets.wallet ? secrets.wallet : {}), ...(files ? { files } : {}) }); }
+    try { response = await o.call({ args: ["--env", env, ...args], config: secrets.config, ...(signing && secrets.wallet ? secrets.wallet : {}), ...(files ? { files } : {}) }); }
     catch (error) { return { outcome: "uncertain", error: `container unreachable: ${error instanceof Error ? error.message : String(error)}` }; }
     if (!response.ok) return { outcome: "uncertain", error: `container answered ${response.status}` };
     let reply: ContainerReply;
     try { reply = await response.json() as ContainerReply; }
     catch { return { outcome: "uncertain", error: "container gave no readable reply" }; }
-    return cliOutcome(String(reply.stdout ?? ""), reply.failure, String(reply.stderr ?? ""), name, reply.exitCode);
+    return cliOutcome(String(reply.stdout ?? ""), reply.failure, String(reply.stderr ?? ""), { env, args, exitCode: reply.exitCode });
   }, { bytesOnly: true as const });
 }

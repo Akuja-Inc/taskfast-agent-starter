@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Message, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import { consoleProjection } from "../console-projection.js";
-import { MESSAGE_PREFIX } from "./operator.js";
-import { SUMMARY_OPENING } from "./summary.js";
+import { MESSAGE_PREFIX, SUMMARY_OPENING } from "./timeline-markers.js";
 
 // What the console shows: each input the agent received, then its replies.
 export type TurnKind = "poll" | "event" | "operator" | "resume" | "other";

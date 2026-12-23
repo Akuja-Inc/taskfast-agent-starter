@@ -2,6 +2,17 @@ import { describe, expect, it, vi } from "vitest";
 import { LIVE, PAGE } from "../src/console-page.js";
 import { roster as rosterOf } from "./roster.js";
 import { payoutGroupingCases, payoutGroupingLayouts, payoutPostedFixture, payoutTask } from "./payout-posted-fixture.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { view } from "../src/console.js";
+import { openMarketplaceAgent, type MarketplaceAgent } from "../src/core/agent.js";
+import type { CliResult } from "../src/core/cli.js";
+import { parseAgentSpec } from "../src/core/spec.js";
+import { screen } from "../src/tui/screen.js";
+import { example } from "./example.js";
 
 // The page script expects a browser. A tiny fake DOM is enough to boot it and inspect
 // the timeline it renders; every node implements only what el() and icon() call.
@@ -1295,6 +1306,70 @@ it.each(["task_get", "task_claim"] as const)("docs/payout-approval-posted: the b
   const posted = nodes(page.app).find((node) => node.textContent === "POSTED · 1");
   expect(posted?.parentElement?.querySelectorAll(".task").map((card) => card.getAttribute("href"))).toEqual([`http://localhost:4000/tasks/${payoutTask}`]);
 });
+
+it.each([false, true])("docs/payout-approval-posted: neither client lists a queued write behind a held read (already repaired: %s)", async (repaired) => {
+  const dir = mkdtempSync(join(tmpdir(), "payout-queued-"));
+  let reachedRead!: () => void;
+  let releaseRead!: () => void;
+  const reading = new Promise<void>((resolve) => { reachedRead = resolve; });
+  const held = new Promise<void>((resolve) => { releaseRead = resolve; });
+  const runtime = { env: "local" as const, configPath: join(dir, "config.json") };
+  const spec = { ...parseAgentSpec(example("brisk-poster")), role: "both" as const, model: "faux:test" };
+  const faux = fauxProvider({ models: [{ id: "test" }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const repair = "escrow_payout_approval";
+  const queued = repaired ? "task_claim" : repair;
+  const repairArgs = ["escrow", "payout-approval", "--", payoutTask];
+  const readArgs = ["task", "get", "--", payoutTask];
+  const claimArgs = ["task", "claim", "--", payoutTask];
+  const requests: unknown[] = [];
+  const repairStep: [string[], CliResult] = [repairArgs, { outcome: "ok", data: { task_id: payoutTask, action: "not_needed" } }];
+  const expected: Array<[string[], CliResult]> = [
+    [["me"], { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } }],
+    ...(repaired ? [repairStep] : []),
+    [readArgs, { outcome: "ok", data: { task: { id: payoutTask } } }],
+    repaired ? [claimArgs, { outcome: "failed", error: "validation: refused" }] : repairStep,
+  ];
+  const unexpected: unknown[] = [];
+  let agent: MarketplaceAgent | undefined;
+  try {
+    agent = await openMarketplaceAgent({ storePath: join(dir, "state.sqlite"), runtime, spec, models,
+      command: async (rt, argv, files) => {
+        const next = expected[requests.length];
+        requests.push(argv);
+        if (!next || JSON.stringify(argv) !== JSON.stringify(next[0]) || JSON.stringify(rt) !== JSON.stringify(runtime) || files !== undefined) {
+          unexpected.push({ rt, argv, files });
+          return { outcome: "uncertain", error: "unexpected command" };
+        }
+        if (argv[1] === "get") { reachedRead(); await held; }
+        return next[1];
+      },
+    });
+    const tool = (name: string) => fauxToolCall(name, { task_id: payoutTask }, { id: name });
+    faux.setResponses([...(repaired ? [fauxAssistantMessage([tool(repair)], { stopReason: "toolUse" })] : []),
+      fauxAssistantMessage([tool("task_get"), tool(queued)], { stopReason: "toolUse" }), fauxAssistantMessage("Done.")]);
+    await agent.operator.message({ requestId: "held-read", text: "Check the task before the next step." });
+    await Promise.race([reading, agent.waitForIdle()]);
+    expect(requests).toEqual(expected.slice(0, -1).map(([argv]) => argv));
+    const live = await view("local", { id: "shop", spec, agent });
+    expect(live.timeline.flatMap((turn) => turn.replies.flatMap((reply) => reply.calls)).find((call) => call.name === queued)?.outcome).toBe("pending");
+    releaseRead();
+    await agent.waitForIdle();
+    expect(unexpected).toEqual([]);
+    expect(requests).toEqual(expected.map(([argv]) => argv));
+    const page = bootPage();
+    page.setView(live);
+    page.render();
+    expect.soft(page.app.querySelectorAll("aside .small").map((node) => node.textContent).filter((label) => /^(POSTED|WORKING ON) ·/.test(label))).toEqual([`POSTED · ${Number(repaired)}`, "WORKING ON · 0"]);
+    const tasks = screen(live, 120).sidebar.tasks;
+    expect({ posted: tasks.POSTED.map(({ id }) => id), working: tasks["WORKING ON"].map(({ id }) => id) }).toEqual({ posted: repaired ? [payoutTask] : [], working: [] });
+  } finally {
+    releaseRead();
+    await agent?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
 
 it.each(payoutGroupingCases)("docs/payout-approval-posted: browser groups for $name in either reply layout and order", (row) => {
   for (const { label, timeline, groups } of payoutGroupingLayouts(row)) {

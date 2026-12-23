@@ -86,7 +86,7 @@ export function consoleProjection() {
   function taskGroups(view: Pick<ProjectionView, "timeline">) {
     const groups: Record<Group, TaskRef[]> = { POSTED: [], BIDDING: [], "WORKING ON": [] };
     const replies = view.timeline.flatMap((turn) => turn.replies);
-    const calls = replies.flatMap((reply) => reply.calls);
+    const calls = replies.flatMap((reply) => reply.calls).filter((call) => call.outcome !== "pending");
     const repair = "escrow_payout_approval";
     const repairs = new Set(calls.filter((call) => call.name === repair).flatMap(callTaskIds));
     const add = (id: string, via: string) => {

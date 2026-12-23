@@ -2,12 +2,13 @@ import type { ConversationRow } from "./conversation-list.js";
 import type { EventWork } from "./events.js";
 import type { Action } from "./money.js";
 import { oneLine } from "./notes.js";
+import { SUMMARY_OPENING } from "./timeline-markers.js";
 import type { Limits } from "./types.js";
 
 // The open-work summary a new conversation starts with, beside the shared memory the system prompt carries.
 // A pure function of documents the kit already holds, so creating a conversation never waits on the CLI.
 export const SUMMARY_MAX_BYTES = 4096;
-export const SUMMARY_OPENING = "Open work as of ";
+export { SUMMARY_OPENING };
 const JOBS = 20;
 const CARE = 10;
 const EVENTS = 10;

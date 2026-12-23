@@ -32,13 +32,13 @@ describe("COMMANDS", () => {
 });
 
 describe("containerCommand", () => {
-  function command(reply: () => Promise<Response>, o: { ready?: () => Promise<boolean>; wallet?: typeof wallet | null; secrets?: null } = {}) {
+  function command(reply: (request: ContainerCall) => Promise<Response>, o: { ready?: () => Promise<boolean>; wallet?: typeof wallet | null; secrets?: null } = {}) {
     const sent: ContainerCall[] = [];
     let checks = 0;
     const run = containerCommand({
       secrets: () => o.secrets === null ? undefined : { config: '{"api_key":"k"}', ...(o.wallet === null ? {} : { wallet: o.wallet ?? wallet }) },
       ready: async () => { checks++; return o.ready ? o.ready() : true; },
-      call: async (body) => { sent.push(body); return reply(); },
+      call: async (body) => { sent.push(body); return reply(body); },
     });
     return { sent, run, checks: () => checks };
   }
@@ -70,9 +70,12 @@ describe("containerCommand", () => {
     expect(sent[0]).toMatchObject({ keystore: wallet.keystore, password: wallet.password });
   });
   it("AGENTS.md sends only payout approval with the poster wallet instead of settle", async () => {
-    const { run, sent } = command(ok);
+    const data = { task_id: TASK, action: "not_needed" };
+    const { run, sent } = command(async ({ args }) => args[3] === "payout-approval"
+      ? Response.json({ stdout: JSON.stringify({ ok: true, environment: "staging", dry_run: false, data }), stderr: "", exitCode: 0 })
+      : ok());
     const args = ["escrow", "payout-approval", "--", TASK];
-    expect(await run(runtime, args)).toEqual({ outcome: "ok", data: JSON.parse(capture("task-bids.json")).data });
+    expect(await run(runtime, args)).toEqual({ outcome: "ok", data });
     expect((await run(runtime, ["settle", "--", TASK])).outcome).toBe("failed");
     expect((await run(runtime, ["escrow", "payout-approval", "extra", "--", TASK])).outcome).toBe("failed");
     expect((await run(runtime, ["task", "bids", "--", TASK])).outcome).toBe("ok");

@@ -61,9 +61,19 @@ it("AGENTS.md one CLI child signs payout approval but not settle", async () => {
   const environmentNames = ["HOME", "PATH", "TASKFAST_CONFIG"];
   expect(signs(args)).toBe(true);
   expect(exactCommand(args)).toBe("escrow payout-approval");
-  expect(await runCli(runtime, args)).toEqual({ outcome: "ok", data: {
+  const record = join(dirname(runtime.configPath), "payout-argv");
+  const recorded = { task_id: TASK, action: "not_needed" };
+  writeFileSync(join(dirname(runtime.configPath), "taskfast"), `#!${process.execPath}
+const { writeFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+const processFacts = { args, environmentNames: Object.keys(process.env).sort() };
+if (args[2] === 'escrow') writeFileSync(${JSON.stringify(record)}, JSON.stringify(processFacts));
+process.stdout.write(JSON.stringify({ ok: true, environment: 'local', dry_run: false, data: args[2] === 'escrow' ? ${JSON.stringify(recorded)} : processFacts }));
+`, { mode: 0o700 });
+  expect(await runCli(runtime, args)).toEqual({ outcome: "ok", data: recorded });
+  expect(JSON.parse(readFileSync(record, "utf8"))).toEqual({
     args: ["--env", "local", "escrow", "payout-approval", `--wallet-password-file=${runtime.walletPasswordFile}`, "--", TASK], environmentNames,
-  } });
+  });
   const retired = ["settle", "--", TASK];
   expect(signs(retired)).toBe(false);
   expect(exactCommand(retired)).toBeUndefined();
