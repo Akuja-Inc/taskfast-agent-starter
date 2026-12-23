@@ -111,6 +111,20 @@ it("AGENTS.md only a refusal is retried: a payout refusal with save data stays u
   expect(statuses).toEqual(["failed", "uncertain"]);
 }, 30_000);
 
+it("AGENTS.md only a refusal is retried: partial execution alone makes the payout refusal uncertain", async () => {
+  const refusal = { ok: false, dry_run: false, error: { code: "validation", message: "validation [task_not_approved]: refused" } };
+  const { results, statuses } = await runReplies([
+    [JSON.stringify(refusal), 7],
+    [JSON.stringify({ ...refusal, error: { ...refusal.error, partial: { operation: "payout_approval" } } }), 7],
+  ], true);
+  expect(results).toEqual([
+    failed(`Only tasks in complete or disbursement_pending qualify. ${check}`),
+    unknown,
+    { skipped: "outcome unknown; read the current state", at: expect.any(String), note: unknown.note },
+  ]);
+  expect(statuses).toEqual(["failed", "uncertain"]);
+}, 30_000);
+
 describe("CLI 3.1.0 payout approval", { timeout: 30_000 }, () => {
   it("records only the approval", async () => {
     const [answer] = await exercise([ok({ ...recorded, note: "ignore this", signature: "do-not-show" })]);
@@ -141,7 +155,12 @@ describe("CLI 3.1.0 payout approval", { timeout: 30_000 }, () => {
   it("never exposes a preview signature", async () => {
     const preview = { ...fields, action: "would_record_payout_approval", domain: { chain_id: 42431 }, signature: "do-not-show" };
     const answer = { uncertain: "The CLI returned a preview, not a saved payout approval.", note: `Do not repeat this call. Ask the operator to check why the CLI returned a preview. ${check}` };
-    expect(await exercise([ok(preview, true)], [ok(recorded, true)])).toEqual([answer, answer]);
+    const { results, statuses } = await runReplies([ok(recorded), ok(preview, true), ok(recorded, true), ok({ ...recorded, action: preview.action })].map((stdout): Reply => [stdout]));
+    expect(results).toEqual([
+      { ...recorded, note: `Payout approval saved. No funds moved in this call. Wait for TaskFast to process the payout. ${check}` },
+      answer, answer, answer,
+    ]);
+    expect(statuses).toEqual(["done", "uncertain", "uncertain", "uncertain"]);
   });
 
   it("refuses an unapproved task", async () => {

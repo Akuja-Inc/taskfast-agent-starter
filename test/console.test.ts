@@ -450,7 +450,7 @@ it("reads the task an event names, so its card shows the title", async () => {
 it("AGENTS.md console readiness: mixed-case payout tool references use the same cached host facts", async () => {
   const id = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
   const tool = "escrow_payout_approval";
-  const transcript: Message[] = [{ role: "user", content: "Check payout approval.", timestamp: 1 }];
+  const transcript: Message[] = [{ role: "user", content: `Marketplace event:\n${JSON.stringify({ event_id: "approval-request", event: "payout_approval_required", task_id: id.toUpperCase() })}`, timestamp: 1 }];
   for (const [i, spelling] of [id.toUpperCase(), id].entries()) {
     transcript.push(fauxAssistantMessage([fauxToolCall(tool, { task_id: spelling }, { id: `approval-${i}` })], { stopReason: "toolUse" }),
       { role: "toolResult", toolCallId: `approval-${i}`, toolName: tool, content: [{ type: "text", text: '{}' }], isError: false, timestamp: i + 2 });
@@ -464,6 +464,7 @@ it("AGENTS.md console readiness: mixed-case payout tool references use the same 
   expect(asked).toEqual([[id]]);
   expect(projection.taskGroups(view).POSTED).toEqual([{ id, via: tool }]);
   expect(projection.taskParts(view, view.timeline[0].replies[0].tasks[0].id).title).toBe("Product guide");
+  expect(view.timeline[0].event.task_id).toBe(id.toUpperCase());
 });
 
 it("turns console actions into the agent's operator controls and refuses malformed ones", async () => {

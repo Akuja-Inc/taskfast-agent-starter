@@ -7,12 +7,16 @@ const result = (id: string, toolName: string, data: object): ToolResultMessage =
   role: "toolResult", toolCallId: id, toolName, content: [{ type: "text", text: JSON.stringify(data) }], isError: false, timestamp: 2,
 });
 
-export const payoutPostedFixture = (first: "task_get" | "task_claim") => buildTimeline([
-  { role: "user", content: "Check the payout approval.", timestamp: 1 },
-  fauxAssistantMessage([
-    fauxToolCall(first, { task_id: payoutTask }, { id: "first" }),
-    fauxToolCall("escrow_payout_approval", { task_id: payoutTask }, { id: "repair" }),
-  ], { stopReason: "toolUse" }),
-  result("first", first, first === "task_get" ? { task: { id: payoutTask } } : { refused: "Only the worker can claim this task." }),
-  result("repair", "escrow_payout_approval", { action: "payout_approval_recorded", task_id: payoutTask }),
-]);
+export const payoutPostedFixture = (first: "task_get" | "task_claim" | "escrow_refund", options: { reverse?: boolean; claimed?: boolean; uppercaseEvent?: boolean; refundOnly?: boolean } = {}) => {
+  const body = first === "task_get" || options.claimed ? { task: { id: payoutTask } }
+    : first === "escrow_refund" ? { action: "refund_submitted" } : { refused: "Only the worker can claim this task." };
+  const pair = options.refundOnly ? [["task_get", { task: { id: payoutTask } }], ["escrow_refund", { action: "refund_submitted" }]] as const
+    : [[first, body], ["escrow_payout_approval", { action: "payout_approval_recorded", task_id: payoutTask }]] as const;
+  const ordered = options.reverse ? [...pair].reverse() : pair;
+  const id = options.uppercaseEvent ? payoutTask.toUpperCase() : payoutTask;
+  return buildTimeline([
+    { role: "user", content: options.uppercaseEvent ? `Marketplace event:\n${JSON.stringify({ event: "payout_approval_required", task_id: id })}` : "Check the payout approval.", timestamp: 1 },
+    fauxAssistantMessage(ordered.map(([name], i) => fauxToolCall(name, { task_id: id }, { id: String(i) })), { stopReason: "toolUse" }),
+    ...ordered.map(([name, data], i) => result(String(i), name, data)),
+  ]);
+};

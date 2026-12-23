@@ -47,7 +47,7 @@ function badge(calls: Call[]): string | undefined {
   return [plural(calls.length, "tool call"), failed ? `${failed} failed` : "", uncertain ? `${uncertain} uncertain` : ""].filter(Boolean).join(" · ");
 }
 function eventTask(turn: Turn): string | undefined {
-  const taskId = turn.kind === "event" ? field(turn.event, "task_id") : undefined;
+  const taskId = turn.kind === "event" ? turn.eventTaskId ?? field(turn.event, "task_id") : undefined;
   return typeof taskId === "string" ? taskId : undefined;
 }
 function eventLink(env: ConsoleView["env"], turn: Turn): string | undefined {

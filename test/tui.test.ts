@@ -68,6 +68,7 @@ it.each(["task_get", "task_claim"] as const)("docs/payout-approval-posted: the t
   const via = first === "task_claim" ? "TASK_CLAIM" : "ESCROW_PAYOUT_APPROVAL";
   expect(drawn.turns[0].replies[0].tasks).toEqual([expect.objectContaining({ id: payoutTask, via })]);
   expect(drawn.sidebar.tasks.POSTED).toEqual([expect.objectContaining({ id: payoutTask })]);
+  expect(drawn.sidebar.tasks["WORKING ON"]).toEqual([]);
 });
 
 it("AGENTS.md payout approval is not payment: the terminal alert keeps zero-spend and money wording distinct", () => {

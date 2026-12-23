@@ -2,6 +2,7 @@ import { defineDoc, defineDocFamily, type ConversationId, type Tx } from "@earen
 
 // The conversation list document and its row types, apart from conversations.ts so the run cap can read it.
 export type ConversationKind = "operator" | "job" | "event" | "background";
+export type JobStart = { taskId: string; side: "work" | "hire"; state: string; title?: string; line: string };
 // What kind of work waits for a model run; the waiting line serves operator work first (run-cap.ts).
 export type RunClass = ConversationKind;
 // `keys` are the `operator.checked` keys the note stands for (a ledger action key, or `event:<id>`): checking the

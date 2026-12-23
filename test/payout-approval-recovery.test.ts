@@ -196,6 +196,7 @@ it("AGENTS.md payout failure keeps its correction in the timeline", async () => 
     [argv, err("validation", "validation [approval_lifetime_out_of_range]: check clock", 7)],
     [argv, lost],
     [argv, lost],
+    [["task", "approve", "--", T], err("approved_payout_not_signed", "Approval recorded, payout approval missing.", 9, "task approve")],
     [["platform", "config"], { outcome: "ok", data: { config: { submission_fee: "3.00" } } }],
     [postArgs, err("network", "post reply lost", 6, "post")],
   ]);
@@ -217,6 +218,8 @@ it("AGENTS.md payout failure keeps its correction in the timeline", async () => 
   expect(before).toMatchObject({ kind: "question", text: question });
   kit.faux.setResponses([tool(NAME, { task_id: T }, "lost-with-question"), fauxAssistantMessage("The payout is unconfirmed.")]);
   await send(kit.agent, "repair-with-question", "Check the repair while the question is open.", other);
+  kit.faux.setResponses([tool("task_approve", { task_id: T }, "approve-with-question"), fauxAssistantMessage("Payout approval missing.")]);
+  await send(kit.agent, "approve-with-question", "Approve the delivered work.", other);
   const third = await kit.console(other);
   expect(call(third, "lost-with-question")).toMatchObject({ outcome: "uncertain", note: uncertain });
   expect(third.conversations.needs.find((row) => row.id === other)?.needs).toEqual(before);
@@ -225,7 +228,11 @@ it("AGENTS.md payout failure keeps its correction in the timeline", async () => 
   expect(await kit.agent.conversations.answer(other, { requestId: "answer-payout", text: "Check the product guide.", revision: third.conversations.revision })).toBe("done");
   await kit.agent.waitForIdle();
   const restored = await kit.console(other);
-  expect(restored.selected?.needs).toMatchObject({ kind: "uncertain", text: uncertain });
+  expect(restored.attention.filter((item) => item.kind === "uncertain" && item.conversation === other)).toEqual([
+    expect.objectContaining({ id: expect.stringMatching(/^payout-approval:/), amount: 0 }),
+    expect.objectContaining({ id: `approve:${T}`, amount: 0 }),
+  ]);
+  expect(restored.selected?.needs).toMatchObject({ kind: "uncertain", text: `${uncertain}\nOther held writes are uncertain and never retried.` });
   expect(Object.values(restored.spend)).toEqual([0]);
 
   kit.faux.setResponses([tool("ask_operator", { question }, "mixed-question"), fauxAssistantMessage("I asked the operator.")]);

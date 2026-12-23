@@ -7,11 +7,11 @@ import { UUID } from "./tools.js";
 
 // What the console shows: each input the agent received, then its replies.
 export type TurnKind = "poll" | "event" | "operator" | "resume" | "other";
-export interface Turn { id: string; kind: TurnKind; at: number; text: string; event?: unknown; replies: Reply[]; complete?: boolean }
-export interface Reply { text: string; calls: Call[]; tasks: TaskRef[]; groupedTasks?: TaskRef[] }
+export interface Turn { id: string; kind: TurnKind; at: number; text: string; event?: unknown; eventTaskId?: string; replies: Reply[]; complete?: boolean }
+export interface Reply { text: string; calls: Call[]; tasks: TaskRef[] }
 export type Outcome = "ok" | "failed" | "uncertain" | "pending";
 export interface Call { id: string; name: string; arguments: unknown; outcome: Outcome; result?: string; error?: string; note?: string; comparable?: boolean }
-export interface TaskRef { id: string; via: string }
+export interface TaskRef { id: string; via: string; payoutApproval?: true }
 
 const EVENT_PREFIX = "Marketplace event:\n";
 const { TASK_GROUPS } = consoleProjection();
@@ -23,10 +23,16 @@ function parse(value: string): unknown {
 const field = (value: unknown, key: string): unknown =>
   typeof value === "object" && value !== null && key in value ? (value as Record<string, unknown>)[key] : undefined;
 
-function classify(whole: string): Pick<Turn, "kind" | "text" | "event"> {
+const taskUuid = (id: unknown): string | undefined => typeof id === "string" && UUID.test(id) ? id.toLowerCase() : undefined;
+
+function classify(whole: string): Pick<Turn, "kind" | "text" | "event" | "eventTaskId"> {
   // A new conversation's first input starts with the open-work summary, which has no blank line; the input follows it.
   const content = whole.startsWith(SUMMARY_OPENING) && whole.includes("\n\n") ? whole.slice(whole.indexOf("\n\n") + 2) : whole;
-  if (content.startsWith(EVENT_PREFIX)) return { kind: "event", text: content.slice(EVENT_PREFIX.length), event: parse(content.slice(EVENT_PREFIX.length)) };
+  if (content.startsWith(EVENT_PREFIX)) {
+    const text = content.slice(EVENT_PREFIX.length), event = parse(text);
+    const eventTaskId = taskUuid(field(event, "task_id"));
+    return { kind: "event", text, event, ...(eventTaskId ? { eventTaskId } : {}) };
+  }
   if (content.startsWith(MESSAGE_PREFIX)) return { kind: "operator", text: content.slice(MESSAGE_PREFIX.length) };
   if (content.startsWith("Check your marketplace work")) return { kind: "poll", text: content };
   if (content.startsWith("Resume your queued marketplace work")) return { kind: "resume", text: content };
@@ -66,7 +72,7 @@ function taskIds(call: Call): string[] {
     const posted = parse(call.result);
     ids.push(field(field(posted, "task"), "id"), field(posted, "task_id"), field(posted, "id"));
   }
-  return ids.flatMap((id) => typeof id === "string" && UUID.test(id) ? [id.toLowerCase()] : []);
+  return ids.map(taskUuid).filter((id) => id !== undefined);
 }
 
 export function buildTimeline(messages: readonly Message[]): Turn[] {
@@ -98,15 +104,13 @@ export function buildTimeline(messages: readonly Message[]): Turn[] {
     if (!match) continue;
     const { call, reply } = match;
     settle(call, message);
-    const group = Object.hasOwn(TASK_GROUPS, call.name) ? TASK_GROUPS[call.name] : undefined;
     for (const id of taskIds(call)) {
-      if (group) {
-        const refs = reply.groupedTasks ??= [];
-        if (!refs.some((ref) => ref.id === id && TASK_GROUPS[ref.via] === group)) refs.push({ id, via: call.name });
-      }
       const existing = reply.tasks.find((task) => task.id === id);
       if (!existing) reply.tasks.push({ id, via: call.name });
-      else if (group && !Object.hasOwn(TASK_GROUPS, existing.via)) existing.via = call.name;
+      else if (call.name === "escrow_payout_approval") {
+        if (!Object.hasOwn(TASK_GROUPS, existing.via)) existing.via = call.name;
+        else if (TASK_GROUPS[existing.via] !== "POSTED") existing.payoutApproval = true;
+      }
     }
   }
   return turns;

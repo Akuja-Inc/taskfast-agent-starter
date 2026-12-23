@@ -1145,7 +1145,7 @@ function turnCard(turn, index) {
   const key = turn.id;
   const isEvent = turn.kind === "event";
   // The head is a button, so an event's task gets its own card unless a reply already shows it.
-  const id = isEvent && turn.event && turn.event.task_id;
+  const id = isEvent && (turn.eventTaskId ?? turn.event?.task_id);
   // Admission does not validate task IDs; malformed Unicode must stay out of URL encoding.
   const eventTask = typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) && !turn.replies.some((reply) => reply.tasks.some((ref) => ref.id === id)) ? id : null;
   return el("article", { class: "card turn", "data-i": index, "data-timeline-anchor": "turn:" + key },

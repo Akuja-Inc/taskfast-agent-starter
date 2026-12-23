@@ -1,7 +1,7 @@
 import type { AgentSpec, Role } from "./core/types.js";
 
 type Env = "local" | "staging" | "prod";
-type TaskRef = { id: string; via: string };
+type TaskRef = { id: string; via: string; payoutApproval?: true };
 export interface ProjectionView {
   events: Record<string, { kind: string }>;
   queuedMessages: readonly unknown[];
@@ -9,7 +9,7 @@ export interface ProjectionView {
   actions: Record<string, { status: string; day: string; amount: number }>;
   spec: { model: string; limits?: AgentSpec["limits"] };
   host?: { wallet?: unknown; unlockFile?: boolean; stream?: string; tasks: Record<string, unknown> };
-  timeline: readonly { replies: readonly { tasks: readonly TaskRef[]; groupedTasks?: readonly TaskRef[] }[] }[];
+  timeline: readonly { replies: readonly { tasks: readonly TaskRef[] }[] }[];
 }
 
 export function consoleProjection() {
@@ -73,9 +73,10 @@ export function consoleProjection() {
   }
   function taskGroups(view: Pick<ProjectionView, "timeline">) {
     const groups: Record<Group, TaskRef[]> = { POSTED: [], BIDDING: [], "WORKING ON": [] };
-    for (const turn of view.timeline) for (const reply of turn.replies) for (const ref of reply.groupedTasks ?? reply.tasks) {
-      const group = Object.hasOwn(TASK_GROUPS, ref.via) ? TASK_GROUPS[ref.via] : undefined;
-      if (group && !groups[group].some((seen) => seen.id === ref.id)) groups[group].push({ id: ref.id, via: ref.via });
+    for (const turn of view.timeline) for (const reply of turn.replies) for (const ref of reply.tasks) {
+      const via = ref.payoutApproval ? "escrow_payout_approval" : ref.via;
+      const group = Object.hasOwn(TASK_GROUPS, via) ? TASK_GROUPS[via] : undefined;
+      if (group && !groups[group].some((seen) => seen.id === ref.id)) groups[group].push({ id: ref.id, via });
     }
     return groups;
   }

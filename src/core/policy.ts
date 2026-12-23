@@ -7,8 +7,7 @@ import { moneyPreflight, withOptions, reserve, recheck, settle, today, type Acti
 import { nextAttempt, noteFor, openText, skippedNote } from "./refund.js";
 import { payoutPaymentCheck, payoutResult, payoutTaskFromKey, payoutUncertain } from "./payout-approval.js";
 import { addNote, noteReads, removeNote } from "./notes.js";
-import { Route, setNeeds, stampBackground } from "./conversation-list.js";
-import type { JobStart } from "./conversations.js";
+import { Route, setNeeds, stampBackground, type JobStart } from "./conversation-list.js";
 import { FROZEN, Operator } from "./operator.js";
 import { askOptions, prepare, UUID } from "./tools.js";
 import type { Json, Limits, Runtime } from "./types.js";

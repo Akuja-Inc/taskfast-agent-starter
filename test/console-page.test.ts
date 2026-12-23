@@ -1290,8 +1290,19 @@ it.each(["task_get", "task_claim"] as const)("docs/payout-approval-posted: the b
   const cards = page.app.querySelectorAll(".reply .task");
   expect(cards).toHaveLength(1);
   expect(cards[0].textContent).toContain(first === "task_claim" ? "Claim" : "Escrow Payout Approval");
+  expect(nodes(page.app).some((node) => node.textContent === "WORKING ON · 0")).toBe(true);
+  expect(nodes(page.app).some((node) => node.textContent === "1 in play")).toBe(true);
   const posted = nodes(page.app).find((node) => node.textContent === "POSTED · 1");
   expect(posted?.parentElement?.querySelectorAll(".task").map((card) => card.getAttribute("href"))).toEqual([`http://localhost:4000/tasks/${payoutTask}`]);
+});
+
+it("AGENTS.md console links: an uppercase event and tool call render one task card without changing the raw event", () => {
+  const page = bootPage();
+  const timeline = payoutPostedFixture("task_get", { uppercaseEvent: true });
+  page.setView({ ...demoView(), timeline });
+  page.render();
+  expect(page.app.querySelectorAll("main .task").map((card) => card.getAttribute("href"))).toEqual([`http://localhost:4000/tasks/${payoutTask}`]);
+  expect(timeline[0].event).toMatchObject({ task_id: payoutTask.toUpperCase() });
 });
 
 it("AGENTS.md payout approval is not payment: the browser alert and review draft use the payment check without claiming spend", () => {

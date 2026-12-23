@@ -69,10 +69,9 @@ it("groups a transcript into turns by what started them, with each reply's tool 
   expect(turns[2].replies[0].calls[0].outcome).toBe("uncertain");
 });
 
-it.each([
-  ["escrow_payout_approval", { action: "payout_approval_recorded" }],
-  ["escrow_refund", { action: "refund_submitted" }],
-])("docs/payout-approval-posted: one reply that reads and runs %s shows one card and one Posted entry", (tool, body) => {
+it("docs/payout-approval-posted: one reply that reads and repairs shows one card and one Posted entry", () => {
+  const tool = "escrow_payout_approval";
+  const body = { action: "payout_approval_recorded" };
   const id = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
   for (const spelling of [id, id.toUpperCase()]) {
     const messages = [user("Check the task, then act.", 1),
