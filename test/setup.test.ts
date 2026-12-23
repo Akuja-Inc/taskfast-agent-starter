@@ -920,7 +920,8 @@ describe("keyless first run", () => {
       const k = keyless({ cli: { version: `taskfast ${version}\n` } });
       await k.run({ ...ALL, env: "staging" });
       expect(k.captured.map((c) => c.args)).toEqual([["--version"]]);
-      expect(everything(k)).toContain(`taskfast ${version} is installed. Creating an agent without a TaskFast API key needs taskfast 2.1.0 or later, so setup did not run taskfast init.`);
+      expect(everything(k)).toContain(`taskfast ${version} is installed. The kit needs taskfast 2.1.0 or later to run an agent, so setup did not run taskfast init.`);
+      expect(everything(k)).not.toMatch(/(Creating an agent|no TaskFast API key)[^.]*needs taskfast/);
       expect(everything(k)).toContain("TASKFAST_HUMAN_API_KEY");
       expect(everything(k)).toContain(`cd agents/flagged && taskfast ${INIT_ARGS.join(" ")}`);
     }
@@ -955,7 +956,7 @@ describe("keyless first run", () => {
     await k.run({ ...ALL, env: "staging", init: false });
     expect(k.captured).toEqual([]);
     expect(k.ran).toEqual([]);
-    expect(everything(k)).toContain("Run it yourself in your own terminal when ready. With no TaskFast API key it needs taskfast 2.1.0 or later and prints a claim link; whoever opens that link owns the agent:");
+    expect(everything(k)).toContain("Run it yourself in your own terminal when ready. The kit needs taskfast 2.1.0 or later to run an agent. With no TaskFast API key the command prints a claim link; whoever opens that link owns the agent:");
     expect(everything(k)).toContain(`cd agents/flagged && taskfast ${INIT_ARGS.join(" ")}`);
     expect(everything(k)).toContain("A wallet password was generated and saved in agents/flagged/.taskfast/wallet-password; keep a copy in a safe place.");
   });

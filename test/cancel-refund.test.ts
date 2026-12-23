@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { valid } from "../cloudflare/cli/server.mjs";
 import { containerCommand, type ContainerCall } from "../cloudflare/src/container.js";
 import { runCli } from "../src/core/cli.js";
@@ -46,12 +46,15 @@ it("Container (AGENTS.md, Only the commands signs() names get the wallet): sends
   expect(bare.sent).toEqual([{ args: ["--env", "staging", "task", "cancel", "--", task], config }]);
 });
 
-it("cancels an unfunded task on a host with no wallet password file", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "cancel-refund-"));
-  dirs.push(dir);
-  const bin = join(dir, "taskfast");
-  writeFileSync(bin, `#!${process.execPath}\nprocess.stdout.write(JSON.stringify({ok:true,data:{args:process.argv.slice(2),refund:{action:"refund_not_pending"}}}));\n`, { mode: 0o700 });
-  vi.stubEnv("TASKFAST_BIN", bin);
-  const result = await runCli({ env: "local", configPath: join(dir, "config.json") }, TOOLS.task_cancel!.args({ task_id: task }));
-  expect(result).toEqual({ outcome: "ok", data: { args: ["--env", "local", "task", "cancel", "--", task], refund: { action: "refund_not_pending" } } });
+describe("AGENTS.md, One CLI child per command: only PATH, HOME and TASKFAST_CONFIG in its environment", () => {
+  it("cancels an unfunded task on a host with no wallet password file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cancel-refund-"));
+    dirs.push(dir);
+    const bin = join(dir, "taskfast");
+    writeFileSync(bin, `#!${process.execPath}\nprocess.stdout.write(JSON.stringify({ok:true,data:{args:process.argv.slice(2),environmentNames:Object.keys(process.env).sort(),refund:{action:"refund_not_pending"}}}));\n`, { mode: 0o700 });
+    vi.stubEnv("TASKFAST_BIN", bin);
+    vi.stubEnv("TASKFAST_WALLET_PASSWORD", "not-a-real-password");
+    const result = await runCli({ env: "local", configPath: join(dir, "config.json") }, TOOLS.task_cancel!.args({ task_id: task }));
+    expect(result).toEqual({ outcome: "ok", data: { args: ["--env", "local", "task", "cancel", "--", task], environmentNames: ["HOME", "PATH", "TASKFAST_CONFIG"], refund: { action: "refund_not_pending" } } });
+  });
 });

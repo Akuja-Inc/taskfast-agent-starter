@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync, truncateSync, utimesSync, symlinkSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi, describe } from "vitest";
 import { HAND_IN_TIMEOUT_MS, commandTimeout, uploadNotSent, atLeast, cliOutcome, commandPath, exactCommand, parseTaskfastVersion, resolveTaskfastBin, runCli, signs, stageArtifacts, type Command } from "./cli.js";
 import type { Command as PolicyCommand } from "./policy.js";
 import { SAMPLES } from "../../test/cli-parity.js";
@@ -219,12 +219,15 @@ it("signs exactly the tools that declare it, a dry run included, and nothing int
   expect(signs(["escalate", "sign", "--", TASK])).toBe(false);
 });
 
-it("passes the unlock file to task cancel before the operand delimiter", async () => {
-  const runtime = commandFixture();
-  writeFileSync(runtime.walletPasswordFile, "pw");
-  const result = await runCli(runtime, TOOLS.task_cancel!.args({ task_id: TASK }));
-  expect(result.outcome).toBe("ok");
-  expect((result.data as { args: string[] }).args).toEqual(["--env", "local", "task", "cancel", `--wallet-password-file=${runtime.walletPasswordFile}`, "--", TASK]);
+describe("AGENTS.md, One CLI child per command: only PATH, HOME and TASKFAST_CONFIG in its environment", () => {
+  it("passes the unlock file to task cancel before the operand delimiter", async () => {
+    const runtime = commandFixture();
+    writeFileSync(runtime.walletPasswordFile, "pw");
+    const result = await runCli(runtime, TOOLS.task_cancel!.args({ task_id: TASK }));
+    expect(result.outcome).toBe("ok");
+    expect((result.data as { args: string[] }).args).toEqual(["--env", "local", "task", "cancel", `--wallet-password-file=${runtime.walletPasswordFile}`, "--", TASK]);
+    expect((result.data as { environmentNames: string[] }).environmentNames).toEqual(["HOME", "PATH", "TASKFAST_CONFIG"]);
+  });
 });
 
 it("passes the unlock file to bond post whose operand is a lowercase hyphenated word, without --", async () => {
