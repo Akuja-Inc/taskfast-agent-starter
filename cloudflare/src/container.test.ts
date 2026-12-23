@@ -179,6 +179,8 @@ describe("the Container's command time limit", () => {
     expect(timeoutFor(["--env", "staging", "task", "remedy", "--", TASK])).toBe(600_000);
     expect(timeoutFor(["--env", "staging", "task", "approve", "--", TASK])).toBe(120_000);
     expect(timeoutFor(["--env", "staging", "bid", "create", "--", TASK])).toBe(120_000);
+  expect(timeoutFor(["--env", "staging", "task", "cancel", "--", TASK])).toBe(600_000);
+  expect(timeoutFor(["--env", "staging", "escrow", "refund", "--", TASK])).toBe(600_000);
     expect(timeoutFor(["task", "submit"])).toBe(600_000);
   });
 });

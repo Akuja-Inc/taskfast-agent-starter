@@ -553,7 +553,7 @@ it("stops on an old default CLI before opening the store or running any recovery
   try {
     const dir = mkdtempSync(join(tmpdir(), "marketplace-agent-"));
     dirs.push(dir);
-    await expect(openMarketplaceAgent({ storePath: join(dir, "state.sqlite"), spec: spec(), runtime: { env: "staging", configPath: join(dir, "config.json") }, models: testModels().models })).rejects.toThrow("taskfast 0.24.0 is older than 2.0.0");
+    await expect(openMarketplaceAgent({ storePath: join(dir, "state.sqlite"), spec: spec(), runtime: { env: "staging", configPath: join(dir, "config.json") }, models: testModels().models })).rejects.toThrow("taskfast 0.24.0 is older than 2.1.0");
     expect(existsSync(join(dir, "state.sqlite"))).toBe(false);
   } finally {
     if (before === undefined) delete process.env.TASKFAST_BIN; else process.env.TASKFAST_BIN = before;
@@ -565,7 +565,7 @@ it("checks the default CLI again on every open attempt, so a retry never trusts 
   dirs.push(binDir);
   const bin = join(binDir, "taskfast");
   const report = (version: string) => writeFileSync(bin, `#!${process.execPath}\nprocess.stdout.write("taskfast ${version}\\n");\n`, { mode: 0o700 });
-  report("2.0.0");
+  report("2.1.0");
   const before = process.env.TASKFAST_BIN;
   process.env.TASKFAST_BIN = bin;
   try {
@@ -574,7 +574,7 @@ it("checks the default CLI again on every open attempt, so a retry never trusts 
     const options = { storePath: join(dir, "state.sqlite"), spec: spec(), runtime: { env: "staging" as const, configPath: join(dir, "config.json") }, models: testModels().models };
     await expect(openMarketplaceAgent({ ...options, openStorage: async () => { throw new Error("store unavailable"); } })).rejects.toThrow("store unavailable");
     report("1.9.9");
-    await expect(openMarketplaceAgent(options)).rejects.toThrow("taskfast 1.9.9 is older than 2.0.0");
+    await expect(openMarketplaceAgent(options)).rejects.toThrow("taskfast 1.9.9 is older than 2.1.0");
   } finally {
     if (before === undefined) delete process.env.TASKFAST_BIN; else process.env.TASKFAST_BIN = before;
   }

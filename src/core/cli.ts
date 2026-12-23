@@ -32,7 +32,7 @@ export const resolveTaskfastBin = (named: string | undefined, base: string): str
 };
 export const taskfastBin = (): string => resolveTaskfastBin(process.env.TASKFAST_BIN, process.cwd());
 
-export const MIN_CLI = [2, 0, 0] as const;
+export const MIN_CLI = [2, 1, 0] as const;
 
 export interface TaskfastVersion { text: string; semver?: [number, number, number] }
 export function parseTaskfastVersion(stdout: string, o: { strict?: boolean } = {}): TaskfastVersion | undefined {
@@ -85,7 +85,8 @@ export const signs = (args: string[]): boolean => SIGNING_COMMANDS.has(commandPa
 // config, and a clean environment. Only signing commands receive the host's file
 // path, as one option before the positional delimiter; no password is inherited.
 export const HAND_IN_TIMEOUT_MS = 600_000;
-export const commandTimeout = (args: string[]): number => HAND_IN.has(commandPath(args)) || (commandPath(args) === "bid create" && args.some((arg) => arg.startsWith("--sample="))) ? HAND_IN_TIMEOUT_MS : 120_000;
+const CHAIN_WAIT = new Set(["task cancel", "escrow refund"]);
+export const commandTimeout = (args: string[]): number => HAND_IN.has(commandPath(args)) || CHAIN_WAIT.has(commandPath(args)) || (commandPath(args) === "bid create" && args.some((arg) => arg.startsWith("--sample="))) ? HAND_IN_TIMEOUT_MS : 120_000;
 
 export const uploadNotSent = (args: string[], result: CliResult): boolean =>
   result.outcome === "uncertain" && result.uploadIncomplete === true && (commandPath(args) === "task submit" || commandPath(args) === "task remedy") ||
@@ -129,7 +130,7 @@ export function cliOutcome(stdout: string, failure: string | undefined, stderr =
   const outcome: Outcome = code && REFUSED.has(code) && !feeSent ? "failed" : "uncertain";
   const ids = envelope?.error?.sample_ids;
   const hash = envelope?.error?.partial?.signed_tx_hash;
-  const signedTxHash = code === "handed_in_clock_not_started" && typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash) ? hash : undefined;
+  const signedTxHash = (code === "handed_in_clock_not_started" || code === "cancelled_refund_not_requested") && typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash) ? hash : undefined;
   const uploadIncomplete = code === "upload_not_completed" && envelope?.error?.partial?.signed_tx_hash === undefined;
   const text = code ? `${code}: ${message}` : message;
   return { outcome, error: signedTxHash ? `${text} (signed_tx_hash: ${signedTxHash})` : text, ...(signedTxHash ? { signedTxHash } : {}), ...(uploadIncomplete ? { uploadIncomplete: true as const } : {}), ...(Array.isArray(ids) ? { sampleIds: ids.filter((id): id is string => typeof id === "string") } : {}) };

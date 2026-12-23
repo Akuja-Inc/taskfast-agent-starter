@@ -12,9 +12,10 @@ import { dirname, join } from "node:path";
 const MAX_BODY = 2 * 1024 * 1024;
 const TIMEOUT_MS = 120_000;
 const HAND_IN_TIMEOUT_MS = 600_000;
+const LONG = new Set(["task submit", "task remedy", "task cancel", "escrow refund"]);
 export const timeoutFor = (args) => {
   const at = args[0] === "--env" ? 2 : 0;
-  return args[at] === "task" && (args[at + 1] === "submit" || args[at + 1] === "remedy") ? HAND_IN_TIMEOUT_MS : TIMEOUT_MS;
+  return LONG.has(`${args[at]} ${args[at + 1]}`) ? HAND_IN_TIMEOUT_MS : TIMEOUT_MS;
 };
 const text = (value, max) => typeof value === "string" && value.length <= max;
 

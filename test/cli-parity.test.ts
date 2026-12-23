@@ -89,7 +89,7 @@ describe("tool and CLI parity", () => {
     expect(Object.keys(EXCLUDED)).toEqual([
       "init", "config", "skills", "ping", "events", "webhook", "cast", "agent update-me", "escalate", "task retry-fee",
       "artifact upload", "artifact delete", "artifact cid", "artifact cid-status",
-      "task file add", "task file delete", "escrow refund", "bid sample download", "escrow submit-work", "escrow payout-approval",
+      "task file add", "task file delete", "bid sample download", "escrow submit-work", "escrow payout-approval",
     ]);
     expect(Object.values(EXCLUDED).some((reason) => reason.includes("planned"))).toBe(false);
   });

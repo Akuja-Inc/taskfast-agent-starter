@@ -835,3 +835,64 @@ it("policy (AGENTS.md:64, gh#271): without the flag ask_operator still parks the
   expect(kit.calls.slice(afterStart)).toEqual([]);
   expect(kit.calls).toEqual(startup);
 });
+
+const signed = "22222222-2222-4222-8222-222222222222";
+
+function ledger(expected: Array<[string[], CliResult]>) {
+  const unexpected: string[][] = [];
+  const respond = (args: string[]): CliResult => {
+    const next = expected[0];
+    if (next && JSON.stringify(next[0]) === JSON.stringify(args)) return expected.shift()![1];
+    unexpected.push(args);
+    return { outcome: "failed", error: "validation: unexpected request" };
+  };
+  return { respond, expected, unexpected };
+}
+const spentOn = async (kit: Awaited<ReturnType<typeof open>>) => Object.values((await kit.policy.snapshot()).spend);
+
+it("refunds a task whose stored cancel is done or uncertain under its own key after a reopen, and leaves the counted deposit spent", async () => {
+  const cancel = ["task", "cancel", "--", task];
+  const refund = ["escrow", "refund", "--", task];
+  const bids = ["task", "bids", "--limit=100", "--", task];
+  for (const [result, status] of [[{ outcome: "uncertain", error: "cancelled_refund_not_requested: x" }, "uncertain"], [{ outcome: "ok" }, "done"]] as const) {
+    const market = ledger([
+      [bids, { outcome: "ok", data: { bids: [{ id: signed, price: "2.00" }] } }],
+      [["escrow", "sign", "--", signed], { outcome: "ok" }],
+      [cancel, result],
+      [refund, { outcome: "failed", error: "keystore: locked" }],
+      [refund, { outcome: "ok", data: { action: "refund_submitted" } }],
+    ]);
+    const first = await open({ respond: market.respond });
+    await first.policy.initialize();
+    await first.run("escrow_sign", { task_id: task, bid_id: signed });
+    await first.run("task_cancel", { task_id: task }).catch(() => {});
+    await first.harness.close(context);
+    const kit = await open({ dir: first.dir, respond: market.respond });
+    await kit.policy.initialize();
+    await kit.run("task_cancel", { task_id: task }).catch(() => {});
+    await kit.run("escrow_refund", { task_id: task, attempt: 1 }).catch(() => {});
+    expect(await spentOn(kit)).toEqual([2]);
+    await kit.run("escrow_refund", { task_id: task, attempt: 1 });
+    const state = await kit.policy.snapshot();
+    expect(state.actions[`cancel:${task}`]).toMatchObject({ status });
+    expect(state.actions[`refund:${task}:1`]).toMatchObject({ status: "done" });
+    expect(state.actions[`refund:${task}:1`]!.amount ?? 0).toBe(0);
+    expect(await spentOn(kit)).toEqual([2]);
+    expect(market.unexpected).toEqual([]);
+    expect(market.expected).toEqual([]);
+  }
+});
+
+it("runs escrow_refund once per attempt number, so a waiting reply does not block the later execute", async () => {
+  const refund = ["escrow", "refund", "--", task];
+  const replies = ["refund_submitted", "waiting", "execute_refund_submitted"];
+  const market = ledger(replies.map((action) => [refund, { outcome: "ok", data: { action } }]));
+  const kit = await open({ respond: market.respond });
+  await kit.policy.initialize();
+  for (const [index, action] of replies.entries()) {
+    expect(await kit.run("escrow_refund", { task_id: task, attempt: index + 1 })).toEqual({ action });
+    if (index === 1) expect(await kit.run("escrow_refund", { task_id: task, attempt: 2 })).toMatchObject({ skipped: "already done" });
+  }
+  expect(kit.writes()).toEqual([refund, refund, refund]);
+  expect(market.unexpected).toEqual([]);
+});

@@ -212,7 +212,7 @@ it("signs exactly the tools that declare it, a dry run included, and nothing int
     if (tool.kind === "memory" || tool.kind === "ask") continue;
     for (const input of [SAMPLES[name]].flat()) expect(signs(tool.args(input as never)), name).toBe(tool.signs === true);
   }
-  expect(Object.entries(TOOLS).filter(([, tool]) => tool.signs).map(([name]) => name).sort()).toEqual(["bond_post", "escrow_sign", "post_task", "settle", "task_approve", "task_remedy", "task_retry_fee", "task_submit"]);
+  expect(Object.entries(TOOLS).filter(([, tool]) => tool.signs).map(([name]) => name).sort()).toEqual(["bond_post", "escrow_refund", "escrow_sign", "post_task", "settle", "task_approve", "task_cancel", "task_remedy", "task_retry_fee", "task_submit"]);
   expect(signs(["bond", "post", "--dry-run", "--", TASK])).toBe(true);
   expect(signs(["cast", "call", "--", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"])).toBe(false);
   expect(signs(["artifact", "delete", "--", TASK, TASK])).toBe(false);
@@ -339,6 +339,22 @@ it("carries a valid review-clock hash on the result and in its error text, and d
   }
   const other = JSON.stringify({ ok: false, error: { code: "network", message: "boom", partial: { signed_tx_hash: hash } } });
   expect(cliOutcome(other, "exit 1").signedTxHash).toBeUndefined();
+});
+
+it("keeps a cancel whose refund was not requested uncertain and passes on the CLI's text and signed hash", () => {
+  const hash = `0x${"ab".repeat(32)}`;
+  const command = `\`taskfast escrow refund ${TASK}\``;
+  const notRequested = `task ${TASK} IS cancelled (the server accepted it), but the refund was NOT requested: keystore: locked. Do not cancel again. Retry only this step: ${command} (safe to run more than once)`;
+  const unconfirmed = `task ${TASK} IS cancelled (the server accepted it), but the refund request is UNCONFIRMED: a transaction was signed. Do not cancel again; check that transaction before any retry of ${command}`;
+  const envelope = (message: string, partial?: unknown) => JSON.stringify({ ok: false, error: { code: "cancelled_refund_not_requested", message, partial } });
+  expect(cliOutcome(envelope(notRequested), "exit 10")).toEqual({ outcome: "uncertain", error: `cancelled_refund_not_requested: ${notRequested}` });
+  expect(cliOutcome(envelope(unconfirmed, { signed_tx_hash: hash }), "exit 10")).toEqual({ outcome: "uncertain", error: `cancelled_refund_not_requested: ${unconfirmed} (signed_tx_hash: ${hash})`, signedTxHash: hash });
+});
+
+it("gives task cancel and escrow refund the time a chain confirmation needs", () => {
+  expect(commandTimeout(["task", "cancel", "--", TASK])).toBe(600_000);
+  expect(commandTimeout(["escrow", "refund", "--", TASK])).toBe(600_000);
+  expect(commandTimeout(["task", "approve", "--", TASK])).toBe(120_000);
 });
 
 it("gives submit and remedy more time than the CLI's three-minute confirmation wait, and other commands the default", () => {

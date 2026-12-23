@@ -86,6 +86,7 @@ const hours = (v: unknown, n: string) => (typeof v === "number" && PICKUP_HOURS.
 const windowHours = (v: unknown, n: string) => (Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 72 ? String(v) : bad(`${n} must be 1 to 72 hours`));
 const limit = (v: unknown, n: string) => (Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 100 ? String(v) : bad(`${n} must be 1 to 100`));
 const money = (v: unknown, n: string) => (typeof v === "string" && PRICE.test(v) ? v : bad(`${n} must be a decimal amount like "40.00"`));
+const attempt = (v: unknown) => (Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 100 ? (v as number) : bad("attempt must be a whole number from 1 to 100"));
 const digest = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 
 const s = (description: string) => ({ type: "string", description });
@@ -446,11 +447,18 @@ export const TOOLS: Record<string, ToolSpec> = {
     key: (i) => `edit:${uuid(i.task_id, "task_id")}:${digest(JSON.stringify([i.title, i.description, i.budget_max, i.review_window_hours, i.remedy_window_hours]))}`,
   },
   task_cancel: {
-    kind: "write", command: "task cancel",
-    description: "Cancel a task of yours before work starts (open, bidding, assigned, unassigned, awaiting stake or abandoned). Any escrow returns to you.",
+    kind: "write", command: "task cancel", signs: true,
+    description: "Cancel a task of yours before work starts (open, bidding, assigned, unassigned, awaiting stake or abandoned). The same call requests the refund of a funded task. If the result says the task IS cancelled but the refund is not requested or is unconfirmed, do not cancel again: call escrow_refund.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
     args: (i) => ["task", "cancel", "--", uuid(i.task_id, "task_id")],
     key: (i) => `cancel:${uuid(i.task_id, "task_id")}`,
+  },
+  escrow_refund: {
+    kind: "write", command: "escrow refund", signs: true,
+    description: "Get back the escrow of a cancelled task of yours (`taskfast escrow refund`), also for a task you cancelled earlier. Each call takes one step: it requests the refund, or finds it still waiting, or executes it. Use attempt 1 first and the next number for each later call. A skipped reply means that number was used, not that the refund is done, and another attempt is safe. action waiting means nothing was sent: call again with the next attempt after executable_at. Stop on already_refunded or refund_not_pending.",
+    schema: obj({ task_id: s("task UUID"), attempt: { type: "number", description: "which call this is for the task, from 1 to 100" } }, ["task_id", "attempt"]),
+    args: (i) => (attempt(i.attempt), ["escrow", "refund", "--", uuid(i.task_id, "task_id")]),
+    key: (i) => `refund:${uuid(i.task_id, "task_id")}:${attempt(i.attempt)}`,
   },
   // ponytail: once per task. A task abandoned a second time after a reopen cannot be
   // reopened again; key it by the abandonment if that ever matters.
@@ -549,6 +557,6 @@ export const INTERNAL_COMMANDS = ["artifact delete", "cast call"];
 export const ARTIFACT_READ_NOTE = " Use artifact_read for its content.";
 export const INPUT_FILE_TOOLS = ["task_files", "task_file_read", "artifact_read"];
 export const HAND_IN = new Set(["task submit", "task remedy"]);
-export const OPTIONAL_SIGNING = new Set(["task submit", "task remedy", "task approve"]);
+export const OPTIONAL_SIGNING = new Set(["task submit", "task remedy", "task approve", "task cancel"]);
 export const KIT_COMMANDS = new Set([...Object.values(TOOLS).flatMap((tool) => tool.command ? [tool.command] : []), ...INTERNAL_COMMANDS]);
 export const SIGNING_COMMANDS = new Set(Object.values(TOOLS).flatMap((tool) => tool.signs && tool.command ? [tool.command] : []));
