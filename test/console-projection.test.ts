@@ -86,12 +86,15 @@ it("docs/payout-approval-posted: a repair keeps one card and retains only succes
 
 const later = "22222222-2222-4222-8222-222222222222";
 const post = (task: string) => ["post_task", { task: { id: task } }, task] as const;
-const postPostRepair = () => payoutTimeline([post(payoutTask), post(later), ["escrow_payout_approval", { action: "payout_approval_recorded" }]], { separate: true });
+const recorded = { action: "payout_approval_recorded" }, refused = { failed: "Approval refused." };
+const postPostRepair = (body: object = recorded) => payoutTimeline([post(payoutTask), post(later), ["escrow_payout_approval", body]], { separate: true });
 
 it("gh#290: a repair keeps a listed task in its first Posted position", () => {
-  expect(projection.taskGroups({ timeline: postPostRepair() })).toEqual({
-    POSTED: [{ id: payoutTask, via: "escrow_payout_approval" }, { id: later, via: "post_task" }], BIDDING: [], "WORKING ON": [],
-  });
+  for (const body of [recorded, refused]) {
+    expect(projection.taskGroups({ timeline: postPostRepair(body) })).toEqual({
+      POSTED: [{ id: payoutTask, via: "escrow_payout_approval" }, { id: later, via: "post_task" }], BIDDING: [], "WORKING ON": [],
+    });
+  }
 });
 
 it("gh#290: a task listed by its repair stays above a task posted later", () => {
@@ -106,12 +109,22 @@ it("gh#290: a repair adds a task that was only read below the tasks already list
   expect(projection.taskGroups({ timeline }).POSTED).toEqual([{ id: later, via: "post_task" }, { id: payoutTask, via: "escrow_payout_approval" }]);
 });
 
-it("gh#290: the browser copy and the terminal sidebar list the repaired task first", () => {
-  const timeline = postPostRepair();
+const postedEverywhere = (timeline: ReturnType<typeof payoutTimeline>) => {
   const browser = (new Function(`return (${consoleProjection.toString()})()`) as typeof consoleProjection)();
   const view = { ...pausedView(), env: "local", queuedMessages: [], spec: parseAgentSpec(example("brisk-poster")), attention: [], timeline, conversations: { counts: { needs: 0 }, slots: { running: [] }, line: { rows: [] } } } as unknown as ConsoleView;
-  expect(browser.taskGroups({ timeline }).POSTED.map(({ id }) => id)).toEqual([payoutTask, later]);
-  expect(screen(view, 120, new Date(0)).sidebar.tasks.POSTED.map(({ id }) => id)).toEqual([payoutTask, later]);
+  return [projection.taskGroups({ timeline }), browser.taskGroups({ timeline }), screen(view, 120, new Date(0)).sidebar.tasks].map((groups) => groups.POSTED.map(({ id }) => id));
+};
+
+it("gh#290: the browser copy and the terminal sidebar list the repaired task first", () => {
+  expect(postedEverywhere(postPostRepair())).toEqual(Array(3).fill([payoutTask, later]));
+});
+
+it("docs/posted-order/README.md: a later repair in the same reply lists its task below one already listed", () => {
+  for (const body of [recorded, refused]) {
+    const reply = (second?: object) => payoutTimeline([["task_get", { task: { id: payoutTask } }], ["escrow_payout_approval", body], ["escrow_payout_approval", second, later]]);
+    expect(postedEverywhere(reply()), "B pending").toEqual(Array(3).fill([payoutTask]));
+    expect(postedEverywhere(reply(recorded)), "B finished").toEqual(Array(3).fill([payoutTask, later]));
+  }
 });
 
 it("docs/payout-approval-posted: a refused claim without a repair retains merge-base grouping", () => {

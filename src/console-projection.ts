@@ -96,7 +96,7 @@ export function consoleProjection() {
     for (const reply of replies) {
       for (const ref of reply.tasks) {
         if (!repairs.has(ref.id)) add(ref.id, ref.via);
-        else if (TASK_GROUPS[ref.via] === "POSTED") add(ref.id, repair);
+        else if (ref.via !== repair && TASK_GROUPS[ref.via] === "POSTED") add(ref.id, repair);
       }
       for (const call of reply.calls) if (call.name === repair && call.outcome !== "pending") for (const id of callTaskIds(call)) add(id, repair);
     }

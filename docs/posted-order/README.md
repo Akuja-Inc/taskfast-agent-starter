@@ -1,6 +1,6 @@
 # Posted order after a payout repair
 
-A payout repair no longer moves a listed task to the end of **Posted**. The offline host posts task A, posts task B, then repairs A.
+A payout repair no longer moves a listed task to the end of **Posted**. The offline host posts task A, posts task B, then repairs A. A task listed by an earlier repair also stays above a task whose repair finishes later in the same reply.
 
 | View | Before | After |
 | --- | --- | --- |
