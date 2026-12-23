@@ -78,7 +78,7 @@ export function screen(view: ConsoleView, width: number, now = new Date()) {
       key: projection.rowKey(turn, r),
       text: clean(reply.text),
       badge: badge(reply.calls),
-      calls: reply.calls.map((call) => ({ name: clean(call.name), outcome: call.outcome, arguments: clean(JSON.stringify(call.arguments)), error: call.error === undefined ? undefined : clean(call.error) })),
+      calls: reply.calls.map((call) => ({ name: clean(call.name), outcome: call.outcome, arguments: clean(JSON.stringify(call.arguments)), error: call.error === undefined ? undefined : clean(call.note ? `${call.error} · ${call.note}` : call.error) })),
       tasks: reply.tasks.map((ref) => {
         const { title: name, summary } = task(view, ref.id);
         const link = taskLink(view.env, ref.id);

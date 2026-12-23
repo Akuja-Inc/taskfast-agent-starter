@@ -9,7 +9,7 @@ export type TurnKind = "poll" | "event" | "operator" | "resume" | "other";
 export interface Turn { id: string; kind: TurnKind; at: number; text: string; event?: unknown; replies: Reply[]; complete?: boolean }
 export interface Reply { text: string; calls: Call[]; tasks: TaskRef[] }
 export type Outcome = "ok" | "failed" | "uncertain" | "pending";
-export interface Call { id: string; name: string; arguments: unknown; outcome: Outcome; result?: string; error?: string; comparable?: boolean }
+export interface Call { id: string; name: string; arguments: unknown; outcome: Outcome; result?: string; error?: string; note?: string; comparable?: boolean }
 export interface TaskRef { id: string; via: string }
 
 const EVENT_PREFIX = "Marketplace event:\n";
@@ -52,7 +52,11 @@ function settle(call: Call, message: ToolResultMessage): void {
   call.comparable = call.outcome === "ok" && parts.length === 1 &&
     (typeof message.content === "string" || message.content.length === 1);
   if (call.outcome === "ok") call.result = body;
-  else call.error = typeof problem === "string" ? problem : repeated ?? body;
+  else {
+    call.error = typeof problem === "string" ? problem : repeated ?? body;
+    const note = field(value, "note");
+    if (typeof note === "string") call.note = note;
+  }
 }
 function taskIds(call: Call): string[] {
   const ids = [field(call.arguments, "task_id")];

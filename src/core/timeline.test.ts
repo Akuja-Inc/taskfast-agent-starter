@@ -146,3 +146,13 @@ it("parses the tool's JSON when the stored result carries a second diagnostics t
   expect(call.result).toBe(body);
   expect(turns[0].replies[0].tasks).toEqual([{ id: task, via: "post_task" }]);
 });
+
+it("keeps a refused or failed write's note with its next step beside the error", () => {
+  const next = "Nothing was sent. Fix the error, then call escrow_refund with attempt 1.";
+  const calls = buildTimeline([
+    user("Check your marketplace work", 1000),
+    fauxAssistantMessage([fauxToolCall("escrow_refund", { task_id: task, attempt: 1 }, { id: "f" })], { stopReason: "toolUse" }),
+    result("f", "escrow_refund", JSON.stringify({ failed: "keystore: locked", note: next })),
+  ])[0]!.replies[0]!.calls;
+  expect(calls).toMatchObject([{ outcome: "failed", error: "keystore: locked", note: next }]);
+});
