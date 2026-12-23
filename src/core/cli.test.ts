@@ -18,7 +18,7 @@ function commandFixture() {
   const dir = mkdtempSync(join(tmpdir(), "agent-cli-"));
   directories.push(dir);
   const bin = join(dir, "taskfast");
-  writeFileSync(bin, `#!${process.execPath}\nprocess.stdout.write(JSON.stringify({ok:true,data:{args:process.argv.slice(2),environmentNames:Object.keys(process.env).sort()}}));\n`, { mode: 0o700 });
+  writeFileSync(bin, `#!${process.execPath}\nprocess.stdout.write(JSON.stringify({ok:true,environment:"local",dry_run:false,data:{args:process.argv.slice(2),environmentNames:Object.keys(process.env).sort()}}));\n`, { mode: 0o700 });
   vi.stubEnv("TASKFAST_BIN", bin);
   vi.stubEnv("TASKFAST_WALLET_PASSWORD", "not-a-real-password");
   vi.stubEnv("DEEPSEEK_API_KEY", "not-a-real-key");
