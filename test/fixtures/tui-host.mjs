@@ -76,8 +76,10 @@ const scripts = {
 async function command(_runtime, args) {
   const name = args.slice(0, 2).join(" ");
   if (name === "me") return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
-  if (name === "wallet balance") return { outcome: "ok", data: { balance: { available_balance: "0x2faf080" } } };
+  if (name === "wallet balance") return { outcome: "ok", data: { balance: { chain: "tempo", currency: "USDC", available_balance: "0x2faf080" } } };
+  if (name === "task list" && args[2] === "--kind=posted") return { outcome: "ok", data: { kind: "posted", tasks: [{ id: OTHER, status: "open", budget_max: "20.00" }], meta: { has_more: false, next_cursor: null, total_count: 1 } } };
   if (name === "task list") return { outcome: "ok", data: { tasks: [{ id: TASK }, { id: OTHER }] } };
+  if (name === "task bids") return { outcome: "ok", data: { task_id: OTHER, bids: [{ id: BID, task_id: OTHER, status: "pending", price: "12.00" }], meta: { has_more: false, next_cursor: null, total_count: 1 } } };
   if (name === "task get") {
     const id = args.at(-1);
     return { outcome: "ok", data: { task: id === TASK ? { id, title: "Edit 12 product photos", status: "in_progress", budget_max: "18.00", worker_agent_id: "33333333-3333-4333-8333-333333333333" } : { id, title: "Write 5 product descriptions", status: "open", budget_max: "20.00" } } };
