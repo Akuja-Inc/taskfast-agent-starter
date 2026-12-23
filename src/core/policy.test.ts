@@ -36,7 +36,7 @@ const DAY1 = "2026-06-20T23:59:00Z";
 const DAY2 = "2026-06-21T00:01:00Z";
 
 type Respond = (args: string[]) => CliResult | Promise<CliResult>;
-async function open(options: { dir?: string; limits?: Limits; agentId?: string; env?: Runtime["env"]; clock?: { at: string }; now?: () => Date; respond?: Respond; unattended?: boolean; log?: (line: string) => void } = {}) {
+async function open(options: { dir?: string; limits?: Limits; agentId?: string; env?: Runtime["env"]; clock?: { at: string }; now?: () => Date; respond?: Respond; command?: Command; unattended?: boolean; log?: (line: string) => void } = {}) {
   const dir = options.dir ?? mkdtempSync(join(tmpdir(), "marketplace-policy-"));
   if (!dirs.includes(dir)) dirs.push(dir);
   const faux = fauxProvider({ models: [{ id: "test" }] });
@@ -50,8 +50,9 @@ async function open(options: { dir?: string; limits?: Limits; agentId?: string; 
   const calls: string[][] = [];
   const clock = options.clock ?? { at: DAY1 };
   const respond: Respond = options.respond ?? (() => ({ outcome: "ok" }));
-  const command: Command = async (_runtime, args): Promise<CliResult> => {
+  const command: Command = async (runtime, args, files): Promise<CliResult> => {
     calls.push(args);
+    if (options.command) return options.command(runtime, args, files);
     if (args[0] === "me") return { outcome: "ok", data: { profile: { id: options.agentId ?? mine } } };
     if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
     return respond(args);
@@ -68,6 +69,59 @@ async function open(options: { dir?: string; limits?: Limits; agentId?: string; 
   return { dir, conversation, harness, calls, clock, policy, commit, run, peer, writes: () => calls.filter((args) => args[0] !== "me" && args[0] !== "platform") };
 }
 const statuses = async (kit: Awaited<ReturnType<typeof open>>) => Object.values((await kit.policy.snapshot()).actions).map((action) => action.status);
+
+const BID_ID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+const walletInput = { task_id: task, bid_id: BID_ID };
+const acceptArgs = ["bid", "accept", "--", BID_ID];
+const postedArgs = ["task", "list", "--kind=posted", "--limit=100"];
+const walletArgs = ["wallet", "balance"];
+const bidArgs = (id: string, cursor?: string) => ["task", "bids", "--limit=100", ...(cursor ? [`--cursor=${cursor}`] : []), "--", id];
+const walletOk = (data: unknown): CliResult => cliOutcome(JSON.stringify({ ok: true, environment: "local", dry_run: false, data, security_warnings: [] }), undefined);
+const walletError = (code: string): CliResult => cliOutcome(JSON.stringify({ ok: false, environment: "local", dry_run: false, error: { code, message: "offline refusal" }, security_warnings: [] }), "exit 7");
+const metadata = (total_count: number, next_cursor: string | null = null) => ({ has_more: next_cursor !== null, total_count, next_cursor });
+const openJob = (id = task, budget_max = "10.00", status = "open") => ({ id, status, budget_max, poster_id: other, title: "Untrusted task title" });
+const walletPosted = (tasks = [openJob()], meta: unknown = metadata(tasks.length)) => walletOk({ kind: "posted", tasks, meta });
+const listedBid = (id = BID_ID, task_id = task, price: unknown = "8.00", status = "pending") => ({ id, task_id, price, status, agent_id: other });
+const walletBids = (bids = [listedBid()], task_id = task, meta: unknown = metadata(bids.length)) => walletOk({ task_id, bids, meta });
+const walletData = (hex: string) => ({ chain: "tempo", currency: "USDC", available_balance: hex, wallet_address: "0x" + "12".repeat(20), checked_at: DAY1 });
+const walletFunds = (units: number) => walletOk({ balance: walletData(`0x${units.toString(16)}`) });
+const acceptedWalletBid = (bid_id = BID_ID, task_id = task) => walletOk({ bid_id, task_id, payment_id: mine, task_status: "payment_pending", status: "accepted_pending_escrow", next_action: "escrow_sign" });
+type WalletStep = [string[], CliResult | (() => Promise<CliResult>)];
+const acceptReads = (wallet: CliResult): WalletStep[] => [[bidArgs(task), walletBids()], [postedArgs, walletPosted()], [walletArgs, wallet]];
+
+async function openWallet(steps: WalletStep[], options: Parameters<typeof open>[0] = {}) {
+  const dir = options.dir ?? mkdtempSync(join(tmpdir(), "wallet-policy-"));
+  const configPath = join(dir, "config.json");
+  const unexpected: unknown[] = [];
+  const pending: WalletStep[] = [[["me"], walletOk({ profile: { id: mine } })], ...steps];
+  const command: Command = async (runtime, args, files) => {
+    const expected = pending[0];
+    if (JSON.stringify(runtime) !== JSON.stringify({ env: "local", configPath }) || files !== undefined ||
+        !expected || JSON.stringify(args) !== JSON.stringify(expected[0])) {
+      unexpected.push({ runtime, args, files });
+      return walletError("validation");
+    }
+    pending.shift();
+    return typeof expected[1] === "function" ? expected[1]() : expected[1];
+  };
+  const kit = await open({ ...options, dir, env: "local", command });
+  await kit.policy.initialize();
+  return { ...kit, checked() { expect(unexpected).toEqual([]); expect(pending).toEqual([]); }, accepts: () => kit.calls.filter((args) => args[0] === "bid" && args[1] === "accept") };
+}
+
+it("AGENTS.md code sets money: refuse a bid one USDC unit short before acceptance", async () => {
+  const short = await openWallet(acceptReads(walletFunds(7_999_999)));
+  const refused = await short.run("bid_accept", walletInput);
+  expect(short.accepts()).toEqual([]);
+  expect(refused).toEqual({ refused: expect.stringMatching(/free for this bid: \$7\.999999.*needed: \$8.*choose a cheaper bid or add funds/i) });
+  expect((await short.policy.snapshot()).actions).toEqual({});
+  short.checked();
+
+  const exact = await openWallet([...acceptReads(walletFunds(8_000_000)), [acceptArgs, acceptedWalletBid()]]);
+  expect(await exact.run("bid_accept", walletInput)).toMatchObject({ status: "accepted_pending_escrow" });
+  expect(exact.accepts()).toEqual([acceptArgs]);
+  exact.checked();
+});
 
 it("binds the store to the me profile and refuses another account or environment", async () => {
   const first = await open();
