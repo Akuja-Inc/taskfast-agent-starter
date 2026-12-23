@@ -17,11 +17,12 @@ ROOT = OUT.parent.parent
 SAVED = "Approval saved. Check payment status in task_get."
 CLOCK = "Ask the operator to correct the host clock before requesting a new payout approval."
 PAYMENT = "Only disbursed confirms payment."
+UNCERTAIN = "This action did not spend money."
 GROUP = 'escrow_payout_approval: "POSTED", '
 
 
 def target(label, scratch):
-    if label == "after":
+    if label != "before":
         return ROOT
     root = Path(scratch)
     (root / "node_modules").symlink_to(ROOT / "node_modules", target_is_directory=True)
@@ -45,12 +46,17 @@ async def web(origin, token, label):
             page = await browser.new_page(viewport={"width": width, "height": height})
             await page.goto(f"{origin}/agents/shop#token={token}")
             await expect(page.get_by_text(SAVED, exact=True)).to_be_visible(timeout=60_000)
-            posted = page.get_by_text("POSTED · " + ("1" if label == "after" else "0"), exact=True)
+            posted = page.get_by_text("POSTED · " + ("0" if label == "before" else "1"), exact=True)
             await expect(posted).to_have_count(1)
-            await page.get_by_role("button", name="1 tool call, 1 failed", exact=True).click()
-            await expect(page.get_by_text(CLOCK, exact=True)).to_be_visible()
-            await page.get_by_role("button", name="1 tool call", exact=True).click()
-            await expect(page.get_by_text(PAYMENT, exact=False)).to_be_visible()
+            if label == "uncertain":
+                await expect(page.get_by_text(UNCERTAIN, exact=False)).to_be_visible()
+                await page.get_by_role("button", name="Fix this", exact=True).click()
+                await expect(page.locator("form.composer textarea")).to_have_value(re.compile(r"did not spend money.*payment_status for disbursed"))
+            else:
+                await page.get_by_role("button", name="1 tool call, 1 failed", exact=True).click()
+                await expect(page.get_by_text(CLOCK, exact=True)).to_be_visible()
+                await page.get_by_role("button", name="1 tool call", exact=True).click()
+                await expect(page.get_by_text(PAYMENT, exact=False)).to_be_visible()
             await page.screenshot(path=OUT / f"web-{name}-{label}.png", full_page=True)
             await page.close()
         await browser.close()
@@ -59,7 +65,10 @@ async def web(origin, token, label):
 def capture(root, label):
     session = f"payout-approval-posted-{os.getpid()}"
     terminal = None
-    host = subprocess.Popen(["node", str(root / "docs" / OUT.name / "host.mjs")], cwd=root, stdout=subprocess.PIPE, text=True)
+    host_args = ["node", str(root / "docs" / OUT.name / "host.mjs")]
+    if label == "uncertain":
+        host_args.append("--uncertain")
+    host = subprocess.Popen(host_args, cwd=root, stdout=subprocess.PIPE, text=True)
 
     def tmux(*args):
         return subprocess.check_output(["tmux", *args], text=True)
@@ -89,12 +98,16 @@ def capture(root, label):
         tmux("set-option", "-t", session, "status", "off")
         title = f"{session}-{label}"
         terminal = subprocess.Popen(["zutty", "-quiet", "-title", title, "-geometry", "130x50", "-font", "DejaVuSansMono", "-fontsize", "14", "-e", "tmux", "attach-session", "-t", session], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        until(lambda: SAVED in pane())
+        if label == "uncertain":
+            until(lambda: "Payout approval is unconfirmed" in pane() and "payment_status" in pane())
+        else:
+            until(lambda: SAVED in pane())
         tmux("send-keys", "-t", session, "i")
         until(lambda: "Spend today" in pane())
-        tmux("send-keys", "-t", session, "Enter")
-        until(lambda: "correct the host" in pane())
-        assert ("POSTED · 1" in pane()) == (label == "after"), pane()
+        if label != "uncertain":
+            tmux("send-keys", "-t", session, "Enter")
+            until(lambda: "correct the host" in pane())
+        assert ("POSTED · 1" in pane()) == (label != "before"), pane()
         windows = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
         window = re.search(r'(0x[0-9a-f]+) "' + re.escape(title) + '"', windows)[1]
         subprocess.run(["import", "-window", window, str(OUT / f"tui-{label}.png")], check=True)
@@ -109,7 +122,7 @@ def capture(root, label):
 
 
 label = sys.argv[1]
-assert label in ("before", "after"), label
+assert label in ("before", "after", "uncertain"), label
 with tempfile.TemporaryDirectory(prefix="payout-approval-proof-") as scratch:
     capture(target(label, scratch), label)
 print(f"{label}: desktop, phone and terminal captured")

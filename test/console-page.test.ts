@@ -1282,6 +1282,24 @@ it("pins queue prose below its mode even without a promotion button", () => {
 
 // gh#122: Settings shows what the agent reads, in the order the model reads it.
 const removeSquares = (page: { app: FakeNode }) => page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button').filter((button) => button.getAttribute('aria-label')!.startsWith('Remove'));
+it("AGENTS.md payout approval is not payment: the browser alert and review draft use the payment check without claiming spend", () => {
+  const task = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
+  const messages = [
+    { id: `payout-approval:${task}:42`, amount: 0, text: `Payout approval is unconfirmed. This action did not spend money. Do not repeat it. Call task_get with task_id ${task} and check task.settlement.payment_status for disbursed.` },
+    { id: `escrow:${task}`, amount: 15, text: "$15.00 is counted as spent and the agent will not retry it. The command may or may not have reached the server." },
+  ];
+  for (const { id, amount, text } of messages) {
+    const page = bootPage();
+    page.setView({ ...demoView(), attention: [{ kind: "uncertain", id, amount, at: "2026-10-13T00:00:00Z" }] });
+    page.render();
+    const card = page.app.querySelector(".card.attn")!;
+    expect(card.textContent).toContain(text);
+    card.querySelector("button.fix")!.listeners.click[0]({});
+    expect(page.app.querySelector("form.composer textarea")!.value).toBe(amount === 0
+      ? text : `The action ${id} is uncertain and counted as spent. Read the current marketplace state, tell me whether it reached the server, and do not repeat the write.`);
+  }
+});
+
 const readsView = () => ({ ...demoView(), prompt: 'You are Demo.\nYour notes:\n1: Note <script>x</script>\nYour operator\'s standing orders:\n- Keep **bold** [docs](https://example.com/a)', notes: ['Note <script>x</script>', 'Second note'], operator: { ...demoView().operator, orders: ['Keep **bold** [docs](https://example.com/a)', '<script>alert(1)</script>'] } });
 it("shows instructions, notes, then standing orders, and the exact prompt behind a disclosure", () => {
   const page = bootPage(); page.setView(readsView()); page.ui.tab = 'settings'; page.render();

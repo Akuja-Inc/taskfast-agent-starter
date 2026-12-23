@@ -58,12 +58,13 @@ export function payoutResult(task: string, result: CliResult): PayoutResult {
   if (result.outcome === "failed") return { outcome: "failed", body: { failed: "The CLI refused to record the payout approval.", note: refusal(task, result) } };
   const data = result.data;
   const check = payoutPaymentCheck(task);
-  if (result.outcome === "ok" && data && typeof data === "object" && !Array.isArray(data) && data.task_id === task) {
-    const { action, escrow_id, from, deadline } = data;
-    if (result.dryRun || action === "would_record_payout_approval") return { outcome: "uncertain", body: {
-      uncertain: "The CLI returned a preview, not a saved payout approval.",
-      note: `Do not repeat this call. Ask the operator to check why the CLI returned a preview. ${check}`,
-    } };
+  const accepted = result.outcome === "ok" && data && typeof data === "object" && !Array.isArray(data) && data.task_id === task ? data : undefined;
+  if (result.dryRun || accepted?.action === "would_record_payout_approval") return { outcome: "uncertain", body: {
+    uncertain: "The CLI returned a preview, not a saved payout approval.",
+    note: `Do not repeat this call. Ask the operator to check why the CLI returned a preview. ${check}`,
+  } };
+  if (accepted) {
+    const { action, escrow_id, from, deadline } = accepted;
     if (action === "not_needed") return { outcome: "ok", body: { action, task_id: task, note: `No new payout approval was saved. ${check}` } };
     if (action === "no_review_clock") return { outcome: "ok", body: { action, task_id: task, note: `This escrow has no review clock and needs no payout approval. ${check}` } };
     if (action === "payout_approval_recorded" && typeof escrow_id === "string" && /^0x[a-f0-9]{64}$/i.test(escrow_id) &&

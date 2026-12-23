@@ -100,7 +100,7 @@ export function screen(view: ConsoleView, width: number, now = new Date()) {
       uncertain: money(spent.uncertain),
     },
     attention: view.attention.map((item) => {
-      if (item.kind === "uncertain") return { kind: item.kind, id: item.id, title: `UNCERTAIN ${clean(item.id)}`, detail: `${money(item.amount)} is counted as spent and will not be retried. Check the task on TaskFast, then mark it checked.`, keys: "c mark checked" };
+      if (item.kind === "uncertain") return { kind: item.kind, id: item.id, title: `UNCERTAIN ${clean(item.id)}`, detail: clean(projection.payoutApprovalAlert(item.id) ?? `${money(item.amount)} is counted as spent and will not be retried. Check the task on TaskFast, then mark it checked.`), keys: "c mark checked" };
       if (item.kind === "abandoned") {
         const name = field(item.event, "event");
         return { kind: item.kind, id: item.id, title: `ABANDONED ${clean(typeof name === "string" ? name : item.id)} · ${item.attempts} attempts failed`, detail: "Run again queues one fresh attempt.", keys: "R run again · r raw event", raw: json(item.event) };

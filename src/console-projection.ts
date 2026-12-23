@@ -65,7 +65,12 @@ export function consoleProjection() {
       { label: "Spending limits", detail: capped ? [limits.perJobUsd !== undefined ? money(limits.perJobUsd) + " per job" : "", limits.dailyUsd !== undefined ? money(limits.dailyUsd) + " per day" : ""].filter(Boolean).join(" · ") : "none: nothing caps commitments", ok: capped },
     ];
   }
-  function taskGroups(view: ProjectionView) {
+  function payoutApprovalAlert(id: string): string | undefined {
+    if (!id.startsWith("payout-approval:")) return undefined;
+    const task = id.split(":")[1];
+    return `Payout approval is unconfirmed. This action did not spend money. Do not repeat it. Call task_get with task_id ${task} and check task.settlement.payment_status for disbursed.`;
+  }
+  function taskGroups(view: Pick<ProjectionView, "timeline">) {
     const groups: Record<Group, { id: string; via: string }[]> = { POSTED: [], BIDDING: [], "WORKING ON": [] };
     for (const turn of view.timeline) for (const reply of turn.replies) for (const ref of reply.tasks) {
       const group = Object.hasOwn(TASK_GROUPS, ref.via) ? TASK_GROUPS[ref.via] : undefined;
@@ -103,6 +108,6 @@ export function consoleProjection() {
     MONEY_TOOLS, MONEY_LABELS, frozen, TASK_GROUPS, UNGROUPED, ORDER_SAMPLES,
     banner: (env: Env) => BANNER[env],
     taskLink: (env: Env, id: string) => `${WEB[env]}/tasks/${encodeURIComponent(id)}`,
-    money, usdc, waiting, spend, readiness, taskGroups, taskParts, turnKey, replyKey, rowKey, specBody, mentionsMoney,
+    money, usdc, waiting, spend, readiness, payoutApprovalAlert, taskGroups, taskParts, turnKey, replyKey, rowKey, specBody, mentionsMoney,
   };
 }

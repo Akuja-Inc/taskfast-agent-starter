@@ -62,6 +62,20 @@ function fixtureView(env: ConsoleView["env"] = "local"): ConsoleView {
   };
 }
 
+it("AGENTS.md payout approval is not payment: the terminal alert keeps zero-spend and money wording distinct", () => {
+  const task = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
+  const base = fixtureView();
+  const at = "2026-10-13T00:00:00Z";
+  base.attention = [
+    { kind: "uncertain", id: `payout-approval:${task}:42`, amount: 0, at },
+    { kind: "uncertain", id: `escrow:${task}`, amount: 15, at },
+  ];
+  expect(screen(base, 120, NOW).attention.map((item) => item.detail)).toEqual([
+    `Payout approval is unconfirmed. This action did not spend money. Do not repeat it. Call task_get with task_id ${task} and check task.settlement.payment_status for disbursed.`,
+    "$15.00 is counted as spent and will not be retried. Check the task on TaskFast, then mark it checked.",
+  ]);
+});
+
 it("draws a view: banner, state, alerts, badges, task cards, sidebar", () => {
   const drawn = screen(fixtureView(), 120, NOW);
   expect(drawn.banner).toEqual({ tone: "development", text: "DEVELOPMENT · local TaskFast server · no real money" });

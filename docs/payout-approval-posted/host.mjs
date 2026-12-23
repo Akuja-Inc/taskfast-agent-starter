@@ -8,6 +8,7 @@ import { cliOutcome } from "../../dist/src/core/cli.js";
 import { runAgents } from "../../dist/src/run.js";
 
 const TASK = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
+const showUncertain = process.argv.includes("--uncertain");
 const dir = mkdtempSync(join(tmpdir(), "payout-approval-posted-"));
 cpSync(new URL("../../examples/brisk-poster", import.meta.url), join(dir, "shop"), { recursive: true });
 mkdirSync(join(dir, "shop", ".taskfast"), { recursive: true });
@@ -27,6 +28,7 @@ async function command(runtime, args, files) {
       approvals++;
       if (approvals === 1) return cliOutcome(JSON.stringify({ ok: false, error: { code: "validation", message: "validation [approval_lifetime_out_of_range]: check this machine's clock" } }), "exit 7", "", "escrow payout-approval");
       if (approvals === 2) return { outcome: "ok", data: { action: "payout_approval_recorded", task_id: TASK, escrow_id: `0x${"ab".repeat(32)}`, from: `0x${"12".repeat(20)}`, deadline: 1800129600 } };
+      if (approvals === 3 && showUncertain) return { outcome: "uncertain", error: "connection lost after the CLI sent its request" };
     }
   }
   unexpected.push(args);
@@ -50,11 +52,16 @@ try {
       faux.setResponses([attempt("saved"), fauxAssistantMessage("Approval saved. Check payment status in task_get.")]);
       await agent.operator.message({ requestId: "repair", text: "The clock is fixed. Request a fresh payout approval." });
       await agent.waitForIdle();
+      if (showUncertain) {
+        faux.setResponses([attempt("lost"), fauxAssistantMessage("I cannot confirm whether the new approval was saved.")]);
+        await agent.operator.message({ requestId: "new-approval", text: "The earlier approval expired. Request a fresh payout approval." });
+        await agent.waitForIdle();
+      }
       faux.setResponses([fauxAssistantMessage("Nothing else to do.")]);
       return agent;
     },
   });
 } finally {
   rmSync(dir, { recursive: true, force: true });
-  if (approvals !== 2 || unexpected.length) throw new Error(JSON.stringify({ approvals, unexpected }));
+  if (approvals !== (showUncertain ? 3 : 2) || unexpected.length) throw new Error(JSON.stringify({ approvals, unexpected }));
 }

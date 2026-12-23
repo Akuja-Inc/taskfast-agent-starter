@@ -29,6 +29,10 @@ const unknown = {
 
 type Reply = [stdout: string, exit?: number] | Error;
 async function exercise(...replies: Reply[]): Promise<Json[]> {
+  return (await runReplies(replies)).results;
+}
+
+async function runReplies(replies: Reply[]) {
   const dir = mkdtempSync(join(tmpdir(), "payout-approval-"));
   const runtime = { env: "local" as const, configPath: join(dir, "config.json") };
   const harness = await Harness.open(await openAgentStorage(join(dir, "state.sqlite")), { models: createModels(), registry: createRegistry() }, context);
@@ -56,7 +60,9 @@ async function exercise(...replies: Reply[]): Promise<Json[]> {
     }));
     expect(unexpected).toEqual([]);
     expect(calls).toEqual([["me"], ...replies.map(() => args)]);
-    return results;
+    const { actions } = await policy.snapshot();
+    const statuses = replies.map((_, index) => actions[`payout-approval:${T}:${index + 1}`]?.status);
+    return { results, statuses };
   } finally {
     await harness.close(context);
     rmSync(dir, { recursive: true, force: true });
@@ -64,6 +70,30 @@ async function exercise(...replies: Reply[]): Promise<Json[]> {
 }
 
 const validation = (label: string, message = "refused"): Reply => [error("validation", `validation [${label}]: ${message}`), 7];
+
+it("AGENTS.md payout approval is not payment: an incomplete CLI envelope never closes the action as done or failed", async () => {
+  const success = { ok: true, dry_run: false, data: recorded };
+  const refusal = { ok: false, error: { code: "validation", message: "validation [task_not_approved]: refused" } };
+  const broken: Reply[] = [
+    [JSON.stringify({ ...success, dry_run: undefined })],
+    [JSON.stringify({ ...success, dry_run: "false" })],
+    [JSON.stringify({ ...success, error: refusal.error })],
+    [JSON.stringify({ ...success, error: null })],
+    [JSON.stringify({ ...success, data: { ...recorded, task_id: "11111111-1111-4111-8111-111111111111" } })],
+    [JSON.stringify(success), 7],
+    [JSON.stringify({ ...refusal, ok: undefined }), 7],
+    [JSON.stringify({ ...refusal, ok: "false" }), 7],
+    [JSON.stringify({ ...refusal, error: undefined }), 7],
+    [JSON.stringify({ ...refusal, error: { ...refusal.error, message: undefined } }), 7],
+  ];
+  const { results, statuses } = await runReplies([[JSON.stringify(success)], [JSON.stringify(refusal), 7], ...broken]);
+  expect(results).toEqual([
+    { ...recorded, note: `Payout approval saved. No funds moved in this call. Wait for TaskFast to process the payout. ${check}` },
+    failed(`Only tasks in complete or disbursement_pending qualify. ${check}`),
+    ...broken.map(() => unknown),
+  ]);
+  expect(statuses).toEqual(["done", "failed", ...broken.map(() => "uncertain")]);
+}, 30_000);
 
 describe("CLI 3.1.0 payout approval", { timeout: 30_000 }, () => {
   it("records only the approval", async () => {

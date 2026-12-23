@@ -135,7 +135,14 @@ export function cliOutcome(stdout: string, failure: string | undefined, stderr =
   try {
     envelope = JSON.parse(stdout);
   } catch {}
-  if (failure === undefined && envelope?.ok === true) return { outcome: "ok", data: envelope.data ?? null, ...(payout && envelope.dry_run === true ? { dryRun: true as const } : {}) };
+  if (payout) {
+    const success = failure === undefined && envelope?.ok === true && envelope.error === undefined;
+    const refusal = envelope?.ok === false && typeof envelope.error?.code === "string" && typeof envelope.error.message === "string";
+    if (!(success && envelope?.dry_run === false) && !refusal) {
+      return success && envelope?.dry_run === true ? { outcome: "uncertain", dryRun: true } : { outcome: "uncertain" };
+    }
+  }
+  if (failure === undefined && envelope?.ok === true) return { outcome: "ok", data: envelope.data ?? null };
   const code = typeof envelope?.error?.code === "string" ? envelope.error.code : null;
   const message = (typeof envelope?.error?.message === "string" ? envelope.error.message : (failure ?? stderr).slice(0, 500) || "taskfast gave no readable result").replace(/claim_token=[^&\s"']+/g, "claim_token=***");
   const feeSent = envelope?.error?.partial?.operation === "fee_transfer";

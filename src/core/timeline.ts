@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Message, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
+import { consoleProjection } from "../console-projection.js";
 import { MESSAGE_PREFIX } from "./operator.js";
 import { SUMMARY_OPENING } from "./summary.js";
 import { UUID } from "./tools.js";
@@ -13,6 +14,7 @@ export interface Call { id: string; name: string; arguments: unknown; outcome: O
 export interface TaskRef { id: string; via: string }
 
 const EVENT_PREFIX = "Marketplace event:\n";
+const { TASK_GROUPS } = consoleProjection();
 const text = (content: UserMessage["content"] | ToolResultMessage["content"]) =>
   typeof content === "string" ? content : content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
 function parse(value: string): unknown {
@@ -64,7 +66,7 @@ function taskIds(call: Call): string[] {
     const posted = parse(call.result);
     ids.push(field(field(posted, "task"), "id"), field(posted, "task_id"), field(posted, "id"));
   }
-  return ids.filter((id): id is string => typeof id === "string" && UUID.test(id));
+  return ids.flatMap((id) => typeof id === "string" && UUID.test(id) ? [id.toLowerCase()] : []);
 }
 
 export function buildTimeline(messages: readonly Message[]): Turn[] {
@@ -96,7 +98,9 @@ export function buildTimeline(messages: readonly Message[]): Turn[] {
     if (!match) continue;
     settle(match.call, message);
     for (const id of taskIds(match.call)) {
-      if (!match.reply.tasks.some((task) => task.id === id)) match.reply.tasks.push({ id, via: match.call.name });
+      const existing = match.reply.tasks.find((task) => task.id === id);
+      if (!existing) match.reply.tasks.push({ id, via: match.call.name });
+      else if (!Object.hasOwn(TASK_GROUPS, existing.via) && Object.hasOwn(TASK_GROUPS, match.call.name)) existing.via = match.call.name;
     }
   }
   return turns;
