@@ -207,3 +207,33 @@ it("offers two or three self-running samples per role, none that wait on the own
     }
   }
 });
+
+// Every tool that puts a task under Posted, apart from the repair itself.
+const POSTED_SOURCES = ["post_task", "escrow_sign", "bid_accept", "bid_reject", "task_open", "task_edit", "task_cancel", "escrow_refund", "task_reopen", "task_approve", "task_dispute", "task_retry_fee"];
+
+it("docs/posted-order/README.md: the mixed same-reply cases cover every Posted source", () => {
+  expect(POSTED_SOURCES).toEqual(Object.keys(projection.TASK_GROUPS).filter((name) => projection.TASK_GROUPS[name] === "POSTED" && name !== "escrow_payout_approval"));
+});
+
+it.each(POSTED_SOURCES)("docs/posted-order/README.md: a task listed by %s later in the reply stays below the one a repair listed", (source) => {
+  for (const body of [recorded, refused]) {
+    for (const answer of [{ task: { id: later } }, { failed: "Approval recorded, payout approval missing." }]) {
+      const reply = (listed?: object, repaired?: object) => payoutTimeline([
+        ["task_get", { task: { id: payoutTask } }], ["escrow_payout_approval", body], [source, listed, later], ["escrow_payout_approval", repaired, later],
+      ]);
+      expect(postedEverywhere(reply()), "after A's repair").toEqual(Array(3).fill([payoutTask]));
+      expect(postedEverywhere(reply(answer)), "B listed, its repair pending").toEqual(Array(3).fill([payoutTask, later]));
+      const done = reply(answer, recorded);
+      expect(postedEverywhere(done), "B repaired").toEqual(Array(3).fill([payoutTask, later]));
+      expect(projection.taskGroups({ timeline: done })).toMatchObject({ BIDDING: [], "WORKING ON": [] });
+    }
+  }
+});
+
+it.each(POSTED_SOURCES)("docs/posted-order/README.md: a task listed by %s earlier in the reply stays above one a repair lists", (source) => {
+  for (const body of [recorded, refused]) {
+    const reply = (repaired?: object) => payoutTimeline([[source, { task: { id: later } }, later], ["task_get", { task: { id: payoutTask } }], ["escrow_payout_approval", repaired]]);
+    expect(postedEverywhere(reply()), "A's repair pending").toEqual(Array(3).fill([later]));
+    expect(postedEverywhere(reply(body)), "A repaired").toEqual(Array(3).fill([later, payoutTask]));
+  }
+});

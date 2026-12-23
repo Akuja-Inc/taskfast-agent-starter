@@ -1,6 +1,6 @@
 # Posted order after a payout repair
 
-A payout repair no longer moves a listed task to the end of **Posted**. The offline host posts task A, posts task B, then repairs A. A task listed by an earlier repair also stays above a task whose repair finishes later in the same reply.
+A payout repair no longer moves a listed task to the end of **Posted**. The offline host posts task A, posts task B, then repairs A. A task listed by an earlier repair also stays above a task that a later call in the same reply lists.
 
 | View | Before | After |
 | --- | --- | --- |
@@ -11,6 +11,6 @@ A payout repair no longer moves a listed task to the end of **Posted**. The offl
 ## Reproduce
 
 1. Run `bun run tui:test` to install the terminal client's pinned dependencies.
-2. Run `python3 docs/posted-order/capture.py before`, then `python3 docs/posted-order/capture.py after`. The capture needs Playwright Firefox, tmux, zutty, an X display and ImageMagick. Before builds a temporary copy with `src/console-projection.ts` from `80bc719`.
+2. Run `python3 docs/posted-order/capture.py before`, then `python3 docs/posted-order/capture.py after`. The capture needs Playwright Firefox, tmux, zutty, an X display, `xwininfo` and ImageMagick. Before builds a temporary copy with `src/console-projection.ts` from `80bc719`.
 
 [The offline host](host.mjs) scripts the three turns against a fake CLI. It does not reach TaskFast, unlock a wallet or move funds.
