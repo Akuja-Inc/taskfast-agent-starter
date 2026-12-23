@@ -1,3 +1,4 @@
+import { bidPageArgs } from "./bid-pages.js";
 import type { CliResult, Outcome } from "./cli.js";
 import type { AmountSource } from "./tools.js";
 import type { Limits } from "./types.js";
@@ -104,8 +105,7 @@ async function findBid(input: Record<string, unknown>, read: (args: string[]) =>
   const seen = new Set<string>();
   let cursor: string | null = null;
   for (;;) {
-    const page = cursor ? [`--cursor=${cursor}`] : [];
-    const r = await read(["task", "bids", "--limit=100", ...page, "--", String(input.task_id)]);
+    const r = await read(bidPageArgs(String(input.task_id), cursor));
     if (r.outcome !== "ok") return `could not read the bids: ${r.error ?? r.outcome}`;
     const d = r.data as BidPage;
     const bid = Array.isArray(d?.bids) ? d.bids.find((b) => b.id === input.bid_id) : undefined;
