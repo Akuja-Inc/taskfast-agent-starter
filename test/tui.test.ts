@@ -13,6 +13,7 @@ import { parseLink } from "../src/tui/link.js";
 import { consoleSession } from "../src/console-session.js";
 import { clean, filterLine, heading, listing, screen, startupScreen, visibleIds, type ListItem, type Pages } from "../src/tui/screen.js";
 import { example } from "./example.js";
+import { payoutPostedFixture, payoutTask } from "./payout-posted-fixture.js";
 
 const { parseRoster: roster, sameAgent, startupAllowed } = consoleSession({ request: async () => null, id: () => "x" });
 
@@ -61,6 +62,13 @@ function fixtureView(env: ConsoleView["env"] = "local"): ConsoleView {
     },
   };
 }
+
+it.each(["task_get", "task_claim"] as const)("docs/payout-approval-posted: the terminal shows one repair card and one Posted entry after %s", (first) => {
+  const drawn = screen({ ...fixtureView(), timeline: payoutPostedFixture(first) }, 120, NOW);
+  const via = first === "task_claim" ? "TASK_CLAIM" : "ESCROW_PAYOUT_APPROVAL";
+  expect(drawn.turns[0].replies[0].tasks).toEqual([expect.objectContaining({ id: payoutTask, via })]);
+  expect(drawn.sidebar.tasks.POSTED).toEqual([expect.objectContaining({ id: payoutTask })]);
+});
 
 it("AGENTS.md payout approval is not payment: the terminal alert keeps zero-spend and money wording distinct", () => {
   const task = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
@@ -257,7 +265,11 @@ it("names every money tool when spending is frozen", () => {
 
 it("lists tasks the newer tools touched under the group the shared table gives them", () => {
   const view = fixtureView();
-  view.timeline[0].replies[0].tasks.push({ id: "33333333-3333-4333-8333-333333333333", via: "bond_post" });
+  view.timeline.push(...buildTimeline([
+    { role: "user", content: "Post a bond.", timestamp: 3 },
+    fauxAssistantMessage([fauxToolCall("bond_post", { task_id: "33333333-3333-4333-8333-333333333333" }, { id: "bond" })], { stopReason: "toolUse" }),
+    result("bond", "bond_post", {}),
+  ]));
   const tasks = screen(view, 120, NOW).sidebar.tasks;
   expect(tasks["WORKING ON"].map((ref) => ref.id)).toEqual(["33333333-3333-4333-8333-333333333333"]);
 });

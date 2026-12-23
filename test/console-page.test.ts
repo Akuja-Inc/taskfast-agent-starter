@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { LIVE, PAGE } from "../src/console-page.js";
 import { roster as rosterOf } from "./roster.js";
+import { payoutPostedFixture, payoutTask } from "./payout-posted-fixture.js";
 
 // The page script expects a browser. A tiny fake DOM is enough to boot it and inspect
 // the timeline it renders; every node implements only what el() and icon() call.
@@ -1282,6 +1283,17 @@ it("pins queue prose below its mode even without a promotion button", () => {
 
 // gh#122: Settings shows what the agent reads, in the order the model reads it.
 const removeSquares = (page: { app: FakeNode }) => page.app.querySelectorAll('.reads-block')[2].querySelectorAll('.row-actions button').filter((button) => button.getAttribute('aria-label')!.startsWith('Remove'));
+it.each(["task_get", "task_claim"] as const)("docs/payout-approval-posted: the browser shows one repair card and one Posted entry after %s", (first) => {
+  const page = bootPage();
+  page.setView({ ...demoView(), timeline: payoutPostedFixture(first) });
+  page.render();
+  const cards = page.app.querySelectorAll(".reply .task");
+  expect(cards).toHaveLength(1);
+  expect(cards[0].textContent).toContain(first === "task_claim" ? "Claim" : "Escrow Payout Approval");
+  const posted = nodes(page.app).find((node) => node.textContent === "POSTED · 1");
+  expect(posted?.parentElement?.querySelectorAll(".task").map((card) => card.getAttribute("href"))).toEqual([`http://localhost:4000/tasks/${payoutTask}`]);
+});
+
 it("AGENTS.md payout approval is not payment: the browser alert and review draft use the payment check without claiming spend", () => {
   const task = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
   const messages = [

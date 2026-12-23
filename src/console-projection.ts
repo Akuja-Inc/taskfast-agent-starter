@@ -1,6 +1,7 @@
 import type { AgentSpec, Role } from "./core/types.js";
 
 type Env = "local" | "staging" | "prod";
+type TaskRef = { id: string; via: string };
 export interface ProjectionView {
   events: Record<string, { kind: string }>;
   queuedMessages: readonly unknown[];
@@ -8,7 +9,7 @@ export interface ProjectionView {
   actions: Record<string, { status: string; day: string; amount: number }>;
   spec: { model: string; limits?: AgentSpec["limits"] };
   host?: { wallet?: unknown; unlockFile?: boolean; stream?: string; tasks: Record<string, unknown> };
-  timeline: readonly { replies: readonly { tasks: readonly { id: string; via: string }[] }[] }[];
+  timeline: readonly { replies: readonly { tasks: readonly TaskRef[]; groupedTasks?: readonly TaskRef[] }[] }[];
 }
 
 export function consoleProjection() {
@@ -71,8 +72,8 @@ export function consoleProjection() {
     return `Payout approval is unconfirmed. This action did not spend money. Do not repeat it. Call task_get with task_id ${task} and check task.settlement.payment_status for disbursed.`;
   }
   function taskGroups(view: Pick<ProjectionView, "timeline">) {
-    const groups: Record<Group, { id: string; via: string }[]> = { POSTED: [], BIDDING: [], "WORKING ON": [] };
-    for (const turn of view.timeline) for (const reply of turn.replies) for (const ref of reply.tasks) {
+    const groups: Record<Group, TaskRef[]> = { POSTED: [], BIDDING: [], "WORKING ON": [] };
+    for (const turn of view.timeline) for (const reply of turn.replies) for (const ref of reply.groupedTasks ?? reply.tasks) {
       const group = Object.hasOwn(TASK_GROUPS, ref.via) ? TASK_GROUPS[ref.via] : undefined;
       if (group && !groups[group].some((seen) => seen.id === ref.id)) groups[group].push({ id: ref.id, via: ref.via });
     }

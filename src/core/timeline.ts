@@ -8,7 +8,7 @@ import { UUID } from "./tools.js";
 // What the console shows: each input the agent received, then its replies.
 export type TurnKind = "poll" | "event" | "operator" | "resume" | "other";
 export interface Turn { id: string; kind: TurnKind; at: number; text: string; event?: unknown; replies: Reply[]; complete?: boolean }
-export interface Reply { text: string; calls: Call[]; tasks: TaskRef[] }
+export interface Reply { text: string; calls: Call[]; tasks: TaskRef[]; groupedTasks?: TaskRef[] }
 export type Outcome = "ok" | "failed" | "uncertain" | "pending";
 export interface Call { id: string; name: string; arguments: unknown; outcome: Outcome; result?: string; error?: string; note?: string; comparable?: boolean }
 export interface TaskRef { id: string; via: string }
@@ -96,11 +96,17 @@ export function buildTimeline(messages: readonly Message[]): Turn[] {
     if (message.role !== "toolResult") continue;
     const match = calls.get(message.toolCallId);
     if (!match) continue;
-    settle(match.call, message);
-    for (const id of taskIds(match.call)) {
-      const existing = match.reply.tasks.find((task) => task.id === id);
-      if (!existing) match.reply.tasks.push({ id, via: match.call.name });
-      else if (!Object.hasOwn(TASK_GROUPS, existing.via) && Object.hasOwn(TASK_GROUPS, match.call.name)) existing.via = match.call.name;
+    const { call, reply } = match;
+    settle(call, message);
+    const group = Object.hasOwn(TASK_GROUPS, call.name) ? TASK_GROUPS[call.name] : undefined;
+    for (const id of taskIds(call)) {
+      if (group) {
+        const refs = reply.groupedTasks ??= [];
+        if (!refs.some((ref) => ref.id === id && TASK_GROUPS[ref.via] === group)) refs.push({ id, via: call.name });
+      }
+      const existing = reply.tasks.find((task) => task.id === id);
+      if (!existing) reply.tasks.push({ id, via: call.name });
+      else if (group && !Object.hasOwn(TASK_GROUPS, existing.via)) existing.via = call.name;
     }
   }
   return turns;
