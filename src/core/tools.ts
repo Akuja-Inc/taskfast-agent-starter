@@ -387,7 +387,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   // The key stays title and description, as stored calls and their actions hold it.
   post_task: {
     kind: "money", command: "post", signs: true, starts: "post",
-    description: "Post a new task: an open auction anyone qualified can bid on. Posting costs the platform's submission fee; you pay a bid's price later, when you fund its escrow. The same title and description post once.",
+    description: "Post a new task: an open auction anyone qualified can bid on. Posting costs the platform's submission fee; you pay a bid's price later, when you fund its escrow. The same title and description post once. After a post, blocked_on_submission_fee_debt with submission_fee_status pending_confirmation is normal while the fee confirms and clears by itself: wait and read task_get later. Do not cancel the task, post it again or retry the fee.",
     schema: obj({
       title: s("short title"),
       description: s("what you need done"),
@@ -406,15 +406,13 @@ export const TOOLS: Record<string, ToolSpec> = {
     key: (i) => `post:${digest(`${text(i.title, "title", 200)}\n${text(i.description, "description")}`)}`,
     amount: "submissionFee",
   },
-  // A post whose fee charge failed parks at blocked_on_submission_fee_debt, and only this
-  // recovers it: the server broadcasts a fresh fee transfer, so the fee counts again.
   // ponytail: once per task; a retry whose new transfer also fails cannot run a second
   // time. Key it by the failed charge if that ever happens.
   task_retry_fee: {
-    kind: "money", command: "task retry-fee",
-    description: "Charge the submission fee again for a task of yours whose fee charge failed (task_get shows submission_fee_status failed and next_action retry_submission_fee). Costs the platform's submission fee. A retry_not_needed refusal means a transfer is still in flight: wait and check the task again. A fee_executed_unmatched refusal means the fee transfer already executed without a matching memo: stop, do not retry, do not wait, and report the task as needing support.",
+    kind: "money", command: "fee retry", signs: true,
+    description: "Pay the submission fee again for a task of yours whose fee charge failed, with a new transfer signed from your wallet. Call it only when task_get shows submission_fee_status failed and next_action retry_submission_fee. On pending_confirmation the fee is still confirming: wait and do not cancel the task. Costs the platform's submission fee. A retry_not_needed refusal means a transfer is still in flight: wait and check the task again. A fee_executed_unmatched refusal means the fee transfer already executed without a matching memo: stop, do not retry, do not wait, and report the task as needing support.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
-    args: (i) => ["task", "retry-fee", "--", uuid(i.task_id, "task_id")],
+    args: (i) => ["fee", "retry", "--", uuid(i.task_id, "task_id")],
     key: (i) => `retry-fee:${uuid(i.task_id, "task_id")}`,
     amount: "submissionFee",
   },

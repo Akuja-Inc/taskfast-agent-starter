@@ -481,7 +481,7 @@ it("charges a failed submission fee again once, counted as the platform's fee", 
   const kit = await open();
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_retry_fee", { task_id: task })], { stopReason: "toolUse" }), fauxAssistantMessage("Retried")]);
   await run(kit.agent);
-  expect(kit.calls.filter((args) => args[1] === "retry-fee")).toEqual([["task", "retry-fee", "--", task]]);
+  expect(kit.calls.filter((args) => args[0] === "fee" || args[1] === "retry-fee")).toEqual([["fee", "retry", "--", task]]);
   expect((await kit.agent.status()).actions[`retry-fee:${task}`]).toMatchObject({ status: "done", amount: 3 });
 });
 

@@ -102,7 +102,6 @@ export function capabilityRules() {
     { command: "init", words: "account setup" },
     { command: "webhook", words: "webhooks" },
     { command: "escalate", words: "on-chain dispute signing" },
-    { command: "fee retry", words: "signed fee recovery" },
     { command: "artifact cid", words: "delivery by a pinned CID" },
     { command: "agent update-me", words: "profile limit changes" },
   ];

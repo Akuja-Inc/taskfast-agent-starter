@@ -87,7 +87,7 @@ describe("tool and CLI parity", () => {
 
   it("keeps exactly the commands no model tool may run", () => {
     expect(Object.keys(EXCLUDED)).toEqual([
-      "init", "config", "skills", "ping", "events", "webhook", "cast", "agent update-me", "escalate", "fee retry",
+      "init", "config", "skills", "ping", "events", "webhook", "cast", "agent update-me", "escalate", "task retry-fee",
       "artifact upload", "artifact delete", "artifact cid", "artifact cid-status",
       "task file add", "task file delete", "escrow refund", "bid sample download", "escrow submit-work", "escrow payout-approval",
     ]);
