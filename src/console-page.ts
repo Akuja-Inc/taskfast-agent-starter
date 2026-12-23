@@ -1174,6 +1174,7 @@ function replyBlock(reply, key, live) {
       el("span", { class: "name", text: call.name + " " + JSON.stringify(call.arguments) }),
       el("span", { style: "color:" + (call.outcome === "ok" ? "var(--ok)" : "var(--warn)"), text: call.outcome }),
       call.error ? el("div", { style: "flex-basis:100%;white-space:pre-wrap;color:var(--soft)", text: call.error }) : null,
+      call.note ? el("div", { style: "flex-basis:100%;white-space:pre-wrap", text: call.note }) : null,
       call.result !== undefined ? el("div", { class: "call-result" }, el("div", { class: "small", text: "Result" }), jsonBlock(key + "c" + c, call.result)) : null))) : null,
     reply.tasks.map(taskCard));
 }

@@ -67,6 +67,14 @@ describe("prepare", () => {
     expect(prepare("discover", { capability: "writing" }).args).toEqual(["discover", "--capability=writing"]);
   });
 
+  it("tells the model to finish an open refund with escrow_refund and takes only a whole attempt number from 1 to 100", () => {
+    expect(TOOLS.task_cancel!.description).toContain("escrow_refund");
+    expect(TOOLS.task_cancel!.description).toContain("do not cancel again");
+    for (const word of ["waiting", "executable_at", "skipped"]) expect(TOOLS.escrow_refund!.description).toContain(word);
+    for (const attempt of [0, 1.5, 101, "1", undefined]) expect(() => prepare("escrow_refund", { task_id: T, attempt }), String(attempt)).toThrow(/attempt/);
+    expect(prepare("escrow_refund", { task_id: T, attempt: 2 })).toMatchObject({ args: ["escrow", "refund", "--", T], key: `refund:${T}:2` });
+  });
+
   it("keys each write so it can run once: per task, or per task and message text", () => {
     expect(prepare("bid_create", { task_id: T, price: "40.00" }).key).toBe(`bid:${T}`);
     expect(prepare("bid_create", { task_id: T, price: "55.00" }).key).toBe(`bid:${T}`);

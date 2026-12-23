@@ -18,12 +18,19 @@ export interface CliResult {
   error?: string;
   sampleIds?: string[];
   signedTxHash?: string;
+  sentTx?: string;
+  sentStep?: "request" | "execute";
+  noSend?: true;
+  reverted?: { tx: string; step: "request" | "execute" };
   notSent?: true;
   uploadIncomplete?: true;
 }
 
 // CLI error codes that mean the request was refused before it did anything.
 const REFUSED = new Set(["usage", "auth", "missing_api_key", "rate_limited", "validation", "keystore", "signing", "config", "unimplemented", "custom_api_base"]);
+
+const PLACED = new Set([...REFUSED, "server", "network", "decode", "cancelled_refund_not_requested"]);
+const MINED_REVERT = /(?:^server: |NOT requested: server: )(refund|execute-refund) tx (0x[0-9a-fA-F]{64}) reverted on-chain/;
 
 export const resolveTaskfastBin = (named: string | undefined, base: string): string => {
   if (!named) return "taskfast";
@@ -32,7 +39,7 @@ export const resolveTaskfastBin = (named: string | undefined, base: string): str
 };
 export const taskfastBin = (): string => resolveTaskfastBin(process.env.TASKFAST_BIN, process.cwd());
 
-export const MIN_CLI = [2, 0, 0] as const;
+export const MIN_CLI = [2, 1, 0] as const;
 
 export interface TaskfastVersion { text: string; semver?: [number, number, number] }
 export function parseTaskfastVersion(stdout: string, o: { strict?: boolean } = {}): TaskfastVersion | undefined {
@@ -85,23 +92,25 @@ export const signs = (args: string[]): boolean => SIGNING_COMMANDS.has(commandPa
 // config, and a clean environment. Only signing commands receive the host's file
 // path, as one option before the positional delimiter; no password is inherited.
 export const HAND_IN_TIMEOUT_MS = 600_000;
-export const commandTimeout = (args: string[]): number => HAND_IN.has(commandPath(args)) || (commandPath(args) === "bid create" && args.some((arg) => arg.startsWith("--sample="))) ? HAND_IN_TIMEOUT_MS : 120_000;
+const CHAIN_WAIT = new Set(["task cancel", "escrow refund"]);
+export const commandTimeout = (args: string[]): number => HAND_IN.has(commandPath(args)) || CHAIN_WAIT.has(commandPath(args)) || (commandPath(args) === "bid create" && args.some((arg) => arg.startsWith("--sample="))) ? HAND_IN_TIMEOUT_MS : 120_000;
 
 export const uploadNotSent = (args: string[], result: CliResult): boolean =>
   result.outcome === "uncertain" && result.uploadIncomplete === true && (commandPath(args) === "task submit" || commandPath(args) === "task remedy") ||
   result.outcome === "uncertain" && commandPath(args) === "bid create" && args.some((arg) => arg.startsWith("--sample=")) && /^[a-z_]+: /.test(result.error ?? "") && !(result.error ?? "").includes("the bid may already exist");
 
 export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], timeoutMs = commandTimeout(args)): Promise<CliResult> {
-  let commandArgs = args;
+  const beforeOperands = (list: string[], option: string): string[] => {
+    const delimiter = list.indexOf("--");
+    const at = delimiter < 0 ? list.length : delimiter;
+    return [...list.slice(0, at), option, ...list.slice(at)];
+  };
+  let commandArgs = CHAIN_WAIT.has(commandPath(args)) ? beforeOperands(args, `--receipt-timeout=${Math.floor(timeoutMs / 2000)}s`) : args;
   if (rt.walletPasswordFile !== undefined) {
     let file: string;
     try { file = parseWalletPasswordFile(rt.walletPasswordFile); }
     catch { return Promise.resolve({ outcome: "failed", error: "config: wallet password file must be an absolute path without NUL" }); }
-    if (signs(args)) {
-      const delimiter = args.indexOf("--");
-      const at = delimiter < 0 ? args.length : delimiter;
-      commandArgs = [...args.slice(0, at), `--wallet-password-file=${file}`, ...args.slice(at)];
-    }
+    if (signs(args)) commandArgs = beforeOperands(commandArgs, `--wallet-password-file=${file}`);
   }
   try { writeArtifactFiles(agentDirectory(rt), files); }
   catch (error) { return Promise.resolve({ outcome: "failed", error: `could not write the artifact files: ${error instanceof Error ? error.message : String(error)}` }); }
@@ -129,8 +138,14 @@ export function cliOutcome(stdout: string, failure: string | undefined, stderr =
   const outcome: Outcome = code && REFUSED.has(code) && !feeSent ? "failed" : "uncertain";
   const ids = envelope?.error?.sample_ids;
   const hash = envelope?.error?.partial?.signed_tx_hash;
-  const signedTxHash = code === "handed_in_clock_not_started" && typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash) ? hash : undefined;
+  const sentTx = typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash) ? hash : undefined;
+  const signedTxHash = code === "handed_in_clock_not_started" || code === "cancelled_refund_not_requested" ? sentTx : undefined;
+  const revert = code !== null && PLACED.has(code) && hash === undefined ? MINED_REVERT.exec(message) : null;
+  const reverted = revert ? { tx: revert[2]!, step: revert[1] === "refund" ? "request" as const : "execute" as const } : undefined;
+  const noSend = code !== null && PLACED.has(code) && hash === undefined && !/reverted on-chain|UNCONFIRMED/.test(message);
+  const operation = envelope?.error?.partial?.operation;
+  const sentStep = !sentTx ? undefined : operation === "refund" ? "request" as const : operation === "execute_refund" ? "execute" as const : undefined;
   const uploadIncomplete = code === "upload_not_completed" && envelope?.error?.partial?.signed_tx_hash === undefined;
   const text = code ? `${code}: ${message}` : message;
-  return { outcome, error: signedTxHash ? `${text} (signed_tx_hash: ${signedTxHash})` : text, ...(signedTxHash ? { signedTxHash } : {}), ...(uploadIncomplete ? { uploadIncomplete: true as const } : {}), ...(Array.isArray(ids) ? { sampleIds: ids.filter((id): id is string => typeof id === "string") } : {}) };
+  return { outcome, error: signedTxHash ? `${text} (signed_tx_hash: ${signedTxHash})` : text, ...(signedTxHash ? { signedTxHash } : {}), ...(sentTx ? { sentTx } : {}), ...(sentStep ? { sentStep } : {}), ...(reverted ? { reverted } : {}), ...(noSend ? { noSend: true as const } : {}), ...(uploadIncomplete ? { uploadIncomplete: true as const } : {}), ...(Array.isArray(ids) ? { sampleIds: ids.filter((id): id is string => typeof id === "string") } : {}) };
 }

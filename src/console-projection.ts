@@ -25,7 +25,7 @@ export function consoleProjection() {
   type Group = "POSTED" | "BIDDING" | "WORKING ON";
   const TASK_GROUPS: Record<string, Group> = {
     post_task: "POSTED", escrow_sign: "POSTED", bid_accept: "POSTED", bid_reject: "POSTED", task_open: "POSTED", task_edit: "POSTED",
-    task_cancel: "POSTED", task_reopen: "POSTED", task_approve: "POSTED", task_dispute: "POSTED", task_retry_fee: "POSTED",
+    task_cancel: "POSTED", escrow_refund: "POSTED", task_reopen: "POSTED", task_approve: "POSTED", task_dispute: "POSTED", task_retry_fee: "POSTED",
     bid_create: "BIDDING", bid_cancel: "BIDDING",
     task_claim: "WORKING ON", task_submit: "WORKING ON", bond_post: "WORKING ON", task_remedy: "WORKING ON", task_refuse: "WORKING ON", task_abort: "WORKING ON", task_concede: "WORKING ON",
   };

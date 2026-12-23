@@ -3350,3 +3350,13 @@ it("AGENTS.md console styles: the page adds no color outside the existing tokens
   // The one new color rule PAID needs is a token.
   expect(style).toContain(".convhead .titleline .tag.ok { background: var(--ok); }");
 });
+
+it("shows the next step on a failed refund card when the model writes no text after it", () => {
+  const next = "Nothing was sent. Fix the error, then call escrow_refund with attempt 1.";
+  const page = bootPage(); page.setView(demoView()); page.render();
+  const turn = { id: "refund-turn", kind: "poll", at: 123, text: "Check", replies: [{ text: "", calls: [{ id: "f", name: "escrow_refund", arguments: {}, outcome: "failed", error: "keystore: locked", note: next }], tasks: [] }] };
+  page.acceptView({ ...demoView(), timeline: [turn] });
+  nodes(page.app).find((node) => node.getAttribute("class")?.split(" ").includes("calls-chip"))!.listeners.click![0]!({});
+  expect(page.app.textContent).toContain("keystore: locked");
+  expect(page.app.textContent).toContain(next);
+});

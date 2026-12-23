@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync, truncateSync, utimesSync, symlinkSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi, describe } from "vitest";
 import { HAND_IN_TIMEOUT_MS, commandTimeout, uploadNotSent, atLeast, cliOutcome, commandPath, exactCommand, parseTaskfastVersion, resolveTaskfastBin, runCli, signs, stageArtifacts, type Command } from "./cli.js";
 import type { Command as PolicyCommand } from "./policy.js";
 import { SAMPLES } from "../../test/cli-parity.js";
@@ -212,11 +212,23 @@ it("signs exactly the tools that declare it, a dry run included, and nothing int
     if (tool.kind === "memory" || tool.kind === "ask") continue;
     for (const input of [SAMPLES[name]].flat()) expect(signs(tool.args(input as never)), name).toBe(tool.signs === true);
   }
-  expect(Object.entries(TOOLS).filter(([, tool]) => tool.signs).map(([name]) => name).sort()).toEqual(["bond_post", "escrow_sign", "post_task", "settle", "task_approve", "task_remedy", "task_retry_fee", "task_submit"]);
+  expect(Object.entries(TOOLS).filter(([, tool]) => tool.signs).map(([name]) => name).sort()).toEqual(["bond_post", "escrow_refund", "escrow_sign", "post_task", "settle", "task_approve", "task_cancel", "task_remedy", "task_retry_fee", "task_submit"]);
   expect(signs(["bond", "post", "--dry-run", "--", TASK])).toBe(true);
   expect(signs(["cast", "call", "--", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"])).toBe(false);
   expect(signs(["artifact", "delete", "--", TASK, TASK])).toBe(false);
+  expect(signs(["escrow", "refund", "--dry-run", "--", TASK])).toBe(true);
   expect(signs(["escalate", "sign", "--", TASK])).toBe(false);
+});
+
+describe("AGENTS.md, One CLI child per command: only PATH, HOME and TASKFAST_CONFIG in its environment", () => {
+  it("passes the unlock file to task cancel before the operand delimiter", async () => {
+    const runtime = commandFixture();
+    writeFileSync(runtime.walletPasswordFile, "pw");
+    const result = await runCli(runtime, TOOLS.task_cancel!.args({ task_id: TASK }));
+    expect(result.outcome).toBe("ok");
+    expect((result.data as { args: string[] }).args).toEqual(["--env", "local", "task", "cancel", "--receipt-timeout=300s", `--wallet-password-file=${runtime.walletPasswordFile}`, "--", TASK]);
+    expect((result.data as { environmentNames: string[] }).environmentNames).toEqual(["HOME", "PATH", "TASKFAST_CONFIG"]);
+  });
 });
 
 it("passes the unlock file to bond post whose operand is a lowercase hyphenated word, without --", async () => {
@@ -331,6 +343,24 @@ it("carries a valid review-clock hash on the result and in its error text, and d
   }
   const other = JSON.stringify({ ok: false, error: { code: "network", message: "boom", partial: { signed_tx_hash: hash } } });
   expect(cliOutcome(other, "exit 1").signedTxHash).toBeUndefined();
+});
+
+it("keeps a cancel whose refund was not requested uncertain and passes on the CLI's text and signed hash", () => {
+  const hash = `0x${"ab".repeat(32)}`;
+  const command = `\`taskfast escrow refund ${TASK}\``;
+  const notRequested = `task ${TASK} IS cancelled (the server accepted it), but the refund was NOT requested: keystore: locked. Do not cancel again. Retry only this step: ${command} (safe to run more than once)`;
+  const unconfirmed = `task ${TASK} IS cancelled (the server accepted it), but the refund request is UNCONFIRMED: a transaction was signed. Do not cancel again; check that transaction before any retry of ${command}`;
+  const envelope = (message: string, partial?: unknown) => JSON.stringify({ ok: false, error: { code: "cancelled_refund_not_requested", message, partial } });
+  expect(cliOutcome(envelope(notRequested), "exit 10")).toEqual({ outcome: "uncertain", error: `cancelled_refund_not_requested: ${notRequested}`, noSend: true });
+  expect(cliOutcome(envelope(unconfirmed, { signed_tx_hash: hash }), "exit 10")).toEqual({ outcome: "uncertain", error: `cancelled_refund_not_requested: ${unconfirmed} (signed_tx_hash: ${hash})`, signedTxHash: hash, sentTx: hash });
+  expect(cliOutcome(JSON.stringify({ ok: false, error: { code: "server", message: "receipt not seen", partial: { operation: "refund", signed_tx_hash: hash } } }), "exit 4")).toEqual({ outcome: "uncertain", error: "server: receipt not seen", sentTx: hash, sentStep: "request" });
+  expect(cliOutcome("", "killed").noSend).toBeUndefined();
+});
+
+it("gives task cancel and escrow refund the time a chain confirmation needs", () => {
+  expect(commandTimeout(["task", "cancel", "--", TASK])).toBe(600_000);
+  expect(commandTimeout(["escrow", "refund", "--", TASK])).toBe(600_000);
+  expect(commandTimeout(["task", "approve", "--", TASK])).toBe(120_000);
 });
 
 it("gives submit and remedy more time than the CLI's three-minute confirmation wait, and other commands the default", () => {
