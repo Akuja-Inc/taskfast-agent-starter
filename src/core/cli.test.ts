@@ -347,8 +347,10 @@ it("keeps a cancel whose refund was not requested uncertain and passes on the CL
   const notRequested = `task ${TASK} IS cancelled (the server accepted it), but the refund was NOT requested: keystore: locked. Do not cancel again. Retry only this step: ${command} (safe to run more than once)`;
   const unconfirmed = `task ${TASK} IS cancelled (the server accepted it), but the refund request is UNCONFIRMED: a transaction was signed. Do not cancel again; check that transaction before any retry of ${command}`;
   const envelope = (message: string, partial?: unknown) => JSON.stringify({ ok: false, error: { code: "cancelled_refund_not_requested", message, partial } });
-  expect(cliOutcome(envelope(notRequested), "exit 10")).toEqual({ outcome: "uncertain", error: `cancelled_refund_not_requested: ${notRequested}` });
-  expect(cliOutcome(envelope(unconfirmed, { signed_tx_hash: hash }), "exit 10")).toEqual({ outcome: "uncertain", error: `cancelled_refund_not_requested: ${unconfirmed} (signed_tx_hash: ${hash})`, signedTxHash: hash });
+  expect(cliOutcome(envelope(notRequested), "exit 10")).toEqual({ outcome: "uncertain", error: `cancelled_refund_not_requested: ${notRequested}`, noSend: true });
+  expect(cliOutcome(envelope(unconfirmed, { signed_tx_hash: hash }), "exit 10")).toEqual({ outcome: "uncertain", error: `cancelled_refund_not_requested: ${unconfirmed} (signed_tx_hash: ${hash})`, signedTxHash: hash, sentTx: hash });
+  expect(cliOutcome(JSON.stringify({ ok: false, error: { code: "server", message: "receipt not seen", partial: { operation: "refund", signed_tx_hash: hash } } }), "exit 4")).toEqual({ outcome: "uncertain", error: "server: receipt not seen", sentTx: hash });
+  expect(cliOutcome("", "killed").noSend).toBeUndefined();
 });
 
 it("gives task cancel and escrow refund the time a chain confirmation needs", () => {
