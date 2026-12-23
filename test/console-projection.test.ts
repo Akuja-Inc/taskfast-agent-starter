@@ -237,3 +237,23 @@ it.each(POSTED_SOURCES)("docs/posted-order/README.md: a task listed by %s earlie
     expect(postedEverywhere(reply(body)), "A repaired").toEqual(Array(3).fill([later, payoutTask]));
   }
 });
+
+it("docs/posted-order/README.md: a repaired card keeps its place when an unrecorded approval and its repair list a second task", () => {
+  const unrecorded = { failed: "Approval recorded, payout approval missing." };
+  for (const body of [recorded, refused]) {
+    const reply = (approval?: object, repair?: object) => payoutTimeline([
+      ["task_get", { task: { id: payoutTask } }], ["escrow_payout_approval", body], ["task_approve", approval, later], ["escrow_payout_approval", repair, later],
+    ]);
+    expect(postedEverywhere(reply()), "after A's repair").toEqual(Array(3).fill([payoutTask]));
+    expect(postedEverywhere(reply(unrecorded)), "after B's approval").toEqual(Array(3).fill([payoutTask, later]));
+    expect(postedEverywhere(reply(unrecorded, recorded)), "after B's repair").toEqual(Array(3).fill([payoutTask, later]));
+  }
+});
+
+it("docs/posted-order/README.md: a repaired card keeps its place when the same reply then posts a task", () => {
+  for (const body of [recorded, refused]) {
+    const reply = (posted?: object) => payoutTimeline([["escrow_payout_approval", body], ["post_task", posted, later]]);
+    expect(postedEverywhere(reply()), "after the repair").toEqual(Array(3).fill([payoutTask]));
+    expect(postedEverywhere(reply({ task: { id: later } })), "after the post").toEqual(Array(3).fill([payoutTask, later]));
+  }
+});

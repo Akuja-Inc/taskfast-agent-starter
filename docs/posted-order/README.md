@@ -1,6 +1,8 @@
 # Posted order after a payout repair
 
-A payout repair no longer moves a listed task to the end of **Posted**. The offline host posts task A, posts task B, then repairs A. A task listed by an earlier repair also stays above a task that a later call in the same reply lists.
+A card keeps its place after it first appears in **Posted**, whichever tool lists or refreshes it. A payout repair no longer moves a listed task to the end. The offline host posts task A, posts task B, then repairs A.
+
+The screenshots show these three separate turns only. They do not show two calls in one reply. `test/console-projection.test.ts` covers the same-reply orders.
 
 | View | Before | After |
 | --- | --- | --- |
