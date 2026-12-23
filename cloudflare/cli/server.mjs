@@ -13,10 +13,12 @@ const MAX_BODY = 2 * 1024 * 1024;
 const TIMEOUT_MS = 120_000;
 const HAND_IN_TIMEOUT_MS = 600_000;
 const LONG = new Set(["task submit", "task remedy", "task cancel", "escrow refund"]);
-export const timeoutFor = (args) => {
+const CHAIN_WAIT = new Set(["task cancel", "escrow refund"]);
+const commandOf = (args) => {
   const at = args[0] === "--env" ? 2 : 0;
-  return LONG.has(`${args[at]} ${args[at + 1]}`) ? HAND_IN_TIMEOUT_MS : TIMEOUT_MS;
+  return `${args[at]} ${args[at + 1]}`;
 };
+export const timeoutFor = (args) => (LONG.has(commandOf(args)) ? HAND_IN_TIMEOUT_MS : TIMEOUT_MS);
 const text = (value, max) => typeof value === "string" && value.length <= max;
 
 export function valid(body) {
@@ -32,7 +34,7 @@ function artifact(file) {
     && /^\.pi-state\/artifacts\/[\w-]+\/[0-9a-f]+\/[\w.-]+$/.test(file.path) && !file.path.split("/").includes("..");
 }
 
-function run({ args, config, keystore, password, files = [] }) {
+export function run({ args, config, keystore, password, files = [] }, bin = "/usr/local/bin/taskfast") {
   const home = mkdtempSync(join(tmpdir(), "taskfast-"));
   const dir = join(home, ".taskfast");
   mkdirSync(dir, { mode: 0o700 });
@@ -42,20 +44,23 @@ function run({ args, config, keystore, password, files = [] }) {
     mkdirSync(join(home, dirname(file.path)), { recursive: true, mode: 0o700 });
     writeFileSync(join(home, file.path), Buffer.from(file.base64, "base64"), { mode: 0o600 });
   }
-  let argv = args;
+  const beforeOperands = (list, option) => {
+    const delimiter = list.indexOf("--");
+    const at = delimiter < 0 ? list.length : delimiter;
+    return [...list.slice(0, at), option, ...list.slice(at)];
+  };
+  let argv = CHAIN_WAIT.has(commandOf(args)) ? beforeOperands(args, `--receipt-timeout=${Math.floor(timeoutFor(args) / 2000)}s`) : args;
   if (keystore !== undefined) {
     // The kit's layout: keystore_path is .taskfast/wallet.json, relative to the folder.
     writeFileSync(join(dir, "wallet.json"), keystore, { mode: 0o600 });
     const passwordFile = join(dir, "wallet-password");
     writeFileSync(passwordFile, password, { mode: 0o400 });
     // As src/core/cli.ts does it: one option before the positional delimiter.
-    const delimiter = args.indexOf("--");
-    const at = delimiter < 0 ? args.length : delimiter;
-    argv = [...args.slice(0, at), `--wallet-password-file=${passwordFile}`, ...args.slice(at)];
+    argv = beforeOperands(argv, `--wallet-password-file=${passwordFile}`);
   }
   return new Promise((resolve) => {
     // The same child environment as src/core/cli.ts: PATH, HOME and TASKFAST_CONFIG only.
-    execFile("/usr/local/bin/taskfast", argv, { cwd: home, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: home, TASKFAST_CONFIG: configPath }, timeout: timeoutFor(args), maxBuffer: 8 << 20 }, (error, stdout, stderr) => {
+    execFile(bin, argv, { cwd: home, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: home, TASKFAST_CONFIG: configPath }, timeout: timeoutFor(args), maxBuffer: 8 << 20 }, (error, stdout, stderr) => {
       rmSync(home, { recursive: true, force: true });
       resolve({ stdout, stderr: stderr.slice(0, 2000), ...(error ? { failure: error.message.slice(0, 500) } : {}) });
     });

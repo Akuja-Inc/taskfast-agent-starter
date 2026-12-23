@@ -226,7 +226,7 @@ describe("AGENTS.md, One CLI child per command: only PATH, HOME and TASKFAST_CON
     writeFileSync(runtime.walletPasswordFile, "pw");
     const result = await runCli(runtime, TOOLS.task_cancel!.args({ task_id: TASK }));
     expect(result.outcome).toBe("ok");
-    expect((result.data as { args: string[] }).args).toEqual(["--env", "local", "task", "cancel", `--wallet-password-file=${runtime.walletPasswordFile}`, "--", TASK]);
+    expect((result.data as { args: string[] }).args).toEqual(["--env", "local", "task", "cancel", "--receipt-timeout=300s", `--wallet-password-file=${runtime.walletPasswordFile}`, "--", TASK]);
     expect((result.data as { environmentNames: string[] }).environmentNames).toEqual(["HOME", "PATH", "TASKFAST_CONFIG"]);
   });
 });

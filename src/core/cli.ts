@@ -96,16 +96,17 @@ export const uploadNotSent = (args: string[], result: CliResult): boolean =>
   result.outcome === "uncertain" && commandPath(args) === "bid create" && args.some((arg) => arg.startsWith("--sample=")) && /^[a-z_]+: /.test(result.error ?? "") && !(result.error ?? "").includes("the bid may already exist");
 
 export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], timeoutMs = commandTimeout(args)): Promise<CliResult> {
-  let commandArgs = args;
+  const beforeOperands = (list: string[], option: string): string[] => {
+    const delimiter = list.indexOf("--");
+    const at = delimiter < 0 ? list.length : delimiter;
+    return [...list.slice(0, at), option, ...list.slice(at)];
+  };
+  let commandArgs = CHAIN_WAIT.has(commandPath(args)) ? beforeOperands(args, `--receipt-timeout=${Math.floor(timeoutMs / 2000)}s`) : args;
   if (rt.walletPasswordFile !== undefined) {
     let file: string;
     try { file = parseWalletPasswordFile(rt.walletPasswordFile); }
     catch { return Promise.resolve({ outcome: "failed", error: "config: wallet password file must be an absolute path without NUL" }); }
-    if (signs(args)) {
-      const delimiter = args.indexOf("--");
-      const at = delimiter < 0 ? args.length : delimiter;
-      commandArgs = [...args.slice(0, at), `--wallet-password-file=${file}`, ...args.slice(at)];
-    }
+    if (signs(args)) commandArgs = beforeOperands(commandArgs, `--wallet-password-file=${file}`);
   }
   try { writeArtifactFiles(agentDirectory(rt), files); }
   catch (error) { return Promise.resolve({ outcome: "failed", error: `could not write the artifact files: ${error instanceof Error ? error.message : String(error)}` }); }
