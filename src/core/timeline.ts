@@ -3,7 +3,6 @@ import type { Message, ToolResultMessage, UserMessage } from "@earendil-works/pi
 import { consoleProjection } from "../console-projection.js";
 import { MESSAGE_PREFIX } from "./operator.js";
 import { SUMMARY_OPENING } from "./summary.js";
-import { UUID } from "./tools.js";
 
 // What the console shows: each input the agent received, then its replies.
 export type TurnKind = "poll" | "event" | "operator" | "resume" | "other";
@@ -11,10 +10,10 @@ export interface Turn { id: string; kind: TurnKind; at: number; text: string; ev
 export interface Reply { text: string; calls: Call[]; tasks: TaskRef[] }
 export type Outcome = "ok" | "failed" | "uncertain" | "pending";
 export interface Call { id: string; name: string; arguments: unknown; outcome: Outcome; result?: string; error?: string; note?: string; comparable?: boolean }
-export interface TaskRef { id: string; via: string; payoutApproval?: true; claimOutcome?: "ok" | "failed" }
+export interface TaskRef { id: string; via: string }
 
 const EVENT_PREFIX = "Marketplace event:\n";
-const { TASK_GROUPS } = consoleProjection();
+const { taskUuid, callTaskIds } = consoleProjection();
 const text = (content: UserMessage["content"] | ToolResultMessage["content"]) =>
   typeof content === "string" ? content : content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
 function parse(value: string): unknown {
@@ -22,8 +21,6 @@ function parse(value: string): unknown {
 }
 const field = (value: unknown, key: string): unknown =>
   typeof value === "object" && value !== null && key in value ? (value as Record<string, unknown>)[key] : undefined;
-
-const taskUuid = (id: unknown): string | undefined => typeof id === "string" && UUID.test(id) ? id.toLowerCase() : undefined;
 
 function classify(whole: string): Pick<Turn, "kind" | "text" | "event" | "eventTaskId"> {
   // A new conversation's first input starts with the open-work summary, which has no blank line; the input follows it.
@@ -66,15 +63,6 @@ function settle(call: Call, message: ToolResultMessage): void {
     if (typeof note === "string") call.note = note;
   }
 }
-function taskIds(call: Call): string[] {
-  const ids = [field(call.arguments, "task_id")];
-  if (call.name === "post_task" && call.result) {
-    const posted = parse(call.result);
-    ids.push(field(field(posted, "task"), "id"), field(posted, "task_id"), field(posted, "id"));
-  }
-  return ids.map(taskUuid).filter((id) => id !== undefined);
-}
-
 export function buildTimeline(messages: readonly Message[]): Turn[] {
   const turns: Turn[] = [];
   const calls = new Map<string, { call: Call; reply: Reply }>();
@@ -104,15 +92,8 @@ export function buildTimeline(messages: readonly Message[]): Turn[] {
     if (!match) continue;
     const { call, reply } = match;
     settle(call, message);
-    for (const id of taskIds(call)) {
-      const existing = reply.tasks.find((task) => task.id === id);
-      const ref: TaskRef = existing ?? { id, via: call.name };
-      if (!existing) reply.tasks.push(ref);
-      else if (call.name === "escrow_payout_approval") {
-        if (!Object.hasOwn(TASK_GROUPS, ref.via)) ref.via = call.name;
-        else if (ref.via !== call.name) ref.payoutApproval = true;
-      }
-      if (call.name === "task_claim" && (call.outcome === "ok" || (call.outcome === "failed" && ref.claimOutcome !== "ok"))) ref.claimOutcome = call.outcome;
+    for (const id of callTaskIds(call)) {
+      if (!reply.tasks.some((task) => task.id === id)) reply.tasks.push({ id, via: call.name });
     }
   }
   return turns;

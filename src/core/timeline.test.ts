@@ -82,7 +82,7 @@ it("docs/payout-approval-posted: one reply that reads and repairs shows one card
     const before = structuredClone(messages);
     const timeline = buildTimeline(messages);
     const ref = { id, via: tool };
-    expect(timeline[0].replies[0].tasks).toEqual([ref]);
+    expect(timeline[0].replies[0].tasks).toEqual([{ id, via: "task_get" }]);
     expect(consoleProjection().taskGroups({ timeline })).toEqual({ POSTED: [ref], BIDDING: [], "WORKING ON": [] });
     expect(messages).toEqual(before);
   }

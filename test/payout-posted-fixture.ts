@@ -7,18 +7,48 @@ const result = (id: string, toolName: string, data: object): ToolResultMessage =
   role: "toolResult", toolCallId: id, toolName, content: [{ type: "text", text: JSON.stringify(data) }], isError: false, timestamp: 2,
 });
 
-export const payoutPostedFixture = (first: "task_get" | "task_claim" | "escrow_refund", options: { reverse?: boolean; claimed?: boolean; uppercaseEvent?: boolean; refundOnly?: boolean; separate?: boolean } = {}) => {
+type FixtureCall = readonly [name: string, body?: object];
+type Layout = { reverse?: boolean; separate?: boolean; uppercaseEvent?: boolean };
+
+export function payoutTimeline(pair: readonly FixtureCall[], options: Layout = {}) {
+  const ordered = options.reverse ? [...pair].reverse() : pair;
+  const id = options.uppercaseEvent ? payoutTask.toUpperCase() : payoutTask;
+  const replies = (specs: readonly FixtureCall[], start: number) => [
+    fauxAssistantMessage(specs.map(([name], i) => fauxToolCall(name, { task_id: id }, { id: String(start + i) })), { stopReason: "toolUse" }),
+    ...specs.flatMap(([name, data], i) => data === undefined ? [] : [result(String(start + i), name, data)]),
+  ];
+  return buildTimeline([
+    { role: "user", content: options.uppercaseEvent ? `Marketplace event:\n${JSON.stringify({ event: "payout_approval_required", task_id: id })}` : "Check the payout approval.", timestamp: 1 },
+    ...(options.separate ? ordered.flatMap((call, i) => replies([call], i)) : replies(ordered, 0)),
+  ]);
+}
+
+export const payoutGroupingCases = [
+  { name: "successful bid", calls: [["bid_create", { bid: {} }]], bidding: 1, working: 0 },
+  { name: "successful submit", calls: [["task_submit", { task: {} }]], bidding: 0, working: 1 },
+  { name: "successful claim", calls: [["task_claim", { task: {} }]], bidding: 0, working: 1 },
+  { name: "uncertain claim", calls: [["task_claim", { uncertain: "Reply lost." }]], bidding: 0, working: 1 },
+  { name: "pending claim", calls: [["task_claim"]], bidding: 0, working: 1 },
+  { name: "refused claim", calls: [["task_claim", { failed: "Only the worker can claim." }]], bidding: 0, working: 0 },
+  { name: "no other call", calls: [], bidding: 0, working: 0 },
+  { name: "refund only", calls: [["task_get", {}], ["escrow_refund", { action: "refund_submitted" }]], refundOnly: true, bidding: 0, working: 0 },
+] as const satisfies readonly { name: string; calls: readonly FixtureCall[]; refundOnly?: true; bidding: number; working: number }[];
+
+type GroupingCase = typeof payoutGroupingCases[number];
+export function payoutGroupingLayouts(row: GroupingCase) {
+  const refundOnly = "refundOnly" in row;
+  const calls: readonly FixtureCall[] = refundOnly ? row.calls : [...row.calls, ["escrow_payout_approval", { failed: "Approval refused." }]];
+  return [false, true].flatMap((separate) => [false, true].map((reverse) => ({
+    label: `separate=${separate}, reverse=${reverse}`,
+    timeline: payoutTimeline(calls, { separate, reverse }),
+    groups: { POSTED: refundOnly && !separate && !reverse ? 0 : 1, BIDDING: row.bidding, "WORKING ON": row.working },
+  })));
+}
+
+export const payoutPostedFixture = (first: "task_get" | "task_claim" | "escrow_refund", options: Layout & { claimed?: boolean; refundOnly?: boolean } = {}) => {
   const body = first === "task_get" || options.claimed ? { task: { id: payoutTask } }
     : first === "escrow_refund" ? { action: "refund_submitted" } : { refused: "Only the worker can claim this task." };
   const pair = options.refundOnly ? [["task_get", { task: { id: payoutTask } }], ["escrow_refund", { action: "refund_submitted" }]] as const
     : [[first, body], ["escrow_payout_approval", { action: "payout_approval_recorded", task_id: payoutTask }]] as const;
-  const ordered = options.reverse ? [...pair].reverse() : pair;
-  const id = options.uppercaseEvent ? payoutTask.toUpperCase() : payoutTask;
-  const calls = ordered.map(([name], i) => fauxToolCall(name, { task_id: id }, { id: String(i) }));
-  const results = ordered.map(([name, data], i) => result(String(i), name, data));
-  const reply = (parts: typeof calls) => fauxAssistantMessage(parts, { stopReason: "toolUse" });
-  return buildTimeline([
-    { role: "user", content: options.uppercaseEvent ? `Marketplace event:\n${JSON.stringify({ event: "payout_approval_required", task_id: id })}` : "Check the payout approval.", timestamp: 1 },
-    ...(options.separate ? calls.flatMap((call, i) => [reply([call]), results[i]!]) : [reply(calls), ...results]),
-  ]);
+  return payoutTimeline(pair, options);
 };

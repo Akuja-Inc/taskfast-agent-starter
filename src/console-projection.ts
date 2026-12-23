@@ -1,7 +1,8 @@
 import type { AgentSpec, Role } from "./core/types.js";
 
 type Env = "local" | "staging" | "prod";
-type TaskRef = { id: string; via: string; payoutApproval?: true; claimOutcome?: "ok" | "failed" };
+type TaskRef = { id: string; via: string };
+type TaskCall = { name: string; arguments: unknown; outcome: string; result?: string };
 export interface ProjectionView {
   events: Record<string, { kind: string }>;
   queuedMessages: readonly unknown[];
@@ -9,7 +10,7 @@ export interface ProjectionView {
   actions: Record<string, { status: string; day: string; amount: number }>;
   spec: { model: string; limits?: AgentSpec["limits"] };
   host?: { wallet?: unknown; unlockFile?: boolean; stream?: string; tasks: Record<string, unknown> };
-  timeline: readonly { replies: readonly { tasks: readonly TaskRef[] }[] }[];
+  timeline: readonly { replies: readonly { tasks: readonly TaskRef[]; calls: readonly TaskCall[] }[] }[];
 }
 
 export function consoleProjection() {
@@ -42,6 +43,17 @@ export function consoleProjection() {
   } as const;
   const WEB = { local: "http://localhost:4000", staging: "https://staging.taskfast.app", prod: "https://taskfast.app" } as const;
   const field = (value: unknown, key: string): unknown => (typeof value === "object" && value !== null ? (value as Record<string, unknown>)[key] : undefined);
+  const taskUuid = (id: unknown): string | undefined => typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? id.toLowerCase() : undefined;
+  function callTaskIds(call: TaskCall): string[] {
+    const ids = [field(call.arguments, "task_id")];
+    if (call.name === "post_task" && call.result) {
+      try {
+        const posted: unknown = JSON.parse(call.result);
+        ids.push(field(field(posted, "task"), "id"), field(posted, "task_id"), field(posted, "id"));
+      } catch {}
+    }
+    return ids.map(taskUuid).filter((id) => id !== undefined);
+  }
   const money = (n: unknown) => "$" + Number(n || 0).toFixed(2);
   function usdc(wallet: unknown): string {
     const raw = field(field(wallet, "balance"), "available_balance");
@@ -73,17 +85,19 @@ export function consoleProjection() {
   }
   function taskGroups(view: Pick<ProjectionView, "timeline">) {
     const groups: Record<Group, TaskRef[]> = { POSTED: [], BIDDING: [], "WORKING ON": [] };
-    const refs = view.timeline.flatMap((turn) => turn.replies.flatMap((reply) => reply.tasks));
-    const isRepair = (ref: TaskRef) => ref.payoutApproval || ref.via === "escrow_payout_approval";
-    const repairs = new Set(refs.filter(isRepair).map((ref) => ref.id));
+    const replies = view.timeline.flatMap((turn) => turn.replies);
+    const calls = replies.flatMap((reply) => reply.calls);
+    const repair = "escrow_payout_approval";
+    const repairs = new Set(calls.filter((call) => call.name === repair).flatMap(callTaskIds));
     const add = (id: string, via: string) => {
       const group = Object.hasOwn(TASK_GROUPS, via) ? TASK_GROUPS[via] : undefined;
       if (group && !groups[group].some((seen) => seen.id === id)) groups[group].push({ id, via });
     };
-    for (const ref of refs) {
-      const via = ref.payoutApproval && TASK_GROUPS[ref.via] !== "POSTED" ? "escrow_payout_approval" : ref.via;
-      if (via !== "task_claim" || ref.claimOutcome !== "failed" || !repairs.has(ref.id)) add(ref.id, via);
-      if (isRepair(ref) && ref.claimOutcome === "ok") add(ref.id, "task_claim");
+    for (const reply of replies) for (const ref of reply.tasks) if (!repairs.has(ref.id)) add(ref.id, ref.via);
+    for (const id of repairs) add(id, repair);
+    if (repairs.size) for (const call of calls) {
+      if (!Object.hasOwn(TASK_GROUPS, call.name) || call.name === repair || (call.name === "task_claim" && call.outcome === "failed")) continue;
+      for (const id of callTaskIds(call)) if (repairs.has(id)) add(id, call.name);
     }
     return groups;
   }
@@ -117,6 +131,6 @@ export function consoleProjection() {
     MONEY_TOOLS, MONEY_LABELS, frozen, TASK_GROUPS, UNGROUPED, ORDER_SAMPLES,
     banner: (env: Env) => BANNER[env],
     taskLink: (env: Env, id: string) => `${WEB[env]}/tasks/${encodeURIComponent(id)}`,
-    money, usdc, waiting, spend, readiness, payoutApprovalAlert, taskGroups, taskParts, turnKey, replyKey, rowKey, specBody, mentionsMoney,
+    money, usdc, waiting, spend, readiness, payoutApprovalAlert, taskGroups, taskParts, taskUuid, callTaskIds, turnKey, replyKey, rowKey, specBody, mentionsMoney,
   };
 }

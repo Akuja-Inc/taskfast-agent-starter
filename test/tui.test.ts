@@ -13,7 +13,7 @@ import { parseLink } from "../src/tui/link.js";
 import { consoleSession } from "../src/console-session.js";
 import { clean, filterLine, heading, listing, screen, startupScreen, visibleIds, type ListItem, type Pages } from "../src/tui/screen.js";
 import { example } from "./example.js";
-import { payoutPostedFixture, payoutTask } from "./payout-posted-fixture.js";
+import { payoutGroupingCases, payoutGroupingLayouts, payoutPostedFixture, payoutTask } from "./payout-posted-fixture.js";
 
 const { parseRoster: roster, sameAgent, startupAllowed } = consoleSession({ request: async () => null, id: () => "x" });
 
@@ -65,21 +65,22 @@ function fixtureView(env: ConsoleView["env"] = "local"): ConsoleView {
 
 it.each(["task_get", "task_claim"] as const)("docs/payout-approval-posted: the terminal shows one repair card and one Posted entry after %s", (first) => {
   const drawn = screen({ ...fixtureView(), timeline: payoutPostedFixture(first) }, 120, NOW);
-  const via = first === "task_claim" ? "TASK_CLAIM" : "ESCROW_PAYOUT_APPROVAL";
+  const via = first === "task_claim" ? "TASK_CLAIM" : "TASK_GET";
   expect(drawn.turns[0].replies[0].tasks).toEqual([expect.objectContaining({ id: payoutTask, via })]);
   expect(drawn.sidebar.tasks.POSTED).toEqual([expect.objectContaining({ id: payoutTask })]);
   expect(drawn.sidebar.tasks["WORKING ON"]).toEqual([]);
 });
 
-it.each([false, true])("docs/payout-approval-posted: the terminal omits only a refused claim across replies (reverse: %s)", (reverse) => {
-  for (const claimed of [false, true]) {
-    const drawn = screen({ ...fixtureView(), timeline: payoutPostedFixture("task_claim", { reverse, claimed, separate: true }) }, 120, NOW);
-    expect(drawn.turns[0].replies.map(({ tasks }) => tasks.map(({ id, via }) => [id, via]))).toEqual(
-      (reverse ? ["ESCROW_PAYOUT_APPROVAL", "TASK_CLAIM"] : ["TASK_CLAIM", "ESCROW_PAYOUT_APPROVAL"]).map((via) => [[payoutTask, via]]),
+it.each(payoutGroupingCases)("docs/payout-approval-posted: terminal groups for $name in either reply layout and order", (row) => {
+  for (const { label, timeline, groups } of payoutGroupingLayouts(row)) {
+    const drawn = screen({ ...fixtureView(), timeline }, 120, NOW);
+    expect(Object.fromEntries(Object.entries(drawn.sidebar.tasks).map(([group, tasks]) => [group, tasks.map(({ id }) => id)])), label).toEqual(
+      Object.fromEntries(Object.entries(groups).map(([group, count]) => [group, Array.from({ length: count }, () => payoutTask)])),
     );
-    expect(drawn.sidebar.tasks.POSTED.map(({ id }) => id)).toEqual([payoutTask]);
-    expect(drawn.sidebar.tasks["WORKING ON"].map(({ id }) => id)).toEqual(claimed ? [payoutTask] : []);
-    expect(Object.values(drawn.sidebar.tasks).flat()).toHaveLength(claimed ? 2 : 1);
+    expect(Object.values(drawn.sidebar.tasks).flat(), label).toHaveLength(Object.values(groups).reduce((sum, n) => sum + n, 0));
+    expect(drawn.turns[0].replies.map(({ tasks }) => tasks.map(({ id }) => id)), label).toEqual(
+      timeline[0].replies.map((reply) => reply.calls.some((call) => call.outcome !== "pending") ? [payoutTask] : []),
+    );
   }
 });
 

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { LIVE, PAGE } from "../src/console-page.js";
 import { roster as rosterOf } from "./roster.js";
-import { payoutPostedFixture, payoutTask } from "./payout-posted-fixture.js";
+import { payoutGroupingCases, payoutGroupingLayouts, payoutPostedFixture, payoutTask } from "./payout-posted-fixture.js";
 
 // The page script expects a browser. A tiny fake DOM is enough to boot it and inspect
 // the timeline it renders; every node implements only what el() and icon() call.
@@ -1289,24 +1289,29 @@ it.each(["task_get", "task_claim"] as const)("docs/payout-approval-posted: the b
   page.render();
   const cards = page.app.querySelectorAll(".reply .task");
   expect(cards).toHaveLength(1);
-  expect(cards[0].textContent).toContain(first === "task_claim" ? "Claim" : "Escrow Payout Approval");
+  expect(cards[0].textContent).toContain(first === "task_claim" ? "Claim" : "Task Get");
   expect(nodes(page.app).some((node) => node.textContent === "WORKING ON · 0")).toBe(true);
   expect(nodes(page.app).some((node) => node.textContent === "1 in play")).toBe(true);
   const posted = nodes(page.app).find((node) => node.textContent === "POSTED · 1");
   expect(posted?.parentElement?.querySelectorAll(".task").map((card) => card.getAttribute("href"))).toEqual([`http://localhost:4000/tasks/${payoutTask}`]);
 });
 
-it.each([false, true])("docs/payout-approval-posted: the browser omits only a refused claim across replies (reverse: %s)", (reverse) => {
-  for (const claimed of [false, true]) {
+it.each(payoutGroupingCases)("docs/payout-approval-posted: browser groups for $name in either reply layout and order", (row) => {
+  for (const { label, timeline, groups } of payoutGroupingLayouts(row)) {
     const page = bootPage();
-    page.setView({ ...demoView(), timeline: payoutPostedFixture("task_claim", { reverse, claimed, separate: true }) });
+    page.setView({ ...demoView(), timeline });
     page.render();
-    expect(page.app.querySelectorAll(".reply .task").map((card) => card.textContent.match(/Claim|Escrow Payout Approval/)?.[0])).toEqual(
-      reverse ? ["Escrow Payout Approval", "Claim"] : ["Claim", "Escrow Payout Approval"],
-    );
-    for (const label of ["POSTED · 1", `WORKING ON · ${Number(claimed)}`, `${claimed ? 2 : 1} in play`]) {
-      expect(nodes(page.app).some((node) => node.textContent === label), label).toBe(true);
+    const all = nodes(page.app);
+    for (const [group, count] of Object.entries(groups)) {
+      const heading = page.app.querySelectorAll("aside .small").find((node) => node.textContent === `${group} · ${count}`);
+      expect(heading?.parentElement?.querySelectorAll(".task").map((card) => card.getAttribute("href")), `${label}, ${group}`).toEqual(
+        Array.from({ length: count }, () => `http://localhost:4000/tasks/${payoutTask}`),
+      );
     }
+    const count = Object.values(groups).reduce((sum, n) => sum + n, 0);
+    expect(all.some((node) => node.textContent === `${count} in play`), label).toBe(true);
+    const cards = timeline[0].replies.filter((reply) => reply.calls.some((call) => call.outcome !== "pending")).length;
+    expect(page.app.querySelectorAll(".reply .task"), label).toHaveLength(cards);
   }
 });
 

@@ -74,7 +74,7 @@ it("docs/payout-approval-posted: a repair keeps one card and retains only succes
       expect(timeline[0].replies[0].tasks.map(({ id }) => id), label).toEqual([payoutTask]);
       const groups = projection.taskGroups({ timeline });
       expect(groups, label).toEqual({
-        POSTED: [{ id: payoutTask, via: first === "escrow_refund" && !reverse ? "escrow_refund" : "escrow_payout_approval" }],
+        POSTED: [{ id: payoutTask, via: "escrow_payout_approval" }],
         BIDDING: [], "WORKING ON": claimed ? [{ id: payoutTask, via: "task_claim" }] : [],
       });
     }
@@ -91,7 +91,8 @@ it("docs/payout-approval-posted: a repair still counts behind a refund card", ()
   const [claim] = payoutPostedFixture("task_claim", { separate: true });
   const [refund] = payoutPostedFixture("escrow_refund");
   const timeline = [{ ...claim, replies: [claim.replies[0], ...refund.replies] }];
-  expect(projection.taskGroups({ timeline })).toEqual({ POSTED: [{ id: payoutTask, via: "escrow_refund" }], BIDDING: [], "WORKING ON": [] });
+  expect(refund.replies[0].tasks).toEqual([{ id: payoutTask, via: "escrow_refund" }]);
+  expect(projection.taskGroups({ timeline })).toEqual({ POSTED: [{ id: payoutTask, via: "escrow_payout_approval" }], BIDDING: [], "WORKING ON": [] });
 });
 
 it("docs/payout-approval-posted: refund grouping without a repair stays first-tool-only", () => {
