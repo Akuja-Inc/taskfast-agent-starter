@@ -7,6 +7,7 @@ import type { CliResult } from "./cli.js";
 import { Events, type EventWork } from "./events.js";
 import type { Action } from "./money.js";
 import { MESSAGE_PREFIX, Operator, type OperatorQueue } from "./operator.js";
+import { payoutTaskFromKey, payoutUncertain } from "./payout-approval.js";
 import type { RunCap } from "./run-cap.js";
 import { openWorkSummary, SUMMARY_MAX_BYTES, SUMMARY_OPENING } from "./summary.js";
 import type { Limits, MarketEvent } from "./types.js";
@@ -17,6 +18,14 @@ import type { Limits, MarketEvent } from "./types.js";
 // compaction keep it, and bounded by open work: a finished conversation moves to `Done`.
 export const EARLIER = "Earlier conversation";
 const HELD = "A write in this conversation is uncertain. It is counted as spent and never retried.";
+function heldNotice(keys: readonly string[]): string {
+  const tasks = keys.map(payoutTaskFromKey);
+  const payouts = [...new Set(tasks.filter((task) => task !== undefined))];
+  if (!payouts.length) return HELD;
+  const notes = payouts.map(payoutUncertain);
+  if (tasks.includes(undefined)) notes.push("Other held writes are counted as spent and never retried.");
+  return notes.join("\n");
+}
 const TITLE_MAX = 120;
 export const FIRST_MAX = 20_000;
 
@@ -294,7 +303,7 @@ export function openConversations(host: ConversationsHost) {
             // Writes that went uncertain while the question was open still wait on the operator, unchecked.
             const held = row.needs?.kind === "question" ? row.needs.keys : undefined;
             const at = iso();
-            if (held?.length) row.needs = { kind: "uncertain", text: HELD, at, keys: held };
+            if (held?.length) row.needs = { kind: "uncertain", text: heldNotice(held), at, keys: held };
             else delete row.needs;
             row.activityAt = at;
             index.revision++;

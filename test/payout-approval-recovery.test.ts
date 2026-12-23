@@ -190,10 +190,14 @@ it("AGENTS.md old settle history reopens without dispatch", async () => {
 it("AGENTS.md payout failure keeps its correction in the timeline", async () => {
   const lost = err("network", "raw transport message", 6);
   const question = "Which payout should I check next?";
+  const post = { title: "Next job", description: "Edit the product guide again.", budget: "9.00", pickup_deadline_hours: 24 };
+  const postArgs = ["post", "--title=Next job", "--description=Edit the product guide again.", "--budget=9.00", "--pickup-deadline-hours=24", "--yes"];
   const kit = await open([
     [argv, err("validation", "validation [approval_lifetime_out_of_range]: check clock", 7)],
     [argv, lost],
     [argv, lost],
+    [["platform", "config"], { outcome: "ok", data: { config: { submission_fee: "3.00" } } }],
+    [postArgs, err("network", "post reply lost", 6, "post")],
   ]);
   kit.faux.setResponses([tool(NAME, { task_id: T }, "clock"), fauxAssistantMessage("The host clock needs attention.")]);
   await send(kit.agent, "clock-refusal");
@@ -216,6 +220,25 @@ it("AGENTS.md payout failure keeps its correction in the timeline", async () => 
   const third = await kit.console(other);
   expect(call(third, "lost-with-question")).toMatchObject({ outcome: "uncertain", note: uncertain });
   expect(third.conversations.needs.find((row) => row.id === other)?.needs).toEqual(before);
-  expect(third.attention).toContainEqual(expect.objectContaining({ kind: "uncertain", id: expect.stringMatching(/^payout-approval:/), conversation: other }));
+  expect(third.attention).toContainEqual(expect.objectContaining({ kind: "uncertain", id: expect.stringMatching(/^payout-approval:/), conversation: other, amount: 0 }));
+  kit.faux.setResponses([fauxAssistantMessage("I will check payment status.")]);
+  expect(await kit.agent.conversations.answer(other, { requestId: "answer-payout", text: "Check the product guide.", revision: third.conversations.revision })).toBe("done");
+  await kit.agent.waitForIdle();
+  const restored = await kit.console(other);
+  expect(restored.selected?.needs).toMatchObject({ kind: "uncertain", text: uncertain });
+  expect(Object.values(restored.spend)).toEqual([0]);
+
+  kit.faux.setResponses([tool("ask_operator", { question }, "mixed-question"), fauxAssistantMessage("I asked the operator.")]);
+  await send(kit.agent, "question-before-post", "Ask before acting again.", other);
+  kit.faux.setResponses([tool("post_task", post, "post-with-question"), fauxAssistantMessage("The post is unconfirmed.")]);
+  await send(kit.agent, "post-with-question", "Post the next task while the question is open.", other);
+  const mixed = await kit.console(other);
+  expect(mixed.selected?.needs).toMatchObject({ kind: "question", text: question });
+  kit.faux.setResponses([fauxAssistantMessage("I will check both requests.")]);
+  expect(await kit.agent.conversations.answer(other, { requestId: "answer-both", text: "Check both requests.", revision: mixed.conversations.revision })).toBe("done");
+  await kit.agent.waitForIdle();
+  const both = await kit.console(other);
+  expect(both.selected?.needs).toMatchObject({ kind: "uncertain", text: `${uncertain}\nOther held writes are counted as spent and never retried.` });
+  expect(Object.values(both.spend)).toEqual([3]);
   kit.exactRequests();
 }, 30_000);
