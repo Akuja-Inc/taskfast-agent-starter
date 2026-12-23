@@ -17,7 +17,7 @@ const ARTIFACT = `.pi-state/artifacts/${TASK}/abc123/results.json`;
 
 describe("COMMANDS", () => {
   // Policy and money.ts send these themselves (cleanup and the bond token's decimals).
-  const internal = ["artifact delete", "cast call"];
+  const internal = ["artifact delete", "cast call", "cast rpc"];
   it("holds exactly every tool's command and policy's own", () => {
     const toolPaths = new Set(Object.entries(TOOLS).filter(([, tool]) => tool.kind !== "memory" && tool.kind !== "ask").map(([, tool]) => tool.command));
     expect([...COMMANDS].sort()).toEqual([...new Set([...toolPaths, ...internal])].sort());

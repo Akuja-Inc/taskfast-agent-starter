@@ -73,6 +73,8 @@ function skipped(prior: Action): Json {
   return { skipped: prior.status === "done" ? "already done" : "outcome unknown; read the current state", at: prior.at };
 }
 
+const openRefunds = (actions: Record<string, Action>, task: string) => Object.values(actions).filter((action) => action.unresolved?.task === task);
+
 export const READ_LIMIT = 4;
 
 export function marketplacePolicy(o: PolicyOptions) {
@@ -91,6 +93,18 @@ export function marketplacePolicy(o: PolicyOptions) {
     while (reading >= READ_LIMIT) await new Promise<void>((resolve) => waiting.push(resolve));
     reading++;
     try { return await work(); } finally { reading--; waiting.shift()?.(); }
+  }
+  async function readReceipts(task: string): Promise<void> {
+    for (const { unresolved } of openRefunds((await snapshot()).actions, task)) {
+      const tx = unresolved!.tx;
+      if (!tx) continue;
+      const result = await command(o.runtime, ["cast", "rpc", "--", "eth_getTransactionReceipt", JSON.stringify([tx])]);
+      const status = result.outcome === "ok" ? (result.data as { result?: { status?: unknown } | null } | null)?.result?.status : undefined;
+      if (status !== "0x1" && status !== "0x0") continue;
+      await commit(async (ledger) => {
+        for (const action of openRefunds((await ledger.doc(Policy)).actions, task)) if (action.unresolved!.tx === tx) delete action.unresolved;
+      });
+    }
   }
   async function snapshot() {
     const state = await o.read.snapshot(Policy, context);
@@ -196,6 +210,8 @@ export function marketplacePolicy(o: PolicyOptions) {
         if (cleared) return { refused: cleared };
       }
       const read = (args: string[]) => command(o.runtime, args);
+      const refunded = spec.refunds ? (input.task_id as string).toLowerCase() : undefined;
+      if (refunded) await readReceipts(refunded);
       let dispatchArgs = args.map((arg) => (arg.startsWith("--sample=") && Object.hasOwn(kept, arg.slice(9)) ? `--sample-id=${kept[arg.slice(9)]!.id}` : arg));
       let amount = 0;
       if (spec.kind === "money") {
@@ -211,11 +227,19 @@ export function marketplacePolicy(o: PolicyOptions) {
         const state = await tx.doc(Policy);
         const prior = state.actions[key];
         if (prior && prior.status !== "failed") return skipped(prior);
+        const open = refunded ? openRefunds(state.actions, refunded) : [];
+        if (open.length) {
+          const tx = open.find((action) => action.unresolved!.tx)?.unresolved!.tx;
+          return { refused: tx
+            ? `an earlier refund transaction of this task is not confirmed (${tx}), so nothing was sent. Call escrow_refund again later: the kit reads that receipt first.`
+            : "an earlier refund call for this task ended with no answer and no transaction hash, so it may have sent one. Nothing was sent now, and the kit cannot check it. Ask your operator." };
+        }
         const at = now();
         // A rule that stops a money write is shown to the operator: the refusal commits its own note.
         if (spec.kind === "money" && (await tx.doc(Operator)).frozen) { await setNeeds(tx, conversation, { kind: "refused", text: FROZEN, at: at.toISOString() }); return { refused: FROZEN }; }
         const over = reserve(state, key, { amount, limits, day: today(at), at: at.toISOString() });
         if (over) { await setNeeds(tx, conversation, { kind: "refused", text: over, at: at.toISOString() }); return { refused: over }; }
+        if (refunded) state.actions[key]!.unresolved = { task: refunded };
         // The route commits with the reservation, so a reservation never lacks its conversation.
         const route = await tx.doc(Route, `action:${key}`, conversation);
         route.conversation = conversation;
@@ -226,9 +250,13 @@ export function marketplacePolicy(o: PolicyOptions) {
       if (refusal !== null) return refusal;
       // From here the amount is counted. Any exit before dispatch, such as an abort or a
       // commit Pi revoked, leaves the action uncertain and spent, never `reserved`.
-      const settleWith = (outcome: Outcome, samples?: Record<string, Sample>) => o.conversation.commit(async (tx) => {
+      const settleWith = (outcome: Outcome, samples?: Record<string, Sample>, sent: { done?: boolean; tx?: string } = {}) => o.conversation.commit(async (tx) => {
         const at = now().toISOString();
-        settle(await tx.doc(Policy), key, outcome, at, samples);
+        const state = await tx.doc(Policy);
+        settle(state, key, outcome, at, samples);
+        const action = state.actions[key]!;
+        if (sent.done) delete action.unresolved;
+        else if (sent.tx && action.unresolved) action.unresolved.tx = sent.tx;
         if (outcome === "uncertain") await setNeeds(tx, conversation, { kind: "uncertain", text: `${tool}: ${UNCERTAIN}`, at, keys: [key] });
       }, context);
       try {
@@ -248,7 +276,7 @@ export function marketplacePolicy(o: PolicyOptions) {
         // it before dispatch; bound commits also reject durable abort marks.
         signal?.throwIfAborted();
       } catch (error) {
-        try { await settleWith("uncertain"); }
+        try { await settleWith("uncertain", undefined, { done: true }); }
         catch (settling) { throw new AggregateError([error, settling], `could not settle ${key} after it was interrupted`); }
         throw error;
       }
@@ -265,7 +293,8 @@ export function marketplacePolicy(o: PolicyOptions) {
       const known = Object.values(kept).map((sample) => sample.id);
       const ids = (result.sampleIds ?? []).filter((id) => UUID.test(id) && !known.includes(id));
       const until = new Date(now().getTime() + SAMPLE_LIFE_MS).toISOString();
-      await settleWith(outcome, { ...kept, ...Object.fromEntries(fresh.slice(0, ids.length).map((file, n) => [file.path, { id: ids[n]!, until }])) });
+      const sent = result.sentTx ? { tx: result.sentTx } : { done: result.outcome !== "uncertain" || result.noSend === true };
+      await settleWith(outcome, { ...kept, ...Object.fromEntries(fresh.slice(0, ids.length).map((file, n) => [file.path, { id: ids[n]!, until }])) }, sent);
       if (outcome !== "ok") return { [outcome]: result.error ?? "" };
       const job = spec.starts && o.link ? jobOf(spec.starts, input, result.data) : undefined;
       if (!job) return result.data ?? null;

@@ -17,7 +17,7 @@ export const EXCLUDED: Record<string, string> = {
   "ping": "host health check, not marketplace work",
   "events": "the host owns event admission (ACK means durable admission), so events are not model tools",
   "webhook": "host setup: the host receives events over its own stream",
-  "cast": "arbitrary contract calls and transactions do not fit the money rules; money.ts runs `cast call` only to read a token's decimals",
+  "cast": "arbitrary contract calls and transactions do not fit the money rules; money.ts runs `cast call` only to read a token's decimals, and policy runs `cast rpc` only to read the receipt of a refund transaction",
   "agent update-me": "max-task-budget and daily-spend-limit are owner-set guardrails; a profile-only tool needs its own decision",
   "escalate": "poster and worker on-chain dispute signing (0.22.0) needs its own money and wallet decision",
   "task retry-fee": "the CLI retired it for `fee retry`, which task_retry_fee runs; it only prints a redirect",

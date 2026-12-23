@@ -32,6 +32,7 @@ export type Action = {
   amount: number;
   day: string;
   samples?: Record<string, Sample>;
+  unresolved?: { task: string; tx?: string };
 };
 export type Ledger = {
   actions: Record<string, Action>;
