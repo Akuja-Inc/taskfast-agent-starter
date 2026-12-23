@@ -78,6 +78,8 @@ const openRefunds = (actions: Record<string, Action>, task: string) => Object.va
 
 const refundTool = (spec: { refunds?: "request" | "step" }) => (spec.refunds === "request" ? "task_cancel" as const : "escrow_refund" as const);
 
+const EXECUTE_REFUND = "0xe1dca587";
+
 export const READ_LIMIT = 4;
 
 export function marketplacePolicy(o: PolicyOptions) {
@@ -100,10 +102,11 @@ export function marketplacePolicy(o: PolicyOptions) {
   async function readRefundState(task: string): Promise<unknown> {
     if (!openRefunds((await snapshot()).actions, task).some(({ unresolved }) => unresolved!.tx && unresolved!.step)) return;
     const result = await command(o.runtime, ["escrow", "refund", "--dry-run", "--", task]);
-    const data = result.outcome === "ok" ? result.data as { action?: unknown; chain_id?: unknown } | null : null;
+    const data = result.outcome === "ok" ? result.data as { action?: unknown; chain_id?: unknown; calldata?: unknown } | null : null;
     const state = data?.action;
+    const requested = state === "waiting" || (state === "would_refund" && typeof data?.calldata === "string" && data.calldata.startsWith(EXECUTE_REFUND));
     const paid = state === "already_refunded" || state === "refund_not_pending";
-    if (!paid && state !== "waiting") return data?.chain_id;
+    if (!paid && !requested) return data?.chain_id;
     await commit(async (tx) => {
       for (const action of openRefunds((await tx.doc(Policy)).actions, task)) {
         const { tx: sent, step } = action.unresolved!;
