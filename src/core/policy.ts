@@ -188,7 +188,9 @@ export function marketplacePolicy(o: PolicyOptions) {
       }
       const walletRead = async (args: string[]): Promise<CliResult> => {
         signal?.throwIfAborted();
-        const result = await command(o.runtime, args).catch((): CliResult => ({ outcome: "uncertain" }));
+        let result: CliResult;
+        try { result = await command(o.runtime, args); }
+        catch { result = { outcome: "uncertain" }; }
         signal?.throwIfAborted();
         return result;
       };
@@ -196,10 +198,10 @@ export function marketplacePolicy(o: PolicyOptions) {
         if (spec.via) return spec.via(input, agentDirectory(o.runtime), (args) => command(o.runtime, args));
         if (tool === "wallet_balance") {
           const facts = await readWallet(walletRead);
-          const day = today(now());
           const data = facts.wallet.data;
           const original = facts.wallet.outcome === "ok" ? (data && typeof data === "object" && !Array.isArray(data) ? data : {}) : { error: facts.wallet.error ?? facts.wallet.outcome };
           const spend = (await snapshot()).spend;
+          const day = today(now());
           return { ...original, planning: planning(facts, day, spend[day] ?? 0, o.limits) };
         }
         const result = await command(o.runtime, args);

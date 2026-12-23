@@ -216,6 +216,14 @@ it("README wallet planning: release only ended jobs and restore reopened budgets
     const promised = released.includes(status) ? "0" : "10";
     expect(planning(facts, "2026-10-10", 0), status).toMatchObject({ promisedUsd: promised });
   }
+  const afterAnEndedBid = await walletRead(
+    [postedArgs, posted([job(T2, "payment_pending", "10.00")])],
+    [["task", "bids", "--limit=100", "--", T2], bids([
+      bid(B, "accepted_pending_escrow", "7.00"), bid(T, "rejected", "9.00"), bid(T2, "withdrawn", "9.00"),
+    ], 3)],
+    [walletArgs, balance("0x989680")],
+  );
+  expect(planning(afterAnEndedBid, "2026-10-10", 0)).toMatchObject({ promisedUsd: "7", freeNowUsd: "3" });
 });
 
 describe("amountOf", () => {

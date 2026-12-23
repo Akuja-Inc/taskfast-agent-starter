@@ -774,7 +774,9 @@ it("OpenAPI PaginatedMeta: refuse incomplete promises despite a valid target", a
   const good: WalletStep[] = [[postedArgs, first], [postedNext, second], [bidArgs(other), otherBids()]];
   const broken: WalletStep[][] = [
     [[postedArgs, walletPosted([openJob()], { has_more: true, total_count: 2 })]],
-    [[postedArgs, first], [postedNext, first]],
+    [[postedArgs, first], [postedNext, walletPosted([openJob(other)], metadata(2, "next"))]],
+    [[postedArgs, first], [postedNext, walletPosted([])]],
+    [[postedArgs, first], [postedNext, walletPosted([openJob()])]],
     [[postedArgs, walletPosted([openJob()], { has_more: false, total_count: "1", next_cursor: null })]],
     [[postedArgs, first], [postedNext, walletTimeout]],
     [[postedArgs, first], [postedNext, walletPosted([openJob(task, "11.00")], metadata(2))]],
@@ -783,7 +785,12 @@ it("OpenAPI PaginatedMeta: refuse incomplete promises despite a valid target", a
     [[postedArgs, first], [postedNext, second], [bidArgs(other), otherBids("7.00", "b2")], [bidArgs(other, "b2"), walletTimeout]],
     [[postedArgs, first], [postedNext, second], [bidArgs(other), walletBids([listedBid(anotherBid, other, "7.00", "accepted")], other)]],
   ];
-  for (const posted of [good, ...broken]) {
+  // The target bid used the first of the 50 pages the whole scan may read.
+  const stuck = Array.from({ length: 49 }, (_, index): WalletStep => [
+    index === 0 ? postedArgs : [...postedArgs, `--cursor=page${index}`],
+    walletPosted([openJob(`11111111-1111-4111-8111-${String(index).padStart(12, "0")}`)], metadata(1, `page${index + 1}`)),
+  ]);
+  for (const posted of [good, ...broken, stuck]) {
     const valid = posted === good;
     const kit = await openWallet([[bidArgs(task), walletBids()], ...posted, [walletArgs, walletFunds(20_000_000)], ...(valid ? [[acceptArgs, acceptedWalletBid()] satisfies WalletStep] : [])]);
     const result = await kit.run("bid_accept", walletInput);
@@ -819,6 +826,14 @@ it("AGENTS.md money limits: explain which cap prevents acceptance", async () => 
     expect((await kit.policy.snapshot()).actions).toEqual({});
     kit.checked();
   }
+  const precision = await openWallet([
+    [bidArgs(task), walletBids([listedBid(BID_ID, task, "0.20")])],
+    ...planningReads(walletFunds(10_000_000)),
+  ], { limits: { dailyUsd: 0.30 } });
+  await precision.commit(async (tx) => { (await tx.doc(Policy)).spend["2026-06-20"] = 0.10; });
+  expect(await precision.run("bid_accept", walletInput)).toEqual({ refused: expect.stringContaining("Free for this bid: $0.199999. Needed: $0.2.") });
+  expect(precision.accepts()).toEqual([]);
+  precision.checked();
 });
 
 it("AGENTS.md write lane: concurrent posters cannot reuse the first acceptance", async () => {

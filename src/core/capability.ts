@@ -14,5 +14,5 @@ export interface Capability {
 // A capability without tools installs nothing: no extension, no prompt section.
 export function installCapability(registry: Registry, cap: Capability): void {
   if (!cap.tools.length) return;
-  registry.install(defineExtension({ name: cap.name, tools: cap.tools, sections: [section(cap.name, () => cap.prompt, { tag: false })] }));
+  registry.install(defineExtension({ name: cap.name, tools: cap.tools, ...(cap.prompt ? { sections: [section(cap.name, () => cap.prompt, { tag: false })] } : {}) }));
 }

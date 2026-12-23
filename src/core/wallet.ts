@@ -37,7 +37,7 @@ function amount(value: unknown): bigint | undefined {
   return amount > 0n ? amount : undefined;
 }
 
-export function usd(units: bigint): string {
+function usd(units: bigint): string {
   const fraction = (units % MICRO).toString().padStart(6, "0").replace(/0+$/, "");
   return `${units / MICRO}${fraction ? `.${fraction}` : ""}`;
 }
@@ -99,6 +99,7 @@ async function collect(
     }
     counts.add(meta.total_count);
     perPage &&= meta.total_count === items.length;
+    const before = rows.size;
     for (const item of items) {
       const row = record(item);
       const parsed = row && parse(row);
@@ -107,6 +108,7 @@ async function collect(
       if (prior && (prior.status !== parsed.status || prior.amount !== parsed.amount)) return `${source} contains conflicting rows`;
       rows.set(parsed.id, parsed);
     }
+    if (cursor !== null && rows.size === before) return `${source} did not advance to new rows`;
     const next = meta.next_cursor;
     // The OpenAPI calls total_count a page count; the server also returns collection totals.
     if (!meta.has_more) return next === null && (perPage || (counts.size === 1 && counts.has(rows.size))) ? rows : `${source} ended on an incomplete page`;
@@ -160,7 +162,7 @@ export async function readWallet(read: Read, target?: Bid): Promise<Facts> {
   return { wallet, balance: walletBalance(wallet), obligations, price };
 }
 
-export function room(balance: bigint, promised: bigint, spent: number, limits?: Limits) {
+function room(balance: bigint, promised: bigint, spent: number, limits?: Limits) {
   const cash = balance - promised;
   const daily = limits?.dailyUsd === undefined ? undefined : allowance(limits.dailyUsd, spent) - promised;
   const perJob = limits?.perJobUsd === undefined ? undefined : allowance(limits.perJobUsd);
