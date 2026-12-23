@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, expect, it, vi } from "vitest";
+import { valid } from "../cloudflare/cli/server.mjs";
 import { containerCommand, type ContainerCall } from "../cloudflare/src/container.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "../src/core/agent.js";
 import { cliOutcome, runCli, type CliResult, type Command } from "../src/core/cli.js";
@@ -160,6 +161,7 @@ it("Container (AGENTS.md, Only the commands signs() names get the wallet): sends
   const args = TOOLS.task_retry_fee!.args({ task_id: task });
   expect((await container(true)(runtime, args)).outcome).toBe("ok");
   expect(sent).toMatchObject([{ args: ["--env", "staging", "fee", "retry", "--", task], ...wallet }]);
+  expect(valid(sent[0])).toBe(true);
   const refused = await container(false)(runtime, args);
   expect(refused).toMatchObject({ outcome: "failed", error: expect.stringMatching(/^keystore:/) });
   expect(sent).toHaveLength(1);
