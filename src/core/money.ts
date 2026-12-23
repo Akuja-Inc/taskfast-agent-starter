@@ -1,5 +1,6 @@
 import { bidPageArgs } from "./bid-pages.js";
 import type { CliResult, Outcome } from "./cli.js";
+import { overLimit } from "./limits.js";
 import type { AmountSource } from "./tools.js";
 import type { Limits } from "./types.js";
 
@@ -14,14 +15,6 @@ export function withOptions(args: string[], options: string[]): string[] {
 }
 
 export const today = (now = new Date()): string => now.toISOString().slice(0, 10);
-
-// Why a money action of this amount would break the agent's own limits, or null.
-// No limits set: nothing is checked.
-function overLimit(limits: Limits | undefined, spent: number, amount: number): string | null {
-  if (limits?.perJobUsd !== undefined && amount > limits.perJobUsd) return `over your limit: $${amount} is more than your $${limits.perJobUsd} per job`;
-  if (limits?.dailyUsd !== undefined && spent + amount > limits.dailyUsd) return `over your limit: $${spent} spent today plus $${amount} is more than your $${limits.dailyUsd} a day`;
-  return null;
-}
 
 // One reserved or settled marketplace action, and the ledger of actions and spend
 // by UTC day. Spend is committed at reservation; entries and daily records are

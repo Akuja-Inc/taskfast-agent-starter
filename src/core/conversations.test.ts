@@ -152,7 +152,7 @@ it("conversations (plan 7.12): a refused money write puts a refusal on the calli
   faux.setResponses([fauxAssistantMessage([fauxToolCall("post_task", { ...post, title: "Another guide" })], { stopReason: "toolUse" }), fauxAssistantMessage("Frozen.")]);
   await agent.ping();
   await agent.waitForIdle();
-  expect((await agent.conversations.list()).find((row) => row.kind === "background")?.needs).toMatchObject({ kind: "refused", text: FROZEN });
+  expect((await agent.conversations.list()).find((row) => row.kind === "background")?.needs).toMatchObject({ kind: "refused", text: expect.stringContaining(FROZEN) });
 });
 
 it("conversations (plan 7.12): ask_operator puts a question with its options on the conversation, and the answer clears it and reaches the model once", async () => {

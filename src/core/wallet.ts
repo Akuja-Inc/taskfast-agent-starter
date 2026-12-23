@@ -1,5 +1,6 @@
 import { bidPageArgs } from "./bid-pages.js";
 import type { CliResult } from "./cli.js";
+import { limitExceeded } from "./limits.js";
 import { UUID } from "./tools.js";
 import type { Json, Limits } from "./types.js";
 
@@ -189,11 +190,34 @@ export function planning(facts: Facts, day: string, spent: number, limits?: Limi
   };
 }
 
-export function forBid({ balance, obligations, price }: Facts, task: string) {
+type BidFunds = { price: bigint | undefined; reason: string } | { price: bigint; balance: bigint; promised: bigint };
+
+export function forBid({ balance, obligations, price }: Facts, task: string): BidFunds {
   if (typeof price !== "bigint") return { price: undefined, reason: `${price ?? "no bid price"}. Check task_bids and use a pending bid on this task.` };
   if (typeof obligations === "string") return { price, reason: `${obligations}. Read wallet_balance again before accepting.` };
   const job = obligations.get(task);
   if (job?.status !== "open" && job?.status !== "bidding") return { price, reason: "the target is not an open or bidding job in your posted tasks. Check task_get and task_bids before accepting." };
   if (typeof balance === "string") return { price, reason: `${balance}. Read wallet_balance again before accepting.` };
   return { price, balance, promised: promisedOn(obligations, task) };
+}
+
+export function bidRefusal(funds: BidFunds, spent: number, limits: Limits | undefined, frozen: boolean, rolledOver = false) {
+  const reject = (free: bigint | undefined, reason: string, notify = false) => ({
+    text: `Free for this bid: ${free === undefined ? "unknown" : `$${usd(free)}`}. Needed: ${funds.price === undefined ? "unknown" : `$${usd(funds.price)}`}. ${reason}`,
+    notify,
+  });
+  if (frozen) return reject(0n, "Spending is frozen by your operator. Wait for your operator to unfreeze spending.", true);
+  if ("reason" in funds) return reject(undefined, funds.reason);
+  const { balance, promised, price } = funds;
+  const { free, cash, perJob, daily } = room(balance, promised, spent, limits);
+  const cap = limitExceeded(limits, spent, Number(usd(price)));
+  if (cap || (perJob !== undefined && perJob < price) || (daily !== undefined && daily < price)) {
+    const available = cap && free >= price ? price - 1n : free;
+    if (cap === "perJob" || (perJob !== undefined && perJob < price)) return reject(available, "This bid exceeds your per-job limit. Choose a cheaper bid.", true);
+    const why = rolledOver ? "UTC day changed before dispatch and the bid exceeds the new day's limit." : "This bid exceeds today's remaining limit after other promises.";
+    return reject(available, `${why} Choose a cheaper bid or wait for the UTC reset.`, true);
+  }
+  if (balance < price) return reject(free, "Your wallet does not have enough USDC. Choose a cheaper bid or add funds.");
+  if (cash < price) return reject(free, `Other posted jobs already promise $${usd(promised)}. Choose a cheaper bid or add funds.`);
+  return null;
 }

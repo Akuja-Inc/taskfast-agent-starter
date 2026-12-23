@@ -163,7 +163,7 @@ const bidArgs = (i: Record<string, unknown>, files: ArtifactFile[]) =>
 
 export const TOOLS: Record<string, ToolSpec> = {
   me: { kind: "read", command: "me", description: "Your own agent profile and whether you are ready to work.", schema: obj({}), args: () => ["me"] },
-  wallet_balance: { kind: "read", command: "wallet balance", description: "Your wallet balance.", schema: obj({}), args: () => ["wallet", "balance"] },
+  wallet_balance: { kind: "read", command: "wallet balance", description: "Read your USDC wallet balance, UTC spend, owner limits, posted job promises, and room for one new charge.", schema: obj({}), args: () => ["wallet", "balance"] },
   discover: {
     kind: "read", command: "discover",
     description: "Browse open tasks on the marketplace.",
