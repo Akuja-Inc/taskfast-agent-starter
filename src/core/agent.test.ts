@@ -1364,14 +1364,18 @@ it("abandons an MCP call a restart interrupted instead of running it again", asy
   expect(requests[0]).toMatch(/Tool mcp_docs_slow was not started|abandoned|interrupted/i);
 });
 
-it("keeps an agent without skills or mcp.json as before: no skill or MCP tool, no extra prompt", async () => {
+it("AGENTS.md skills are guidance: an agent without owner skills only gets the kit skill", async () => {
   const kit = await open({ dir: agentFolder(false) });
   const requests: string[] = [];
-  kit.faux.setResponses([seen(requests, fauxAssistantMessage("Done"))]);
+  kit.faux.setResponses([
+    seen(requests, fauxAssistantMessage([fauxToolCall("skill_read", { skill: "kit:wallet-planning" })], { stopReason: "toolUse" })),
+    seen(requests, fauxAssistantMessage("Done")),
+  ]);
   await run(kit.agent);
-  expect(requests[0]).not.toContain("skill_read");
+  expect(requests[0]).toContain("kit:wallet-planning");
   expect(requests[0]).not.toContain("Skills your operator installed");
   expect(requests[0]).not.toContain("mcp_");
+  expect(requests[1]).toContain("The kit supplies it as guidance");
 });
 
 it("fails closed on a malformed skill before opening the store or asking the server anything", async () => {
@@ -1384,7 +1388,7 @@ it("fails closed on a malformed skill before opening the store or asking the ser
   await expect(open({ dir })).resolves.toBeDefined();
 });
 
-it("answers a stored skill_read call as unavailable once the skill is removed, and keeps working", async () => {
+it("AGENTS.md skills are guidance: a removed owner skill stays unavailable on reopen", async () => {
   const dir = agentFolder();
   const first = await open({ dir });
   first.faux.setResponses([fauxAssistantMessage([fauxToolCall("skill_read", { skill: "taskfast-agent" })], { stopReason: "toolUse" }), fauxAssistantMessage("Read it.")]);
@@ -1395,10 +1399,11 @@ it("answers a stored skill_read call as unavailable once the skill is removed, a
   const requests: string[] = [];
   second.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("skill_read", { skill: "taskfast-agent" }, { id: "again" })], { stopReason: "toolUse" }),
-    seen(requests, fauxAssistantMessage("No skills now.")),
+    seen(requests, fauxAssistantMessage("The old skill is gone.")),
   ]);
   await run(second.agent);
-  expect(requests[0]).toContain("Tool skill_read is not available");
+  expect(requests[0]).toMatch(/validat|allowed values|no skill named/i);
+  expect(requests[0]).toContain("kit:wallet-planning");
   expect(second.faux.state.callCount).toBe(2);
 });
 
