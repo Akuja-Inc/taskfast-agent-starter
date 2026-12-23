@@ -7,7 +7,7 @@ import { MEDIA_TYPES } from "../src/core/artifacts.js";
 
 // The tool table must offer exactly the values the server publishes. The spec is the
 // copy taskfast-cli vendors and checks against the live server (its spec-drift gate):
-// spec/openapi.yaml at tag taskfast-cli-v2.0.0.
+// spec/openapi.yaml at tag taskfast-cli-v3.0.1.
 // To refresh, copy that file from the newest CLI release, update the tag here and the hash in the pin test:
 //   curl -fL -o test/fixtures/openapi.yaml https://raw.githubusercontent.com/Akuja-Inc/taskfast-cli/<tag>/spec/openapi.yaml
 const OPENAPI = join(import.meta.dirname, "fixtures", "openapi.yaml");
@@ -27,7 +27,7 @@ describe("tools match the server contract", () => {
 
   it("pins the byte-identical released spec", () => {
     expect(createHash("sha256").update(bytes).digest("hex"))
-      .toBe("4a7e9be5b2111ae424af0a979820674693d753da00dc7890b6466fb64e3ab908");
+      .toBe("9808a8ec4b4e7ddd690541dd1f9a577c2478647416ee72d0f35c3ec955acb25b");
   });
 
   it("publishes video and audio types and the server's upload cap", () => {
