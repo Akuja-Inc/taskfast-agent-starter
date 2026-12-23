@@ -952,4 +952,16 @@ describe("AGENTS.md, Only a refusal is retried: a refund transaction with no kno
     expect(await kit.run("escrow_refund", { task_id: task, attempt: 2 })).toMatchObject({ refused: expect.stringContaining("no transaction hash") });
     expect(kit.writes()).toEqual([]);
   });
+
+  it("lets the next attempt go after a refund stopped before dispatch", async () => {
+    const market = ledger([[refund, { outcome: "ok", data: { action: "refund_submitted" } }]]);
+    const kit = await open({ respond: market.respond });
+    await kit.policy.initialize();
+    const stop = new AbortController();
+    const stopping: typeof kit.commit = async (change) => { const result = await kit.commit(change); stop.abort(); return result; };
+    await expect(kit.run("escrow_refund", { task_id: task, attempt: 1 }, stopping, stop.signal)).rejects.toThrow();
+    expect(kit.writes()).toEqual([]);
+    expect(await kit.run("escrow_refund", { task_id: task, attempt: 2 })).toEqual({ action: "refund_submitted" });
+    expect(market.unexpected).toEqual([]);
+  });
 });

@@ -216,6 +216,7 @@ it("signs exactly the tools that declare it, a dry run included, and nothing int
   expect(signs(["bond", "post", "--dry-run", "--", TASK])).toBe(true);
   expect(signs(["cast", "call", "--", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"])).toBe(false);
   expect(signs(["artifact", "delete", "--", TASK, TASK])).toBe(false);
+  expect(signs(["cast", "rpc", "--", "eth_getTransactionReceipt", "[]"])).toBe(false);
   expect(signs(["escalate", "sign", "--", TASK])).toBe(false);
 });
 

@@ -40,6 +40,12 @@ it("Container (AGENTS.md, Only the commands signs() names get the wallet): sends
   ]);
   expect(signed.sent.map((body) => valid(body))).toEqual([true, true]);
 
+  const receipt = ["cast", "rpc", "--", "eth_getTransactionReceipt", JSON.stringify([`0x${"cd".repeat(32)}`])];
+  const read = container(true);
+  expect((await read.command(runtime, receipt)).outcome).toBe("ok");
+  expect(read.sent).toEqual([{ args: ["--env", "staging", ...receipt], config }]);
+  expect(valid(read.sent[0])).toBe(true);
+
   const bare = container(false);
   expect((await bare.command(runtime, cancel)).outcome).toBe("ok");
   expect(await bare.command(runtime, refund)).toMatchObject({ outcome: "failed", error: expect.stringMatching(/^keystore:/) });
