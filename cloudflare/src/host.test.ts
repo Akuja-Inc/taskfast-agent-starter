@@ -1,12 +1,14 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Command } from "../../src/core/cli.js";
 import { parseAgentSpec } from "../../src/core/spec.js";
 import { openAgentStorage } from "../../src/core/storage.js";
+import type { Json } from "../../src/core/types.js";
 import { example } from "../../test/example.js";
 import { containerCommand, type ContainerCall } from "./container.js";
 import { agentHost, RETRY_MS, type AgentHost, type HostOptions } from "./host.js";
@@ -209,4 +211,93 @@ describe("agentHost", () => {
       expect((await h.deliver(event)).status).toBe(503);
     });
   });
+});
+
+it("AGENTS.md Cloudflare host: apply the same wallet gate without signing", async () => {
+  const task = "11111111-1111-4111-8111-111111111111";
+  const bid = "22222222-2222-4222-8222-222222222222";
+  const choice = { task_id: task, bid_id: bid };
+  const config = '{"environment":"local"}';
+  const call = (...args: string[]): ContainerCall => ({ args: ["--env", "local", ...args], config });
+  const me = call("me");
+  const list = call("task", "list", "--kind=posted", "--limit=100");
+  const taskBids = call("task", "bids", "--limit=100", "--", task);
+  const wallet = call("wallet", "balance");
+  const accept = call("bid", "accept", "--", bid);
+  const meta = { has_more: false, next_cursor: null, total_count: 1 };
+  const posted = { kind: "posted", tasks: [{ id: task, status: "open", budget_max: "10.00" }], meta };
+  const bids = { task_id: task, bids: [{ id: bid, task_id: task, status: "pending", price: "8.00" }], meta };
+  const balance = { chain: "tempo", currency: "USDC", available_balance: "0x6acfc0" }; // $7
+  const sent: ContainerCall[] = [];
+  const unexpected: ContainerCall[] = [];
+  let funded = false;
+  const command = containerCommand({
+    // These markers would show up in an unexpected body if any command asked for signing material.
+    secrets: () => ({ config, wallet: { keystore: "unused test keystore", password: "unused test password" } }),
+    ready: async () => true,
+    call: async (body) => {
+      sent.push(body);
+      const responses: [ContainerCall, Json][] = [
+        [me, { profile: { id: AGENT_ID } }], [list, posted], [taskBids, bids],
+        [wallet, { balance: { ...balance, available_balance: funded ? "0x7a1200" : balance.available_balance } }],
+      ];
+      if (funded) responses.push([accept, { ...choice, status: "accepted_pending_escrow", task_status: "payment_pending", next_action: "escrow_sign" }]);
+      const match = responses.find(([expected]) => isDeepStrictEqual(body, expected));
+      const envelope = { environment: "local", dry_run: false, security_warnings: [] };
+      if (match) return Response.json({ stdout: JSON.stringify({ ...envelope, ok: true, data: match[1] }), stderr: "" });
+      unexpected.push(body);
+      return Response.json({ stdout: JSON.stringify({ ...envelope, ok: false, error: { code: "validation", message: "unexpected test command" } }), stderr: "", failure: "exit 7" });
+    },
+  });
+
+  const dir = mkdtempSync(join(tmpdir(), "do-wallet-"));
+  dirs.push(dir);
+  const faux = fauxProvider({ models: [{ id: "test" }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  let feedback: Record<string, string> = {};
+  faux.setResponses([
+    fauxAssistantMessage([
+      fauxToolCall("skill_read", { skill: "kit:wallet-planning", file: "SKILL.md" }, { id: "skill" }),
+      fauxToolCall("wallet_balance", {}, { id: "plan" }),
+      fauxToolCall("bid_accept", choice, { id: "short" }),
+    ], { stopReason: "toolUse" }),
+    ({ messages }) => {
+      feedback = Object.fromEntries(messages.filter((message) => message.role === "toolResult")
+        .map((message) => [message.toolName, message.content.find((part) => part.type === "text")?.text ?? ""]));
+      return fauxAssistantMessage("Wait for funds.");
+    },
+    fauxAssistantMessage([fauxToolCall("bid_accept", choice, { id: "exact" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage("The bid is accepted, not funded."),
+  ]);
+  const spec = parseAgentSpec({ ...example("brisk-poster"), model: "faux:test", pollIntervalMinutes: 7 });
+  const h = agentHost({
+    id: "my-agent", token: TOKEN, env: "local", folder: dir, command,
+    load: async () => ({ spec, models }), storage: () => openAgentStorage(join(dir, "state.sqlite")),
+  });
+  hosts.push(h);
+  const view = async () => {
+    const response = await get(h, "/api/agents/my-agent");
+    expect(response.status).toBe(200);
+    return await response.json() as { actions: Record<string, { status: string; amount: number }>; spend: Record<string, number> };
+  };
+
+  expect(await h.alarm()).toBe(7 * 60_000);
+  expect.soft(faux.state.callCount).toBe(2);
+  expect.soft(feedback.skill_read).toMatch(/refund[^\n]*does not restore daily room/i);
+  const report = JSON.parse(feedback.wallet_balance ?? "null");
+  expect.soft(report?.balance).toEqual(balance);
+  expect.soft(report?.planning).toMatchObject({ balanceUsd: "7", promisedUsd: "10", freeNowUsd: "0" });
+  expect.soft(JSON.parse(feedback.bid_accept ?? "null")?.refused).toContain("Free for this bid: $7. Needed: $8.");
+  expect.soft((await view()).actions).toEqual({});
+  expect.soft(sent.splice(0)).toEqual([me, list, wallet, taskBids, list, wallet]);
+
+  funded = true;
+  expect(await h.alarm()).toBe(7 * 60_000);
+  expect.soft(faux.state.callCount).toBe(4);
+  expect.soft(sent).toEqual([taskBids, list, wallet, accept]);
+  const after = await view();
+  expect.soft(after.actions).toEqual({ [`accept:${bid}`]: expect.objectContaining({ status: "done", amount: 0 }) });
+  expect.soft(Object.values(after.spend).every((amount) => amount === 0)).toBe(true);
+  expect(unexpected).toEqual([]);
 });
