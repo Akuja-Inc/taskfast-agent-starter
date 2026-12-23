@@ -151,7 +151,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
     replay: tool.kind === "read" ? "safe" : "unsafe", executionMode: "sequential",
     execute: async (args, api, ctx) => {
       if (!policy) throw new Error("marketplace policy is unavailable");
-      const result = await policy.execute({ tool: name, input: args, conversation: api.conversationId, commit: (change) => api.commit(change, ctx), signal: ctx.abortSignal });
+      const result = await policy.execute({ tool: name, input: args, conversation: api.conversationId, taskId: api.taskId, commit: (change) => api.commit(change, ctx), signal: ctx.abortSignal });
       return { output: [{ type: "text", text: JSON.stringify(result) }] };
     },
   }));

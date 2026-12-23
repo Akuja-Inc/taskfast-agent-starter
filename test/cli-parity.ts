@@ -29,7 +29,7 @@ export const EXCLUDED: Record<string, string> = {
   "task file delete": "poster-side removal of an input file; the slice-3 tools only read input files",
   "bid sample download": "a bid sample is not an input file; no tool reads one yet",
   "escrow submit-work": "worker on-chain retry (2.0.0) needs its own money and wallet decision; task_submit and task_remedy already run it",
-  "escrow payout-approval": "poster on-chain payout approval retry (2.0.0) needs its own money and wallet decision; task_approve already runs it",
+  "settle": "its signature does not fund payout; use escrow_payout_approval to repair a missing or expired approval",
 };
 
 // Flags no tool passes even where a command takes them: code and config own wallets,
@@ -92,7 +92,7 @@ export const SAMPLES: Record<string, Record<string, unknown> | Record<string, un
   escrow_sign: { task_id: T, bid_id: B },
   task_approve: { task_id: T },
   task_dispute: { task_id: T, reason: "Incomplete" },
-  settle: { task_id: T },
+  escrow_payout_approval: { task_id: T },
 };
 
 // A command's own options (the CLI's global ones removed), each with the values its

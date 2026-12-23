@@ -54,14 +54,14 @@ describe("tool and CLI parity", () => {
   it("refuses a flag the command lacks, a flag code owns and a command no tool or reason covers", () => {
     const tools: Record<string, ToolSpec> = {
       ...TOOLS,
-      settle: { ...TOOLS.settle!, args: (i) => ["settle", "--keystore=/x", "--", String(i.task_id)] },
+      escrow_payout_approval: { ...TOOLS.escrow_payout_approval!, args: (i) => ["escrow", "payout-approval", "--keystore=/x", "--", String(i.task_id)] },
       bond_post: { ...TOOLS.bond_post!, args: (i) => ["bond", "post", "--amount=1", "--", String(i.task_id)] },
       me: { ...TOOLS.me!, args: () => ["me", "--env=prod"] },
     };
     const { ping: _, ...excluded } = EXCLUDED;
     const problems = parityProblems(tools, surface, { ...excluded, "task claim": "stale", "nope": "gone" });
     expect(problems).toEqual(expect.arrayContaining([
-      "settle: passes --keystore, which code and config own",
+      "escrow_payout_approval: passes --keystore, which code and config own",
       "bond_post: passes --amount, which code and config own",
       "me: `taskfast me` has no --env",
       "`taskfast ping` has no tool and no reason in EXCLUDED",
@@ -89,7 +89,7 @@ describe("tool and CLI parity", () => {
     expect(Object.keys(EXCLUDED)).toEqual([
       "init", "config", "skills", "ping", "events", "webhook", "cast", "agent update-me", "escalate", "task retry-fee",
       "artifact upload", "artifact delete", "artifact cid", "artifact cid-status",
-      "task file add", "task file delete", "bid sample download", "escrow submit-work", "escrow payout-approval",
+      "task file add", "task file delete", "bid sample download", "escrow submit-work", "settle",
     ]);
     expect(Object.values(EXCLUDED).some((reason) => reason.includes("planned"))).toBe(false);
   });

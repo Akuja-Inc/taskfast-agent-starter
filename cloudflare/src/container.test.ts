@@ -64,10 +64,26 @@ describe("containerCommand", () => {
     expect(sent).toHaveLength(1);
     expect(Object.keys(sent[0]).sort()).toEqual(["args", "config"]);
   });
-  it.each([["post", "--title=Edit"], ["settle"], ["escrow", "sign"], ["bond", "post"]])("sends the wallet only with a signing command: %s %s", async (...head) => {
+  it.each([["post", "--title=Edit"], ["escrow", "sign"], ["bond", "post"]])("sends the wallet only with a signing command: %s %s", async (...head) => {
     const { sent, run } = command(ok);
     await run(runtime, [...head, "--", TASK]);
     expect(sent[0]).toMatchObject({ keystore: wallet.keystore, password: wallet.password });
+  });
+  it("AGENTS.md sends only payout approval with the poster wallet instead of settle", async () => {
+    const { run, sent } = command(ok);
+    const args = ["escrow", "payout-approval", "--", TASK];
+    expect(await run(runtime, args)).toEqual({ outcome: "ok", data: JSON.parse(capture("task-bids.json")).data });
+    expect((await run(runtime, ["settle", "--", TASK])).outcome).toBe("failed");
+    expect((await run(runtime, ["escrow", "payout-approval", "extra", "--", TASK])).outcome).toBe("failed");
+    expect((await run(runtime, ["task", "bids", "--", TASK])).outcome).toBe("ok");
+    expect(sent).toEqual([
+      { args: ["--env", "staging", ...args], config: '{"api_key":"k"}', ...wallet },
+      { args: ["--env", "staging", "task", "bids", "--", TASK], config: '{"api_key":"k"}' },
+    ]);
+    const withoutWallet = command(ok, { wallet: null });
+    expect(await withoutWallet.run(runtime, args)).toEqual({ outcome: "failed", error: "keystore: the WALLET_KEYSTORE and WALLET_PASSWORD secrets are not set" });
+    expect(withoutWallet.sent).toEqual([]);
+    expect(withoutWallet.checks()).toBe(0);
   });
   it("sends the wallet with a bond stake dry run, which still decrypts the keystore", async () => {
     const { sent, run } = command(ok);

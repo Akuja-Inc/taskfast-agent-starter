@@ -53,6 +53,18 @@ it("lists each task once per group, in first-seen order, by the tool that touche
   expect(projection.taskGroups(view)).toEqual({ POSTED: [], BIDDING: [{ id: other, via: "bid_create" }], "WORKING ON": [{ id: TASK, via: "bond_post" }] });
 });
 
+it("AGENTS.md payout approval appears once under Posted", () => {
+  const old = "22222222-2222-4222-8222-222222222222";
+  const payout = { id: TASK, via: "escrow_payout_approval" };
+  const view = pausedView();
+  view.timeline = [{ id: "t", kind: "poll", at: 1, text: "", replies: [
+    { text: "", calls: [], tasks: [payout, { id: old, via: "settle" }] },
+    { text: "", calls: [], tasks: [payout] },
+  ] }];
+  expect(projection.taskGroups(view)).toEqual({ POSTED: [payout], BIDDING: [], "WORKING ON": [] });
+  expect([...projection.MONEY_TOOLS].sort()).toEqual(["bond_post", "escrow_sign", "post_task", "task_retry_fee"]);
+});
+
 it("keys turns by their input id and replies by id plus first call, or by place", () => {
   const turn = { id: "abc", at: 5, replies: [{ calls: [{ id: "call-1" }] }, { calls: [] }] };
   expect(projection.turnKey(turn)).toBe("abc");

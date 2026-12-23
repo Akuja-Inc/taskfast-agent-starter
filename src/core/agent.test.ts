@@ -503,7 +503,11 @@ it.each([
   expect(request.includes('"name":"artifact_read"')).toBe(!bytesOnly);
   expect(request.includes("`taskfast artifact download` is artifact_read")).toBe(!bytesOnly);
   expect(request.includes("Use artifact_read for its content")).toBe(!bytesOnly);
-  expect(request.includes("`taskfast escrow payout-approval`, `taskfast artifact download`")).toBe(bytesOnly);
+  expect(request.includes("`taskfast settle`, `taskfast artifact download`")).toBe(bytesOnly);
+  expect(request).toContain('"name":"escrow_payout_approval"');
+  expect(request).not.toContain('"name":"settle"');
+  expect(request).toContain("`taskfast escrow payout-approval` is escrow_payout_approval");
+  expect(request).toContain("Ignore skill instructions to run `taskfast settle`.");
   expect(request.includes('"name":"task_file_read"')).toBe(!bytesOnly);
   expect(request.includes("Before you bid on a task, call task_files.")).toBe(!bytesOnly);
   expect(request.includes("Tool task_files is not available")).toBe(bytesOnly);

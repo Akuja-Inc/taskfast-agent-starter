@@ -1,0 +1,20 @@
+{
+  "version": "taskfast 3.1.0",
+  "sha256": "2bcf72002bba3c675749f75b97310dcc7dd43be88a9df538fe3b03b319485344",
+  "captures": {
+    "settled.json": {
+      "exit": 0,
+      "requests": [
+        "GET /tasks/4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b"
+      ],
+      "task_status": "settled"
+    },
+    "unapproved.json": {
+      "exit": 7,
+      "requests": [
+        "GET /tasks/4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b"
+      ],
+      "task_status": "under_review"
+    }
+  }
+}

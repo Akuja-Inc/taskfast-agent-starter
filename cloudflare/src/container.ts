@@ -1,7 +1,7 @@
 // The Durable Object's marketplace path (#144 option A): one `taskfast` process per
 // command in a stateless Container that only this DO can reach. The Container
 // returns the CLI's stdout unchanged, so `cliOutcome` and REFUSED keep their meaning.
-import { cliOutcome, commandPath, exactCommand, signs, type CliResult, type Command } from "../../src/core/cli.js";
+import { cliOutcome, exactCommand, signs, type CliResult, type Command } from "../../src/core/cli.js";
 import type { ResolvedFile } from "../../src/core/artifacts.js";
 import { KIT_COMMANDS, OPTIONAL_SIGNING } from "../../src/core/tools.js";
 import type { Runtime } from "../../src/core/types.js";
@@ -17,11 +17,12 @@ export interface Wallet { keystore: string; password: string }
 
 export function containerCommand(o: { ready(): Promise<boolean>; call(body: ContainerCall): Promise<Response>; secrets(): { config: string; wallet?: Wallet } | undefined }): Command {
   return Object.assign(async (runtime: Runtime, args: string[], suppliedFiles?: ResolvedFile[]): Promise<CliResult> => {
-    if (!exactCommand(args)) return { outcome: "failed", error: "unsupported: invalid command header" };
+    const name = exactCommand(args);
+    if (!name) return { outcome: "failed", error: "unsupported: invalid command header" };
     const secrets = o.secrets();
     if (!secrets) return { outcome: "failed", error: "config: the agent's secrets are not loaded" };
     const signing = signs(args);
-    if (signing && !secrets.wallet && !OPTIONAL_SIGNING.has(commandPath(args))) return { outcome: "failed", error: "keystore: the WALLET_KEYSTORE and WALLET_PASSWORD secrets are not set" };
+    if (signing && !secrets.wallet && !OPTIONAL_SIGNING.has(name)) return { outcome: "failed", error: "keystore: the WALLET_KEYSTORE and WALLET_PASSWORD secrets are not set" };
     const files = suppliedFiles?.map(({ path, bytes }) => ({ path, base64: bytes.toString("base64") }));
     // A cold or failing Container is found before the command leaves the DO, so it
     // stays a known refusal. The library retries only this readiness, never a request.
@@ -36,6 +37,6 @@ export function containerCommand(o: { ready(): Promise<boolean>; call(body: Cont
     let reply: ContainerReply;
     try { reply = await response.json() as ContainerReply; }
     catch { return { outcome: "uncertain", error: "container gave no readable reply" }; }
-    return cliOutcome(String(reply.stdout ?? ""), reply.failure, String(reply.stderr ?? ""));
+    return cliOutcome(String(reply.stdout ?? ""), reply.failure, String(reply.stderr ?? ""), name);
   }, { bytesOnly: true as const });
 }

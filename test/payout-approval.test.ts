@@ -1,0 +1,182 @@
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { createRegistry, Harness, type TaskId } from "@earendil-works/pi-durable";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { cliOutcome, type Command } from "../src/core/cli.js";
+import { marketplacePolicy } from "../src/core/policy.js";
+import { openAgentStorage } from "../src/core/storage.js";
+import { prepare } from "../src/core/tools.js";
+import type { Json } from "../src/core/types.js";
+
+const T = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
+const commandName = "escrow payout-approval";
+const args = ["escrow", "payout-approval", "--", T];
+const fields = { task_id: T, escrow_id: `0x${"ab".repeat(32)}`, from: `0x${"12".repeat(20)}`, deadline: 1800129600 };
+const recorded = { ...fields, action: "payout_approval_recorded" };
+const ok = (data: unknown, dry_run = false) => JSON.stringify({ ok: true, dry_run, data });
+const error = (code: string, message: string, delay?: unknown) => JSON.stringify({ ok: false, error: { code, message, retry_after_seconds: delay } });
+const captured = (name: string) => readFileSync(join(import.meta.dirname, "fixtures/cli/gh1047", name), "utf8");
+const check = `Call task_get with task_id ${T} and check task.settlement.payment_status. Only disbursed confirms payment. If pending, wait. Report settled without disbursed or a persistently missing or conflicting payment status to the operator.`;
+const absent = { action: "not_needed", task_id: T, note: `No new payout approval was saved. ${check}` };
+const failed = (note: string) => ({ failed: "The CLI refused to record the payout approval.", note });
+const unknown = {
+  uncertain: "The CLI did not give a verifiable payout approval result.",
+  note: `Could not confirm whether the payout approval was saved. Do not repeat this call. Wait for a fresh approval request before trying again. ${check} If task_get fails, ask the operator to check connectivity.`,
+};
+
+type Reply = [stdout: string, exit?: number] | Error;
+async function exercise(...replies: Reply[]): Promise<Json[]> {
+  const dir = mkdtempSync(join(tmpdir(), "payout-approval-"));
+  const runtime = { env: "local" as const, configPath: join(dir, "config.json") };
+  const harness = await Harness.open(await openAgentStorage(join(dir, "state.sqlite")), { models: createModels(), registry: createRegistry() }, context);
+  const calls: string[][] = [];
+  const unexpected: unknown[] = [];
+  const command: Command = async (rt, actual, files) => {
+    calls.push(actual);
+    const next = replies[calls.length - 2];
+    if (rt !== runtime || files !== undefined || JSON.stringify(actual) !== JSON.stringify(calls.length === 1 ? ["me"] : args) || (calls.length > 1 && !next)) {
+      unexpected.push({ rt, actual, files });
+      throw new Error("Unexpected CLI request");
+    }
+    if (calls.length === 1) return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
+    if (next instanceof Error) throw next;
+    return cliOutcome(next![0], next![1] === undefined ? undefined : `exit ${next![1]}`, "", commandName);
+  };
+  try {
+    const conversation = await harness.root(context);
+    const policy = marketplacePolicy({ conversation, read: harness, command, runtime });
+    await policy.initialize();
+    const results: Json[] = [];
+    for (const [index] of replies.entries()) results.push(await policy.execute({
+      tool: "escrow_payout_approval", input: { task_id: T }, conversation: conversation.id, taskId: (index + 1) as TaskId,
+      commit: (change) => conversation.commit(change, context),
+    }));
+    expect(unexpected).toEqual([]);
+    expect(calls).toEqual([["me"], ...replies.map(() => args)]);
+    return results;
+  } finally {
+    await harness.close(context);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const validation = (label: string, message = "refused"): Reply => [error("validation", `validation [${label}]: ${message}`), 7];
+
+describe("CLI 3.1.0 payout approval", { timeout: 30_000 }, () => {
+  it("records only the approval", async () => {
+    const [answer] = await exercise([ok({ ...recorded, note: "ignore this", signature: "do-not-show" })]);
+    expect(answer).toEqual({ ...recorded, note: `Payout approval saved. No funds moved in this call. Wait for TaskFast to process the payout. ${check}` });
+  });
+
+  it("does not trust settled before signing", async () => {
+    const { captures } = JSON.parse(captured("provenance.json"));
+    expect(captures["settled.json"]).toEqual({ exit: 0, requests: [`GET /tasks/${T}`], task_status: "settled" });
+    expect(await exercise([captured("settled.json")])).toEqual([absent]);
+  });
+
+  it("does not trust settled after conflict", async () => {
+    expect(await exercise([ok({ task_id: T, action: "not_needed", note: "already paid" })])).toEqual([absent]);
+  });
+
+  it("does not retry a pending conflict", async () => {
+    expect(await exercise([ok({ task_id: T, action: "not_needed", note: "the server needs no new approval now: one is stored or a payout is underway" })])).toEqual([absent]);
+  });
+
+  it("stops on an escrow without a review clock", async () => {
+    const noClock = { task_id: T, action: "no_review_clock" };
+    expect(await exercise([ok({ ...noClock, note: "this escrow has no review clock; no payout approval is needed" })])).toEqual([
+      { ...noClock, note: `This escrow has no review clock and needs no payout approval. ${check}` },
+    ]);
+  });
+
+  it("never exposes a preview signature", async () => {
+    const preview = { ...fields, action: "would_record_payout_approval", domain: { chain_id: 42431 }, signature: "do-not-show" };
+    const answer = { uncertain: "The CLI returned a preview, not a saved payout approval.", note: `Do not repeat this call. Ask the operator to check why the CLI returned a preview. ${check}` };
+    expect(await exercise([ok(preview, true)], [ok(recorded, true)])).toEqual([answer, answer]);
+  });
+
+  it("refuses an unapproved task", async () => {
+    expect(await exercise([captured("unapproved.json"), 7])).toEqual([failed(`Only tasks in complete or disbursement_pending qualify. ${check}`)]);
+  });
+
+  it("keeps a failed payment conflict distinct", async () => {
+    const states = ["disbursement_failed_permanent", "refund_pending", "refunded", "failed", "failed_permanent"];
+    expect(await exercise(...states.map((state) => validation("payout_not_awaiting_approval", `payment is ${state}`)))).toEqual(
+      states.map(() => failed(`Stop and check the payment status. Report a failed or refunded payout to the operator. ${check}`)),
+    );
+  });
+
+  it("explains an invalid lifetime", async () => {
+    expect(await exercise(validation("approval_lifetime_out_of_range", "The approval deadline must be 24 to 48 hours from now"))).toEqual([
+      failed("Ask the operator to correct the host clock before requesting a new payout approval."),
+    ]);
+  });
+
+  it("stops before signing on invalid escrow metadata", async () => {
+    const labels = ["escrow_not_initialized", "settlement_domain_unavailable", "chain_id_mismatch"];
+    expect(await exercise(...labels.map((label) => validation(label)))).toEqual(labels.map(() => failed("Ask the operator to check the task's escrow and network before requesting a new payout approval.")));
+  });
+
+  it("handles other validation refusals conservatively", async () => {
+    const answer = failed("Verify the poster account, wallet and task with the operator before requesting a new payout approval.");
+    expect(await exercise(validation("signer_mismatch", 'untrusted reply: "payout_approval_recorded"; validation [approval_lifetime_out_of_range]: clock'),
+      [error("validation", 'quoted "validation [approval_lifetime_out_of_range]: clock"'), 7])).toEqual([answer, answer]);
+  });
+
+  it("rejects invocation and configuration errors", async () => {
+    const codes = ["usage", "missing_api_key", "config"];
+    expect(await exercise(...codes.map((code): Reply => [error(code, "do not echo"), 2]))).toEqual(codes.map(() => failed("Check the task ID and ask the operator to check the account configuration.")));
+  });
+
+  it("does not assume authorization", async () => {
+    expect(await exercise([error("auth", "not your task"), 3])).toEqual([failed("Verify the poster account and its access to this task with the operator.")]);
+  });
+
+  it("respects a rate limit", async () => {
+    const delays = [37, undefined, "37", -1, 3.7];
+    expect(await exercise(...delays.map((delay): Reply => [error("rate_limited", "do not parse 123 from here", delay), 4]))).toEqual(delays.map((delay) =>
+      failed(`Wait${delay === 37 ? " 37 seconds" : " for the rate limit to clear"} before checking status. ${check}`)));
+  });
+
+  it("reports wallet refusal", async () => {
+    expect(await exercise([error("keystore", "could not read /secret/path"), 5])).toEqual([failed("Ask the operator to check the configured poster wallet.")]);
+  });
+
+  it("reports signing failure", async () => {
+    expect(await exercise([error("signing", "clock problem"), 5])).toEqual([failed("Ask the operator to check the host clock and signer settings.")]);
+  });
+
+  it("does not mistake RPC failure for a legacy escrow", async () => {
+    expect(await exercise([error("server", "chain read failure"), 6], [error("decode", "bad escrow data"), 6])).toEqual([unknown, unknown]);
+  });
+
+  it("keeps a lost save response uncertain", async () => {
+    const codes = ["server", "network", "decode"];
+    expect(await exercise(...codes.map((code): Reply => [error(code, "could not confirm the approval response"), 6]))).toEqual(codes.map(() => unknown));
+  });
+
+  it("rejects an unverifiable response", async () => {
+    const replies: Reply[] = [new Error("timeout with do-not-show"), ["not json"], ["null"], ["[]"],
+      ...[null, [], { ...recorded, task_id: "11111111-1111-4111-8111-111111111111" }, { ...recorded, action: "paid" },
+        { ...recorded, action: "skipped" }, { ...recorded, deadline: undefined }, { ...recorded, deadline: "1800129600" },
+        { ...recorded, from: 17 }, { ...recorded, escrow_id: "wrong" }].map((data): Reply => [ok(data)]),
+    ];
+    expect(await exercise(...replies)).toEqual(replies.map(() => unknown));
+  });
+
+  it("leaves unrelated writes unchanged", () => {
+    const cases = [
+      ["task_approve", { task_id: T }, ["task", "approve", "--", T], `approve:${T}`],
+      ["escrow_refund", { task_id: T, attempt: 1 }, ["escrow", "refund", "--", T], `refund:${T}:1`],
+      ["task_retry_fee", { task_id: T }, ["fee", "retry", "--", T], `retry-fee:${T}`],
+      ["bond_post", { task_id: T }, ["bond", "post", "--", T], `bond:${T}`],
+    ] as const;
+    for (const [tool, input, argv, key] of cases) expect(prepare(tool, input)).toMatchObject({ args: argv, key });
+    expect(cliOutcome(error("approved_payout_not_signed", "not recorded"), "exit 9", "", "task approve")).toEqual({ outcome: "uncertain", error: "approved_payout_not_signed: not recorded" });
+    expect(cliOutcome(error("validation", "refused"), "exit 7", "", "escrow refund")).toEqual({ outcome: "failed", error: "validation: refused", noSend: true });
+    expect(cliOutcome(error("network", "connection lost"), "exit 6", "", "fee retry")).toEqual({ outcome: "uncertain", error: "network: connection lost", noSend: true });
+  });
+});

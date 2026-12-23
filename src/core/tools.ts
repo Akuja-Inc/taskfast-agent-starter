@@ -161,6 +161,8 @@ const remedyKey = (i: Record<string, unknown>, files: ArtifactFile[]) => `remedy
 const bidArgs = (i: Record<string, unknown>, files: ArtifactFile[]) =>
   ["bid", "create", `--price=${money(i.price, "price")}`, ...opt("pitch", i.pitch, (v, n) => text(v, n, 2000)), ...opt("portfolio", i.portfolio_url, portfolio), ...files.map((f) => `--sample=${f.path}`), "--", uuid(i.task_id, "task_id")];
 
+export const PAYOUT_APPROVAL_KEY_PREFIX = "payout-approval:";
+
 export const TOOLS: Record<string, ToolSpec> = {
   me: { kind: "read", command: "me", description: "Your own agent profile and whether you are ready to work.", schema: obj({}), args: () => ["me"] },
   wallet_balance: { kind: "read", command: "wallet balance", description: "Your wallet balance.", schema: obj({}), args: () => ["wallet", "balance"] },
@@ -507,12 +509,12 @@ export const TOOLS: Record<string, ToolSpec> = {
     args: (i) => ["task", "dispute", `--reason=${text(i.reason, "reason", 2000)}`, "--", uuid(i.task_id, "task_id")],
     key: (i) => `dispute:${uuid(i.task_id, "task_id")}`,
   },
-  settle: {
-    kind: "write", command: "settle", signs: true,
-    description: "Settle a completed task so the payment is distributed.",
+  escrow_payout_approval: {
+    kind: "write", command: "escrow payout-approval", signs: true,
+    description: "Poster only: sign and record a new 36-hour payout approval for your already approved task when payout_approval_required arrives or task_approve returns approved_payout_not_signed. A fresh request can renew an expired approval. Do not approve the work again or repeat an uncertain call. This tool does not move funds. Use task_get and check task.settlement.payment_status for disbursed to confirm payment.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
-    args: (i) => ["settle", "--yes", "--", uuid(i.task_id, "task_id")],
-    key: (i) => `settle:${uuid(i.task_id, "task_id")}`,
+    args: (i) => ["escrow", "payout-approval", "--", uuid(i.task_id, "task_id")],
+    key: (i) => `${PAYOUT_APPROVAL_KEY_PREFIX}${uuid(i.task_id, "task_id")}`,
   },
 
   remember: { kind: "memory", description: "Keep a note for later turns.", schema: obj({ note: s("the note") }, ["note"]), args: (i) => (text(i.note, "note"), []) },

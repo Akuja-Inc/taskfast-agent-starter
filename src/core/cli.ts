@@ -3,7 +3,7 @@ import { isAbsolute } from "node:path";
 import type { Json, Runtime } from "./types.js";
 import { agentDirectory } from "./folder.js";
 import { writeArtifactFiles, type ResolvedFile } from "./artifacts.js";
-import { HAND_IN, KIT_COMMANDS, SIGNING_COMMANDS } from "./tools.js";
+import { HAND_IN, KIT_COMMANDS, SIGNING_COMMANDS, TOOLS } from "./tools.js";
 
 // How a command ended, from the agent's side:
 // - ok: the CLI reported success.
@@ -16,6 +16,9 @@ export interface CliResult {
   outcome: Outcome;
   data?: Json;
   error?: string;
+  errorCode?: string;
+  retryAfterSeconds?: number;
+  dryRun?: true;
   sampleIds?: string[];
   signedTxHash?: string;
   sentTx?: string;
@@ -116,7 +119,7 @@ export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], 
   catch (error) { return Promise.resolve({ outcome: "failed", error: `could not write the artifact files: ${error instanceof Error ? error.message : String(error)}` }); }
   return new Promise((resolve) => {
     execFile(taskfastBin(), ["--env", rt.env, ...commandArgs], { env: cliEnv(rt), cwd: agentDirectory(rt), timeout: timeoutMs, maxBuffer: 8 << 20 }, (err, stdout, stderr) => {
-      const result = cliOutcome(stdout, err ? err.message : undefined, stderr);
+      const result = cliOutcome(stdout, err ? err.message : undefined, stderr, commandPath(commandArgs));
       resolve(uploadNotSent(commandArgs, result) ? { ...result, notSent: true } : result);
     });
   });
@@ -126,12 +129,13 @@ export const stageArtifacts = (rt: Runtime, files: ResolvedFile[]): void => writ
 
 // One finished command's stdout as an outcome. `failure` is set when the process
 // did not exit 0 (or never ran); only a known refusal code becomes `failed`.
-export function cliOutcome(stdout: string, failure: string | undefined, stderr = ""): CliResult {
-  let envelope: { ok?: unknown; data?: Json; error?: { code?: unknown; message?: unknown; sample_ids?: unknown; partial?: { operation?: unknown; signed_tx_hash?: unknown } | null } } | null = null;
+export function cliOutcome(stdout: string, failure: string | undefined, stderr = "", command?: string): CliResult {
+  const payout = command === TOOLS.escrow_payout_approval!.command;
+  let envelope: { ok?: unknown; dry_run?: unknown; data?: Json; error?: { code?: unknown; message?: unknown; retry_after_seconds?: unknown; sample_ids?: unknown; partial?: { operation?: unknown; signed_tx_hash?: unknown } | null } } | null = null;
   try {
     envelope = JSON.parse(stdout);
   } catch {}
-  if (failure === undefined && envelope?.ok === true) return { outcome: "ok", data: envelope.data ?? null };
+  if (failure === undefined && envelope?.ok === true) return { outcome: "ok", data: envelope.data ?? null, ...(payout && envelope.dry_run === true ? { dryRun: true as const } : {}) };
   const code = typeof envelope?.error?.code === "string" ? envelope.error.code : null;
   const message = (typeof envelope?.error?.message === "string" ? envelope.error.message : (failure ?? stderr).slice(0, 500) || "taskfast gave no readable result").replace(/claim_token=[^&\s"']+/g, "claim_token=***");
   const feeSent = envelope?.error?.partial?.operation === "fee_transfer";
@@ -147,5 +151,7 @@ export function cliOutcome(stdout: string, failure: string | undefined, stderr =
   const sentStep = !sentTx ? undefined : operation === "refund" ? "request" as const : operation === "execute_refund" ? "execute" as const : undefined;
   const uploadIncomplete = code === "upload_not_completed" && envelope?.error?.partial?.signed_tx_hash === undefined;
   const text = code ? `${code}: ${message}` : message;
-  return { outcome, error: signedTxHash ? `${text} (signed_tx_hash: ${signedTxHash})` : text, ...(signedTxHash ? { signedTxHash } : {}), ...(sentTx ? { sentTx } : {}), ...(sentStep ? { sentStep } : {}), ...(reverted ? { reverted } : {}), ...(noSend ? { noSend: true as const } : {}), ...(uploadIncomplete ? { uploadIncomplete: true as const } : {}), ...(Array.isArray(ids) ? { sampleIds: ids.filter((id): id is string => typeof id === "string") } : {}) };
+  const delay = envelope?.error?.retry_after_seconds;
+  const payoutError = payout && code ? { errorCode: code, ...(code === "rate_limited" && typeof delay === "number" && Number.isSafeInteger(delay) && delay >= 0 ? { retryAfterSeconds: delay } : {}) } : {};
+  return { outcome, error: signedTxHash ? `${text} (signed_tx_hash: ${signedTxHash})` : text, ...payoutError, ...(signedTxHash ? { signedTxHash } : {}), ...(sentTx ? { sentTx } : {}), ...(sentStep ? { sentStep } : {}), ...(reverted ? { reverted } : {}), ...(noSend ? { noSend: true as const } : {}), ...(uploadIncomplete ? { uploadIncomplete: true as const } : {}), ...(Array.isArray(ids) ? { sampleIds: ids.filter((id): id is string => typeof id === "string") } : {}) };
 }

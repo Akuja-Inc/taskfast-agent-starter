@@ -9,6 +9,22 @@ import { prepare, TOOLS } from "./tools.js";
 const T = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
 
 describe("prepare", () => {
+  it("AGENTS.md one command table replaces settle with a signed payout approval", () => {
+    expect(() => prepare("settle", { task_id: T })).toThrow(/no tool named settle/);
+    expect(Object.entries(TOOLS).filter(([, spec]) => spec.command === "escrow payout-approval").map(([name]) => name)).toEqual(["escrow_payout_approval"]);
+    expect(prepare("escrow_payout_approval", { task_id: T.toUpperCase() })).toMatchObject({
+      args: ["escrow", "payout-approval", "--", T],
+      key: `payout-approval:${T}`,
+      spec: { kind: "write", signs: true },
+    });
+    for (const input of [{}, { task_id: "" }, { task_id: "not-a-uuid" }]) {
+      expect(() => prepare("escrow_payout_approval", input)).toThrow(/task_id must be a UUID/);
+    }
+    for (const [field, value] of Object.entries({ attempt: 1, "--yes": true, dry_run: true, wallet: "other", wallet_password_file: "other", keystore: "other" })) {
+      expect(() => prepare("escrow_payout_approval", { task_id: T, [field]: value })).toThrow(`has no field ${field}`);
+    }
+  });
+
   it("builds each command with options as --name=value and positionals after --", () => {
     expect(prepare("task_get", { task_id: T }).args).toEqual(["task", "get", "--", T]);
     expect(prepare("bid_create", { task_id: T, price: "40.00", pitch: "I do this daily" }).args).toEqual(["bid", "create", "--price=40.00", "--pitch=I do this daily", "--", T]);
@@ -167,7 +183,6 @@ describe("prepare", () => {
     expect(prepare("bid_reject", { bid_id: B, reason: "out of budget" }).args).toEqual(["bid", "reject", "--reason=out of budget", "--", B]);
     expect(prepare("task_approve", { task_id: T }).args).toEqual(["task", "approve", "--", T]);
     expect(prepare("task_dispute", { task_id: T, reason: "missing pages" }).args).toEqual(["task", "dispute", "--reason=missing pages", "--", T]);
-    expect(prepare("settle", { task_id: T }).args).toEqual(["settle", "--yes", "--", T]);
     expect(prepare("task_bids", { task_id: T }).args).toEqual(["task", "bids", "--", T]);
   });
 

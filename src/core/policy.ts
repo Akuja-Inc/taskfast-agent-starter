@@ -1,10 +1,11 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { defineDoc, type Conversation, type ConversationId, type DocumentReader, type Tx } from "@earendil-works/pi-durable";
+import { defineDoc, type Conversation, type ConversationId, type DocumentReader, type TaskId, type Tx } from "@earendil-works/pi-durable";
 import { runCli, stageArtifacts, type CliResult, type Command, type Outcome } from "./cli.js";
 import { agentDirectory } from "./folder.js";
 import { clearOwnUploads, resolveArtifacts, type ResolvedFile } from "./artifacts.js";
 import { moneyPreflight, withOptions, reserve, recheck, settle, today, type Action, type Ledger, type Sample } from "./money.js";
 import { nextAttempt, noteFor, openText, skippedNote } from "./refund.js";
+import { payoutPaymentCheck, payoutResult, payoutTaskFromKey, payoutUncertain } from "./payout-approval.js";
 import { addNote, noteReads, removeNote } from "./notes.js";
 import { Route, setNeeds, stampBackground } from "./conversation-list.js";
 import type { JobStart } from "./conversations.js";
@@ -70,8 +71,13 @@ function agentIdentity(data: unknown): string {
   return profile.id.toLowerCase();
 }
 
-function skipped(prior: Action): Json {
+function skipped(prior: Action) {
   return { skipped: prior.status === "done" ? "already done" : "outcome unknown; read the current state", at: prior.at };
+}
+
+function skippedPayout(prior: Action, task: string) {
+  return { ...skipped(prior), note: prior.status === "done"
+    ? `This call did not request a new payout approval. ${payoutPaymentCheck(task)}` : payoutUncertain(task) };
 }
 
 const openRefunds = (actions: Record<string, Action>, task: string) => Object.values(actions).filter((action) => action.unresolved?.task === task);
@@ -141,7 +147,8 @@ export function marketplacePolicy(o: PolicyOptions) {
         if (action.status !== "reserved") continue;
         action.status = "uncertain";
         const at = routes.get(key);
-        const text = action.unresolved ? openText({ task: action.unresolved.task, open: action.unresolved, env: o.runtime.env, attempt: nextAttempt(state.actions, action.unresolved.task), sent: true }) : UNCERTAIN;
+        const payoutTask = payoutTaskFromKey(key);
+        const text = payoutTask ? payoutUncertain(payoutTask) : action.unresolved ? openText({ task: action.unresolved.task, open: action.unresolved, env: o.runtime.env, attempt: nextAttempt(state.actions, action.unresolved.task), sent: true }) : UNCERTAIN;
         if (at !== undefined) await setNeeds(tx, at as ConversationId, { kind: "uncertain", text, at: now().toISOString(), keys: [key] });
       }
     });
@@ -151,6 +158,7 @@ export function marketplacePolicy(o: PolicyOptions) {
     input: unknown;
     // The conversation making the call; a reservation records it.
     conversation: ConversationId;
+    taskId?: TaskId;
     commit<T>(change: (tx: Tx) => Promise<T>): Promise<T>;
     signal?: AbortSignal;
   }): Promise<Json> {
@@ -159,7 +167,7 @@ export function marketplacePolicy(o: PolicyOptions) {
     const prepared = prepare(tool, value);
     const run = async (): Promise<Json> => {
       signal?.throwIfAborted();
-      const { spec, args, key, files, input } = prepared;
+      const { spec, args, key: baseKey, files, input } = prepared;
       if (spec.kind === "memory") {
         return commit(async (tx): Promise<Json> => {
           const state = await tx.doc(Policy);
@@ -189,13 +197,19 @@ export function marketplacePolicy(o: PolicyOptions) {
         const result = await command(o.runtime, args);
         return result.outcome === "ok" ? result.data ?? null : { error: result.error ?? result.outcome };
       }
-      if (!key) throw new Error(`write ${tool} has no action key`);
+      if (!baseKey) throw new Error(`write ${tool} has no action key`);
+      const payoutTask = tool === "escrow_payout_approval" ? input.task_id as string : undefined;
+      if (payoutTask && (call.taskId === undefined || !Number.isSafeInteger(call.taskId) || call.taskId <= 0)) {
+        return { refused: "No payout approval was requested. The host did not supply a tool invocation ID. Ask the operator to check the host." };
+      }
+      const key = payoutTask ? `${baseKey}:${call.taskId}` : baseKey;
       const state = await snapshot();
       const prior = state.actions[key];
       const refunded = spec.refunds ? (input.task_id as string).toLowerCase() : undefined;
       const attempt = spec.refunds === "step" ? input.attempt as number : 1;
       if (prior && prior.status !== "failed" && !prior.reusable) {
-        const reply = skipped(prior) as Record<string, Json>;
+        if (payoutTask) return skippedPayout(prior, payoutTask);
+        const reply = skipped(prior);
         return refunded ? { ...reply, note: skippedNote(refundTool(spec), refunded, attempt, nextAttempt(state.actions, refunded)) } : reply;
       }
       const kept = Object.fromEntries(Object.entries(prior?.samples ?? {}).filter(([, sample]) => sample.until > now().toISOString()));
@@ -240,7 +254,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       const refusal = await commit(async (tx): Promise<Json> => {
         const state = await tx.doc(Policy);
         const prior = state.actions[key];
-        if (prior && prior.status !== "failed" && !prior.reusable) return skipped(prior);
+        if (prior && prior.status !== "failed" && !prior.reusable) return payoutTask ? skippedPayout(prior, payoutTask) : skipped(prior);
         const open = refunded ? openRefunds(state.actions, refunded) : [];
         if (open.length) {
           const worst = open.find((action) => !action.unresolved!.tx || !action.unresolved!.step) ?? open[0]!;
@@ -262,7 +276,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       if (refusal !== null) return refusal;
       // From here the amount is counted. Any exit before dispatch, such as an abort or a
       // commit Pi revoked, leaves the action uncertain and spent, never `reserved`.
-      const settleWith = (outcome: Outcome, samples?: Record<string, Sample>, sent: { done?: boolean; tx?: string; step?: "request" | "execute"; waited?: boolean; error?: string; reverted?: CliResult["reverted"] } = {}) => o.conversation.commit(async (tx) => {
+      const settleWith = (outcome: Outcome, samples?: Record<string, Sample>, sent: { done?: boolean; tx?: string; step?: "request" | "execute"; waited?: boolean; error?: string; note?: string; reverted?: CliResult["reverted"] } = {}) => o.conversation.commit(async (tx) => {
         const at = now().toISOString();
         const state = await tx.doc(Policy);
         settle(state, key, outcome, at, samples);
@@ -274,7 +288,7 @@ export function marketplacePolicy(o: PolicyOptions) {
         }
         if (sent.waited) action.reusable = true;
         if (outcome === "uncertain") {
-          const why = !refunded ? UNCERTAIN : action.unresolved
+          const why = payoutTask ? sent.note ?? payoutUncertain(payoutTask) : !refunded ? UNCERTAIN : action.unresolved
             ? openText({ task: refunded, open: action.unresolved, env: o.runtime.env, attempt: nextAttempt(state.actions, refunded), sent: true })
             : noteFor({ tool: refundTool(spec), task: refunded, attempt, next: nextAttempt(state.actions, refunded), outcome, error: sent.error, reverted: sent.reverted, env: o.runtime.env, chainId })!;
           await setNeeds(tx, conversation, { kind: "uncertain", text: `${tool}: ${why}`, at, keys: [key] });
@@ -304,6 +318,11 @@ export function marketplacePolicy(o: PolicyOptions) {
       let result: CliResult;
       try { result = await command(o.runtime, dispatchArgs, resolved.length ? resolved : undefined); }
       catch (error) { result = { outcome: "uncertain", error: error instanceof Error ? error.message : String(error) }; }
+      if (payoutTask) {
+        const payout = payoutResult(payoutTask, result);
+        await settleWith(payout.outcome, undefined, { note: payout.body.note });
+        return payout.body;
+      }
       // A money tool that can spend after its own preflight has no failure the kit can
       // call known: the CLI may have signed before it refused, so a failure that would
       // otherwise release the money stays uncertain and never repeats.
