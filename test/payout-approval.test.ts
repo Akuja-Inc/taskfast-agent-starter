@@ -32,7 +32,7 @@ async function exercise(...replies: Reply[]): Promise<Json[]> {
   return (await runReplies(replies)).results;
 }
 
-async function runReplies(replies: Reply[]) {
+async function runReplies(replies: Reply[], repeatLast = false) {
   const dir = mkdtempSync(join(tmpdir(), "payout-approval-"));
   const runtime = { env: "local" as const, configPath: join(dir, "config.json") };
   const harness = await Harness.open(await openAgentStorage(join(dir, "state.sqlite")), { models: createModels(), registry: createRegistry() }, context);
@@ -54,10 +54,12 @@ async function runReplies(replies: Reply[]) {
     const policy = marketplacePolicy({ conversation, read: harness, command, runtime });
     await policy.initialize();
     const results: Json[] = [];
-    for (const [index] of replies.entries()) results.push(await policy.execute({
-      tool: "escrow_payout_approval", input: { task_id: T }, conversation: conversation.id, taskId: (index + 1) as TaskId,
+    const execute = (id: number) => policy.execute({
+      tool: "escrow_payout_approval", input: { task_id: T }, conversation: conversation.id, taskId: id as TaskId,
       commit: (change) => conversation.commit(change, context),
-    }));
+    });
+    for (const [index] of replies.entries()) results.push(await execute(index + 1));
+    if (repeatLast) results.push(await execute(replies.length));
     expect(unexpected).toEqual([]);
     expect(calls).toEqual([["me"], ...replies.map(() => args)]);
     const { actions } = await policy.snapshot();
@@ -93,6 +95,20 @@ it("AGENTS.md payout approval is not payment: an incomplete CLI envelope never c
     ...broken.map(() => unknown),
   ]);
   expect(statuses).toEqual(["done", "failed", ...broken.map(() => "uncertain")]);
+}, 30_000);
+
+it("AGENTS.md only a refusal is retried: a payout refusal with save data stays uncertain and cannot dispatch twice", async () => {
+  const refusal = { ok: false, dry_run: false, error: { code: "validation", message: "validation [task_not_approved]: refused" } };
+  const { results, statuses } = await runReplies([
+    [JSON.stringify(refusal), 7],
+    [JSON.stringify({ ...refusal, data: recorded }), 7],
+  ], true);
+  expect(results).toEqual([
+    failed(`Only tasks in complete or disbursement_pending qualify. ${check}`),
+    unknown,
+    { skipped: "outcome unknown; read the current state", at: expect.any(String), note: unknown.note },
+  ]);
+  expect(statuses).toEqual(["failed", "uncertain"]);
 }, 30_000);
 
 describe("CLI 3.1.0 payout approval", { timeout: 30_000 }, () => {
