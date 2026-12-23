@@ -94,17 +94,18 @@ export function marketplacePolicy(o: PolicyOptions) {
     reading++;
     try { return await work(); } finally { reading--; waiting.shift()?.(); }
   }
-  async function readReceipts(task: string): Promise<void> {
-    for (const { unresolved } of openRefunds((await snapshot()).actions, task)) {
-      const tx = unresolved!.tx;
-      if (!tx) continue;
-      const result = await command(o.runtime, ["cast", "rpc", "--", "eth_getTransactionReceipt", JSON.stringify([tx])]);
-      const status = result.outcome === "ok" ? (result.data as { result?: { status?: unknown } | null } | null)?.result?.status : undefined;
-      if (status !== "0x1" && status !== "0x0") continue;
-      await commit(async (ledger) => {
-        for (const action of openRefunds((await ledger.doc(Policy)).actions, task)) if (action.unresolved!.tx === tx) delete action.unresolved;
-      });
-    }
+  async function readRefundState(task: string): Promise<void> {
+    if (!openRefunds((await snapshot()).actions, task).some(({ unresolved }) => unresolved!.tx && unresolved!.step)) return;
+    const result = await command(o.runtime, ["escrow", "refund", "--dry-run", "--", task]);
+    const state = result.outcome === "ok" ? (result.data as { action?: unknown } | null)?.action : undefined;
+    const paid = state === "already_refunded" || state === "refund_not_pending";
+    if (!paid && state !== "waiting") return;
+    await commit(async (tx) => {
+      for (const action of openRefunds((await tx.doc(Policy)).actions, task)) {
+        const { tx: sent, step } = action.unresolved!;
+        if (sent && step && (paid || step === "request")) delete action.unresolved;
+      }
+    });
   }
   async function snapshot() {
     const state = await o.read.snapshot(Policy, context);
@@ -182,7 +183,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       if (!key) throw new Error(`write ${tool} has no action key`);
       const state = await snapshot();
       const prior = state.actions[key];
-      if (prior && prior.status !== "failed") return skipped(prior);
+      if (prior && prior.status !== "failed" && !prior.reusable) return skipped(prior);
       const kept = Object.fromEntries(Object.entries(prior?.samples ?? {}).filter(([, sample]) => sample.until > now().toISOString()));
       const fresh = files.filter((file) => !Object.hasOwn(kept, file.path));
       if (fresh.length && spec.command === "bid create" && o.runtime.env === "local") return { refused: "a local server cannot take sample uploads; bid without samples, or use a staging or production account" };
@@ -211,7 +212,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       }
       const read = (args: string[]) => command(o.runtime, args);
       const refunded = spec.refunds ? (input.task_id as string).toLowerCase() : undefined;
-      if (refunded) await readReceipts(refunded);
+      if (refunded) await readRefundState(refunded);
       let dispatchArgs = args.map((arg) => (arg.startsWith("--sample=") && Object.hasOwn(kept, arg.slice(9)) ? `--sample-id=${kept[arg.slice(9)]!.id}` : arg));
       let amount = 0;
       if (spec.kind === "money") {
@@ -226,20 +227,20 @@ export function marketplacePolicy(o: PolicyOptions) {
       const refusal = await commit(async (tx): Promise<Json> => {
         const state = await tx.doc(Policy);
         const prior = state.actions[key];
-        if (prior && prior.status !== "failed") return skipped(prior);
+        if (prior && prior.status !== "failed" && !prior.reusable) return skipped(prior);
         const open = refunded ? openRefunds(state.actions, refunded) : [];
         if (open.length) {
           const tx = open.find((action) => action.unresolved!.tx)?.unresolved!.tx;
           return { refused: tx
-            ? `an earlier refund transaction of this task is not confirmed (${tx}), so nothing was sent. Call escrow_refund again later: the kit reads that receipt first.`
-            : "an earlier refund call for this task ended with no answer and no transaction hash, so it may have sent one. Nothing was sent now, and the kit cannot check it. Ask your operator." };
+            ? `an earlier refund transaction of this task is not confirmed (${tx}), so nothing was sent. Call escrow_refund again later: the kit first reads the refund state on chain. If this repeats, ask your operator: a person must check the payment on the explorer.`
+            : "an earlier refund call for this task ended with no answer and no transaction hash, so it may have sent one. Nothing was sent now, and the kit cannot check it. Ask your operator: a person must check the payment on the explorer." };
         }
         const at = now();
         // A rule that stops a money write is shown to the operator: the refusal commits its own note.
         if (spec.kind === "money" && (await tx.doc(Operator)).frozen) { await setNeeds(tx, conversation, { kind: "refused", text: FROZEN, at: at.toISOString() }); return { refused: FROZEN }; }
         const over = reserve(state, key, { amount, limits, day: today(at), at: at.toISOString() });
         if (over) { await setNeeds(tx, conversation, { kind: "refused", text: over, at: at.toISOString() }); return { refused: over }; }
-        if (refunded) state.actions[key]!.unresolved = { task: refunded };
+        if (refunded) state.actions[key]!.unresolved = { task: refunded, ...(spec.refunds === "request" ? { step: "request" as const } : {}) };
         // The route commits with the reservation, so a reservation never lacks its conversation.
         const route = await tx.doc(Route, `action:${key}`, conversation);
         route.conversation = conversation;
@@ -250,13 +251,17 @@ export function marketplacePolicy(o: PolicyOptions) {
       if (refusal !== null) return refusal;
       // From here the amount is counted. Any exit before dispatch, such as an abort or a
       // commit Pi revoked, leaves the action uncertain and spent, never `reserved`.
-      const settleWith = (outcome: Outcome, samples?: Record<string, Sample>, sent: { done?: boolean; tx?: string } = {}) => o.conversation.commit(async (tx) => {
+      const settleWith = (outcome: Outcome, samples?: Record<string, Sample>, sent: { done?: boolean; tx?: string; step?: "request" | "execute"; waited?: boolean } = {}) => o.conversation.commit(async (tx) => {
         const at = now().toISOString();
         const state = await tx.doc(Policy);
         settle(state, key, outcome, at, samples);
         const action = state.actions[key]!;
         if (sent.done) delete action.unresolved;
-        else if (sent.tx && action.unresolved) action.unresolved.tx = sent.tx;
+        else if (sent.tx && action.unresolved) {
+          action.unresolved.tx = sent.tx;
+          if (sent.step) action.unresolved.step = sent.step;
+        }
+        if (sent.waited) action.reusable = true;
         if (outcome === "uncertain") await setNeeds(tx, conversation, { kind: "uncertain", text: `${tool}: ${UNCERTAIN}`, at, keys: [key] });
       }, context);
       try {
@@ -293,7 +298,9 @@ export function marketplacePolicy(o: PolicyOptions) {
       const known = Object.values(kept).map((sample) => sample.id);
       const ids = (result.sampleIds ?? []).filter((id) => UUID.test(id) && !known.includes(id));
       const until = new Date(now().getTime() + SAMPLE_LIFE_MS).toISOString();
-      const sent = result.sentTx ? { tx: result.sentTx } : { done: result.outcome !== "uncertain" || result.noSend === true };
+      const sent = result.sentTx
+        ? { tx: result.sentTx, step: result.sentStep }
+        : { done: result.outcome !== "uncertain" || result.noSend === true, waited: spec.refunds === "step" && result.outcome === "ok" && (result.data as { action?: unknown } | null)?.action === "waiting" };
       await settleWith(outcome, { ...kept, ...Object.fromEntries(fresh.slice(0, ids.length).map((file, n) => [file.path, { id: ids[n]!, until }])) }, sent);
       if (outcome !== "ok") return { [outcome]: result.error ?? "" };
       const job = spec.starts && o.link ? jobOf(spec.starts, input, result.data) : undefined;

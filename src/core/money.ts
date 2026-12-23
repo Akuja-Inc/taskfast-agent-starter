@@ -32,7 +32,8 @@ export type Action = {
   amount: number;
   day: string;
   samples?: Record<string, Sample>;
-  unresolved?: { task: string; tx?: string };
+  unresolved?: { task: string; tx?: string; step?: "request" | "execute" };
+  reusable?: true;
 };
 export type Ledger = {
   actions: Record<string, Action>;
@@ -51,7 +52,7 @@ function reservedAction(ledger: Ledger, key: string): Action {
 // `reserved` action and adds to the day's spend, or returns why it is refused.
 export function reserve(ledger: Ledger, key: string, move: { amount: number; limits: Limits | undefined; day: string; at: string }): string | null {
   const prior = ledger.actions[key];
-  if (prior && prior.status !== "failed") throw new Error(`action ${key} is already ${prior.status}`);
+  if (prior && prior.status !== "failed" && !prior.reusable) throw new Error(`action ${key} is already ${prior.status}`);
   const over = overLimit(move.limits, ledger.spend[move.day] ?? 0, move.amount);
   if (over) return over;
   ledger.actions[key] = { status: "reserved", at: move.at, amount: move.amount, day: move.day, ...(prior?.samples ? { samples: prior.samples } : {}) };

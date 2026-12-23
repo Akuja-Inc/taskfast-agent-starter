@@ -216,7 +216,7 @@ it("signs exactly the tools that declare it, a dry run included, and nothing int
   expect(signs(["bond", "post", "--dry-run", "--", TASK])).toBe(true);
   expect(signs(["cast", "call", "--", "0x20c0000000000000000000000000000000000000", "decimals()(uint8)"])).toBe(false);
   expect(signs(["artifact", "delete", "--", TASK, TASK])).toBe(false);
-  expect(signs(["cast", "rpc", "--", "eth_getTransactionReceipt", "[]"])).toBe(false);
+  expect(signs(["escrow", "refund", "--dry-run", "--", TASK])).toBe(true);
   expect(signs(["escalate", "sign", "--", TASK])).toBe(false);
 });
 
@@ -353,7 +353,7 @@ it("keeps a cancel whose refund was not requested uncertain and passes on the CL
   const envelope = (message: string, partial?: unknown) => JSON.stringify({ ok: false, error: { code: "cancelled_refund_not_requested", message, partial } });
   expect(cliOutcome(envelope(notRequested), "exit 10")).toEqual({ outcome: "uncertain", error: `cancelled_refund_not_requested: ${notRequested}`, noSend: true });
   expect(cliOutcome(envelope(unconfirmed, { signed_tx_hash: hash }), "exit 10")).toEqual({ outcome: "uncertain", error: `cancelled_refund_not_requested: ${unconfirmed} (signed_tx_hash: ${hash})`, signedTxHash: hash, sentTx: hash });
-  expect(cliOutcome(JSON.stringify({ ok: false, error: { code: "server", message: "receipt not seen", partial: { operation: "refund", signed_tx_hash: hash } } }), "exit 4")).toEqual({ outcome: "uncertain", error: "server: receipt not seen", sentTx: hash });
+  expect(cliOutcome(JSON.stringify({ ok: false, error: { code: "server", message: "receipt not seen", partial: { operation: "refund", signed_tx_hash: hash } } }), "exit 4")).toEqual({ outcome: "uncertain", error: "server: receipt not seen", sentTx: hash, sentStep: "request" });
   expect(cliOutcome("", "killed").noSend).toBeUndefined();
 });
 

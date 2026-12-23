@@ -890,9 +890,9 @@ describe("AGENTS.md, Only a refusal is retried: a refund transaction with no kno
     const market = ledger(replies.map((action) => [refund, { outcome: "ok", data: { action } }]));
     const kit = await open({ respond: market.respond });
     await kit.policy.initialize();
-    for (const [index, action] of replies.entries()) {
-      expect(await kit.run("escrow_refund", { task_id: task, attempt: index + 1 })).toEqual({ action });
-      if (index === 1) expect(await kit.run("escrow_refund", { task_id: task, attempt: 2 })).toMatchObject({ skipped: "already done" });
+      for (const [index, action] of replies.entries()) {
+      expect(await kit.run("escrow_refund", { task_id: task, attempt: Math.min(index + 1, 2) })).toEqual({ action });
+      if (index === 0) expect(await kit.run("escrow_refund", { task_id: task, attempt: 1 })).toMatchObject({ skipped: "already done" });
     }
     expect(kit.writes()).toEqual([refund, refund, refund]);
     expect(market.unexpected).toEqual([]);
@@ -901,9 +901,9 @@ describe("AGENTS.md, Only a refusal is retried: a refund transaction with no kno
   const refund = ["escrow", "refund", "--", task];
   const cancel = ["task", "cancel", "--", task];
   const tx = `0x${"cd".repeat(32)}`;
-  const receipt = ["cast", "rpc", "--", "eth_getTransactionReceipt", JSON.stringify([tx])];
-  const answered = (result: unknown): CliResult => ({ outcome: "ok", data: { method: "eth_getTransactionReceipt", result } as never });
-  const unconfirmed: CliResult = { outcome: "uncertain", error: "server: receipt not seen", sentTx: tx };
+  const state = ["escrow", "refund", "--dry-run", "--", task];
+  const chain = (action: string): CliResult => ({ outcome: "ok", data: { action, chain_id: 42432 } as never });
+  const unconfirmed = (sentStep?: "request" | "execute"): CliResult => ({ outcome: "uncertain", error: "server: receipt not seen", sentTx: tx, ...(sentStep ? { sentStep } : {}) });
 
   async function reopened(expected: Array<[string[], CliResult]>, tool: "task_cancel" | "escrow_refund") {
     const market = ledger(expected);
@@ -916,16 +916,42 @@ describe("AGENTS.md, Only a refusal is retried: a refund transaction with no kno
     return { kit, market };
   }
 
-  it.each([["task_cancel", cancel], ["escrow_refund", refund]] as const)("blocks a new attempt after an unconfirmed send from %s until its receipt is seen, then goes on", async (tool, sent) => {
-    for (const status of ["0x1", "0x0"]) {
-      const { kit, market } = await reopened([[sent, unconfirmed], [receipt, answered(null)], [receipt, answered({ status })], [refund, { outcome: "ok", data: { action: "waiting" } }]], tool);
-      expect(await kit.run("escrow_refund", { task_id: task, attempt: 2 })).toMatchObject({ refused: expect.stringContaining(tx) });
-      expect(kit.writes()).toEqual([receipt]);
-      expect(await kit.run("escrow_refund", { task_id: task, attempt: 2 })).toEqual({ action: "waiting" });
-      expect(await spentOn(kit)).toEqual([0]);
-      expect(market.unexpected).toEqual([]);
-      expect(market.expected).toEqual([]);
-    }
+  it.each([["task_cancel", cancel], ["escrow_refund", refund]] as const)("blocks a new attempt after an unconfirmed request from %s until the payment's own chain shows it", async (tool, sent) => {
+    const { kit, market } = await reopened([[sent, unconfirmed("request")], [state, chain("would_refund")], [state, { outcome: "failed", error: "keystore: locked" }], [state, chain("waiting")], [refund, { outcome: "ok", data: { action: "refund_already_requested" } }]], tool);
+    for (let call = 0; call < 2; call++) expect(await kit.run("escrow_refund", { task_id: task, attempt: 2 })).toMatchObject({ refused: expect.stringContaining("explorer") });
+    expect(kit.writes()).toEqual([state, state]);
+    expect(await kit.run("escrow_refund", { task_id: task, attempt: 2 })).toEqual({ action: "refund_already_requested" });
+    expect(await spentOn(kit)).toEqual([0]);
+    expect(market.unexpected).toEqual([]);
+    expect(market.expected).toEqual([]);
+  });
+
+  it("keeps an unconfirmed execution blocked until the chain shows the refund paid", async () => {
+    const { kit, market } = await reopened([[refund, unconfirmed("execute")], [state, chain("waiting")], [state, chain("would_refund")], [state, chain("already_refunded")], [refund, { outcome: "ok", data: { action: "already_refunded" } }]], "escrow_refund");
+    for (let call = 0; call < 2; call++) expect(await kit.run("escrow_refund", { task_id: task, attempt: 2 })).toMatchObject({ refused: expect.stringContaining(tx) });
+    expect(await kit.run("escrow_refund", { task_id: task, attempt: 2 })).toEqual({ action: "already_refunded" });
+    expect(market.unexpected).toEqual([]);
+    expect(market.expected).toEqual([]);
+  });
+
+  it("keeps a task blocked when the unconfirmed step is not known", async () => {
+    const { kit, market } = await reopened([[refund, unconfirmed()]], "escrow_refund");
+    expect(await kit.run("escrow_refund", { task_id: task, attempt: 2 })).toMatchObject({ refused: expect.stringContaining("explorer") });
+    expect(kit.writes()).toEqual([]);
+    expect(market.unexpected).toEqual([]);
+  });
+
+  it("keeps the attempt number free through more than 100 waits, then sends one execution", { timeout: 120_000 }, async () => {
+    const waits = 101;
+    const waiting: CliResult = { outcome: "ok", data: { action: "waiting" } };
+    const market = ledger([...Array.from({ length: waits }, (): [string[], CliResult] => [refund, waiting]), [refund, { outcome: "ok", data: { action: "execute_refund_submitted" } }]]);
+    const kit = await open({ respond: market.respond });
+    await kit.policy.initialize();
+    for (let call = 0; call < waits; call++) expect(await kit.run("escrow_refund", { task_id: task, attempt: 1 })).toEqual({ action: "waiting" });
+    expect(await kit.run("escrow_refund", { task_id: task, attempt: 1 })).toEqual({ action: "execute_refund_submitted" });
+    expect(await kit.run("escrow_refund", { task_id: task, attempt: 1 })).toMatchObject({ skipped: "already done" });
+    expect(kit.writes()).toHaveLength(waits + 1);
+    expect(market.unexpected).toEqual([]);
   });
 
   it.each([["task_cancel", cancel], ["escrow_refund", refund]] as const)("keeps a task blocked when %s ends with no answer and no hash", async (tool, sent) => {

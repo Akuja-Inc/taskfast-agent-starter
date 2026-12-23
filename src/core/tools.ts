@@ -32,7 +32,7 @@ interface ToolBase {
   files?(input: Record<string, unknown>): ArtifactFile[];
   via?(input: Record<string, unknown>, agentDir: string, run: (args: string[]) => Promise<{ outcome: string; data?: Json; error?: string }>): Promise<Json>;
 }
-type Runs = { command?: string; signs?: true; refunds?: true };
+type Runs = { command?: string; signs?: true; refunds?: "request" | "step" };
 export type ToolSpec =
   | (ToolBase & Runs & { kind: "read"; amount?: never; key?: never })
   | (ToolBase & { kind: "memory"; command?: never; signs?: never; amount?: never; key?: never })
@@ -447,15 +447,15 @@ export const TOOLS: Record<string, ToolSpec> = {
     key: (i) => `edit:${uuid(i.task_id, "task_id")}:${digest(JSON.stringify([i.title, i.description, i.budget_max, i.review_window_hours, i.remedy_window_hours]))}`,
   },
   task_cancel: {
-    kind: "write", command: "task cancel", signs: true, refunds: true,
+    kind: "write", command: "task cancel", signs: true, refunds: "request",
     description: "Cancel a task of yours before work starts (open, bidding, assigned, unassigned, awaiting stake or abandoned). The same call requests the refund of a funded task. If the result says the task IS cancelled but the refund is not requested or is unconfirmed, do not cancel again: call escrow_refund, which sends nothing while an earlier refund transaction is unconfirmed.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
     args: (i) => ["task", "cancel", "--", uuid(i.task_id, "task_id")],
     key: (i) => `cancel:${uuid(i.task_id, "task_id")}`,
   },
   escrow_refund: {
-    kind: "write", command: "escrow refund", signs: true, refunds: true,
-    description: "Get back the escrow of a cancelled task of yours (`taskfast escrow refund`), also for a task you cancelled earlier. Each call takes one step: it requests the refund, or finds it still waiting, or executes it. Use attempt 1 first and the next number for each later call. A skipped reply means that number was used, not that the refund is done. While an earlier refund transaction is unconfirmed, the call is refused and sends nothing: call again later, and the kit reads that transaction's receipt first. If the refusal says no transaction hash was saved, ask your operator. action waiting means nothing was sent: call again with the next attempt after executable_at. Stop on already_refunded or refund_not_pending.",
+    kind: "write", command: "escrow refund", signs: true, refunds: "step",
+    description: "Get back the escrow of a cancelled task of yours (`taskfast escrow refund`), also for a task you cancelled earlier. Each call takes one step: it requests the refund, or finds it still waiting, or executes it. Use attempt 1 first and the next number for each later call. A skipped reply means that number was used, not that the refund is done. While an earlier refund transaction is unconfirmed, the call is refused and sends nothing: call again later, and the kit reads the refund state on chain first. If the refusal says no transaction hash was saved, or it repeats, ask your operator: a person must check the payment on the explorer. action waiting means nothing was sent and the number is not used: call again with the same attempt number after executable_at. Stop on already_refunded or refund_not_pending.",
     schema: obj({ task_id: s("task UUID"), attempt: { type: "number", description: "which call this is for the task, from 1 to 100" } }, ["task_id", "attempt"]),
     args: (i) => (attempt(i.attempt), ["escrow", "refund", "--", uuid(i.task_id, "task_id")]),
     key: (i) => `refund:${uuid(i.task_id, "task_id")}:${attempt(i.attempt)}`,
@@ -552,7 +552,7 @@ export function prepare(tool: string, input: unknown): { spec: ToolSpec; args: s
   return { spec, args: spec.argsWith ? spec.argsWith(i, files) : spec.args(i), key: spec.key ? (spec.keyWith ? spec.keyWith(i, files) : spec.key(i)) : null, files, input: i };
 }
 
-export const INTERNAL_COMMANDS = ["artifact delete", "cast call", "cast rpc"];
+export const INTERNAL_COMMANDS = ["artifact delete", "cast call"];
 // Added to artifact_get only on a host that registered artifact_read.
 export const ARTIFACT_READ_NOTE = " Use artifact_read for its content.";
 export const INPUT_FILE_TOOLS = ["task_files", "task_file_read", "artifact_read"];

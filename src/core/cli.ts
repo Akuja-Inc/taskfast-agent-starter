@@ -19,6 +19,7 @@ export interface CliResult {
   sampleIds?: string[];
   signedTxHash?: string;
   sentTx?: string;
+  sentStep?: "request" | "execute";
   noSend?: true;
   notSent?: true;
   uploadIncomplete?: true;
@@ -135,7 +136,9 @@ export function cliOutcome(stdout: string, failure: string | undefined, stderr =
   const sentTx = typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash) ? hash : undefined;
   const signedTxHash = code === "handed_in_clock_not_started" || code === "cancelled_refund_not_requested" ? sentTx : undefined;
   const noSend = code !== null && hash === undefined;
+  const operation = envelope?.error?.partial?.operation;
+  const sentStep = !sentTx ? undefined : operation === "refund" ? "request" as const : operation === "execute_refund" ? "execute" as const : undefined;
   const uploadIncomplete = code === "upload_not_completed" && envelope?.error?.partial?.signed_tx_hash === undefined;
   const text = code ? `${code}: ${message}` : message;
-  return { outcome, error: signedTxHash ? `${text} (signed_tx_hash: ${signedTxHash})` : text, ...(signedTxHash ? { signedTxHash } : {}), ...(sentTx ? { sentTx } : {}), ...(noSend ? { noSend: true as const } : {}), ...(uploadIncomplete ? { uploadIncomplete: true as const } : {}), ...(Array.isArray(ids) ? { sampleIds: ids.filter((id): id is string => typeof id === "string") } : {}) };
+  return { outcome, error: signedTxHash ? `${text} (signed_tx_hash: ${signedTxHash})` : text, ...(signedTxHash ? { signedTxHash } : {}), ...(sentTx ? { sentTx } : {}), ...(sentStep ? { sentStep } : {}), ...(noSend ? { noSend: true as const } : {}), ...(uploadIncomplete ? { uploadIncomplete: true as const } : {}), ...(Array.isArray(ids) ? { sampleIds: ids.filter((id): id is string => typeof id === "string") } : {}) };
 }
