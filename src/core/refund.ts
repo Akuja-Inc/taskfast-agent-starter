@@ -15,13 +15,14 @@ export function nextAttempt(actions: Record<string, Action>, task: string): numb
 }
 
 const call = (task: string, attempt: number) => `call escrow_refund with task_id ${task} and attempt ${attempt}`;
+const explorer = (chainId: unknown, tx: string) => (chainId === MODERATO ? ` (https://explore.testnet.tempo.xyz/tx/${tx})` : "");
 const read = (task: string, env: Env) => `\`taskfast --env ${env} task get -- ${task}\` in the agent folder (it sends nothing) and read data.refund`;
 
 export function openText(o: { task: string; open: Unresolved; env: Env; attempt: number; sent: boolean; chainId?: unknown }): string {
   const { task, open, env } = o;
   const lead = o.sent ? "This call may have sent a transaction." : "Nothing was sent by this call.";
   if (open.tx && open.step) {
-    const where = o.chainId === MODERATO ? ` (https://explore.testnet.tempo.xyz/tx/${open.tx})` : "";
+    const where = explorer(o.chainId, open.tx);
     const shows = open.step === "execute" ? "paid" : "requested or paid";
     return `${lead} The refund ${open.step === "execute" ? "execution" : "request"} for task ${task} is not confirmed: transaction ${open.tx}${where}. Next: later, ${call(task, o.attempt)}. The kit reads the chain first and sends nothing until the chain shows the refund ${shows}. Operator: if this repeats, run ${read(task, env)}, and look up the transaction on the explorer. If it is pending, wait. If it failed or is not there, do not send it again by hand; report the task and hash to TaskFast support.`;
   }
@@ -29,9 +30,10 @@ export function openText(o: { task: string; open: Unresolved; env: Env; attempt:
   return `${lead} The refund of task ${task} has ${hash}, so the kit cannot check it. Do not call escrow_refund or task_cancel for this task again. Operator: run ${read(task, env)}. No data.refund means no refund is waiting, and next_step wait or execute means it is requested: nothing to do. If next_step is request, look on the explorer for a transaction from the agent's wallet. ${SUPPORT}`;
 }
 
-export function noteFor(o: { tool: "task_cancel" | "escrow_refund"; task: string; attempt: number; next: number; outcome: "ok" | "failed" | "uncertain"; data?: unknown; error?: string }): string | undefined {
+export function noteFor(o: { tool: "task_cancel" | "escrow_refund"; task: string; attempt: number; next: number; outcome: "ok" | "failed" | "uncertain"; data?: unknown; error?: string; reverted?: { tx: string; step: "request" | "execute" }; env: Env; chainId?: unknown }): string | undefined {
   const { task, next } = o;
   const cancel = o.tool === "task_cancel";
+  if (o.reverted) return `A refund ${o.reverted.step === "execute" ? "execution" : "request"} transaction was sent and reverted: ${o.reverted.tx}${explorer(o.chainId, o.reverted.tx)}. It changed nothing on chain.${cancel ? ` Task ${task} IS cancelled. Do not call task_cancel again.` : ""} Next: ${call(task, next)}. Operator: if it reverts again, run ${read(task, o.env)}, and report the task and hash to TaskFast support.`;
   if (o.outcome === "failed") return cancel
     ? `Nothing was cancelled and nothing was sent. Fix the error, then call task_cancel with task_id ${task} again.`
     : `Nothing was sent. Fix the error, then ${call(task, o.attempt)}.`;

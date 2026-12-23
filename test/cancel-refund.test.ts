@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -93,5 +93,45 @@ else setTimeout(() => {
       const reply = await run({ args: argv, config }, bin);
       expect(cliOutcome(reply.stdout, reply.failure)).toMatchObject({ outcome: "uncertain", sentTx: hash });
     }
+  });
+});
+
+describe("AGENTS.md, Only a refusal is retried: a refund transaction that was sent and reverted is told apart from one that was never sent", () => {
+  const capture = (name: string) => readFileSync(join(import.meta.dirname, "fixtures", "cli", "gh1002", `${name}.json`), "utf8");
+  const commands = [
+    ["reverted-refund", "request", 4, TOOLS.escrow_refund!.args({ task_id: task, attempt: 1 })],
+    ["reverted-execute-refund", "execute", 4, TOOLS.escrow_refund!.args({ task_id: task, attempt: 1 })],
+    ["reverted-cancel", "request", 10, TOOLS.task_cancel!.args({ task_id: task })],
+  ] as const;
+
+  it.each(commands)("%s through both adapters: names the hash and step and never claims nothing was sent", async (name, step, code, args) => {
+    const stdout = capture(name);
+    const sent = /tx (0x[0-9a-f]{64}) reverted/.exec(stdout)![1]!;
+    const dir = mkdtempSync(join(tmpdir(), "cancel-refund-"));
+    dirs.push(dir);
+    const bin = join(dir, "taskfast");
+    writeFileSync(bin, `#!${process.execPath}\nprocess.stdout.write(${JSON.stringify(stdout)});process.exitCode=${code};\n`, { mode: 0o700 });
+    vi.stubEnv("TASKFAST_BIN", bin);
+    const local = await runCli({ env: "local", configPath: join(dir, "config.json") }, args);
+    const contained = await containerCommand({ ready: async () => true, secrets: () => ({ config, wallet }), call: async () => Response.json({ stdout, stderr: "", failure: `exit ${code}` }) })(runtime, args);
+    for (const result of [local, contained]) {
+      expect(result).toMatchObject({ outcome: "uncertain", reverted: { tx: sent, step } });
+      expect(result.noSend).toBeUndefined();
+    }
+  });
+
+  it.each([
+    ["a revert in another form", "server", "server: the transaction reverted on-chain"],
+    ["a code the kit does not know", "quantum", "quantum: flux"],
+    ["an unconfirmed send with no hash", "cancelled_refund_not_requested", "the refund request is UNCONFIRMED"],
+  ])("claims no missing send for %s", (_name, code, message) => {
+    const result = cliOutcome(JSON.stringify({ ok: false, error: { code, message } }), "exit 1");
+    expect(result.outcome).toBe("uncertain");
+    expect(result.noSend).toBeUndefined();
+    expect(result).not.toHaveProperty("reverted");
+  });
+
+  it.each(["server: chain read `getEscrow` failed: timeout", "server: refund broadcast failed: execution reverted"])("still knows nothing was sent for %s", (message) => {
+    expect(cliOutcome(JSON.stringify({ ok: false, error: { code: "server", message } }), "exit 4")).toMatchObject({ noSend: true });
   });
 });

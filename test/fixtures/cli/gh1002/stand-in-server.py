@@ -1,4 +1,4 @@
-import json, sys, time
+import json, subprocess, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT, POSTER, STATE, LOG = int(sys.argv[1]), sys.argv[2], int(sys.argv[3]), sys.argv[4]
@@ -41,12 +41,24 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_POST(self):
+        if self.path.endswith(f"/tasks/{TASK}/cancel"):
+            self.rfile.read(int(self.headers["content-length"] or 0))
+            self.record(f"POST {self.path}")
+            return self.reply({"id": TASK, "status": "cancelled"})
         request = json.loads(self.rfile.read(int(self.headers["content-length"])))
         method, params = request["method"], request.get("params", [])
         data = (params[0].get("data") or params[0].get("input")) if method == "eth_call" else None
         self.record(f"RPC {method}" + (f" {data[:10]}" if data else ""))
         if method == "eth_chainId":
             result = hex(42431)
+        elif method in ("eth_getTransactionCount", "eth_gasPrice", "eth_estimateGas"):
+            result = hex({"eth_getTransactionCount": 0, "eth_gasPrice": 1, "eth_estimateGas": 50000}[method])
+        elif method == "eth_sendRawTransaction":
+            result = subprocess.check_output([CAST, "keccak", params[0]], text=True).strip()
+        elif method == "eth_getTransactionReceipt":
+            result = {"status": "0x0", "transactionHash": params[0], "blockNumber": "0x1", "blockHash": ESCROW, "transactionIndex": "0x0",
+                      "from": POSTER, "to": CONTRACT, "cumulativeGasUsed": "0x1", "gasUsed": "0x1", "effectiveGasPrice": "0x1",
+                      "contractAddress": None, "logs": [], "logsBloom": "0x" + "00" * 256, "type": "0x0"}
         elif method == "eth_getBlockByNumber":
             result = {"number": "0x1", "timestamp": hex(NOW)}
         elif method == "eth_call" and len(data) == 74 and self.calls(data):
@@ -64,4 +76,5 @@ class Handler(BaseHTTPRequestHandler):
 
 
 SELECTORS = json.loads(sys.argv[5])
+CAST = sys.argv[6]
 ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

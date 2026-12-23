@@ -1100,3 +1100,23 @@ describe("AGENTS.md, Only a refusal is retried: a confirmed refund request that 
     expect(market.unexpected).toEqual([]);
   });
 });
+
+describe("AGENTS.md, Only a refusal is retried: a mined revert changed nothing, so the next attempt may send", () => {
+  const capture = (name: string) => cliOutcome(readFileSync(join(import.meta.dirname, "..", "..", "test", "fixtures", "cli", "gh1002", `${name}.json`), "utf8"), "exit 1");
+
+  it.each([["reverted-refund", "escrow_refund"], ["reverted-execute-refund", "escrow_refund"], ["reverted-cancel", "task_cancel"]] as const)("%s: says a transaction was sent and reverted, then sends the next attempt once", async (name, tool) => {
+    const reverted = capture(name);
+    const tx = /tx (0x[0-9a-f]{64}) reverted/.exec(reverted.error!)![1]!;
+    const sent = tool === "task_cancel" ? ["task", "cancel", "--", task] : ["escrow", "refund", "--", task];
+    const market = ledger([[sent, reverted], [["escrow", "refund", "--", task], { outcome: "ok", data: { action: "refund_submitted" } as never }]]);
+    const kit = await open({ respond: market.respond });
+    await kit.policy.initialize();
+    const next = tool === "task_cancel" ? 1 : 2;
+    const first = await kit.run(tool, tool === "task_cancel" ? { task_id: task } : { task_id: task, attempt: 1 }) as { note: string };
+    for (const part of ["was sent and reverted", tx, `call escrow_refund with task_id ${task} and attempt ${next}`, `taskfast --env staging task get -- ${task}`]) expect(first.note).toContain(part);
+    expect(first.note).not.toMatch(/nothing was sent|No refund transaction|explore\.testnet/i);
+    expect(await kit.run("escrow_refund", { task_id: task, attempt: next })).toMatchObject({ action: "refund_submitted" });
+    expect(market.unexpected).toEqual([]);
+    expect(market.expected).toEqual([]);
+  });
+});

@@ -262,7 +262,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       if (refusal !== null) return refusal;
       // From here the amount is counted. Any exit before dispatch, such as an abort or a
       // commit Pi revoked, leaves the action uncertain and spent, never `reserved`.
-      const settleWith = (outcome: Outcome, samples?: Record<string, Sample>, sent: { done?: boolean; tx?: string; step?: "request" | "execute"; waited?: boolean; error?: string } = {}) => o.conversation.commit(async (tx) => {
+      const settleWith = (outcome: Outcome, samples?: Record<string, Sample>, sent: { done?: boolean; tx?: string; step?: "request" | "execute"; waited?: boolean; error?: string; reverted?: CliResult["reverted"] } = {}) => o.conversation.commit(async (tx) => {
         const at = now().toISOString();
         const state = await tx.doc(Policy);
         settle(state, key, outcome, at, samples);
@@ -276,7 +276,7 @@ export function marketplacePolicy(o: PolicyOptions) {
         if (outcome === "uncertain") {
           const why = !refunded ? UNCERTAIN : action.unresolved
             ? openText({ task: refunded, open: action.unresolved, env: o.runtime.env, attempt: nextAttempt(state.actions, refunded), sent: true })
-            : noteFor({ tool: refundTool(spec), task: refunded, attempt, next: nextAttempt(state.actions, refunded), outcome, error: sent.error })!;
+            : noteFor({ tool: refundTool(spec), task: refunded, attempt, next: nextAttempt(state.actions, refunded), outcome, error: sent.error, reverted: sent.reverted, env: o.runtime.env, chainId })!;
           await setNeeds(tx, conversation, { kind: "uncertain", text: `${tool}: ${why}`, at, keys: [key] });
         }
       }, context);
@@ -316,15 +316,15 @@ export function marketplacePolicy(o: PolicyOptions) {
       const until = new Date(now().getTime() + SAMPLE_LIFE_MS).toISOString();
       const sent = result.sentTx
         ? { tx: result.sentTx, step: result.sentStep }
-        : { done: result.outcome !== "uncertain" || result.noSend === true, waited: spec.refunds === "step" && result.outcome === "ok" && (result.data as { action?: unknown } | null)?.action === "waiting" };
-      await settleWith(outcome, { ...kept, ...Object.fromEntries(fresh.slice(0, ids.length).map((file, n) => [file.path, { id: ids[n]!, until }])) }, { ...sent, error: result.error });
+        : { done: result.outcome !== "uncertain" || result.noSend === true || result.reverted !== undefined, waited: spec.refunds === "step" && result.outcome === "ok" && (result.data as { action?: unknown } | null)?.action === "waiting" };
+      await settleWith(outcome, { ...kept, ...Object.fromEntries(fresh.slice(0, ids.length).map((file, n) => [file.path, { id: ids[n]!, until }])) }, { ...sent, error: result.error, reverted: result.reverted });
       if (refunded) {
         const { actions } = await snapshot();
         const open = actions[key]!.unresolved;
         const next = nextAttempt(actions, refunded);
         const note = open && outcome === "uncertain"
           ? openText({ task: refunded, open, env: o.runtime.env, attempt: next, sent: true })
-          : noteFor({ tool: refundTool(spec), task: refunded, attempt, next, outcome, data: result.data, error: result.error });
+          : noteFor({ tool: refundTool(spec), task: refunded, attempt, next, outcome, data: result.data, error: result.error, reverted: result.reverted, env: o.runtime.env, chainId });
         const body = outcome === "ok" ? result.data ?? {} : { [outcome]: result.error ?? "" };
         return note && typeof body === "object" && !Array.isArray(body) ? { ...body, note } : body;
       }

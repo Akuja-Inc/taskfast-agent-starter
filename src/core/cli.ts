@@ -21,12 +21,16 @@ export interface CliResult {
   sentTx?: string;
   sentStep?: "request" | "execute";
   noSend?: true;
+  reverted?: { tx: string; step: "request" | "execute" };
   notSent?: true;
   uploadIncomplete?: true;
 }
 
 // CLI error codes that mean the request was refused before it did anything.
 const REFUSED = new Set(["usage", "auth", "missing_api_key", "rate_limited", "validation", "keystore", "signing", "config", "unimplemented", "custom_api_base"]);
+
+const PLACED = new Set([...REFUSED, "server", "network", "decode", "cancelled_refund_not_requested"]);
+const MINED_REVERT = /(?:^server: |NOT requested: server: )(refund|execute-refund) tx (0x[0-9a-fA-F]{64}) reverted on-chain/;
 
 export const resolveTaskfastBin = (named: string | undefined, base: string): string => {
   if (!named) return "taskfast";
@@ -136,10 +140,12 @@ export function cliOutcome(stdout: string, failure: string | undefined, stderr =
   const hash = envelope?.error?.partial?.signed_tx_hash;
   const sentTx = typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash) ? hash : undefined;
   const signedTxHash = code === "handed_in_clock_not_started" || code === "cancelled_refund_not_requested" ? sentTx : undefined;
-  const noSend = code !== null && hash === undefined;
+  const revert = code !== null && PLACED.has(code) && hash === undefined ? MINED_REVERT.exec(message) : null;
+  const reverted = revert ? { tx: revert[2]!, step: revert[1] === "refund" ? "request" as const : "execute" as const } : undefined;
+  const noSend = code !== null && PLACED.has(code) && hash === undefined && !/reverted on-chain|UNCONFIRMED/.test(message);
   const operation = envelope?.error?.partial?.operation;
   const sentStep = !sentTx ? undefined : operation === "refund" ? "request" as const : operation === "execute_refund" ? "execute" as const : undefined;
   const uploadIncomplete = code === "upload_not_completed" && envelope?.error?.partial?.signed_tx_hash === undefined;
   const text = code ? `${code}: ${message}` : message;
-  return { outcome, error: signedTxHash ? `${text} (signed_tx_hash: ${signedTxHash})` : text, ...(signedTxHash ? { signedTxHash } : {}), ...(sentTx ? { sentTx } : {}), ...(sentStep ? { sentStep } : {}), ...(noSend ? { noSend: true as const } : {}), ...(uploadIncomplete ? { uploadIncomplete: true as const } : {}), ...(Array.isArray(ids) ? { sampleIds: ids.filter((id): id is string => typeof id === "string") } : {}) };
+  return { outcome, error: signedTxHash ? `${text} (signed_tx_hash: ${signedTxHash})` : text, ...(signedTxHash ? { signedTxHash } : {}), ...(sentTx ? { sentTx } : {}), ...(sentStep ? { sentStep } : {}), ...(reverted ? { reverted } : {}), ...(noSend ? { noSend: true as const } : {}), ...(uploadIncomplete ? { uploadIncomplete: true as const } : {}), ...(Array.isArray(ids) ? { sampleIds: ids.filter((id): id is string => typeof id === "string") } : {}) };
 }
