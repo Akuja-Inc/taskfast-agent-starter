@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { UNSUPPORTED_COMMANDS } from "../src/core/skills.js";
-import { TOOLS, type ToolSpec } from "../src/core/tools.js";
+import { INTERNAL_COMMANDS, TOOLS, type ToolSpec } from "../src/core/tools.js";
 import { EXCLUDED, excludedBy, parityProblems, parseSurface } from "./cli-parity.js";
 
 const capture = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "cli", "surface.json"), "utf8")) as { version: string; help: Record<string, string> };
@@ -49,6 +49,10 @@ describe("tool and CLI parity", () => {
   // The gate: `bun run test` (and so `bun run check` and CI) fails here on any drift.
   it("finds none in the current tools", () => {
     expect(parityProblems(TOOLS, surface)).toEqual([]);
+  });
+
+  it("AGENTS.md CLI contract: the captured CLI has every internal command", () => {
+    expect(INTERNAL_COMMANDS.filter((command) => !surface.get(command)?.leaf), capture.version).toEqual([]);
   });
 
   it("refuses a flag the command lacks, a flag code owns and a command no tool or reason covers", () => {
