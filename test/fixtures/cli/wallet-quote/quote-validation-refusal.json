@@ -1,0 +1,1 @@
+{"dry_run":false,"environment":"local","error":{"code":"validation","message":"validation [escrow_quote_unavailable]: Escrow terms are not available for this bid right now."},"ok":false,"security_warnings":[{"code":"custom_endpoints_allowed","message":"--allow-custom-endpoints is in effect: custom API endpoints are permitted."}]}

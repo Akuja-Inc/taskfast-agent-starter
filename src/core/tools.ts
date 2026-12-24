@@ -554,7 +554,7 @@ export function prepare(tool: string, input: unknown): { spec: ToolSpec; args: s
   return { spec, args: spec.argsWith ? spec.argsWith(i, files) : spec.args(i), key: spec.key ? (spec.keyWith ? spec.keyWith(i, files) : spec.key(i)) : null, files, input: i };
 }
 
-export const INTERNAL_COMMANDS = ["artifact delete", "cast call"];
+export const INTERNAL_COMMANDS = ["artifact delete", "bid escrow-quote", "cast call", "cast rpc"];
 // Added to artifact_get only on a host that registered artifact_read.
 export const ARTIFACT_READ_NOTE = " Use artifact_read for its content.";
 export const INPUT_FILE_TOOLS = ["task_files", "task_file_read", "artifact_read"];

@@ -2,6 +2,7 @@ import type { Message, ToolResultMessage } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { expect, it } from "vitest";
 import { consoleProjection } from "../console-projection.js";
+import { foldPolls } from "../console-polling.js";
 import { buildTimeline } from "./timeline.js";
 
 const task = "11111111-1111-4111-8111-111111111111";
@@ -48,6 +49,19 @@ it("allows comparison only for an unambiguous successful single-text result", ()
   expect(check([{ type: "text", text: '{"tasks":[]}' }, { type: "text", text: "[warn] Output truncated" }]).comparable).toBe(false);
   expect(check([{ type: "text", text: '{"tasks":[]}' }], true).comparable).toBe(false);
   expect(check([{ type: "text", text: '{"error":"refused"}' }]).comparable).toBe(false);
+});
+
+it("README Timeline: never folds identical incomplete wallet polls", () => {
+  const history = (freeNowUsd: string) => buildTimeline([1000, 2000].flatMap((at) => [
+    user("Check your marketplace work", at),
+    fauxAssistantMessage([fauxToolCall("wallet_balance", {}, { id: `read-${at}` })], { stopReason: "toolUse" }),
+    result(`read-${at}`, "wallet_balance", JSON.stringify({ balance: { available_balance: "0x989680" }, planning: { freeNowUsd } })),
+    fauxAssistantMessage("Checked the wallet."),
+  ]));
+  expect(foldPolls(history("10")).map((row) => row.kind)).toEqual(["turn", "unchanged"]);
+  const incomplete = history("unknown");
+  expect(foldPolls(incomplete).map((row) => row.kind)).toEqual(["turn", "turn"]);
+  expect(incomplete[0].replies[0].calls[0]).toMatchObject({ outcome: "ok", result: expect.stringContaining("0x989680") });
 });
 
 it("groups a transcript into turns by what started them, with each reply's tool calls and tasks", () => {

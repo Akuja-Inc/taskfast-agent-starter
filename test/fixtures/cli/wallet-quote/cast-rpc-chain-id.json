@@ -1,0 +1,1 @@
+{"ok":true,"environment":"local","dry_run":false,"data":{"method":"eth_chainId","result":"0xa5bf"},"security_warnings":[{"code":"custom_endpoints_allowed","message":"--allow-custom-endpoints is in effect: custom API endpoints are permitted."}]}

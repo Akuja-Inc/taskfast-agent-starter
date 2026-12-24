@@ -11,7 +11,7 @@ import { Route, setNeeds, stampBackground, type JobStart } from "./conversation-
 import { FROZEN, Operator } from "./operator.js";
 import { askOptions, prepare, UUID } from "./tools.js";
 import type { Json, Limits, Runtime } from "./types.js";
-import { bidRefusal, forBid, planning, readWallet } from "./wallet.js";
+import { bidRefusal, planning, readBidFunds, readWallet } from "./wallet.js";
 
 const SAMPLE_LIFE_MS = 23 * 3600_000;
 type PolicyState = Ledger & {
@@ -268,7 +268,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       // The accept is a zero-dollar write. Check what the future escrow would
       // cost inside this lane, after duplicate suppression and before reserving.
       const target = tool === "bid_accept" ? { task: input.task_id as string, bid: input.bid_id as string } : undefined;
-      const funding = target && forBid(await readWallet(walletRead, target), target.task);
+      const funding = target && await readBidFunds(walletRead, target);
       const needsFreezeCheck = spec.kind === "money" || funding !== undefined;
       const limits = spec.kind === "money" ? o.limits : undefined;
       // reserve: reservation and funds are atomic and durably committed BEFORE dispatch.

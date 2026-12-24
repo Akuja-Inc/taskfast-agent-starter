@@ -53,7 +53,8 @@ function settle(call: Call, message: ToolResultMessage): void {
   call.outcome = field(value, "uncertain") !== undefined || repeated !== undefined ? "uncertain" : message.isError || problem !== undefined ? "failed" : "ok";
   // Extra diagnostics or non-text parts may mean truncation or omitted information.
   // Preserve the existing display result, but never use it to prove equivalence.
-  call.comparable = call.outcome === "ok" && parts.length === 1 &&
+  const incompleteWallet = call.name === "wallet_balance" && field(field(value, "planning"), "freeNowUsd") === "unknown";
+  call.comparable = call.outcome === "ok" && !incompleteWallet && parts.length === 1 &&
     (typeof message.content === "string" || message.content.length === 1);
   if (call.outcome === "ok") call.result = body;
   else {

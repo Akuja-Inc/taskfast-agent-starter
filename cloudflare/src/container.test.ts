@@ -16,8 +16,7 @@ const wallet = { keystore: '{"version":3}', password: "correct horse battery" };
 const ARTIFACT = `.pi-state/artifacts/${TASK}/abc123/results.json`;
 
 describe("COMMANDS", () => {
-  // Policy and money.ts send these themselves (cleanup and the bond token's decimals).
-  const internal = ["artifact delete", "cast call"];
+  const internal = ["artifact delete", "bid escrow-quote", "cast call", "cast rpc"];
   it("holds exactly every tool's command and policy's own", () => {
     const toolPaths = new Set(Object.entries(TOOLS).filter(([, tool]) => tool.kind !== "memory" && tool.kind !== "ask").map(([, tool]) => tool.command));
     expect([...COMMANDS].sort()).toEqual([...new Set([...toolPaths, ...internal])].sort());
@@ -50,6 +49,15 @@ describe("containerCommand", () => {
     expect(sent).toEqual([{ args: ["--env", "staging", "task", "bids", "--", TASK], config: '{"api_key":"k"}' }]);
     expect(result.outcome).toBe("ok");
     expect(result.data).toEqual(JSON.parse(capture("task-bids.json")).data);
+  });
+  it("AGENTS.md Cloudflare host: permits only the fixed chain ID RPC for wallet quotes", async () => {
+    const { sent, run } = command(ok);
+    const allowed = ["cast", "rpc", "--", "eth_chainId"];
+    expect(await run(runtime, allowed)).toHaveProperty("outcome", "ok");
+    for (const args of [["cast", "rpc", "--", "eth_blockNumber"], [...allowed, "[]"], ["cast", "rpc", "--rpc-url=http://127.0.0.1:1", "--", "eth_chainId"]]) {
+      expect(await run(runtime, args)).toHaveProperty("outcome", "failed");
+    }
+    expect(sent).toEqual([{ args: ["--env", "staging", ...allowed], config: '{"api_key":"k"}' }]);
   });
   it("refuses before anything leaves when the secrets are not loaded", async () => {
     const { sent, run, checks } = command(ok, { secrets: null });

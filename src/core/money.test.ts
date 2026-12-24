@@ -163,11 +163,15 @@ const walletArgs = ["wallet", "balance"];
 const balance = (hex: string): CliResult => ({ outcome: "ok", data: { balance: { chain: "tempo", currency: "USDC", available_balance: hex } } });
 const job = (id: string, status: string, budget_max: string) => ({ id, status, budget_max });
 const bid = (id: string, status: string, price: string) => ({ id, task_id: T2, status, price });
-const meta = (total_count: number, next_cursor: string | null) => ({ total_count, next_cursor, has_more: next_cursor !== null });
+const meta = (total_count: number, next_cursor: string | null) =>
+  ({ total_count, has_more: next_cursor !== null, ...(next_cursor === null ? {} : { next_cursor }) });
 const posted = (tasks: ReturnType<typeof job>[], total = tasks.length, cursor: string | null = null): CliResult =>
   ({ outcome: "ok", data: { kind: "posted", tasks, meta: meta(total, cursor) } });
 const bids = (bids: ReturnType<typeof bid>[], total: number, cursor: string | null = null): CliResult =>
   ({ outcome: "ok", data: { task_id: T2, bids, meta: meta(total, cursor) } });
+const pendingHold: CliResult = { outcome: "ok", data: { task: {
+  id: T2, status: "payment_pending", settlement: { payment_status: "pending_hold", escrow_id: null, completion_fee: "0.15" },
+} } };
 
 async function walletRead(...requests: [string[], CliResult][]) {
   const unexpected: string[][] = [];
@@ -188,10 +192,10 @@ async function walletRead(...requests: [string[], CliResult][]) {
 it("README wallet planning: distinguish absent caps from an empty wallet", async () => {
   const facts = await walletRead([postedArgs, posted([job(T, "open", "3.00")])], [walletArgs, balance("0x989680")]);
   const day = "2026-10-10";
-  expect(planning(facts, day, 0)).toEqual({ day, balanceUsd: "10", promisedUsd: "3", spentTodayUsd: "0", freeNowUsd: "7" });
+  expect(planning(facts, day, 0)).toEqual({ day, balanceUsd: "10", promisedUsd: "3.004999", spentTodayUsd: "0", freeNowUsd: "6.995001" });
   expect(planning(facts, day, 0, { perJobUsd: 4 })).toMatchObject({ perJobUsd: "4", freeNowUsd: "4" });
-  expect(planning(facts, day, 2, { dailyUsd: 8 })).toMatchObject({ dailyUsd: "8", spentTodayUsd: "2", freeNowUsd: "3" });
-  expect(planning(facts, day, 0.0000005, { dailyUsd: 3.0000015 })).toMatchObject({ freeNowUsd: "0.000001" });
+  expect(planning(facts, day, 2, { dailyUsd: 8 })).toMatchObject({ dailyUsd: "8", spentTodayUsd: "2", freeNowUsd: "2.995001" });
+  expect(planning(facts, day, 0.0000006, { dailyUsd: 3.0050015 })).toMatchObject({ freeNowUsd: "0.000001" });
   const empty = await walletRead([postedArgs, posted([])], [walletArgs, balance("0x0000")]);
   expect(planning(empty, day, 0)).toEqual({ day, balanceUsd: "0", promisedUsd: "0", spentTodayUsd: "0", freeNowUsd: "0" });
 });
@@ -202,9 +206,10 @@ it("README wallet planning: combine open budgets and pending prices across pages
     [[...postedArgs, "--cursor=p2"], posted([job(T2, "payment_pending", "12.00")], 2)],
     [["task", "bids", "--limit=100", "--", T2], bids([bid(T, "pending", "4.00")], 2, "b2")],
     [["task", "bids", "--limit=100", "--cursor=b2", "--", T2], bids([bid(B, "accepted_pending_escrow", "7.00")], 2)],
+    [["task", "get", "--", T2], pendingHold],
     [walletArgs, balance("0x1312d00")],
   );
-  expect(planning(facts, "2026-10-10", 0)).toMatchObject({ promisedUsd: "12", balanceUsd: "20", freeNowUsd: "8" });
+  expect(planning(facts, "2026-10-10", 0)).toMatchObject({ promisedUsd: "12.009998", balanceUsd: "20", freeNowUsd: "7.835003" });
 });
 
 it("README wallet planning: release only ended jobs and restore reopened budgets", async () => {
@@ -213,7 +218,7 @@ it("README wallet planning: release only ended jobs and restore reopened budgets
   const statuses = [...budget, ...released, "open"];
   for (const status of statuses) {
     const facts = await walletRead([postedArgs, posted([job(T, status, "10.00")])], [walletArgs, balance("0x989680")]);
-    const promised = released.includes(status) ? "0" : "10";
+    const promised = released.includes(status) ? "0" : "10.004999";
     expect(planning(facts, "2026-10-10", 0), status).toMatchObject({ promisedUsd: promised });
   }
   const afterAnEndedBid = await walletRead(
@@ -221,9 +226,10 @@ it("README wallet planning: release only ended jobs and restore reopened budgets
     [["task", "bids", "--limit=100", "--", T2], bids([
       bid(B, "accepted_pending_escrow", "7.00"), bid(T, "rejected", "9.00"), bid(T2, "withdrawn", "9.00"),
     ], 3)],
+    [["task", "get", "--", T2], pendingHold],
     [walletArgs, balance("0x989680")],
   );
-  expect(planning(afterAnEndedBid, "2026-10-10", 0)).toMatchObject({ promisedUsd: "7", freeNowUsd: "3" });
+  expect(planning(afterAnEndedBid, "2026-10-10", 0)).toMatchObject({ promisedUsd: "7.004999", freeNowUsd: "2.840002" });
 });
 
 describe("amountOf", () => {

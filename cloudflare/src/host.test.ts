@@ -223,8 +223,16 @@ it("AGENTS.md Cloudflare host: apply the same wallet gate without signing", asyn
   const list = call("task", "list", "--kind=posted", "--limit=100");
   const taskBids = call("task", "bids", "--limit=100", "--", task);
   const wallet = call("wallet", "balance");
+  const poster = "0x" + "34".repeat(20);
+  const token = "0x" + "56".repeat(20);
+  const sig = "balanceOf(address)(uint256)";
+  const escrowQuote = call("bid", "escrow-quote", "--", bid);
+  const chainId = call("cast", "rpc", "--", "eth_chainId");
+  const tokenBalance = call("cast", "call", "--", token, sig, poster);
+  const acceptReads = [taskBids, list, escrowQuote, chainId, tokenBalance];
   const accept = call("bid", "accept", "--", bid);
-  const meta = { has_more: false, next_cursor: null, total_count: 1 };
+  const quote = { ...choice, poster_address: poster, token_address: token, chain_id: 42431, decimals: 6, deposit_base: "8000000", total_debit_base: "8000000" };
+  const meta = { has_more: false, total_count: 1 };
   const posted = { kind: "posted", tasks: [{ id: task, status: "open", budget_max: "10.00" }], meta };
   const bids = { task_id: task, bids: [{ id: bid, task_id: task, status: "pending", price: "8.00" }], meta };
   const balance = { chain: "tempo", currency: "USDC", available_balance: "0x6acfc0" }; // $7
@@ -237,9 +245,11 @@ it("AGENTS.md Cloudflare host: apply the same wallet gate without signing", asyn
     ready: async () => true,
     call: async (body) => {
       sent.push(body);
+      const units = funded ? 8_000_000 : 7_000_000;
       const responses: [ContainerCall, Json][] = [
-        [me, { profile: { id: AGENT_ID } }], [list, posted], [taskBids, bids],
-        [wallet, { balance: { ...balance, available_balance: funded ? "0x7a1200" : balance.available_balance } }],
+        [me, { profile: { id: AGENT_ID } }], [list, posted], [taskBids, bids], [wallet, { balance }], [escrowQuote, quote],
+        [chainId, { method: "eth_chainId", result: "0xa5bf" }],
+        [tokenBalance, { to: token, sig, raw: "0x" + units.toString(16).padStart(64, "0"), decoded: [String(units)] }],
       ];
       if (funded) responses.push([accept, { ...choice, status: "accepted_pending_escrow", task_status: "payment_pending", next_action: "escrow_sign" }]);
       const match = responses.find(([expected]) => isDeepStrictEqual(body, expected));
@@ -287,15 +297,15 @@ it("AGENTS.md Cloudflare host: apply the same wallet gate without signing", asyn
   expect.soft(feedback.skill_read).toMatch(/refund[^\n]*does not restore daily room/i);
   const report = JSON.parse(feedback.wallet_balance ?? "null");
   expect.soft(report?.balance).toEqual(balance);
-  expect.soft(report?.planning).toMatchObject({ balanceUsd: "7", promisedUsd: "10", freeNowUsd: "0" });
+  expect.soft(report?.planning).toMatchObject({ balanceUsd: "7", promisedUsd: "10.004999", freeNowUsd: "0" });
   expect.soft(JSON.parse(feedback.bid_accept ?? "null")?.refused).toContain("Free for this bid: $7. Needed: $8.");
   expect.soft((await view()).actions).toEqual({});
-  expect.soft(sent.splice(0)).toEqual([me, list, wallet, taskBids, list, wallet]);
+  expect.soft(sent.splice(0)).toEqual([me, list, wallet, ...acceptReads]);
 
   funded = true;
   expect(await h.alarm()).toBe(7 * 60_000);
   expect.soft(faux.state.callCount).toBe(4);
-  expect.soft(sent).toEqual([taskBids, list, wallet, accept]);
+  expect.soft(sent).toEqual([...acceptReads, accept]);
   const after = await view();
   expect.soft(after.actions).toEqual({ [`accept:${bid}`]: expect.objectContaining({ status: "done", amount: 0 }) });
   expect.soft(Object.values(after.spend).every((amount) => amount === 0)).toBe(true);

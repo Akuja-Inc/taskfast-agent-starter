@@ -23,7 +23,11 @@ it("README wallet planning: resume a poster from planning through a funded choic
   const choice = { task_id: task, bid_id: bid };
   const day = "2026-12-23";
   const balance = { chain: "tempo", currency: "USDC", available_balance: "0x989680", wallet_address: "0x" + "12".repeat(20), checked_at: `${day}T12:00:00Z` };
-  const meta = { has_more: false, next_cursor: null, total_count: 1 };
+  const poster = "0x" + "34".repeat(20);
+  const token = "0x" + "56".repeat(20);
+  const sig = "balanceOf(address)(uint256)";
+  const quote = { ...choice, poster_address: poster, token_address: token, chain_id: 42431, decimals: 6, deposit_base: "8000000", total_debit_base: "8000000" };
+  const meta = { has_more: false, total_count: 1 };
   const posted = { kind: "posted", tasks: [{ id: task, status: "open", budget_max: "10.00" }], meta };
   const bids = { task_id: task, bids: [{ id: bid, task_id: task, status: "pending", price: "8.00" }], meta };
   const accepted = { ...choice, status: "accepted_pending_escrow", task_status: "payment_pending", next_action: "escrow_sign" };
@@ -31,19 +35,25 @@ it("README wallet planning: resume a poster from planning through a funded choic
   const list = ["task", "list", "--kind=posted", "--limit=100"];
   const taskBids = ["task", "bids", "--limit=100", "--", task];
   const wallet = ["wallet", "balance"];
+  const escrowQuote = ["bid", "escrow-quote", "--", bid];
+  const chainId = ["cast", "rpc", "--", "eth_chainId"];
+  const tokenBalance = ["cast", "call", "--", token, sig, poster];
+  const acceptReads = [taskBids, list, escrowQuote, chainId, tokenBalance];
   const accept = ["bid", "accept", "--", bid];
 
   const dir = mkdtempSync(join(tmpdir(), "wallet-flow-"));
   const runtime: Runtime = { env: "local", configPath: join(dir, ".taskfast", "config.json") };
   const sent: string[][] = [];
   const unexpected: Parameters<Command>[] = [];
-  let available = balance.available_balance;
   let funded = false;
   const command: Command = async (rt, args, files) => {
     sent.push(args);
+    const units = funded ? 8_000_000 : 7_000_000;
     const replies: [string[], Json][] = [
       [me, { profile: { id: "33333333-3333-4333-8333-333333333333" } }],
-      [list, posted], [taskBids, bids], [wallet, { balance: { ...balance, available_balance: available } }],
+      [list, posted], [taskBids, bids], [wallet, { balance }], [escrowQuote, quote],
+      [chainId, { method: "eth_chainId", result: "0xa5bf" }],
+      [tokenBalance, { to: token, sig, raw: "0x" + units.toString(16).padStart(64, "0"), decoded: [String(units)] }],
     ];
     if (funded) replies.push([accept, accepted]);
     const match = replies.find(([argv]) => isDeepStrictEqual(args, argv));
@@ -88,7 +98,7 @@ it("README wallet planning: resume a poster from planning through a funded choic
     expect.soft(resultText(transcript, "skill_read")).toMatch(/refund[^\n]*does not restore daily room/i);
     const report = JSON.parse(resultText(transcript, "wallet_balance") ?? "null");
     expect.soft(report?.balance).toEqual(balance);
-    expect.soft(report?.planning).toMatchObject({ day, balanceUsd: "10", perJobUsd: "20", dailyUsd: "50", spentTodayUsd: "0", promisedUsd: "10", freeNowUsd: "0" });
+    expect.soft(report?.planning).toMatchObject({ day, balanceUsd: "10", perJobUsd: "20", dailyUsd: "50", spentTodayUsd: "0", promisedUsd: "10.004999", freeNowUsd: "0" });
     expect.soft(await agent.status()).toEqual(before);
     expect.soft(sent.splice(0)).toEqual([me, list, wallet]);
     await agent.close();
@@ -98,20 +108,18 @@ it("README wallet planning: resume a poster from planning through a funded choic
     expect(await agent.status()).toEqual(before);
     expect(sent.splice(0)).toEqual([me]);
 
-    available = "0x6acfc0"; // $7
     await chat(agent, "short", "Can you accept that bid now?");
     const refusal = JSON.parse(resultText(await agent.transcript(30), "bid_accept") ?? "null")?.refused;
     expect.soft(refusal).toContain("Free for this bid: $7. Needed: $8.");
     expect.soft(refusal).toMatch(/wallet/i);
     expect.soft(refusal).toMatch(/cheaper bid|add funds/i);
     expect.soft(await agent.status()).toMatchObject({ actions: {}, spend: {} });
-    expect.soft(sent.splice(0)).toEqual([taskBids, list, wallet]);
+    expect.soft(sent.splice(0)).toEqual(acceptReads);
 
-    available = "0x7a1200"; // $8
     funded = true;
     await chat(agent, "exact", "The funds arrived. Try accepting that bid again.");
     expect.soft(JSON.parse(resultText(await agent.transcript(30), "bid_accept") ?? "null")).toMatchObject(accepted);
-    expect.soft(sent).toEqual([taskBids, list, wallet, accept]);
+    expect.soft(sent).toEqual([...acceptReads, accept]);
     expect.soft((await agent.status()).actions).toEqual({ [`accept:${bid}`]: expect.objectContaining({ status: "done", amount: 0 }) });
     expect.soft((await agent.status()).spend[day] ?? 0).toBe(0);
     expect(unexpected).toEqual([]);
