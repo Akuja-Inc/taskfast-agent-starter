@@ -124,6 +124,99 @@ it("AGENTS.md code sets money: refuse a bid one USDC unit short before acceptanc
   exact.checked();
 });
 
+const quoteArgs = ["bid", "escrow-quote", "--", BID_ID];
+const chainArgs = ["cast", "rpc", "--", "eth_chainId"];
+const posterAddress = "0x" + "12".repeat(20);
+const quotedToken = "0x20c0000000000000000000000000000000000001";
+const balanceOf = "balanceOf(address)(uint256)";
+const tokenArgs = ["cast", "call", "--", quotedToken, balanceOf, posterAddress];
+const terms = { task_id: task, bid_id: BID_ID, poster_address: posterAddress, token_address: quotedToken, chain_id: 42431, decimals: 6, deposit_base: "8000000", total_debit_base: "8000000" };
+const tokenBalance = (units: number, to = quotedToken) => walletOk({ to, sig: balanceOf, raw: `0x${units.toString(16).padStart(64, "0")}`, decoded: [String(units)] });
+const quoteRead = (quote: CliResult = walletOk(terms), tokenCash: CliResult = tokenBalance(8_000_000)): WalletStep[] => [
+  [quoteArgs, quote], [chainArgs, walletOk({ method: "eth_chainId", result: "0xa5bf" })], [tokenArgs, tokenCash],
+];
+
+async function reviewedWallet(changes: WalletStep[] = []) {
+  const dir = mkdtempSync(join(tmpdir(), "wallet-review-"));
+  const configPath = join(dir, "config.json");
+  const stable: WalletStep[] = [
+    [["me"], walletOk({ profile: { id: mine } })], [bidArgs(task), walletBids()], [postedArgs, walletPosted()],
+    [walletArgs, walletFunds(8_000_000)], ...quoteRead(), [acceptArgs, acceptedWalletBid()],
+  ];
+  const table = new Map([...stable, ...changes].map(([args, result]) => [JSON.stringify(args), result]));
+  const unexpected: unknown[] = [];
+  const kit = await open({ dir, env: "local", command: async (runtime, args, files) => {
+    const result = table.get(JSON.stringify(args));
+    if (!result || JSON.stringify(runtime) !== JSON.stringify({ env: "local", configPath }) || files !== undefined) {
+      unexpected.push({ args, runtime, files });
+      return walletError("validation");
+    }
+    return typeof result === "function" ? result() : result;
+  } });
+  await kit.policy.initialize();
+  return { ...kit, accepts: () => kit.calls.filter((args) => args[0] === "bid" && args[1] === "accept"), checked: () => expect(unexpected).toEqual([]) };
+}
+
+it("OpenAPI pagination: CLI terminal pages without a cursor still allow an acceptance", async () => {
+  const terminal = { has_more: false, total_count: 1 };
+  const kit = await reviewedWallet([[postedArgs, walletPosted([openJob()], terminal)], [bidArgs(task), walletBids([listedBid()], task, terminal)]]);
+  await kit.run("bid_accept", walletInput);
+  kit.checked();
+  expect(kit.accepts()).toEqual([acceptArgs]);
+});
+
+it("AGENTS.md code sets money: use the quoted total debit and token before accepting", async () => {
+  const cases: Array<{ quote: CliResult; cash: CliResult; accepts: boolean }> = [
+    { quote: walletOk(terms), cash: tokenBalance(8_000_000), accepts: true },
+    { quote: walletOk({ ...terms, deposit_base: "8000001", total_debit_base: "8000001" }), cash: tokenBalance(8_000_000), accepts: false },
+    { quote: walletOk({ ...terms, total_debit_base: "8250000" }), cash: tokenBalance(8_000_000), accepts: false },
+    { quote: walletOk({ ...terms, total_debit_base: undefined }), cash: tokenBalance(8_000_000), accepts: false },
+    { quote: walletOk(terms), cash: tokenBalance(8_000_000, token), accepts: false },
+    { quote: walletError("validation"), cash: tokenBalance(8_000_000), accepts: false },
+  ];
+  for (const { quote, cash, accepts } of cases) {
+    const kit = await reviewedWallet(quoteRead(quote, cash));
+    const result = await kit.run("bid_accept", walletInput);
+    kit.checked();
+    expect(kit.accepts()).toEqual(accepts ? [acceptArgs] : []);
+    const state = await kit.policy.snapshot();
+    if (accepts) expect(state.actions[`accept:${BID_ID}`]).toMatchObject({ amount: 0, status: "done" });
+    else { expect(result).toHaveProperty("refused"); expect(state.actions).toEqual({}); }
+  }
+});
+
+it("OpenAPI task settlement: release an initialized escrow but keep an unconfirmed promise", async () => {
+  const previous = "00000000-0000-0000-0000-000000000007";
+  const priorBid = "00000000-0000-0000-0000-000000000008";
+  const initialized = { escrow_id: `0x${"09".repeat(32)}`, escrow_hold_tx_hash: `0x${"ab".repeat(32)}` };
+  for (const confirmed of [true, false]) {
+    const kit = await reviewedWallet([
+      [postedArgs, walletPosted([openJob(), openJob(previous, "7.00", "payment_pending")])],
+      [bidArgs(previous), walletBids([listedBid(priorBid, previous, "6.00", "accepted")], previous)],
+      [["task", "get", "--", previous], walletOk({ task: { id: previous, status: "payment_pending", escrow_id: confirmed ? initialized.escrow_id : null,
+        settlement: { payment_status: "pending_hold", amount: "6.00", completion_fee: "0.15", ...initialized, escrow_id: confirmed ? initialized.escrow_id : null } } })],
+      [walletArgs, walletFunds(8_000_000)], [tokenArgs, tokenBalance(8_000_000)],
+    ]);
+    const result = await kit.run("bid_accept", walletInput);
+    kit.checked();
+    expect(kit.accepts()).toEqual(confirmed ? [acceptArgs] : []);
+    if (!confirmed) expect(result).toHaveProperty("refused", expect.stringMatching(/posted jobs|promises/));
+  }
+});
+
+it("OpenAPI posted tasks: a funded bid can pass fifty pages of closed history", async () => {
+  const history: WalletStep[] = Array.from({ length: 50 }, (_, page) => {
+    const jobs = Array.from({ length: 100 }, (_, n) => openJob(`11111111-1111-4111-8111-${String(page * 100 + n).padStart(12, "0")}`, "1.00", "settled"));
+    if (page === 0) jobs[0] = openJob();
+    return [[...postedArgs, ...(page ? [`--cursor=page${page}`] : [])], walletPosted(jobs, metadata(5000, page === 49 ? null : `page${page + 1}`))];
+  });
+  const kit = await reviewedWallet(history);
+  await kit.run("bid_accept", walletInput);
+  kit.checked();
+  expect(kit.accepts()).toEqual([acceptArgs]);
+  expect(kit.calls.filter((args) => args[0] === "task" && args[1] === "list")).toHaveLength(50);
+});
+
 it("binds the store to the me profile and refuses another account or environment", async () => {
   const first = await open();
   await first.policy.initialize();
