@@ -1,8 +1,11 @@
 import { expect, it } from "vitest";
 import { consoleProjection } from "../src/console-projection.js";
 import type { ConsoleView } from "../src/console.js";
+import { parseAgentSpec } from "../src/core/spec.js";
 import { TOOLS } from "../src/core/tools.js";
-import { payoutPostedFixture, payoutTask } from "./payout-posted-fixture.js";
+import { screen } from "../src/tui/screen.js";
+import { example } from "./example.js";
+import { payoutPostedFixture, payoutTask, payoutTimeline } from "./payout-posted-fixture.js";
 
 const projection = consoleProjection();
 const { mentionsMoney, ORDER_SAMPLES } = projection;
@@ -78,6 +81,49 @@ it("docs/payout-approval-posted: a repair keeps one card and retains only succes
         BIDDING: [], "WORKING ON": claimed ? [{ id: payoutTask, via: "task_claim" }] : [],
       });
     }
+  }
+});
+
+const later = "22222222-2222-4222-8222-222222222222";
+const post = (task: string) => ["post_task", { task: { id: task } }, task] as const;
+const recorded = { action: "payout_approval_recorded" }, refused = { failed: "Approval refused." };
+const postPostRepair = (body: object = recorded) => payoutTimeline([post(payoutTask), post(later), ["escrow_payout_approval", body]], { separate: true });
+
+it("gh#290: a repair keeps a listed task in its first Posted position", () => {
+  for (const body of [recorded, refused]) {
+    expect(projection.taskGroups({ timeline: postPostRepair(body) })).toEqual({
+      POSTED: [{ id: payoutTask, via: "escrow_payout_approval" }, { id: later, via: "post_task" }], BIDDING: [], "WORKING ON": [],
+    });
+  }
+});
+
+it("gh#290: a task listed by its repair stays above a task posted later", () => {
+  const first = payoutPostedFixture("task_get");
+  const posted = (timeline: typeof first) => projection.taskGroups({ timeline }).POSTED.map(({ id }) => id);
+  expect(posted(first)).toEqual([payoutTask]);
+  expect(posted([...first, ...payoutTimeline([post(later)])])).toEqual([payoutTask, later]);
+});
+
+it("gh#290: a repair adds a task that was only read below the tasks already listed", () => {
+  const timeline = payoutTimeline([["task_get", { task: { id: payoutTask } }], post(later), ["escrow_payout_approval", { action: "payout_approval_recorded" }]], { separate: true });
+  expect(projection.taskGroups({ timeline }).POSTED).toEqual([{ id: later, via: "post_task" }, { id: payoutTask, via: "escrow_payout_approval" }]);
+});
+
+const postedEverywhere = (timeline: ReturnType<typeof payoutTimeline>) => {
+  const browser = (new Function(`return (${consoleProjection.toString()})()`) as typeof consoleProjection)();
+  const view = { ...pausedView(), env: "local", queuedMessages: [], spec: parseAgentSpec(example("brisk-poster")), attention: [], timeline, conversations: { counts: { needs: 0 }, slots: { running: [] }, line: { rows: [] } } } as unknown as ConsoleView;
+  return [projection.taskGroups({ timeline }), browser.taskGroups({ timeline }), screen(view, 120, new Date(0)).sidebar.tasks].map((groups) => groups.POSTED.map(({ id }) => id));
+};
+
+it("gh#290: the browser copy and the terminal sidebar list the repaired task first", () => {
+  expect(postedEverywhere(postPostRepair())).toEqual(Array(3).fill([payoutTask, later]));
+});
+
+it("docs/posted-order/README.md: a later repair in the same reply lists its task below one already listed", () => {
+  for (const body of [recorded, refused]) {
+    const reply = (second?: object) => payoutTimeline([["task_get", { task: { id: payoutTask } }], ["escrow_payout_approval", body], ["escrow_payout_approval", second, later]]);
+    expect(postedEverywhere(reply()), "B pending").toEqual(Array(3).fill([payoutTask]));
+    expect(postedEverywhere(reply(recorded)), "B finished").toEqual(Array(3).fill([payoutTask, later]));
   }
 });
 
@@ -159,5 +205,55 @@ it("offers two or three self-running samples per role, none that wait on the own
       expect(sample).not.toMatch(/\bask\b|\bme\b|\bwait\b/i);
       expect(mentionsMoney(sample)).toBe(false);
     }
+  }
+});
+
+// Every tool that puts a task under Posted, apart from the repair itself.
+const POSTED_SOURCES = ["post_task", "escrow_sign", "bid_accept", "bid_reject", "task_open", "task_edit", "task_cancel", "escrow_refund", "task_reopen", "task_approve", "task_dispute", "task_retry_fee"];
+
+it("docs/posted-order/README.md: the mixed same-reply cases cover every Posted source", () => {
+  expect(POSTED_SOURCES).toEqual(Object.keys(projection.TASK_GROUPS).filter((name) => projection.TASK_GROUPS[name] === "POSTED" && name !== "escrow_payout_approval"));
+});
+
+it.each(POSTED_SOURCES)("docs/posted-order/README.md: a task listed by %s later in the reply stays below the one a repair listed", (source) => {
+  for (const body of [recorded, refused]) {
+    for (const answer of [{ task: { id: later } }, { failed: "Approval recorded, payout approval missing." }]) {
+      const reply = (listed?: object, repaired?: object) => payoutTimeline([
+        ["task_get", { task: { id: payoutTask } }], ["escrow_payout_approval", body], [source, listed, later], ["escrow_payout_approval", repaired, later],
+      ]);
+      expect(postedEverywhere(reply()), "after A's repair").toEqual(Array(3).fill([payoutTask]));
+      expect(postedEverywhere(reply(answer)), "B listed, its repair pending").toEqual(Array(3).fill([payoutTask, later]));
+      const done = reply(answer, recorded);
+      expect(postedEverywhere(done), "B repaired").toEqual(Array(3).fill([payoutTask, later]));
+      expect(projection.taskGroups({ timeline: done })).toMatchObject({ BIDDING: [], "WORKING ON": [] });
+    }
+  }
+});
+
+it.each(POSTED_SOURCES)("docs/posted-order/README.md: a task listed by %s earlier in the reply stays above one a repair lists", (source) => {
+  for (const body of [recorded, refused]) {
+    const reply = (repaired?: object) => payoutTimeline([[source, { task: { id: later } }, later], ["task_get", { task: { id: payoutTask } }], ["escrow_payout_approval", repaired]]);
+    expect(postedEverywhere(reply()), "A's repair pending").toEqual(Array(3).fill([later]));
+    expect(postedEverywhere(reply(body)), "A repaired").toEqual(Array(3).fill([later, payoutTask]));
+  }
+});
+
+it("docs/posted-order/README.md: a repaired card keeps its place when an unrecorded approval and its repair list a second task", () => {
+  const unrecorded = { failed: "Approval recorded, payout approval missing." };
+  for (const body of [recorded, refused]) {
+    const reply = (approval?: object, repair?: object) => payoutTimeline([
+      ["task_get", { task: { id: payoutTask } }], ["escrow_payout_approval", body], ["task_approve", approval, later], ["escrow_payout_approval", repair, later],
+    ]);
+    expect(postedEverywhere(reply()), "after A's repair").toEqual(Array(3).fill([payoutTask]));
+    expect(postedEverywhere(reply(unrecorded)), "after B's approval").toEqual(Array(3).fill([payoutTask, later]));
+    expect(postedEverywhere(reply(unrecorded, recorded)), "after B's repair").toEqual(Array(3).fill([payoutTask, later]));
+  }
+});
+
+it("docs/posted-order/README.md: a repaired card keeps its place when the same reply then posts a task", () => {
+  for (const body of [recorded, refused]) {
+    const reply = (posted?: object) => payoutTimeline([["escrow_payout_approval", body], ["post_task", posted, later]]);
+    expect(postedEverywhere(reply()), "after the repair").toEqual(Array(3).fill([payoutTask]));
+    expect(postedEverywhere(reply({ task: { id: later } })), "after the post").toEqual(Array(3).fill([payoutTask, later]));
   }
 });
