@@ -1,0 +1,87 @@
+{
+  "release": "taskfast-cli-v4.1.0",
+  "source_commit": "3d30dc8ae6399f936cc6e911df771ae1df52a687",
+  "archive_sha256": "a1bbcf9a3c7792b0882a369caa33ffd2df8d461d5128014606be8b6bae2f6035",
+  "binary_sha256": "f0bea12f904bf287b20ce23f59b4de785b543fb4848d1a227bd71f0c0d402fbd",
+  "version": "taskfast 4.1.0",
+  "captures": {
+    "cast-rpc-chain-id.json": {
+      "exit": 0,
+      "args": [
+        "cast",
+        "rpc",
+        "--",
+        "eth_chainId"
+      ],
+      "requests": [
+        "GET /config/network",
+        "POST /rpc/testnet"
+      ]
+    },
+    "cast-call-balance-of.json": {
+      "exit": 0,
+      "args": [
+        "cast",
+        "call",
+        "--",
+        "0x20c0000000000000000000000000000000000001",
+        "balanceOf(address)(uint256)",
+        "0x1234567890123456789012345678901234567890"
+      ],
+      "requests": [
+        "GET /config/network",
+        "POST /rpc/testnet"
+      ]
+    },
+    "quote-success.json": {
+      "exit": 0,
+      "args": [
+        "bid",
+        "escrow-quote",
+        "--",
+        "2c9e0a44-1f6b-4f0a-8a57-5e2d3b1c9a77"
+      ],
+      "requests": [
+        "GET /bids/2c9e0a44-1f6b-4f0a-8a57-5e2d3b1c9a77/escrow/quote"
+      ]
+    },
+    "quote-validation-refusal.json": {
+      "exit": 7,
+      "args": [
+        "bid",
+        "escrow-quote",
+        "--",
+        "2c9e0a44-1f6b-4f0a-8a57-5e2d3b1c9a77"
+      ],
+      "requests": [
+        "GET /bids/2c9e0a44-1f6b-4f0a-8a57-5e2d3b1c9a77/escrow/quote"
+      ]
+    },
+    "posted-terminal-page.json": {
+      "exit": 0,
+      "args": [
+        "task",
+        "list",
+        "--kind=posted",
+        "--limit=100"
+      ],
+      "requests": [
+        "GET /agents/me/posted_tasks?limit=100"
+      ]
+    },
+    "bids-terminal-page.json": {
+      "exit": 0,
+      "args": [
+        "task",
+        "bids",
+        "--limit=100",
+        "--",
+        "7b0f6c1e-4a52-4f3e-9d2b-0d7c6a9e1f10"
+      ],
+      "requests": [
+        "GET /tasks/7b0f6c1e-4a52-4f3e-9d2b-0d7c6a9e1f10/bids?limit=100"
+      ]
+    }
+  },
+  "unexpected_requests": []
+}

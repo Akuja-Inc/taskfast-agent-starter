@@ -145,7 +145,7 @@ it("AGENTS.md skills map payout approval and refuse settle", () => {
   expect(SKILL_COMMANDS.settle).toBeUndefined();
   expect(UNSUPPORTED_COMMANDS).toContain("settle");
   expect(UNSUPPORTED_COMMANDS).not.toContain("escrow payout-approval");
-  expect(EXCLUDED.settle).toContain("does not fund payout");
+  expect(EXCLUDED.settle).toBeUndefined();
   expect(EXCLUDED["escrow payout-approval"]).toBeUndefined();
   for (const artifactRead of [true, false]) {
     const prompt = skillsPrompt(skills, artifactRead);

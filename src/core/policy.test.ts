@@ -183,7 +183,7 @@ it("OpenAPI pagination: captured CLI pages and quote permit one funded dispatch"
   expect(live.accepts()).toEqual([accept]);
   live.checked();
   const unavailable = await openWallet([...list, [quote, capture("quote-validation-refusal", "exit 7")]]);
-  expect(await unavailable.run("bid_accept", { task_id: posted, bid_id: bid })).toMatchObject({ refused: expect.stringMatching(/Could not read exact escrow terms/) });
+  expect(await unavailable.run("bid_accept", { task_id: posted, bid_id: bid })).toMatchObject({ refused: expect.stringMatching(/Could not read exact escrow terms.*requires TaskFast CLI 4\.1\.0 or later/) });
   expect(unavailable.accepts()).toEqual([]);
   unavailable.checked();
 });

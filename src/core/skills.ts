@@ -236,7 +236,7 @@ export const SKILL_COMMANDS: Record<string, string> = Object.fromEntries(Object.
 export const UNSUPPORTED_COMMANDS = [
   "init", "config", "skills", "ping", "webhook", "events", "cast", "escalate", "agent update-me",
   "artifact upload", "artifact delete", "artifact cid", "artifact cid-status", "task retry-fee",
-  "task file add", "task file delete", "bid sample download", "escrow submit-work", "settle",
+  "task file add", "task file delete", "bid sample download", "escrow submit-work", "settle", "bid escrow-quote", "fee submit-draft",
 ];
 
 // The skills section of the system prompt. The capability builds it once at open and Pi

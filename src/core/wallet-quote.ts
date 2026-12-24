@@ -20,7 +20,7 @@ function units(value: unknown): bigint | undefined {
 
 export async function readQuote(read: WalletRead, target: BidTarget): Promise<Quote | string> {
   const { data, outcome } = await read(["bid", "escrow-quote", "--", target.bid]);
-  if (outcome !== "ok") return "Could not read exact escrow terms for this bid. Check task_bids, or upgrade TaskFast CLI if it does not support bid escrow-quote.";
+  if (outcome !== "ok") return "Could not read exact escrow terms for this bid. Accepting bids requires TaskFast CLI 4.1.0 or later. If you already have it, check task_bids and the settlement venue.";
   const q = record(data);
   const deposit = units(q?.deposit_base), debit = units(q?.total_debit_base);
   const chain = q?.chain_id, token = q?.token_address, poster = q?.poster_address;
