@@ -162,7 +162,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       return marketplacePrompt(spec, notes, (await input.read.snapshot(Operator, ctx))?.orders ?? [], inputFiles);
     }, { tag: false })],
   }));
-  // Only an agent with skills gets the reader; Pi answers a stored call to it as unavailable.
+  // Register the built-in wallet skill and any owner skills before reserving tool names for MCP.
   const skillsCap = skillCapability(skills, artifactRead);
   installCapability(registry, skillsCap);
   // Every MCP server is connected and its approved tools checked before the store opens;

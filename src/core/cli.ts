@@ -78,6 +78,7 @@ const leadingWords = (args: string[]): string[] => {
 
 export const exactCommand = (args: string[]): string | undefined => {
   const head = leadingWords(args).join(" ");
+  if (head === "cast rpc" && (args.length !== 4 || args[2] !== "--" || args[3] !== "eth_chainId")) return;
   return KIT_COMMANDS.has(head) ? head : undefined;
 };
 

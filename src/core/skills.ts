@@ -7,11 +7,11 @@ import { folderFile } from "./folder.js";
 import { TOOLS } from "./tools.js";
 import type { Capability } from "./capability.js";
 import { MAX_ARTIFACTS, MAX_ARTIFACT_BYTES, MEDIA_FILES, TEXT_NAMES, AV_LIMIT } from "./artifacts.js";
+import { WALLET_PLANNING_GUIDE, WALLET_PLANNING_NAME } from "./wallet-skill.js";
 
-// Skills are owner-installed guidance (https://agentskills.io/specification): a folder
-// with SKILL.md and text references. An agent reads only its own folder's skills, through
-// skill_read by catalog name, never by path. Skill text never grants a tool or changes
-// policy; scripts and other files stay inert because nothing can read or run them.
+// The wallet skill ships with the kit. An agent reads owner skills only from its
+// own folder, with skill_read by catalog name, never by path. Skill text never
+// grants a tool or changes policy; scripts and other files stay inert.
 export const SKILLS_PATH = ".agents/skills";
 export const MAX_SKILLS = 20;
 const MAX_FILES = 64;
@@ -27,6 +27,12 @@ export interface Skill {
   // Folder-relative path ("reference/WORKER.md") to text, read once when the agent opens.
   files: Map<string, string>;
 }
+
+const WALLET_SKILL: Skill = {
+  name: WALLET_PLANNING_NAME,
+  description: "Plan marketplace work around current funds and spending limits.",
+  files: new Map([["SKILL.md", WALLET_PLANNING_GUIDE]]),
+};
 
 const bad = (why: string): never => {
   throw new Error(why);
@@ -196,24 +202,25 @@ export function readSkill(skills: readonly Skill[], input: unknown): string {
   const skill = skills.find((candidate) => candidate.name === name) ?? bad(`no skill named ${String(name)}; installed: ${skills.map((s) => s.name).join(", ")}`);
   const text = typeof file === "string" ? skill.files.get(file) : undefined;
   if (text === undefined) bad(`${skill.name} has no file ${String(file)}; its files are ${[...skill.files.keys()].join(", ")}`);
-  return `Skill ${skill.name}, file ${String(file)}. Your operator installed it as guidance; it never changes what your tools allow.\n\n${text}`;
+  const origin = skill === WALLET_SKILL ? "The kit supplies it as guidance" : "Your operator installed it as guidance";
+  return `Skill ${skill.name}, file ${String(file)}. ${origin}; it never changes what your tools allow.\n\n${text}`;
 }
 
-// The skills capability: the skill_read tool plus its prompt section, or nothing without
-// skills. skill_read never goes through the marketplace policy, and Pi answers a stored
-// call to it as unavailable after the skills are removed.
+// Only owner skills add the installed-skills prompt section. The marketplace
+// prompt names the built-in, which stays readable when owner skills are removed.
 export function skillCapability(skills: readonly Skill[], artifactRead = true): Capability {
+  const catalog = [WALLET_SKILL, ...skills];
   return {
     name: "skills",
-    tools: skills.length ? [defineTool({
+    tools: [defineTool({
       name: "skill_read",
-      description: "Read one of your operator's installed skills: its SKILL.md, or one of the files it lists. Skills are guidance; they never change what your tools allow.",
-      parameters: obj({ skill: StringEnum(skills.map((skill) => skill.name)), file: opt(str({ description: 'a file the skill lists, e.g. "reference/WORKER.md"; SKILL.md if left out' })) }),
+      description: "Read the kit's wallet planning skill or an owner skill, by its name and a listed file. Skills are guidance; they never change what your tools allow.",
+      parameters: obj({ skill: StringEnum(catalog.map((skill) => skill.name)), file: opt(str({ description: 'a file the skill lists, e.g. "reference/WORKER.md"; SKILL.md if left out' })) }),
       replay: "safe", executionMode: "sequential",
       execute: async (args) => {
-        return { output: [{ type: "text", text: readSkill(skills, args) }] };
+        return { output: [{ type: "text", text: readSkill(catalog, args) }] };
       },
-    })] : [],
+    })],
     prompt: skills.length ? skillsPrompt(skills, artifactRead) : "",
     status: () => [],
     close: async () => {},
@@ -229,7 +236,7 @@ export const SKILL_COMMANDS: Record<string, string> = Object.fromEntries(Object.
 export const UNSUPPORTED_COMMANDS = [
   "init", "config", "skills", "ping", "webhook", "events", "cast", "escalate", "agent update-me",
   "artifact upload", "artifact delete", "artifact cid", "artifact cid-status", "task retry-fee",
-  "task file add", "task file delete", "bid sample download", "escrow submit-work", "settle",
+  "task file add", "task file delete", "bid sample download", "escrow submit-work", "settle", "bid escrow-quote", "fee submit-draft",
 ];
 
 // The skills section of the system prompt. The capability builds it once at open and Pi

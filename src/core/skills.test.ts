@@ -145,7 +145,7 @@ it("AGENTS.md skills map payout approval and refuse settle", () => {
   expect(SKILL_COMMANDS.settle).toBeUndefined();
   expect(UNSUPPORTED_COMMANDS).toContain("settle");
   expect(UNSUPPORTED_COMMANDS).not.toContain("escrow payout-approval");
-  expect(EXCLUDED.settle).toContain("does not fund payout");
+  expect(EXCLUDED.settle).toBeUndefined();
   expect(EXCLUDED["escrow payout-approval"]).toBeUndefined();
   for (const artifactRead of [true, false]) {
     const prompt = skillsPrompt(skills, artifactRead);
@@ -184,15 +184,32 @@ it("lists names and one-line descriptions, the tool mapping and the precedence r
   expect(prompt).not.toContain("Read me.");
 });
 
-it("skillCapability installs nothing without skills and the skill_read tool with them", async () => {
+it("AGENTS.md skills are guidance: separate wallet math from owner files", async () => {
   const empty = skillCapability([]);
   expect(empty.name).toBe("skills");
-  expect(empty.tools).toEqual([]);
+  expect(empty.tools.map((tool) => tool.name)).toEqual(["skill_read"]);
   expect(empty.prompt).toBe("");
   expect(empty.status()).toEqual([]);
+  const read = (cap: ReturnType<typeof skillCapability>, skill: string, file = "SKILL.md") => cap.tools[0]!.execute({ skill, file } as never, { conversationId: ROOT_CONVERSATION_ID } as never, {} as never);
+  const builtIn = await read(empty, "kit:wallet-planning");
+  expect(builtIn.output?.[0]).toMatchObject({ type: "text", text: expect.stringMatching(/^Skill kit:wallet-planning, file SKILL\.md\. The kit supplies it as guidance/) });
+  const math = JSON.stringify(builtIn.output);
+  expect(math).toContain("a $10 budget plus a $0.25 submission fee needs $10.25");
+  expect(math).toContain("Deduct that share from your expected payout, not from your cash now.");
+  expect(math).toContain("A $2 bond needs $2 in cash.");
+  expect(math).toContain("does not restore daily room.");
+  await expect(read(empty, "kit:wallet-planning", "../SKILL.md")).rejects.toThrow(/no file/);
   await empty.close();
-  const skills = loadSkills(withBundle());
+
+  const dir = withBundle();
+  const owner = skill(dir, "wallet-planning", "---\nname: wallet-planning\ndescription: Owner's private notes\n---\nOwner notes.");
+  const skills = loadSkills(dir);
+  expect(skills.map((s) => s.name)).toEqual(["taskfast-agent", "wallet-planning"]);
   const cap = skillCapability(skills);
+  expect(await read(cap, "kit:wallet-planning")).toEqual(builtIn);
+  expect(JSON.stringify((await read(cap, "wallet-planning")).output)).toContain("Owner notes.");
+  rmSync(owner, { recursive: true });
+  await expect(read(skillCapability(loadSkills(dir)), "wallet-planning")).rejects.toThrow(/no skill named wallet-planning/);
   expect(cap.tools.map((tool) => tool.name)).toEqual(["skill_read"]);
   expect(cap.prompt).toBe(skillsPrompt(skills));
   const result = await cap.tools[0]!.execute({ skill: "taskfast-agent", file: "reference/WORKER.md" } as never, { conversationId: ROOT_CONVERSATION_ID } as never, {} as never);

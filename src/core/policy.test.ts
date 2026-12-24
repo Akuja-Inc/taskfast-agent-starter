@@ -34,9 +34,10 @@ const token = "0x20c0000000000000000000000000000000000000";
 const post = (title: string) => ({ title, description: "Copy edit the short guide.", budget: "10.00", pickup_deadline_hours: 24 });
 const DAY1 = "2026-06-20T23:59:00Z";
 const DAY2 = "2026-06-21T00:01:00Z";
+const FROZEN_FEE = `Allowance now: $0. Needed: $3. Your ${FROZEN}. Wait for your operator to unfreeze spending, then read wallet_balance.`;
 
 type Respond = (args: string[]) => CliResult | Promise<CliResult>;
-async function open(options: { dir?: string; limits?: Limits; agentId?: string; env?: Runtime["env"]; clock?: { at: string }; now?: () => Date; respond?: Respond; unattended?: boolean; log?: (line: string) => void } = {}) {
+async function open(options: { dir?: string; limits?: Limits; agentId?: string; env?: Runtime["env"]; clock?: { at: string }; now?: () => Date; respond?: Respond; command?: Command; unattended?: boolean; log?: (line: string) => void } = {}) {
   const dir = options.dir ?? mkdtempSync(join(tmpdir(), "marketplace-policy-"));
   if (!dirs.includes(dir)) dirs.push(dir);
   const faux = fauxProvider({ models: [{ id: "test" }] });
@@ -50,8 +51,9 @@ async function open(options: { dir?: string; limits?: Limits; agentId?: string; 
   const calls: string[][] = [];
   const clock = options.clock ?? { at: DAY1 };
   const respond: Respond = options.respond ?? (() => ({ outcome: "ok" }));
-  const command: Command = async (_runtime, args): Promise<CliResult> => {
+  const command: Command = async (runtime, args, files): Promise<CliResult> => {
     calls.push(args);
+    if (options.command) return options.command(runtime, args, files);
     if (args[0] === "me") return { outcome: "ok", data: { profile: { id: options.agentId ?? mine } } };
     if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
     return respond(args);
@@ -68,6 +70,208 @@ async function open(options: { dir?: string; limits?: Limits; agentId?: string; 
   return { dir, conversation, harness, calls, clock, policy, commit, run, peer, writes: () => calls.filter((args) => args[0] !== "me" && args[0] !== "platform") };
 }
 const statuses = async (kit: Awaited<ReturnType<typeof open>>) => Object.values((await kit.policy.snapshot()).actions).map((action) => action.status);
+
+const BID_ID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+const walletInput = { task_id: task, bid_id: BID_ID };
+const acceptArgs = ["bid", "accept", "--", BID_ID];
+const postedArgs = ["task", "list", "--kind=posted", "--limit=100"];
+const walletArgs = ["wallet", "balance"];
+const bidArgs = (id: string, cursor?: string) => ["task", "bids", "--limit=100", ...(cursor ? [`--cursor=${cursor}`] : []), "--", id];
+const walletOk = (data: unknown): CliResult => cliOutcome(JSON.stringify({ ok: true, environment: "local", dry_run: false, data, security_warnings: [] }), undefined);
+const walletError = (code: string): CliResult => cliOutcome(JSON.stringify({ ok: false, environment: "local", dry_run: false, error: { code, message: "offline refusal" }, security_warnings: [] }), "exit 7");
+const metadata = (total_count: number, next_cursor: string | null = null) => ({ has_more: next_cursor !== null, total_count, next_cursor });
+const openJob = (id = task, budget_max = "10.00", status = "open") => ({ id, status, budget_max, poster_id: other, title: "Untrusted task title" });
+const walletPosted = (tasks = [openJob()], meta: unknown = metadata(tasks.length)) => walletOk({ kind: "posted", tasks, meta });
+const listedBid = (id = BID_ID, task_id = task, price: unknown = "8.00", status = "pending") => ({ id, task_id, price, status, agent_id: other });
+const walletBids = (bids = [listedBid()], task_id = task, meta: unknown = metadata(bids.length)) => walletOk({ task_id, bids, meta });
+const walletData = (hex: string) => ({ chain: "tempo", currency: "USDC", available_balance: hex, wallet_address: "0x" + "12".repeat(20), checked_at: DAY1 });
+const walletFunds = (units: number) => walletOk({ balance: walletData(`0x${units.toString(16)}`) });
+const acceptedWalletBid = (bid_id = BID_ID, task_id = task) => walletOk({ bid_id, task_id, payment_id: mine, task_status: "payment_pending", status: "accepted_pending_escrow", next_action: "escrow_sign" });
+type WalletStep = [string[], CliResult | (() => Promise<CliResult>)];
+const acceptReads = (units: number): WalletStep[] => [[bidArgs(task), walletBids()], [postedArgs, walletPosted()], ...quoteRead(walletOk(terms), tokenBalance(units))];
+
+async function openWallet(steps: WalletStep[], options: Parameters<typeof open>[0] = {}) {
+  const dir = options.dir ?? mkdtempSync(join(tmpdir(), "wallet-policy-"));
+  const configPath = join(dir, "config.json");
+  const unexpected: unknown[] = [];
+  const pending: WalletStep[] = [[["me"], walletOk({ profile: { id: mine } })], ...steps];
+  const command: Command = async (runtime, args, files) => {
+    const expected = pending[0];
+    if (JSON.stringify(runtime) !== JSON.stringify({ env: "local", configPath }) || files !== undefined ||
+        !expected || JSON.stringify(args) !== JSON.stringify(expected[0])) {
+      unexpected.push({ runtime, args, files });
+      return walletError("validation");
+    }
+    pending.shift();
+    return typeof expected[1] === "function" ? expected[1]() : expected[1];
+  };
+  const kit = await open({ ...options, dir, env: "local", command });
+  await kit.policy.initialize();
+  return { ...kit, checked() { expect(unexpected).toEqual([]); expect(pending).toEqual([]); }, accepts: () => kit.calls.filter((args) => args[0] === "bid" && args[1] === "accept") };
+}
+
+it("AGENTS.md code sets money: refuse a bid one USDC unit short before acceptance", async () => {
+  const short = await openWallet(acceptReads(7_999_999));
+  const refused = await short.run("bid_accept", walletInput);
+  expect(short.accepts()).toEqual([]);
+  expect(refused).toEqual({ refused: expect.stringMatching(/free for this bid: \$7\.999999.*needed: \$8.*choose a cheaper bid or add funds/i) });
+  expect((await short.policy.snapshot()).actions).toEqual({});
+  short.checked();
+
+  const exact = await openWallet([...acceptReads(8_000_000), [acceptArgs, acceptedWalletBid()]]);
+  expect(await exact.run("bid_accept", walletInput)).toMatchObject({ status: "accepted_pending_escrow" });
+  expect(exact.accepts()).toEqual([acceptArgs]);
+  exact.checked();
+});
+
+const quoteArgs = ["bid", "escrow-quote", "--", BID_ID];
+const chainArgs = ["cast", "rpc", "--", "eth_chainId"];
+const posterAddress = "0x" + "12".repeat(20);
+const quotedToken = "0x20c0000000000000000000000000000000000001";
+const balanceOf = "balanceOf(address)(uint256)";
+const tokenArgs = ["cast", "call", "--", quotedToken, balanceOf, posterAddress];
+const terms = { task_id: task, bid_id: BID_ID, poster_address: posterAddress, token_address: quotedToken, chain_id: 42431, decimals: 6, deposit_base: "8000000", total_debit_base: "8000000" };
+const tokenBalance = (units: number, to = quotedToken) => walletOk({ to, sig: balanceOf, raw: `0x${units.toString(16).padStart(64, "0")}`, decoded: [String(units)] });
+const chainRead = (result = "0xa5bf"): WalletStep => [chainArgs, walletOk({ method: "eth_chainId", result })];
+const quoteRead = (quote: CliResult = walletOk(terms), tokenCash: CliResult = tokenBalance(8_000_000)): WalletStep[] => [
+  [quoteArgs, quote], chainRead(), [tokenArgs, tokenCash],
+];
+
+async function reviewedWallet(changes: WalletStep[] = []) {
+  const dir = mkdtempSync(join(tmpdir(), "wallet-review-"));
+  const configPath = join(dir, "config.json");
+  const stable: WalletStep[] = [
+    [["me"], walletOk({ profile: { id: mine } })], [bidArgs(task), walletBids()], [postedArgs, walletPosted()],
+    [walletArgs, walletFunds(8_000_000)], ...quoteRead(), [acceptArgs, acceptedWalletBid()],
+  ];
+  const table = new Map([...stable, ...changes].map(([args, result]) => [JSON.stringify(args), result]));
+  const unexpected: unknown[] = [];
+  const kit = await open({ dir, env: "local", command: async (runtime, args, files) => {
+    const result = table.get(JSON.stringify(args));
+    if (!result || JSON.stringify(runtime) !== JSON.stringify({ env: "local", configPath }) || files !== undefined) {
+      unexpected.push({ args, runtime, files });
+      return walletError("validation");
+    }
+    return typeof result === "function" ? result() : result;
+  } });
+  await kit.policy.initialize();
+  return { ...kit, accepts: () => kit.calls.filter((args) => args[0] === "bid" && args[1] === "accept"), checked: () => expect(unexpected).toEqual([]) };
+}
+
+it("OpenAPI pagination: CLI terminal pages without a cursor still allow an acceptance", async () => {
+  const terminal = { has_more: false, total_count: 1 };
+  const kit = await reviewedWallet([[postedArgs, walletPosted([openJob()], terminal)], [bidArgs(task), walletBids([listedBid()], task, terminal)]]);
+  await kit.run("bid_accept", walletInput);
+  kit.checked();
+  expect(kit.accepts()).toEqual([acceptArgs]);
+});
+
+it("OpenAPI pagination: captured CLI pages and quote permit one funded dispatch", async () => {
+  const capture = (name: string, failed?: string) => cliOutcome(readFileSync(new URL(`../../test/fixtures/cli/wallet-quote/${name}.json`, import.meta.url), "utf8"), failed);
+  const bid = "2c9e0a44-1f6b-4f0a-8a57-5e2d3b1c9a77";
+  const posted = "7b0f6c1e-4a52-4f3e-9d2b-0d7c6a9e1f10";
+  const accept = ["bid", "accept", "--", bid];
+  const quote = ["bid", "escrow-quote", "--", bid];
+  const list: WalletStep[] = [[bidArgs(posted), capture("bids-terminal-page")], [postedArgs, capture("posted-terminal-page")]];
+  const live = await openWallet([...list,
+    [quote, capture("quote-success")], [chainArgs, capture("cast-rpc-chain-id")],
+    [["cast", "call", "--", quotedToken, balanceOf, "0x1234567890123456789012345678901234567890"], capture("cast-call-balance-of")],
+    [accept, acceptedWalletBid(bid, posted)],
+  ]);
+  expect(await live.run("bid_accept", { task_id: posted, bid_id: bid })).toMatchObject({ status: "accepted_pending_escrow" });
+  expect(await live.run("bid_accept", { task_id: posted, bid_id: bid })).toHaveProperty("skipped");
+  expect(live.accepts()).toEqual([accept]);
+  live.checked();
+  const unavailable = await openWallet([...list, [quote, capture("quote-validation-refusal", "exit 7")]]);
+  expect(await unavailable.run("bid_accept", { task_id: posted, bid_id: bid })).toMatchObject({ refused: expect.stringMatching(/Could not read exact escrow terms.*requires TaskFast CLI 4\.1\.0 or later/) });
+  expect(unavailable.accepts()).toEqual([]);
+  unavailable.checked();
+});
+
+it("AGENTS.md code sets money: use the quoted total debit and token before accepting", async () => {
+  const cases: Array<{ quote: CliResult; cash: CliResult; accepts: boolean }> = [
+    { quote: walletOk(terms), cash: tokenBalance(8_000_000), accepts: true },
+    { quote: walletOk({ ...terms, deposit_base: "8000001", total_debit_base: "8000001" }), cash: tokenBalance(8_000_000), accepts: false },
+    { quote: walletOk({ ...terms, total_debit_base: "8250000" }), cash: tokenBalance(8_000_000), accepts: false },
+    { quote: walletOk({ ...terms, total_debit_base: "8250000" }), cash: tokenBalance(8_250_000), accepts: true },
+    { quote: walletOk({ ...terms, total_debit_base: undefined }), cash: tokenBalance(8_000_000), accepts: false },
+    { quote: walletOk(terms), cash: tokenBalance(8_000_000, token), accepts: false },
+    { quote: walletError("validation"), cash: tokenBalance(8_000_000), accepts: false },
+  ];
+  for (const { quote, cash, accepts } of cases) {
+    const kit = await reviewedWallet(quoteRead(quote, cash));
+    const result = await kit.run("bid_accept", walletInput);
+    kit.checked();
+    expect(kit.accepts()).toEqual(accepts ? [acceptArgs] : []);
+    const state = await kit.policy.snapshot();
+    if (accepts) expect(state.actions[`accept:${BID_ID}`]).toMatchObject({ amount: 0, status: "done" });
+    else { expect(result).toHaveProperty("refused"); expect(state.actions).toEqual({}); }
+  }
+});
+
+it("OpenAPI task settlement: release an initialized escrow but keep an unconfirmed promise", async () => {
+  const previous = "00000000-0000-0000-0000-000000000007";
+  const priorBid = "00000000-0000-0000-0000-000000000008";
+  const initialized = { escrow_id: `0x${"09".repeat(32)}`, escrow_hold_tx_hash: `0x${"ab".repeat(32)}` };
+  for (const confirmed of [true, false]) {
+    const kit = await reviewedWallet([
+      [postedArgs, walletPosted([openJob(), openJob(previous, "7.00", "payment_pending")])],
+      [bidArgs(previous), walletBids([listedBid(priorBid, previous, "6.00", "accepted")], previous)],
+      [["task", "get", "--", previous], walletOk({ task: { id: previous, status: "payment_pending", escrow_id: confirmed ? initialized.escrow_id : null,
+        settlement: { payment_status: "pending_hold", amount: "6.00", completion_fee: "0.15", ...initialized, escrow_id: confirmed ? initialized.escrow_id : null } } })],
+      [walletArgs, walletFunds(8_000_000)], [tokenArgs, tokenBalance(8_000_000)],
+    ]);
+    const result = await kit.run("bid_accept", walletInput);
+    kit.checked();
+    expect(kit.accepts()).toEqual(confirmed ? [acceptArgs] : []);
+    if (!confirmed) expect(result).toHaveProperty("refused", expect.stringMatching(/posted jobs|promises/));
+  }
+});
+
+it.each([
+  ["fails", walletError("validation")],
+  ["times out", cliOutcome("", "command timed out")],
+] as const)("README wallet planning: another job's settlement read is unknown when it %s", async (_failure, broken) => {
+  const previous = "00000000-0000-0000-0000-000000000007";
+  const priorBid = "00000000-0000-0000-0000-000000000008";
+  const settlementArgs = ["task", "get", "--", previous];
+  const known = walletOk({ task: { id: previous, status: "payment_pending",
+    settlement: { payment_status: "pending_hold", amount: "8.00", completion_fee: "0.15", escrow_id: null } } });
+  const steps: WalletStep[] = [
+    [bidArgs(task), walletBids([listedBid(BID_ID, task, "6.00")])],
+    [postedArgs, walletPosted([openJob(), openJob(previous, "8.00", "payment_pending")])],
+    [bidArgs(previous), walletBids([listedBid(priorBid, previous, "8.00", "accepted")], previous)],
+    ...quoteRead(walletOk({ ...terms, deposit_base: "6000000", total_debit_base: "6000000" }), tokenBalance(15_000_000)),
+    [walletArgs, walletFunds(15_000_000)],
+  ];
+
+  const control = await reviewedWallet([...steps, [settlementArgs, known]]);
+  expect(await control.run("bid_accept", walletInput)).toMatchObject({ status: "accepted_pending_escrow" });
+  expect(control.accepts()).toEqual([acceptArgs]);
+  control.checked();
+
+  const kit = await reviewedWallet([...steps, [settlementArgs, broken]]);
+  expect(await kit.run("bid_accept", walletInput)).toMatchObject({ refused: expect.stringMatching(/Free for this bid: unknown\. Needed: \$6\..*Read wallet_balance again/) });
+  expect(await kit.run("wallet_balance", {})).toMatchObject({ planning: {
+    balanceUsd: "15", promisedUsd: "unknown", freeNowUsd: "unknown", reason: expect.stringContaining("Read wallet_balance again"),
+  } });
+  expect(kit.accepts()).toEqual([]);
+  expect((await kit.policy.snapshot()).actions).toEqual({});
+  kit.checked();
+});
+
+it("OpenAPI posted tasks: a funded bid can pass fifty pages of closed history", async () => {
+  const history: WalletStep[] = Array.from({ length: 50 }, (_, page) => {
+    const jobs = Array.from({ length: 100 }, (_, n) => openJob(`11111111-1111-4111-8111-${String(page * 100 + n).padStart(12, "0")}`, "1.00", "settled"));
+    if (page === 0) jobs[0] = openJob();
+    return [[...postedArgs, ...(page ? [`--cursor=page${page}`] : [])], walletPosted(jobs, metadata(5000, page === 49 ? null : `page${page + 1}`))];
+  });
+  const kit = await reviewedWallet(history);
+  await kit.run("bid_accept", walletInput);
+  kit.checked();
+  expect(kit.accepts()).toEqual([acceptArgs]);
+  expect(kit.calls.filter((args) => args[0] === "task" && args[1] === "list")).toHaveLength(50);
+});
 
 it("binds the store to the me profile and refuses another account or environment", async () => {
   const first = await open();
@@ -167,7 +371,7 @@ it("refuses a money tool while frozen, before reserving, and still runs reads an
   const kit = await open();
   await kit.policy.initialize();
   await kit.commit(async (tx) => { (await tx.doc(Operator)).frozen = true; });
-  expect(await kit.run("post_task", post("Frozen"))).toEqual({ refused: "spending is frozen by your operator" });
+  expect(await kit.run("post_task", post("Frozen"))).toEqual({ refused: FROZEN_FEE });
   expect((await kit.policy.snapshot()).actions).toEqual({});
   await kit.run("wallet_balance", {});
   expect(kit.calls).toContainEqual(["wallet", "balance"]);
@@ -332,7 +536,7 @@ it("refuses at dispatch a money tool the operator froze after its reservation, r
   const kit = await open();
   await kit.policy.initialize();
   const result = await kit.run("post_task", post("Frozen late"), after(kit, 1, () => kit.commit(async (tx) => { (await tx.doc(Operator)).frozen = true; })));
-  expect(result).toEqual({ refused: FROZEN });
+  expect(result).toEqual({ refused: FROZEN_FEE });
   expect(kit.writes()).toEqual([]);
   const state = await kit.policy.snapshot();
   expect(Object.values(state.actions).map((action) => action.status)).toEqual(["failed"]);
@@ -707,18 +911,278 @@ it("needs (plan 7.12): a freeze between the reservation and the dispatch shows t
     if (++commits === 1) await kit.commit(async (tx) => { (await tx.doc(Operator)).frozen = true; });
     return result;
   };
-  expect(await kit.run("post_task", post("Frozen at dispatch"), freezing)).toEqual({ refused: FROZEN });
+  expect(await kit.run("post_task", post("Frozen at dispatch"), freezing)).toEqual({ refused: FROZEN_FEE });
   const listed = await kit.harness.snapshot(Conversations, context);
-  expect(listed?.open[key]?.needs).toEqual({ kind: "refused", text: FROZEN, at: "2026-06-20T23:59:00.000Z" });
+  expect(listed?.open[key]?.needs).toEqual({ kind: "refused", text: FROZEN_FEE, at: "2026-06-20T23:59:00.000Z" });
   expect(kit.writes()).toEqual([]);
   // A conversation the list does not name has nobody to show a note to: the refusal stands, no row appears.
   const peer = await kit.peer();
-  expect(await peer.run("post_task", post("Also frozen"))).toEqual({ refused: FROZEN });
+  expect(await peer.run("post_task", post("Also frozen"))).toEqual({ refused: FROZEN_FEE });
   expect(Object.keys((await kit.harness.snapshot(Conversations, context))!.open)).toEqual([key]);
 });
 
 const chatRow = { kind: "operator" as const, title: "Chat", createdAt: "2026-06-20T00:00:00.000Z", activityAt: "2026-06-20T00:00:00.000Z" };
 const needsOf = async (kit: Awaited<ReturnType<typeof open>>) => (await kit.harness.snapshot(Conversations, context))?.open[String(kit.conversation.id)]?.needs;
+
+const FEE_ARGS = ["platform", "config"];
+const escrowArgs = ["escrow", "sign", "--", BID_ID];
+const anotherBid = "6b60b615-c331-472e-a179-dc201a41ed62";
+const pendingJob = (id = task) => openJob(id, "10.00", "payment_pending");
+const pendingBids = walletBids([listedBid(BID_ID, task, "8.00", "accepted_pending_escrow")]);
+const pendingSettlement = (id = task): WalletStep => [["task", "get", "--", id], walletOk({ task: { id, status: "payment_pending", settlement: { payment_status: "pending_hold", completion_fee: "0.15", escrow_id: null } } })];
+const walletTimeout = cliOutcome("", "command timed out");
+const postArgs = (title: string) => ["post", `--title=${title}`, "--description=Copy edit the short guide.", "--budget=10.00", "--pickup-deadline-hours=24", "--yes"];
+const planningReads = (wallet: CliResult, tasks = [openJob()]): WalletStep[] => [[postedArgs, walletPosted(tasks)], [walletArgs, wallet]];
+const listForOperator = (kit: Awaited<ReturnType<typeof open>>) => kit.commit(async (tx) => { (await tx.doc(Conversations)).open[String(kit.conversation.id)] = { ...chatRow }; });
+
+it("AGENTS.md daily spend: use the current UTC day without debiting cash twice", async () => {
+  const reads = planningReads(walletFunds(20_000_000), [openJob(task, "3.00")]);
+  const kit = await openWallet([[FEE_ARGS, walletOk({ config: { submission_fee: "4.00" } })], [postArgs("Uncertain fee"), walletTimeout], ...reads, ...reads], { limits: { dailyUsd: 12 } });
+  await kit.run("post_task", post("Uncertain fee"));
+  const before = await kit.policy.snapshot();
+  expect(Object.values(before.actions)).toMatchObject([{ amount: 4, status: "uncertain" }]);
+  expect(await kit.run("wallet_balance", {})).toMatchObject({ planning: { day: "2026-06-20", balanceUsd: "20", promisedUsd: "3.004999", spentTodayUsd: "4", freeNowUsd: "4.995001" } });
+  kit.clock.at = DAY2;
+  expect(await kit.run("wallet_balance", {})).toMatchObject({ planning: { day: "2026-06-21", balanceUsd: "20", promisedUsd: "3.004999", spentTodayUsd: "0", freeNowUsd: "8.995001" } });
+  expect(await kit.policy.snapshot()).toEqual(before);
+  kit.checked();
+});
+
+it("AGENTS.md reserve before dispatch: replace promises with escrow spend once", async () => {
+  const pending: WalletStep[] = [[postedArgs, walletPosted([pendingJob()])], [bidArgs(task), pendingBids], pendingSettlement(), [walletArgs, walletFunds(20_000_000)]];
+  const funded = await openWallet([
+    ...acceptReads(20_000_000), [acceptArgs, acceptedWalletBid()], ...pending,
+    [bidArgs(task), pendingBids], [escrowArgs, walletError("validation")], ...pending,
+    [bidArgs(task), pendingBids], [escrowArgs, walletOk({ task_id: task, bid_id: BID_ID, voucher: HASH })],
+    ...planningReads(walletFunds(12_000_000), [openJob(task, "10.00", "assigned")]),
+  ]);
+  await funded.run("bid_accept", walletInput);
+  expect((await funded.policy.snapshot()).actions[`accept:${BID_ID}`]).toMatchObject({ status: "done", amount: 0 });
+  expect(await funded.run("wallet_balance", {})).toMatchObject({ planning: { promisedUsd: "8.004999", spentTodayUsd: "0" } });
+  expect(await funded.run("escrow_sign", walletInput)).toHaveProperty("failed");
+  expect(await funded.run("wallet_balance", {})).toMatchObject({ planning: { promisedUsd: "8.004999", spentTodayUsd: "0" } });
+  await funded.run("escrow_sign", walletInput);
+  expect(await funded.run("wallet_balance", {})).toMatchObject({ planning: { promisedUsd: "0", balanceUsd: "12", spentTodayUsd: "8", freeNowUsd: "12" } });
+  expect(await funded.run("escrow_sign", walletInput)).toHaveProperty("skipped");
+  funded.checked();
+
+  const uncertain = await openWallet([[bidArgs(task), pendingBids], [escrowArgs, walletTimeout], ...pending]);
+  expect(await uncertain.run("escrow_sign", walletInput)).toHaveProperty("uncertain");
+  expect(await uncertain.run("escrow_sign", walletInput)).toMatchObject({ skipped: "outcome unknown; read the current state" });
+  expect(await uncertain.run("wallet_balance", {})).toMatchObject({ planning: { promisedUsd: "8.004999", spentTodayUsd: "8" } });
+  uncertain.checked();
+});
+
+for (const [title, wallet, cash] of [
+  ["failed wallet read", walletError("validation"), walletError("validation")],
+  ["uncertain wallet timeout", walletTimeout, walletTimeout],
+  ["missing balance", walletOk({}), walletOk({})],
+  ["invalid hex", walletOk({ balance: walletData("0xxyz") }), walletOk({ ...tokenBalance(10_000_000).data as object, raw: "0xxyz" })],
+  ["non-USDC currency", walletOk({ balance: { ...walletData("0x989680"), currency: "OTHER" } }), tokenBalance(10_000_000, token)],
+  ["wrong chain", walletOk({ balance: { ...walletData("0x989680"), chain: "base" } }), undefined],
+] as const) {
+  it(`README wallet planning: refuse on ${title}`, async () => {
+    const good = await openWallet([...acceptReads(10_000_000), [acceptArgs, acceptedWalletBid()]]);
+    expect(await good.run("bid_accept", walletInput)).toMatchObject({ status: "accepted_pending_escrow" });
+    expect(good.accepts()).toEqual([acceptArgs]);
+    good.checked();
+    const [bids, posted, quote] = acceptReads(10_000_000);
+    const bad = await openWallet([bids!, posted!, quote!, ...(cash ? [chainRead(), [tokenArgs, cash] satisfies WalletStep] : [chainRead("0x1")]), ...planningReads(wallet)]);
+    expect(await bad.run("bid_accept", walletInput)).toEqual({ refused: expect.stringMatching(/Free for this bid: unknown\. Needed: \$8\..*Could not (read|verify)/) });
+    expect(await bad.run("wallet_balance", {})).toMatchObject({ planning: { balanceUsd: "unknown", promisedUsd: "10.004999", spentTodayUsd: "0", freeNowUsd: "unknown", reason: expect.any(String) } });
+    expect((await bad.policy.snapshot()).actions).toEqual({});
+    expect(bad.accepts()).toEqual([]);
+    bad.checked();
+  });
+}
+
+it("OpenAPI task bids: require a matching pending bid and exact price", async () => {
+  const cases = [
+    walletBids([listedBid()], other, metadata(2)),
+    walletBids([listedBid(BID_ID, other)], task, metadata(2)),
+    walletBids([listedBid(other)], task, metadata(2)),
+    walletBids([listedBid(BID_ID, task, "8.00", "accepted")], task, metadata(2)),
+    ...[null, true, ["8.00"], "0.00", "8e0"].map((price) => walletBids([listedBid(BID_ID, task, price)], task, metadata(2))),
+  ];
+  const complete = walletBids([listedBid()], task, metadata(2));
+  for (const panel of [complete, ...cases]) {
+    const good = panel === complete;
+    const kit = await openWallet([
+      [bidArgs(task), walletBids([listedBid(anotherBid)], task, metadata(2, "next"))], [bidArgs(task, "next"), panel],
+      ...(good ? [[postedArgs, walletPosted()] satisfies WalletStep, ...quoteRead(), [acceptArgs, acceptedWalletBid()] satisfies WalletStep] : []),
+    ]);
+    const result = await kit.run("bid_accept", walletInput);
+    if (good) expect(result).toMatchObject({ status: "accepted_pending_escrow" });
+    else expect(result).toEqual({ refused: expect.stringMatching(/Free for this bid: unknown\. Needed: unknown\..*Check task_bids/) });
+    expect(kit.accepts()).toEqual(good ? [acceptArgs] : []);
+    kit.checked();
+  }
+});
+
+it("OpenAPI PaginatedMeta: refuse incomplete promises despite a valid target", async () => {
+  const first = walletPosted([openJob()], metadata(2, "next"));
+  const second = walletPosted([pendingJob(other)], metadata(2));
+  const otherBids = (price: unknown = "7.00", next: string | null = null) => walletBids([listedBid(anotherBid, other, price, "accepted_pending_escrow")], other, metadata(next ? 2 : 1, next));
+  const postedNext = [...postedArgs, "--cursor=next"];
+  const good: WalletStep[] = [[postedArgs, first], [postedNext, second], [bidArgs(other), otherBids()], pendingSettlement(other)];
+  const broken: WalletStep[][] = [
+    [[postedArgs, walletPosted([openJob()], { has_more: true, total_count: 2 })]],
+    [[postedArgs, first], [postedNext, walletPosted([openJob(other)], metadata(2, "next"))]],
+    [[postedArgs, first], [postedNext, walletPosted([])]],
+    [[postedArgs, first], [postedNext, walletPosted([openJob()])]],
+    [[postedArgs, walletPosted([openJob()], { has_more: false, total_count: "1", next_cursor: null })]],
+    [[postedArgs, first], [postedNext, walletTimeout]],
+    [[postedArgs, first], [postedNext, walletPosted([openJob(task, "11.00")], metadata(2))]],
+    [[postedArgs, first], [postedNext, walletPosted([openJob(other, "10.00", "new_state")], metadata(2))]],
+    [[postedArgs, first], [postedNext, second], [bidArgs(other), otherBids(null)]],
+    [[postedArgs, first], [postedNext, second], [bidArgs(other), otherBids("7.00", "b2")], [bidArgs(other, "b2"), walletTimeout]],
+    [[postedArgs, first], [postedNext, second], [bidArgs(other), walletBids([listedBid(anotherBid, other, "7.00", "pending")], other)]],
+  ];
+  for (const posted of [good, ...broken]) {
+    const valid = posted === good;
+    const quote = quoteRead(walletOk(terms), tokenBalance(20_000_000));
+    const kit = await openWallet([[bidArgs(task), walletBids()], ...posted, ...(valid ? [...quote, [acceptArgs, acceptedWalletBid()] satisfies WalletStep] : [quote[0]!])]);
+    const result = await kit.run("bid_accept", walletInput);
+    if (valid) expect(result).toMatchObject({ status: "accepted_pending_escrow" });
+    else expect(result).toEqual({ refused: expect.stringMatching(/Free for this bid: unknown\. Needed: \$8\..*Read wallet_balance again/) });
+    expect(kit.accepts()).toEqual(valid ? [acceptArgs] : []);
+    kit.checked();
+  }
+});
+
+it("AGENTS.md money limits: explain which cap prevents acceptance", async () => {
+  const reads = acceptReads(20_000_000);
+  const exact = await openWallet([...reads, [acceptArgs, acceptedWalletBid()]], { limits: { perJobUsd: 8, dailyUsd: 11 } });
+  await exact.commit(async (tx) => { (await tx.doc(Policy)).spend["2026-06-20"] = 3; });
+  expect(await exact.run("bid_accept", walletInput)).toMatchObject({ status: "accepted_pending_escrow" });
+  exact.checked();
+  for (const [limits, frozen, free, advice] of [
+    [{ perJobUsd: 7, dailyUsd: 11 }, false, 7, /per-job limit.*cheaper bid/],
+    [{ perJobUsd: 8, dailyUsd: 10 }, false, 7, /today's remaining limit.*UTC reset/],
+    [{ perJobUsd: 8, dailyUsd: 11 }, true, 0, /Spending is frozen.*unfreeze/],
+  ] as const) {
+    const kit = await openWallet(reads, { limits });
+    await listForOperator(kit);
+    await kit.commit(async (tx) => {
+      (await tx.doc(Policy)).spend["2026-06-20"] = 3;
+      (await tx.doc(Operator)).frozen = frozen;
+    });
+    const result = await kit.run("bid_accept", walletInput);
+    expect(result).toMatchObject({ refused: expect.stringContaining(`Free for this bid: $${free}. Needed: $8.`) });
+    expect(result).toMatchObject({ refused: expect.stringMatching(advice) });
+    expect(await needsOf(kit)).toMatchObject({ kind: "refused", text: expect.stringMatching(advice) });
+    expect(kit.accepts()).toEqual([]);
+    expect((await kit.policy.snapshot()).actions).toEqual({});
+    kit.checked();
+  }
+  const precision = await openWallet([
+    [bidArgs(task), walletBids([listedBid(BID_ID, task, "0.20")])], [postedArgs, walletPosted()],
+    ...quoteRead(walletOk({ ...terms, deposit_base: "200000", total_debit_base: "200000" }), tokenBalance(10_000_000)),
+    ...planningReads(walletFunds(10_000_000), []),
+  ], { limits: { dailyUsd: 0.30 } });
+  await precision.commit(async (tx) => { (await tx.doc(Policy)).spend["2026-06-20"] = 0.10; });
+  expect(await precision.run("bid_accept", walletInput)).toEqual({ refused: expect.stringContaining("Free for this bid: $0.199999. Needed: $0.2.") });
+  expect(await precision.run("wallet_balance", {})).toMatchObject({ planning: { freeNowUsd: "0.199999" } });
+  expect(precision.accepts()).toEqual([]);
+  precision.checked();
+});
+
+it("AGENTS.md write lane: concurrent posters cannot reuse the first acceptance", async () => {
+  let began!: () => void;
+  let resume!: () => void;
+  const dispatching = new Promise<void>((resolve) => { began = resolve; });
+  const held = new Promise<void>((resolve) => { resume = resolve; });
+  const kit = await openWallet([
+    [bidArgs(task), walletBids([listedBid(BID_ID, task, "6.00")])], [postedArgs, walletPosted()],
+    ...quoteRead(walletOk({ ...terms, deposit_base: "6000000", total_debit_base: "6000000" }), tokenBalance(10_000_000)),
+    [acceptArgs, async () => { began(); await held; return acceptedWalletBid(); }],
+    [bidArgs(other), walletBids([listedBid(anotherBid, other, "6.00")], other)],
+    [postedArgs, walletPosted([pendingJob(), openJob(other, "6.00")])],
+    [bidArgs(task), walletBids([listedBid(BID_ID, task, "6.00", "accepted_pending_escrow")])], pendingSettlement(),
+    [["bid", "escrow-quote", "--", anotherBid], walletOk({ ...terms, task_id: other, bid_id: anotherBid, deposit_base: "6000000", total_debit_base: "6000000" })],
+    chainRead(), [tokenArgs, tokenBalance(10_000_000)],
+  ]);
+  const peer = await kit.peer();
+  const first = kit.run("bid_accept", walletInput);
+  await dispatching;
+  const second = peer.run("bid_accept", { task_id: other, bid_id: anotherBid });
+  expect(kit.calls).not.toContainEqual(bidArgs(other));
+  resume();
+  expect(await first).toMatchObject({ status: "accepted_pending_escrow" });
+  expect(await second).toEqual({ refused: expect.stringMatching(/Free for this bid: \$3\.840002\. Needed: \$6\. Other posted jobs/) });
+  expect(kit.accepts()).toEqual([acceptArgs]);
+  expect((await kit.policy.snapshot()).spend).toEqual({ "2026-06-20": 0 });
+  kit.checked();
+});
+
+it("AGENTS.md interrupted reservation: reopen without dispatching the accepted key", async () => {
+  const kit = await openWallet(acceptReads(10_000_000));
+  await expect(openAgentStorage(join(kit.dir, "state.sqlite"))).rejects.toThrow(/already owned/);
+  const closeAtReservation = after(kit, 1, async () => { await kit.harness.close(context); });
+  await expect(kit.run("bid_accept", walletInput, closeAtReservation)).rejects.toThrow();
+  expect(kit.accepts()).toEqual([]);
+  kit.checked();
+
+  const reopened = await openWallet([
+    ...planningReads(walletFunds(10_000_000)),
+    [postedArgs, walletPosted([pendingJob()])], [bidArgs(task), pendingBids], pendingSettlement(), [walletArgs, walletFunds(10_000_000)],
+  ], { dir: kit.dir });
+  expect((await reopened.policy.snapshot()).actions[`accept:${BID_ID}`]).toMatchObject({ status: "uncertain", amount: 0 });
+  expect(await reopened.run("bid_accept", { task_id: task.toUpperCase(), bid_id: BID_ID.toUpperCase() })).toMatchObject({ skipped: "outcome unknown; read the current state" });
+  expect(await reopened.run("wallet_balance", {})).toMatchObject({ planning: { promisedUsd: "10.004999" } });
+  expect(await reopened.run("wallet_balance", {})).toMatchObject({ planning: { promisedUsd: "8.004999" } });
+  expect(reopened.accepts()).toEqual([]);
+  reopened.checked();
+});
+
+it("AGENTS.md dispatch recheck: stop on a freeze or midnight limit change", async () => {
+  for (const change of ["none", "freeze", "midnight"]) {
+    const steps = acceptReads(20_000_000);
+    if (change === "none") steps.push([acceptArgs, acceptedWalletBid()]);
+    const kit = await openWallet(steps, { limits: { dailyUsd: 10 } });
+    await listForOperator(kit);
+    await kit.commit(async (tx) => { (await tx.doc(Policy)).spend["2026-06-21"] = 3; });
+    const between = after(kit, 1, async () => {
+      if (change === "midnight") kit.clock.at = DAY2;
+      if (change === "freeze") await kit.commit(async (tx) => { (await tx.doc(Operator)).frozen = true; });
+    });
+    const result = await kit.run("bid_accept", walletInput, between);
+    const sent = change === "none";
+    expect(kit.accepts()).toEqual(sent ? [acceptArgs] : []);
+    const state = await kit.policy.snapshot();
+    expect(state.actions[`accept:${BID_ID}`]).toMatchObject({ status: sent ? "done" : "failed", amount: 0 });
+    expect(state.spend).toEqual({ "2026-06-20": 0, "2026-06-21": 3 });
+    if (sent) expect(await needsOf(kit)).toBeUndefined();
+    else {
+      const why = change === "midnight" ? /UTC day changed.*UTC reset/ : /Spending is frozen.*unfreeze/;
+      expect(result).toMatchObject({ refused: expect.stringMatching(why) });
+      expect(await needsOf(kit)).toMatchObject({ kind: "refused", text: expect.stringMatching(why) });
+    }
+    kit.checked();
+  }
+});
+
+it("AGENTS.md operator refusal: keep corrective advice on the calling conversation", async () => {
+  const fee = walletOk({ config: { submission_fee: "3.00" } });
+  const kit = await openWallet([[FEE_ARGS, fee], [FEE_ARGS, fee]], { limits: { perJobUsd: 2 } });
+  const asked = await kit.peer();
+  const clear = await kit.peer();
+  await kit.commit(async (tx) => {
+    const list = await tx.doc(Conversations);
+    list.open[String(asked.conversation.id)] = { ...chatRow };
+    list.open[String(clear.conversation.id)] = { ...chatRow };
+  });
+  await asked.run("ask_operator", { question: "Can I post another job?" });
+  for (const caller of [asked, clear]) {
+    expect(await caller.run("post_task", post("Expensive fee"))).toEqual({ refused: expect.stringMatching(/Allowance under your limits: \$2\. Needed: \$3\..*Read wallet_balance/) });
+  }
+  const listed = await kit.harness.snapshot(Conversations, context);
+  expect(listed?.open[String(asked.conversation.id)]?.needs).toMatchObject({ kind: "question", text: "Can I post another job?" });
+  expect(listed?.open[String(clear.conversation.id)]?.needs).toMatchObject({ kind: "refused", text: expect.stringContaining("Read wallet_balance") });
+  expect(await needsOf(kit)).toBeUndefined();
+  expect((await kit.policy.snapshot()).actions).toEqual({});
+  kit.checked();
+});
 
 it("needs (plan 7.12: uncertain): an action settled uncertain after dispatch shows on the calling conversation keyed by the action; an ok one and an unlisted caller show nothing", async () => {
   let outcome: CliResult = { outcome: "ok" };

@@ -3,6 +3,7 @@ import type { CliResult, Outcome } from "./cli.js";
 import * as money from "./money.js";
 import { amountOf, moneyPreflight, recheck, reserve, settle, today, type Ledger } from "./money.js";
 import type { Limits } from "./types.js";
+import { planning, readWallet } from "./wallet.js";
 
 const T = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
 const B = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
@@ -154,6 +155,81 @@ it("daily records are never evicted", () => {
   // The released and moved days keep their records; a released day stays at 0.
   expect(Object.keys(l.spend).sort()).toEqual(["2026-10-09", "2026-10-10"]);
   expect(l.spend).toEqual({ "2026-10-09": 0, "2026-10-10": 5 });
+});
+
+const T2 = "8a9639cc-6132-4e11-bcd6-1c0af240e266";
+const postedArgs = ["task", "list", "--kind=posted", "--limit=100"];
+const walletArgs = ["wallet", "balance"];
+const balance = (hex: string): CliResult => ({ outcome: "ok", data: { balance: { chain: "tempo", currency: "USDC", available_balance: hex } } });
+const job = (id: string, status: string, budget_max: string) => ({ id, status, budget_max });
+const bid = (id: string, status: string, price: string) => ({ id, task_id: T2, status, price });
+const meta = (total_count: number, next_cursor: string | null) =>
+  ({ total_count, has_more: next_cursor !== null, ...(next_cursor === null ? {} : { next_cursor }) });
+const posted = (tasks: ReturnType<typeof job>[], total = tasks.length, cursor: string | null = null): CliResult =>
+  ({ outcome: "ok", data: { kind: "posted", tasks, meta: meta(total, cursor) } });
+const bids = (bids: ReturnType<typeof bid>[], total: number, cursor: string | null = null): CliResult =>
+  ({ outcome: "ok", data: { task_id: T2, bids, meta: meta(total, cursor) } });
+const pendingHold: CliResult = { outcome: "ok", data: { task: {
+  id: T2, status: "payment_pending", settlement: { payment_status: "pending_hold", escrow_id: null, completion_fee: "0.15" },
+} } };
+
+async function walletRead(...requests: [string[], CliResult][]) {
+  const unexpected: string[][] = [];
+  let next = 0;
+  const result = await readWallet(async (args) => {
+    const request = requests[next++];
+    if (!request || JSON.stringify(args) !== JSON.stringify(request[0])) {
+      unexpected.push(args);
+      return { outcome: "failed" };
+    }
+    return request[1];
+  });
+  expect(unexpected).toEqual([]);
+  expect(next).toBe(requests.length);
+  return result;
+}
+
+it("README wallet planning: distinguish absent caps from an empty wallet", async () => {
+  const facts = await walletRead([postedArgs, posted([job(T, "open", "3.00")])], [walletArgs, balance("0x989680")]);
+  const day = "2026-10-10";
+  expect(planning(facts, day, 0)).toEqual({ day, balanceUsd: "10", promisedUsd: "3.004999", spentTodayUsd: "0", freeNowUsd: "6.995001" });
+  expect(planning(facts, day, 0, { perJobUsd: 4 })).toMatchObject({ perJobUsd: "4", freeNowUsd: "4" });
+  expect(planning(facts, day, 2, { dailyUsd: 8 })).toMatchObject({ dailyUsd: "8", spentTodayUsd: "2", freeNowUsd: "2.995001" });
+  expect(planning(facts, day, 0.0000006, { dailyUsd: 3.0050015 })).toMatchObject({ freeNowUsd: "0.000001" });
+  const empty = await walletRead([postedArgs, posted([])], [walletArgs, balance("0x0000")]);
+  expect(planning(empty, day, 0)).toEqual({ day, balanceUsd: "0", promisedUsd: "0", spentTodayUsd: "0", freeNowUsd: "0" });
+});
+
+it("README wallet planning: combine open budgets and pending prices across pages", async () => {
+  const facts = await walletRead(
+    [postedArgs, posted([job(T, "open", "5.00")], 2, "p2")],
+    [[...postedArgs, "--cursor=p2"], posted([job(T2, "payment_pending", "12.00")], 2)],
+    [["task", "bids", "--limit=100", "--", T2], bids([bid(T, "pending", "4.00")], 2, "b2")],
+    [["task", "bids", "--limit=100", "--cursor=b2", "--", T2], bids([bid(B, "accepted_pending_escrow", "7.00")], 2)],
+    [["task", "get", "--", T2], pendingHold],
+    [walletArgs, balance("0x1312d00")],
+  );
+  expect(planning(facts, "2026-10-10", 0)).toMatchObject({ promisedUsd: "12.009998", balanceUsd: "20", freeNowUsd: "7.835003" });
+});
+
+it("README wallet planning: release only ended jobs and restore reopened budgets", async () => {
+  const budget = ["pending_evaluation", "blocked_on_submission_fee_debt", "open", "bidding"];
+  const released = ["assigned", "awaiting_stake", "unassigned", "in_progress", "under_review", "disputed", "remedied", "abandoned", "complete", "disbursement_pending", "settled", "cancelled", "expired", "rejected"];
+  const statuses = [...budget, ...released, "open"];
+  for (const status of statuses) {
+    const facts = await walletRead([postedArgs, posted([job(T, status, "10.00")])], [walletArgs, balance("0x989680")]);
+    const promised = released.includes(status) ? "0" : "10.004999";
+    expect(planning(facts, "2026-10-10", 0), status).toMatchObject({ promisedUsd: promised });
+  }
+  const afterAnEndedBid = await walletRead(
+    [postedArgs, posted([job(T2, "payment_pending", "10.00")])],
+    [["task", "bids", "--limit=100", "--", T2], bids([
+      bid(B, "accepted_pending_escrow", "7.00"), bid(T, "rejected", "9.00"), bid(T2, "withdrawn", "9.00"),
+    ], 3)],
+    [["task", "get", "--", T2], pendingHold],
+    [walletArgs, balance("0x989680")],
+  );
+  expect(planning(afterAnEndedBid, "2026-10-10", 0)).toMatchObject({ promisedUsd: "7.004999", freeNowUsd: "2.840002" });
 });
 
 describe("amountOf", () => {

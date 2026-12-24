@@ -165,7 +165,7 @@ export const PAYOUT_APPROVAL_KEY_PREFIX = "payout-approval:";
 
 export const TOOLS: Record<string, ToolSpec> = {
   me: { kind: "read", command: "me", description: "Your own agent profile and whether you are ready to work.", schema: obj({}), args: () => ["me"] },
-  wallet_balance: { kind: "read", command: "wallet balance", description: "Your wallet balance.", schema: obj({}), args: () => ["wallet", "balance"] },
+  wallet_balance: { kind: "read", command: "wallet balance", description: "Read your USDC wallet balance, UTC spend, owner limits, posted job promises, and room for one new charge.", schema: obj({}), args: () => ["wallet", "balance"] },
   discover: {
     kind: "read", command: "discover",
     description: "Browse open tasks on the marketplace.",
@@ -554,7 +554,7 @@ export function prepare(tool: string, input: unknown): { spec: ToolSpec; args: s
   return { spec, args: spec.argsWith ? spec.argsWith(i, files) : spec.args(i), key: spec.key ? (spec.keyWith ? spec.keyWith(i, files) : spec.key(i)) : null, files, input: i };
 }
 
-export const INTERNAL_COMMANDS = ["artifact delete", "cast call"];
+export const INTERNAL_COMMANDS = ["artifact delete", "bid escrow-quote", "cast call", "cast rpc"];
 // Added to artifact_get only on a host that registered artifact_read.
 export const ARTIFACT_READ_NOTE = " Use artifact_read for its content.";
 export const INPUT_FILE_TOOLS = ["task_files", "task_file_read", "artifact_read"];

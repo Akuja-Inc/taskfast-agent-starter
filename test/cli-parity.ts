@@ -17,7 +17,7 @@ export const EXCLUDED: Record<string, string> = {
   "ping": "host health check, not marketplace work",
   "events": "the host owns event admission (ACK means durable admission), so events are not model tools",
   "webhook": "host setup: the host receives events over its own stream",
-  "cast": "arbitrary contract calls and transactions do not fit the money rules; money.ts runs `cast call` only to read a token's decimals",
+  "cast": "the model cannot make arbitrary contract calls or transactions; policy runs fixed token and chain reads",
   "agent update-me": "max-task-budget and daily-spend-limit are owner-set guardrails; a profile-only tool needs its own decision",
   "escalate": "poster and worker on-chain dispute signing (0.22.0) needs its own money and wallet decision",
   "task retry-fee": "the CLI retired it for `fee retry`, which task_retry_fee runs; it only prints a redirect",
@@ -29,7 +29,8 @@ export const EXCLUDED: Record<string, string> = {
   "task file delete": "poster-side removal of an input file; the slice-3 tools only read input files",
   "bid sample download": "a bid sample is not an input file; no tool reads one yet",
   "escrow submit-work": "worker on-chain retry (2.0.0) needs its own money and wallet decision; task_submit and task_remedy already run it",
-  "settle": "its signature does not fund payout; use escrow_payout_approval to repair a missing or expired approval",
+  "bid escrow-quote": "policy reads exact funding terms inside bid_accept, not as a separate model tool",
+  "fee submit-draft": "manual recovery of a paid draft requires operator review; the agent must not republish it",
 };
 
 // Flags no tool passes even where a command takes them: code and config own wallets,

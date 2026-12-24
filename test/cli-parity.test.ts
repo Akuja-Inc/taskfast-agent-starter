@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { UNSUPPORTED_COMMANDS } from "../src/core/skills.js";
-import { TOOLS, type ToolSpec } from "../src/core/tools.js";
+import { INTERNAL_COMMANDS, TOOLS, type ToolSpec } from "../src/core/tools.js";
 import { EXCLUDED, excludedBy, parityProblems, parseSurface } from "./cli-parity.js";
 
 const capture = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "cli", "surface.json"), "utf8")) as { version: string; help: Record<string, string> };
@@ -22,7 +22,8 @@ const BEFORE: Record<string, ToolSpec> = {
 
 describe("tool and CLI parity", () => {
   it("reads the captured CLI's commands, its own options and their allowed values", () => {
-    expect(capture.version).toBe("taskfast 3.1.0");
+    expect(capture.version).toBe("taskfast 4.1.0");
+    expect(surface.has("settle")).toBe(false);
     expect(surface.get("bid list")!.options.get("status")).toEqual(["pending", "accepted-pending-escrow", "accepted", "rejected", "withdrawn"]);
     expect(surface.get("discover")!.options.get("status")).toEqual(["open", "bidding"]);
     expect(surface.get("task list")!.options.get("kind")).toEqual(["mine", "queue", "posted"]);
@@ -49,6 +50,10 @@ describe("tool and CLI parity", () => {
   // The gate: `bun run test` (and so `bun run check` and CI) fails here on any drift.
   it("finds none in the current tools", () => {
     expect(parityProblems(TOOLS, surface)).toEqual([]);
+  });
+
+  it("AGENTS.md CLI contract: the captured CLI has every internal command", () => {
+    expect(INTERNAL_COMMANDS.filter((command) => !surface.get(command)?.leaf), capture.version).toEqual([]);
   });
 
   it("refuses a flag the command lacks, a flag code owns and a command no tool or reason covers", () => {
@@ -89,13 +94,14 @@ describe("tool and CLI parity", () => {
     expect(Object.keys(EXCLUDED)).toEqual([
       "init", "config", "skills", "ping", "events", "webhook", "cast", "agent update-me", "escalate", "task retry-fee",
       "artifact upload", "artifact delete", "artifact cid", "artifact cid-status",
-      "task file add", "task file delete", "bid sample download", "escrow submit-work", "settle",
+      "task file add", "task file delete", "bid sample download", "escrow submit-work", "bid escrow-quote", "fee submit-draft",
     ]);
     expect(Object.values(EXCLUDED).some((reason) => reason.includes("planned"))).toBe(false);
   });
 
   it("gives a reason for every command the skill prompt calls unsupported", () => {
-    const reasoned = (command: string) => Object.keys(EXCLUDED).some((key) => excludedBy(command, key) || excludedBy(key, command));
+    // Older skill bundles still mention settle even though the pinned CLI removed it.
+    const reasoned = (command: string) => (command === "settle" && !surface.has(command)) || Object.keys(EXCLUDED).some((key) => excludedBy(command, key) || excludedBy(key, command));
     expect(UNSUPPORTED_COMMANDS.filter((command) => !reasoned(command))).toEqual([]);
   });
 });

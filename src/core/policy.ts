@@ -11,6 +11,7 @@ import { Route, setNeeds, stampBackground, type JobStart } from "./conversation-
 import { FROZEN, Operator } from "./operator.js";
 import { askOptions, prepare, UUID } from "./tools.js";
 import type { Json, Limits, Runtime } from "./types.js";
+import { bidRefusal, planning, readBidFunds, readWallet } from "./wallet.js";
 
 const SAMPLE_LIFE_MS = 23 * 3600_000;
 type PolicyState = Ledger & {
@@ -42,6 +43,7 @@ const context = BACKGROUND_CONTEXT;
 const quoted = (text: unknown) => JSON.stringify(String(text)).replace(/[\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 const UNATTENDED_ANSWER = "No operator is watching. Decide from your instructions.";
 const UNCERTAIN = "the command may have reached the server. Counted, never retried.";
+const frozenMoney = (amount: number) => `Allowance now: $0. Needed: $${amount}. Your ${FROZEN}. Wait for your operator to unfreeze spending, then read wallet_balance.`;
 export interface PolicyOptions {
   // The Session commit for the policy's own writes (identity, settling an interrupted action).
   // Any conversation may call `execute`; this one only supplies the commit line.
@@ -191,8 +193,24 @@ export function marketplacePolicy(o: PolicyOptions) {
           return listed ? { ok: true, note: "Your operator has been asked. Carry on with other work; the answer reaches you as a message." } : { refused: "this conversation is not listed, so your operator cannot answer it" };
         });
       }
+      const walletRead = async (args: string[]): Promise<CliResult> => {
+        signal?.throwIfAborted();
+        let result: CliResult;
+        try { result = await command(o.runtime, args); }
+        catch { result = { outcome: "uncertain" }; }
+        signal?.throwIfAborted();
+        return result;
+      };
       if (spec.kind === "read") {
         if (spec.via) return spec.via(input, agentDirectory(o.runtime), (args) => command(o.runtime, args));
+        if (tool === "wallet_balance") {
+          const facts = await readWallet(walletRead);
+          const data = facts.wallet.data;
+          const original = facts.wallet.outcome === "ok" ? (data && typeof data === "object" && !Array.isArray(data) ? data : {}) : { error: facts.wallet.error ?? facts.wallet.outcome };
+          const spend = (await snapshot()).spend;
+          const day = today(now());
+          return { ...original, planning: planning(facts, day, spend[day] ?? 0, o.limits) };
+        }
         const result = await command(o.runtime, args);
         return result.outcome === "ok" ? result.data ?? null : { error: result.error ?? result.outcome };
       }
@@ -247,7 +265,11 @@ export function marketplacePolicy(o: PolicyOptions) {
         amount = fixed.amount;
         if (fixed.options.length) dispatchArgs = withOptions(args, fixed.options);
       }
-      // Only money tools carry the owner's limits into the ledger transitions.
+      // The accept is a zero-dollar write. Check what the future escrow would
+      // cost inside this lane, after duplicate suppression and before reserving.
+      const target = tool === "bid_accept" ? { task: input.task_id as string, bid: input.bid_id as string } : undefined;
+      const funding = target && await readBidFunds(walletRead, target);
+      const needsFreezeCheck = spec.kind === "money" || funding !== undefined;
       const limits = spec.kind === "money" ? o.limits : undefined;
       // reserve: reservation and funds are atomic and durably committed BEFORE dispatch.
       const refusal = await commit(async (tx): Promise<Json> => {
@@ -260,10 +282,15 @@ export function marketplacePolicy(o: PolicyOptions) {
           return { refused: openText({ task: refunded!, open: worst.unresolved!, env: o.runtime.env, attempt: nextAttempt(state.actions, refunded!), sent: false, chainId }) };
         }
         const at = now();
-        // A rule that stops a money write is shown to the operator: the refusal commits its own note.
-        if (spec.kind === "money" && (await tx.doc(Operator)).frozen) { await setNeeds(tx, conversation, { kind: "refused", text: FROZEN, at: at.toISOString() }); return { refused: FROZEN }; }
-        const over = reserve(state, key, { amount, limits, day: today(at), at: at.toISOString() });
-        if (over) { await setNeeds(tx, conversation, { kind: "refused", text: over, at: at.toISOString() }); return { refused: over }; }
+        const day = today(at);
+        const frozen = needsFreezeCheck && (await tx.doc(Operator)).frozen;
+        const bidStop = funding && bidRefusal(funding, state.spend[day] ?? 0, o.limits, frozen);
+        // A refusal for a freeze or limit gets a note on the calling conversation.
+        const stop = bidStop?.text ?? (frozen ? frozenMoney(amount) : reserve(state, key, { amount, limits, day, at: at.toISOString() }));
+        if (stop) {
+          if (!bidStop || bidStop.notify) await setNeeds(tx, conversation, { kind: "refused", text: stop, at: at.toISOString() });
+          return { refused: stop };
+        }
         if (refunded) state.actions[key]!.unresolved = { task: refunded, ...(spec.refunds === "request" ? { step: "request" as const } : {}) };
         // The route commits with the reservation, so a reservation never lacks its conversation.
         const route = await tx.doc(Route, `action:${key}`, conversation);
@@ -299,9 +326,11 @@ export function marketplacePolicy(o: PolicyOptions) {
         // action while testing its own limit.
         const over = await commit(async (tx) => {
           const state = await tx.doc(Policy);
-          const frozen = spec.kind === "money" && (await tx.doc(Operator)).frozen;
+          const frozen = needsFreezeCheck && (await tx.doc(Operator)).frozen;
           const at = now();
-          const refused = recheck(state, key, { limits, day: today(at), forbidden: frozen ? FROZEN : undefined });
+          const day = today(at);
+          const bidStop = funding && bidRefusal(funding, state.spend[day] ?? 0, o.limits, frozen, state.actions[key]!.day !== day);
+          const refused = recheck(state, key, { limits, day, forbidden: bidStop?.text ?? (frozen ? frozenMoney(amount) : undefined) });
           if (refused) await setNeeds(tx, conversation, { kind: "refused", text: refused, at: at.toISOString() });
           return refused;
         });

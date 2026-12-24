@@ -2,8 +2,8 @@
 # release behind a one-route server. It holds no state and no secrets; the agent's
 # Durable Object sends its config with each call.
 FROM debian:bookworm-slim AS fetch
-ARG TAG=taskfast-cli-v3.1.0
-ARG SHA256=8ede4ae60be466e32826aad18aa7e24069a292a0c62b051ac393fdcc0f788216
+ARG TAG=taskfast-cli-v4.1.0
+ARG SHA256=a1bbcf9a3c7792b0882a369caa33ffd2df8d461d5128014606be8b6bae2f6035
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL -o /cli.tar.xz "https://github.com/Akuja-Inc/taskfast-cli/releases/download/${TAG}/taskfast-cli-x86_64-unknown-linux-gnu.tar.xz" \
  && echo "${SHA256}  /cli.tar.xz" | sha256sum -c - \

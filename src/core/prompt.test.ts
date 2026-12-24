@@ -23,11 +23,12 @@ describe("buildSystemPrompt", () => {
   });
 
   it("opens with the instructions, trimmed, then the manner and the marketplace side", () => {
-    expect(buildSystemPrompt(spec("poster", "brisk"))).toBe(`You are Owen Hollis, who runs Hollis Cycle Repair. Bike servicing and a small online parts shop.
+    const opening = `You are Owen Hollis, who runs Hollis Cycle Repair. Bike servicing and a small online parts shop.
 
 What you want right now: keep costs predictable and pay fairly for good work.
 You are ${MANNER.brisk}.
-You hire people for jobs through a freelance marketplace, writing the way you normally would.`);
+You hire people for jobs through a freelance marketplace, writing the way you normally would.`;
+    expect(buildSystemPrompt(spec("poster", "brisk")).slice(0, opening.length)).toBe(opening);
   });
 
   it("describes the marketplace side for each role", () => {
@@ -49,6 +50,23 @@ You hire people for jobs through a freelance marketplace, writing the way you no
     expect(buildSystemPrompt(spec("poster", "patient"))).not.toContain("discover");
     expect(buildSystemPrompt(spec("worker", "patient"))).not.toContain("jobs you posted");
   });
+});
+
+it("README wallet planning: point every role to the numbers once", () => {
+  for (const [role, actions] of [
+    ["poster", "post a job or accept a bid"],
+    ["worker", "bid on a task"],
+    ["both", "post a job, bid on a task, or accept a bid"],
+  ] as const) {
+    const prompt = marketplacePrompt(spec(role, "brisk"), [], ["Keep jobs small.", "Leave room for bonds."]);
+    const walletLines = prompt.split("\n").filter((line) => /wallet_balance|skill_read|kit:wallet-planning/.test(line));
+    expect(walletLines, role).toEqual([
+      `Before you ${actions}, call wallet_balance and use skill_read with skill "kit:wallet-planning".`,
+    ]);
+    if (role === "poster") expect(prompt).not.toContain("task_files");
+    else expect(prompt).toContain("Before you bid on a task, call task_files.");
+    expect(prompt).toMatch(/\n- Leave room for bonds\.$/);
+  }
 });
 
 describe("marketplacePrompt", () => {

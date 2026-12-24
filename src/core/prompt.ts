@@ -1,5 +1,6 @@
 import { oneLine, renderNotes } from "./notes.js";
 import type { AgentSpec, Role, Temperament } from "./types.js";
+import { WALLET_PLANNING_NAME } from "./wallet-skill.js";
 
 export const MANNER: Record<Temperament, string> = {
   patient: "patient and easy to work with",
@@ -13,6 +14,12 @@ export const MARKET: Record<Role, string> = {
   poster: "You hire people for jobs through a freelance marketplace",
   worker: "You find and do work through a freelance marketplace",
   both: "You hire people for some jobs and take on work yourself through a freelance marketplace",
+};
+
+const WALLET_ACTIONS: Record<Role, string> = {
+  poster: "post a job or accept a bid",
+  worker: "bid on a task",
+  both: "post a job, bid on a task, or accept a bid",
 };
 
 // The whole system prompt: the instructions, the agent's own notes, then the user's
@@ -30,6 +37,7 @@ export function buildSystemPrompt({ role, instructions, dials }: AgentSpec, inpu
     instructions.trim(),
     `You are ${MANNER[dials.temperament]}.`,
     `${MARKET[role]}, writing the way you normally would.`,
+    `Before you ${WALLET_ACTIONS[role]}, call wallet_balance and use skill_read with skill "${WALLET_PLANNING_NAME}".`,
     ...(role === "poster" || !inputFiles ? [] : ["Before you bid on a task, call task_files."]),
     ...(role === "both" ? ["While jobs you posted wait on a worker or a review, keep calling discover and bidding on other work."] : []),
   ].join("\n");

@@ -5,6 +5,7 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { openMarketplaceAgent } from "../../dist/src/core/agent.js";
@@ -13,6 +14,10 @@ import { runAgents } from "../../dist/src/run.js";
 const TASK = "11111111-1111-4111-8111-111111111111";
 const OTHER = "22222222-2222-4222-8222-222222222222";
 const BID = "44444444-4444-4444-8444-444444444444";
+const POSTER = "0x" + "34".repeat(20);
+const TOKEN = "0x" + "56".repeat(20);
+const BALANCE_OF = "balanceOf(address)(uint256)";
+const DEPOSIT = 8_000_000;
 // The CLI is fake either way; another environment only changes banners and task links.
 const env = process.env.TUI_HOST_ENV ?? "local";
 const dir = mkdtempSync(join(tmpdir(), "tui-host-"));
@@ -76,15 +81,20 @@ const scripts = {
 async function command(_runtime, args) {
   const name = args.slice(0, 2).join(" ");
   if (name === "me") return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
-  if (name === "wallet balance") return { outcome: "ok", data: { balance: { available_balance: "0x2faf080" } } };
+  if (name === "wallet balance") return { outcome: "ok", data: { balance: { chain: "tempo", currency: "USDC", available_balance: "0x2faf080" } } };
+  if (isDeepStrictEqual(args, ["task", "list", "--kind=posted", "--limit=100"])) return { outcome: "ok", data: { kind: "posted", tasks: [{ id: OTHER, status: "open", budget_max: "20.00" }], meta: { has_more: false, total_count: 1 } } };
   if (name === "task list") return { outcome: "ok", data: { tasks: [{ id: TASK }, { id: OTHER }] } };
+  if (isDeepStrictEqual(args, ["task", "bids", "--limit=100", "--", OTHER])) return { outcome: "ok", data: { task_id: OTHER, bids: [{ id: BID, task_id: OTHER, status: "pending", price: "8.00" }], meta: { has_more: false, total_count: 1 } } };
+  if (isDeepStrictEqual(args, ["bid", "escrow-quote", "--", BID])) return { outcome: "ok", data: { task_id: OTHER, bid_id: BID, poster_address: POSTER, token_address: TOKEN, chain_id: 42431, decimals: 6, deposit_base: String(DEPOSIT), total_debit_base: String(DEPOSIT) } };
+  if (isDeepStrictEqual(args, ["cast", "rpc", "--", "eth_chainId"])) return { outcome: "ok", data: { method: "eth_chainId", result: "0xa5bf" } };
+  if (isDeepStrictEqual(args, ["cast", "call", "--", TOKEN, BALANCE_OF, POSTER])) return { outcome: "ok", data: { to: TOKEN, sig: BALANCE_OF, raw: "0x" + DEPOSIT.toString(16).padStart(64, "0"), decoded: [String(DEPOSIT)] } };
   if (name === "task get") {
     const id = args.at(-1);
     return { outcome: "ok", data: { task: id === TASK ? { id, title: "Edit 12 product photos", status: "in_progress", budget_max: "18.00", worker_agent_id: "33333333-3333-4333-8333-333333333333" } : { id, title: "Write 5 product descriptions", status: "open", budget_max: "20.00" } } };
   }
   if (name === "task claim") return { outcome: "ok", data: { task: { id: TASK, status: "in_progress" } } };
   if (name === "message send") return { outcome: "failed", error: "message refused: you are not a party to this task" };
-  if (name === "bid accept") return { outcome: "uncertain", error: "timed out waiting for the server" };
+  if (isDeepStrictEqual(args, ["bid", "accept", "--", BID])) return { outcome: "uncertain", error: "timed out waiting for the server" };
   return { outcome: "failed", error: `the demo CLI has no ${name}` };
 }
 
