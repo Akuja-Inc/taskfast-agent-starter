@@ -228,6 +228,38 @@ it("OpenAPI task settlement: release an initialized escrow but keep an unconfirm
   }
 });
 
+it.each([
+  ["fails", walletError("validation")],
+  ["times out", cliOutcome("", "command timed out")],
+] as const)("README wallet planning: another job's settlement read is unknown when it %s", async (_failure, broken) => {
+  const previous = "00000000-0000-0000-0000-000000000007";
+  const priorBid = "00000000-0000-0000-0000-000000000008";
+  const settlementArgs = ["task", "get", "--", previous];
+  const known = walletOk({ task: { id: previous, status: "payment_pending",
+    settlement: { payment_status: "pending_hold", amount: "8.00", completion_fee: "0.15", escrow_id: null } } });
+  const steps: WalletStep[] = [
+    [bidArgs(task), walletBids([listedBid(BID_ID, task, "6.00")])],
+    [postedArgs, walletPosted([openJob(), openJob(previous, "8.00", "payment_pending")])],
+    [bidArgs(previous), walletBids([listedBid(priorBid, previous, "8.00", "accepted")], previous)],
+    ...quoteRead(walletOk({ ...terms, deposit_base: "6000000", total_debit_base: "6000000" }), tokenBalance(15_000_000)),
+    [walletArgs, walletFunds(15_000_000)],
+  ];
+
+  const control = await reviewedWallet([...steps, [settlementArgs, known]]);
+  expect(await control.run("bid_accept", walletInput)).toMatchObject({ status: "accepted_pending_escrow" });
+  expect(control.accepts()).toEqual([acceptArgs]);
+  control.checked();
+
+  const kit = await reviewedWallet([...steps, [settlementArgs, broken]]);
+  expect(await kit.run("bid_accept", walletInput)).toMatchObject({ refused: expect.stringMatching(/Free for this bid: unknown\. Needed: \$6\..*Read wallet_balance again/) });
+  expect(await kit.run("wallet_balance", {})).toMatchObject({ planning: {
+    balanceUsd: "15", promisedUsd: "unknown", freeNowUsd: "unknown", reason: expect.stringContaining("Read wallet_balance again"),
+  } });
+  expect(kit.accepts()).toEqual([]);
+  expect((await kit.policy.snapshot()).actions).toEqual({});
+  kit.checked();
+});
+
 it("OpenAPI posted tasks: a funded bid can pass fifty pages of closed history", async () => {
   const history: WalletStep[] = Array.from({ length: 50 }, (_, page) => {
     const jobs = Array.from({ length: 100 }, (_, n) => openJob(`11111111-1111-4111-8111-${String(page * 100 + n).padStart(12, "0")}`, "1.00", "settled"));

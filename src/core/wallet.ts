@@ -135,7 +135,7 @@ const LIVE_PAYMENT = new Set(["pending_hold", "held", "disbursement_pending", "d
 async function settlement(read: WalletRead, task: string, bidPrice: bigint) {
   const reply = await read(["task", "get", "--", task]);
   const job = record(record(reply.data)?.task);
-  if (reply.outcome !== "ok" || id(job?.id) !== task || !job) return { funded: false };
+  if (reply.outcome !== "ok" || !job || id(job.id) !== task) return `could not read settlement for posted task ${task}`;
   const payment = record(job.settlement);
   if (!payment) return { funded: false };
   const escrow = payment.escrow_id;
@@ -162,6 +162,7 @@ async function readObligations(read: WalletRead, target?: BidTarget): Promise<Fa
     const accepted = [...bids.values()].filter((bid) => bid.status === "accepted_pending_escrow" || bid.status === "accepted");
     if (accepted.length !== 1 || !accepted[0]!.amount) return "a payment_pending job has no usable bid price; check task_get for escrow status";
     const payment = await settlement(read, task, accepted[0]!.amount!);
+    if (typeof payment === "string") return payment;
     if (payment.funded) continue;
     const deposit = upper(accepted[0]!.amount!);
     const cash = payment.fee === undefined ? deposit * 2n : deposit + upper(payment.fee);
