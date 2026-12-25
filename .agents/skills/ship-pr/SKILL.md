@@ -13,7 +13,7 @@ This skill takes one change from a clean main checkout to an opened pull request
 
 ## 2. Implement test-first where the change allows
 
-Write the failing vitest case first, then the code that passes it. Read `AGENTS.md` ("Rules the code depends on") before touching `src/core/`, and `INTENT.md` for what to choose when a change is unclear; a design choice the request does not settle goes back to the user with each option's pro and con. For policy or storage changes, cover persistent-store restart and ownership checks, not only mocked model calls. Keep a clarity pass in its own PR (use `simplify`), not mixed into this change.
+Write the failing vitest case first, then the code that passes it. Read `AGENTS.md` ("Rules the code depends on") before touching `src/core/`, and `INTENT.md` for what to choose when a change is unclear; a design choice the request does not settle goes back to the user with each option's pro and con. For policy or storage changes, cover persistent-store restart and ownership checks, not only mocked model calls. Keep a clarity pass in its own PR (use `simplify`), not mixed into this change. When a change alters a rule that `AGENTS.md` states, put `AGENTS.md` in the write scope and edit the rule in the same PR. For a flow with several exits, write a table of each exit and who records what, and inject a failure at the last call before the commit.
 
 ## 3. Run `bun run check`
 
@@ -33,6 +33,8 @@ Write the failing vitest case first, then the code that passes it. Read `AGENTS.
 | B | TUI or console changes | A screenshot under `docs/`, pinned to the commit SHA it was captured at. |
 | C | Logic, policy or money-math changes | One repro command another person can run. |
 | D | Always | Gates: the PR's required `CI` workflow checks green. |
+
+Update and run each evidence host under `docs/` in the same change as the interface that it calls.
 
 Never claim live staging or production validation from local tests. A live run needs the user's permission in this request, and the PR reports exactly what was exercised, nothing more.
 

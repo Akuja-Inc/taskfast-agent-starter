@@ -21,7 +21,7 @@ Each entry in `TOOLS` (`src/core/tools.ts`) maps a marketplace tool to a CLI com
 
 ## 1. Check the command exists
 
-Run `taskfast <command> --help` with the CLI version the kit requires (0.22.0 or later). Note every option the tool will pass, and what the command prints on success. If the command is new or its output shape changed, re-capture a fixture in `test/fixtures/cli/` (its README says how) and parse it in `test/cli-captures.test.ts`.
+Run `taskfast <command> --help` with the release that `test/fixtures/cli/surface.json` pins, also for a command only the kit calls, and capture with a release whose checksum you verified. Note every option the tool will pass, and what the command prints on success. If the command is new or its output shape changed, re-capture a fixture in `test/fixtures/cli/` (its README says how) and parse it in `test/cli-captures.test.ts`. For a money command, capture real dry-run and revert replies in the first round with a loopback server, a loopback RPC node and a throwaway key, as `test/fixtures/cli/gh1002/` does.
 
 ## 2. Pick the kind
 
