@@ -2081,6 +2081,21 @@ it("escrow_sign (AGENTS.md, Only a refusal is retried): funding takes the stuck 
   kit.checked();
 });
 
+it("escrow_sign (AGENTS.md, Only a refusal is retried): after the stuck escrow is funded, the note names the abandoned event and no uncertain write", async () => {
+  const eventKey = "event:55555555-5555-4555-8555-555555555555";
+  const kit = await startEscrow([...sign(P03()), ...sign(P03()), ...sign(P03()), ...sign(P03()), ...sign(P03()), check(walletOk({ action: "already_funded" }))]);
+  await list(kit);
+  await kit.commit(async (tx) => {
+    (await tx.doc(Conversations)).open[String(kit.conversation.id)]!.needs = { kind: "abandoned", text: "Old event note.", at: at(0), keys: [eventKey] };
+  });
+  for (const seconds of [0, 0, 60, 120, 180]) { kit.later(seconds); await kit.fund(); }
+  expect((await needsOf(kit))?.text).toContain("is not confirmed after 5 tries");
+  kit.later(240);
+  expect(await kit.fund()).toMatchObject({ skipped: "already done" });
+  expect(await needsOf(kit)).toEqual({ kind: "abandoned", at: at(180), keys: [eventKey], text: "Event 55555555-5555-4555-8555-555555555555 failed its model runs and was abandoned." });
+  kit.checked();
+}, 60_000);
+
 it("escrow_sign (AGENTS.md, Only a refusal is retried): a fifth try interrupted by a restart shows the stuck text", async () => {
   const kit = await open();
   await list(kit);

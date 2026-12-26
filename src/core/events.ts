@@ -3,6 +3,8 @@ import { defineDoc, type Conversation, type ConversationId, type Harness, type S
 import { createTimeout } from "retry";
 import { eventProblem } from "./event.js";
 import { Conversations, setNeeds, type RunClass } from "./conversation-list.js";
+import { heldNotice } from "./funding.js";
+import { Policy } from "./policy.js";
 import type { Started } from "./run-cap.js";
 import type { Json, MarketEvent } from "./types.js";
 
@@ -113,7 +115,15 @@ export async function openEventWork(host: EventWorkHost) {
         const needs = work.conversation === undefined ? undefined : index.open[String(work.conversation)]?.needs;
         if (needs?.keys?.includes(`event:${eventId}`)) {
           const left = needs.keys.filter((key) => key !== `event:${eventId}`);
-          if (left.length) needs.keys = left; else delete index.open[String(work.conversation)]!.needs;
+          // A question or a refusal waits on its own text, so only the key goes.
+          if (needs.kind === "question" || needs.kind === "refused") {
+            if (left.length) needs.keys = left; else delete needs.keys;
+          } else if (!left.length) delete index.open[String(work.conversation)]!.needs;
+          else {
+            needs.keys = left;
+            // A write that went uncertain later has its own, fuller text, which names no event and stays.
+            if (needs.kind === "abandoned" || needs.text.includes(`Event ${eventId} failed its model runs`)) Object.assign(needs, heldNotice(left, (await tx.doc(Policy)).actions));
+          }
           index.revision++;
         }
         state.events[`event:${eventId}`] = { kind: "admitted", event: work.event, attempt: work.attempt + 1, ...(work.conversation === undefined ? {} : { conversation: work.conversation }) };

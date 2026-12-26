@@ -418,14 +418,14 @@ const BID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 const ESCROW = `escrow:${BID}`;
 const UNCLEAR = "A write in this conversation is uncertain: the escrow funding may have reached the server. It stays counted. escrow_sign checks before it sends again, and never sends a second deposit.";
 
-// The note an answer puts back when the open question held this one ledger key.
-async function answered(key: string, action: { amount: number; funding?: { tries: number } }) {
+// The note an answer puts back when the open question held this ledger key, after any event keys.
+async function answered(key: string, action: { amount: number; funding?: { tries: number } }, events: string[] = []) {
   const { agent } = await kit();
   await agent.operator.setPaused(true);
   const { id } = await agent.conversations.create({ requestId: "chat", text: "Look." });
   await agent.conversation.commit(async (tx) => {
     (await tx.doc(Policy)).actions[key] = { status: "failed", at: "2026-06-20T00:00:00.000Z", day: "2026-06-20", ...action };
-    await setNeeds(tx, id, { kind: "question", text: "Which?", at: "2026-06-20T00:00:00.000Z", keys: [key] });
+    await setNeeds(tx, id, { kind: "question", text: "Which?", at: "2026-06-20T00:00:00.000Z", keys: [...events, key] });
   }, context);
   expect(await agent.conversations.answer(id, { requestId: "ans", text: "A" })).toBe("done");
   return (await rowOf(agent, id))?.needs;
@@ -446,4 +446,28 @@ it("needs (AGENTS.md, A question or a refusal for the operator is a note): an an
     [`submit:${task}`, { amount: 0 }, "A write in this conversation is uncertain and never retried."],
   ];
   for (const [key, action, text] of cases) expect(await answered(key, action)).toMatchObject({ kind: "uncertain", keys: [key], text });
+}, 60_000);
+
+it("needs (AGENTS.md, A question or a refusal for the operator is a note): an answer puts back an abandoned event as an event, and Mark checked clears it", async () => {
+  const k = await abandoned({ at: Date.parse("2026-10-13T12:00:00Z") });
+  const id = k.conversation as never;
+  await k.agent.conversation.commit((tx) => setNeeds(tx, id, { kind: "question", text: "Which?", at: "2026-10-13T13:00:00.000Z" }), BACKGROUND_CONTEXT);
+  expect(await k.agent.conversations.answer(id, { requestId: "ans-1", text: "A" })).toBe("done");
+  expect((await rowOf(k.agent, k.conversation))?.needs).toMatchObject({ kind: "abandoned", keys: ["event:stuck"], text: "Event stuck failed its model runs and was abandoned." });
+  expect(await k.agent.conversations.clear(id, { revision: await revisionOf(k.agent) })).toBe("done");
+  expect(Object.keys((await k.agent.operator.state()).checked)).toEqual(["event:stuck"]);
+  expect((await rowOf(k.agent, k.conversation))?.needs).toBeUndefined();
+});
+
+it("needs (AGENTS.md, A question or a refusal for the operator is a note): an answer shows each abandoned event beside a held write and keeps the write's line", async () => {
+  const task = "11111111-1111-4111-8111-111111111111";
+  const events = ["event:one", "event:two"];
+  const lines = "Event one failed its model runs and was abandoned.\nEvent two failed its model runs and was abandoned.";
+  const cases: [string, Parameters<typeof answered>[1], string][] = [
+    [`bond:${task}`, { amount: 2 }, "A write in this conversation is uncertain. It is counted as spent and never retried."],
+    [`submit:${task}`, { amount: 0 }, "A write in this conversation is uncertain and never retried."],
+    [ESCROW, { amount: 2, funding: { tries: 1 } }, UNCLEAR],
+    [`payout-approval:${task}:7`, { amount: 0 }, `Could not confirm whether the payout approval was saved. Do not repeat this call. Wait for a fresh approval request before trying again. Call task_get with task_id ${task} and check task.settlement.payment_status. Only disbursed confirms payment. If pending, wait. Report settled without disbursed or a persistently missing or conflicting payment status to the operator. If task_get fails, ask the operator to check connectivity.`],
+  ];
+  for (const [key, action, text] of cases) expect(await answered(key, action, events)).toMatchObject({ kind: "uncertain", keys: [...events, key], text: `${text}\n${lines}` });
 }, 60_000);

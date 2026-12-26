@@ -252,7 +252,7 @@ export function marketplacePolicy(o: PolicyOptions) {
                 const stuck = row.needs?.kind === "uncertain" && row.needs.keys?.includes(key) && row.needs.text.toLowerCase().includes(`bid ${target.bid.toLowerCase()} is not confirmed`);
                 await resolveNeed(tx, Number(id) as ConversationId, key);
                 // A row with another key stays, and its text must stop naming the funded escrow.
-                if (stuck && row.needs) row.needs.text = heldNotice(row.needs.keys!, ledger.actions);
+                if (stuck && row.needs) Object.assign(row.needs, heldNotice(row.needs.keys!, ledger.actions));
               }
               return { funded: true, absent: false, action: { ...action } };
             }
