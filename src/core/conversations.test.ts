@@ -413,3 +413,37 @@ it("conversations (gh#271): an unattended ask_operator does not park the convers
   expect(JSON.stringify((result as { content: unknown } | undefined)?.content)).toBe(JSON.stringify([{ type: "text", text: JSON.stringify({ ok: true, note: "No operator is watching. Decide from your instructions." }) }]));
   expect(JSON.stringify(messages)).toContain("Carrying on alone.");
 });
+
+const BID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+const ESCROW = `escrow:${BID}`;
+const UNCLEAR = "A write in this conversation is uncertain: the escrow funding may have reached the server. It stays counted. escrow_sign checks before it sends again, and never sends a second deposit.";
+
+// The note an answer puts back when the open question held this one ledger key.
+async function answered(key: string, action: { amount: number; funding?: { tries: number } }) {
+  const { agent } = await kit();
+  await agent.operator.setPaused(true);
+  const { id } = await agent.conversations.create({ requestId: "chat", text: "Look." });
+  await agent.conversation.commit(async (tx) => {
+    (await tx.doc(Policy)).actions[key] = { status: "failed", at: "2026-06-20T00:00:00.000Z", day: "2026-06-20", ...action };
+    await setNeeds(tx, id, { kind: "question", text: "Which?", at: "2026-06-20T00:00:00.000Z", keys: [key] });
+  }, context);
+  expect(await agent.conversations.answer(id, { requestId: "ans", text: "A" })).toBe("done");
+  return (await rowOf(agent, id))?.needs;
+}
+
+it("needs (AGENTS.md, A question or a refusal for the operator is a note): an answer puts back a stuck escrow key with the stuck text", async () => {
+  expect(await answered(ESCROW, { amount: 2, funding: { tries: 5 } })).toMatchObject({ kind: "uncertain", keys: [ESCROW], text: `Escrow funding for bid ${BID} is not confirmed after 5 tries, so the kit sends no more. Find the task of this bid, run \`taskfast task get -- <task>\` in the agent folder and read data.task.settlement.` });
+});
+
+it("needs (AGENTS.md, A question or a refusal for the operator is a note): an answer keeps the text of an escrow key below five tries and of payout, refund, bond and upload keys", async () => {
+  const task = "11111111-1111-4111-8111-111111111111";
+  const cases: [string, Parameters<typeof answered>[1], string][] = [
+    [ESCROW, { amount: 2, funding: { tries: 1 } }, UNCLEAR],
+    [ESCROW, { amount: 2, funding: { tries: 4 } }, UNCLEAR],
+    [`payout-approval:${task}:7`, { amount: 0 }, `Could not confirm whether the payout approval was saved. Do not repeat this call. Wait for a fresh approval request before trying again. Call task_get with task_id ${task} and check task.settlement.payment_status. Only disbursed confirms payment. If pending, wait. Report settled without disbursed or a persistently missing or conflicting payment status to the operator. If task_get fails, ask the operator to check connectivity.`],
+    [`bond:${task}`, { amount: 2 }, "A write in this conversation is uncertain. It is counted as spent and never retried."],
+    [`refund:${task}:1`, { amount: 0 }, "A write in this conversation is uncertain and never retried."],
+    [`submit:${task}`, { amount: 0 }, "A write in this conversation is uncertain and never retried."],
+  ];
+  for (const [key, action, text] of cases) expect(await answered(key, action)).toMatchObject({ kind: "uncertain", keys: [key], text });
+}, 60_000);
