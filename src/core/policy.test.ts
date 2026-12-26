@@ -15,7 +15,7 @@ import { Conversations } from "./conversations.js";
 import { FROZEN, Operator } from "./operator.js";
 import { marketplacePolicy, Policy, READ_LIMIT, Route } from "./policy.js";
 import { openAgentStorage } from "./storage.js";
-import { prepare } from "./tools.js";
+import { PAYOUT_APPROVAL_KEY_PREFIX, prepare } from "./tools.js";
 import { mediaDigest, saveMedia } from "./artifacts.js";
 import type { Limits, Runtime } from "./types.js";
 
@@ -2039,3 +2039,56 @@ it("escrow_sign (AGENTS.md, Only a refusal is retried): funding clears its own u
     kit.checked();
   }
 }, 60_000);
+
+const STUCK_TEXT = `Escrow funding for bid ${BID_ID} is not confirmed after 5 tries, so the kit sends no more. Find the task of this bid, run \`taskfast task get -- <task>\` in the agent folder and read data.task.settlement.`;
+
+it("escrow_sign (AGENTS.md, Only a refusal is retried): funding clears the stuck note from each open conversation and touches no other row", async () => {
+  const kit = await startEscrow([...sign(P03()), ...sign(P03()), ...sign(P03()), ...sign(P03()), ...sign(P03()), check(v4(1000)), check(walletOk({ action: "already_funded" }))]);
+  const [checker, asker] = [await kit.peer(), await kit.peer()];
+  await list(kit);
+  await kit.commit(async (tx) => {
+    const { open: rows } = await tx.doc(Conversations);
+    rows[String(checker.conversation.id)] = { ...chatRow };
+    rows[String(asker.conversation.id)] = { ...chatRow, needs: { kind: "question", text: "Which one?", at: at(0) } };
+  });
+  const needs = async (id: number) => (await kit.harness.snapshot(Conversations, context))!.open[String(id)]!.needs;
+  for (const seconds of [0, 0, 60, 120, 180]) { kit.later(seconds); await kit.fund(); }
+  kit.later(240);
+  await checker.run("escrow_sign", walletInput);
+  for (const id of [kit.conversation.id, checker.conversation.id]) expect((await needs(id))?.text).toContain("is not confirmed after 5 tries");
+  kit.later(300);
+  expect(await kit.fund()).toMatchObject({ skipped: "already done" });
+  kit.later(360);
+  expect(await checker.run("escrow_sign", walletInput)).toMatchObject({ skipped: "already done" });
+  expect(await needs(kit.conversation.id)).toBeUndefined();
+  expect(await needs(checker.conversation.id)).toBeUndefined();
+  expect(await needs(asker.conversation.id)).toEqual({ kind: "question", text: "Which one?", at: at(0) });
+  kit.checked();
+}, 60_000);
+
+it("escrow_sign (AGENTS.md, Only a refusal is retried): funding takes the stuck text off a row that still holds another key", async () => {
+  const payoutKey = `${PAYOUT_APPROVAL_KEY_PREFIX}${task}:7`;
+  const kit = await startEscrow([check(walletOk({ action: "already_funded" }))]);
+  await list(kit);
+  await kit.commit(async (tx) => {
+    const state = await tx.doc(Policy);
+    state.actions[escrowKey] = { status: "uncertain", at: at(-3600), amount: 2, day: "2026-06-20", funding: { tries: 5 } };
+    state.actions[payoutKey] = { status: "uncertain", at: at(-3600), amount: 0, day: "2026-06-20" };
+    (await tx.doc(Conversations)).open[String(kit.conversation.id)]!.needs = { kind: "uncertain", text: `escrow_sign: Escrow funding for task ${task}, bid ${BID_ID.toUpperCase()} is not confirmed after 5 tries, so the kit sends no more.`, at: at(1), keys: [escrowKey, payoutKey] };
+  });
+  await kit.fund();
+  expect(await needsOf(kit)).toEqual({ kind: "uncertain", at: at(1), keys: [payoutKey], text: `Could not confirm whether the payout approval was saved. Do not repeat this call. Wait for a fresh approval request before trying again. Call task_get with task_id ${task} and check task.settlement.payment_status. Only disbursed confirms payment. If pending, wait. Report settled without disbursed or a persistently missing or conflicting payment status to the operator. If task_get fails, ask the operator to check connectivity.` });
+  kit.checked();
+});
+
+it("escrow_sign (AGENTS.md, Only a refusal is retried): a fifth try interrupted by a restart shows the stuck text", async () => {
+  const kit = await open();
+  await list(kit);
+  await kit.commit(async (tx) => {
+    (await tx.doc(Policy)).actions[escrowKey] = { status: "reserved", at: DAY1, amount: 2, day: "2026-06-20", funding: { tries: 5 } };
+    (await tx.doc(Route, `action:${escrowKey}`, kit.conversation.id)).conversation = kit.conversation.id;
+  });
+  await kit.policy.initialize();
+  expect(await escrowAction(kit)).toMatchObject({ status: "uncertain", amount: 2 });
+  expect(await needsOf(kit)).toMatchObject({ kind: "uncertain", keys: [escrowKey], text: STUCK_TEXT });
+});

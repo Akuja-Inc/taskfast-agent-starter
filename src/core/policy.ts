@@ -7,12 +7,12 @@ import { moneyPreflight, withOptions, reserve, recheck, settle, release, fund, t
 import { nextAttempt, noteFor, openText, skippedNote } from "./refund.js";
 import { payoutPaymentCheck, payoutResult, payoutTaskFromKey, payoutUncertain } from "./payout-approval.js";
 import { addNote, noteReads, removeNote } from "./notes.js";
-import { Route, resolveNeed, setNeeds, stampBackground, type JobStart } from "./conversation-list.js";
+import { Conversations, Route, resolveNeed, setNeeds, stampBackground, type JobStart } from "./conversation-list.js";
 import { FROZEN, Operator } from "./operator.js";
 import { askOptions, prepare, UUID } from "./tools.js";
 import type { Json, Limits, Runtime } from "./types.js";
 import { bidRefusal, planning, readBidFunds, readWallet, settlement } from "./wallet.js";
-import { FUNDING_UNCERTAIN, MAX_TRIES, fundingNote, fundingState, nextCall, stuckText } from "./funding.js";
+import { FUNDING_UNCERTAIN, MAX_TRIES, escrowText, fundingNote, fundingState, heldNotice, nextCall, stuckText } from "./funding.js";
 
 const SAMPLE_LIFE_MS = 23 * 3600_000;
 type PolicyState = Ledger & {
@@ -150,7 +150,7 @@ export function marketplacePolicy(o: PolicyOptions) {
         action.status = "uncertain";
         const at = routes.get(key);
         const payoutTask = payoutTaskFromKey(key);
-        const text = payoutTask ? payoutUncertain(payoutTask) : key.startsWith("escrow:") ? FUNDING_UNCERTAIN : action.unresolved ? openText({ task: action.unresolved.task, open: action.unresolved, env: o.runtime.env, attempt: nextAttempt(state.actions, action.unresolved.task), sent: true }) : UNCERTAIN;
+        const text = payoutTask ? payoutUncertain(payoutTask) : key.startsWith("escrow:") ? escrowText(key, action) : action.unresolved ? openText({ task: action.unresolved.task, open: action.unresolved, env: o.runtime.env, attempt: nextAttempt(state.actions, action.unresolved.task), sent: true }) : UNCERTAIN;
         if (at !== undefined) await setNeeds(tx, at as ConversationId, { kind: "uncertain", text, at: now().toISOString(), keys: [key] });
       }
     });
@@ -246,7 +246,14 @@ export function marketplacePolicy(o: PolicyOptions) {
             const action = ledger.actions[key]!;
             if (funded) {
               fund(ledger, key);
-              await resolveNeed(tx, (await tx.doc(Route, `action:${key}`, conversation)).conversation as ConversationId, key);
+              // Each conversation that ran a check holds its own note, so every open row is cleared.
+              const { open: rows } = await tx.doc(Conversations);
+              for (const [id, row] of Object.entries(rows)) {
+                const stuck = row.needs?.kind === "uncertain" && row.needs.keys?.includes(key) && row.needs.text.toLowerCase().includes(`bid ${target.bid.toLowerCase()} is not confirmed`);
+                await resolveNeed(tx, Number(id) as ConversationId, key);
+                // A row with another key stays, and its text must stop naming the funded escrow.
+                if (stuck && row.needs) row.needs.text = heldNotice(row.needs.keys!, ledger.actions);
+              }
               return { funded: true, absent: false, action: { ...action } };
             }
             action.funding ??= { tries: 1 };
