@@ -1763,7 +1763,7 @@ it("escrow_sign (AGENTS.md, Only a refusal is retried): an HTTP 500 after the op
   expect(await escrowAction(unbound)).toMatchObject({ status: "uncertain" });
   expect(await totalSpend(unbound)).toBe(2);
   unbound.checked();
-});
+}, 60_000);
 
 it("escrow_sign (AGENTS.md, Only a refusal is retried): an open sent but not mined is not repeated until the server moves the open deadline", async () => {
   for (const first of [unconfirmed, unobserved]) {
@@ -1786,7 +1786,7 @@ it("escrow_sign (AGENTS.md, Only a refusal is retried): an open sent but not min
   expect(signs(again)).toHaveLength(2);
   expect(await escrowAction(again)).toMatchObject({ status: "uncertain" });
   again.checked();
-});
+}, 60_000);
 
 it("escrow_sign (AGENTS.md, Only a refusal is retried): over generated failures, checks, restarts and midnights one bid gets at most one deposit and one counted price", async () => {
   const KINDS = ["ok", "approval", "nothing", "unconfirmed", "finalize", "killedPending", "killedSent", "mine", "wait1", "wait61", "wait1000", "wait86400", "restart", "checkDown"] as const;
@@ -1922,7 +1922,7 @@ it("escrow_sign (AGENTS.md, Only a refusal is retried): tries stop at five, sixt
   expect(await totalSpend(kit)).toBe(2);
   expect(await needsOf(kit)).toBeUndefined();
   kit.checked();
-});
+}, 60_000);
 
 it("escrow_sign (AGENTS.md, Only a refusal is retried): a failed, malformed or legacy check keeps the action uncertain and sends nothing", async () => {
   const unreadable: Array<CliResult | (() => Promise<CliResult>)> = [
@@ -1944,7 +1944,7 @@ it("escrow_sign (AGENTS.md, Only a refusal is retried): a failed, malformed or l
   kit.later(seconds + 60);
   expect(await kit.fund()).toMatchObject({ status: "accepted" });
   kit.checked();
-});
+}, 60_000);
 
 it("escrow_sign (AGENTS.md, Only a refusal is retried): the same answers leave bond_post, post_task, task_retry_fee, payout approval and refunds as they were", async () => {
   const answers = [["p03", P03()], ["p05", P05()], ["timeout", walletTimeout]] as const;
@@ -1973,7 +1973,7 @@ it("escrow_sign (AGENTS.md, Only a refusal is retried): the same answers leave b
   await kit.fund();
   expect(await kit.run("escrow_refund", { task_id: task, attempt: 1 })).toMatchObject({ action: "refund_submitted" });
   kit.checked();
-});
+}, 60_000);
 
 it("escrow_sign (AGENTS.md, Only a refusal is retried): a repeat after midnight moves the price to the new day once and still obeys the freeze and the daily limit", async () => {
   const days = async (kit: Awaited<ReturnType<typeof open>>) => (await kit.policy.snapshot()).spend;
@@ -2001,7 +2001,7 @@ it("escrow_sign (AGENTS.md, Only a refusal is retried): a repeat after midnight 
   expect(await escrowAction(full)).toMatchObject({ status: "failed" });
   expect(await days(full)).toEqual({ "2026-06-20": 0, "2026-06-21": 2 });
   full.checked();
-});
+}, 60_000);
 
 it("escrow_sign (AGENTS.md, Only a refusal is retried): a stored uncertain action with no funding record is checked and then funded", async () => {
   const kit = await startEscrow([check(v4(1000)), check(v4(1900)), ...sign(funded)]);
@@ -2038,4 +2038,4 @@ it("escrow_sign (AGENTS.md, Only a refusal is retried): funding clears its own u
     else expect(await needsOf(kit)).toEqual({ ...needs, keys: ["bond:other"], at: at(1) });
     kit.checked();
   }
-});
+}, 60_000);

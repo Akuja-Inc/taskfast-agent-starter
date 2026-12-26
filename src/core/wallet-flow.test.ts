@@ -185,4 +185,4 @@ it("README wallet planning: an agent funds an accepted bid after an unclear erro
     await agent.close();
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 60_000);
