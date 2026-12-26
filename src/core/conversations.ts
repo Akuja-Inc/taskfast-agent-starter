@@ -5,10 +5,9 @@ import { oneLine } from "./notes.js";
 import { Conversations, Done, Retention, Route, type ConversationKind, type ConversationRow, type DoneRow, type Index, type JobStart, type Needs, type RunClass } from "./conversation-list.js";
 import type { CliResult } from "./cli.js";
 import { Events, type EventWork } from "./events.js";
-import { FUNDING_UNCERTAIN } from "./funding.js";
+import { heldNotice } from "./funding.js";
 import type { Action } from "./money.js";
 import { MESSAGE_PREFIX, Operator, type OperatorQueue } from "./operator.js";
-import { payoutTaskFromKey, payoutUncertain } from "./payout-approval.js";
 import { Policy } from "./policy.js";
 import type { RunCap } from "./run-cap.js";
 import { openWorkSummary, SUMMARY_MAX_BYTES, SUMMARY_OPENING } from "./summary.js";
@@ -19,28 +18,6 @@ import type { Limits, MarketEvent } from "./types.js";
 // first input a new conversation has not received yet. Session-scoped, so reset and
 // compaction keep it, and bounded by open work: a finished conversation moves to `Done`.
 export const EARLIER = "Earlier conversation";
-const HELD = "A write in this conversation is uncertain. It is counted as spent and never retried.";
-const HELD_NO_SPEND = "A write in this conversation is uncertain and never retried.";
-function heldNotice(keys: readonly string[], actions: Readonly<Record<string, Action>>): string {
-  const payouts = new Set<string>();
-  let other = false, spent = false, escrow = false;
-  for (const key of keys) {
-    const task = payoutTaskFromKey(key);
-    if (key.startsWith("escrow:")) { escrow = true; continue; }
-    if (task) payouts.add(task);
-    else other = true;
-    if ((actions[key]?.amount ?? 0) > 0) spent = true;
-  }
-  const notes = [...payouts].map(payoutUncertain);
-  if (escrow) notes.unshift(`A write in this conversation is uncertain: ${FUNDING_UNCERTAIN}`);
-  if (!payouts.size) {
-    if (other) notes.push(spent ? HELD : HELD_NO_SPEND);
-    return notes.join("\n");
-  }
-  if (spent) notes.push("Other held writes are counted as spent and never retried.");
-  else if (other) notes.push("Other held writes are uncertain and never retried.");
-  return notes.join("\n");
-}
 const TITLE_MAX = 120;
 export const FIRST_MAX = 20_000;
 
