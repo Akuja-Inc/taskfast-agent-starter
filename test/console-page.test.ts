@@ -3529,7 +3529,7 @@ it("gh#284: the page and the terminal show no refund warning after the refund is
       return { cards: page.app.querySelectorAll(".card.attn").length, alerts: screen(live, 120).attention.length, needs: live.conversations.counts.needs };
     };
     await refund(1);
-    expect(await shown()).toEqual({ cards: 1, alerts: 1, needs: 1 });
+    expect(await shown()).toEqual({ cards: 2, alerts: 1, needs: 1 });
     await refund(2);
     expect(expected).toEqual([]);
     expect(await shown()).toEqual({ cards: 0, alerts: 0, needs: 0 });

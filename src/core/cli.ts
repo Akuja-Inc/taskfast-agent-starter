@@ -78,7 +78,8 @@ const leadingWords = (args: string[]): string[] => {
 
 export const exactCommand = (args: string[]): string | undefined => {
   const head = leadingWords(args).join(" ");
-  if (head === "cast rpc" && (args.length !== 4 || args[2] !== "--" || args[3] !== "eth_chainId")) return;
+  if (head === "cast rpc" && (args[2] !== "--" || !(args.length === 4 && args[3] === "eth_chainId" ||
+      args.length === 5 && args[3] === "eth_getTransactionReceipt" && /^\["0x[0-9a-fA-F]{64}"\]$/.test(args[4]!)))) return;
   return KIT_COMMANDS.has(head) ? head : undefined;
 };
 
