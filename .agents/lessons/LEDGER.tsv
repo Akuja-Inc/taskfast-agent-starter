@@ -41,3 +41,4 @@ hand:af7730b64419	hand	2026-12-03T18:02:44Z	lesson	.agents/lessons/tui-smoke-key
 hand:7fc6946ee447	hand	2026-12-07T21:14:19Z	lesson	.agents/lessons/bun-install.md	A pnpm left in package.json scripts makes bun install run pnpm; convert bun.lock from the pnpm lock, never re-resolve.
 hand:13deebff46f1	hand	2026-12-11T05:55:00Z	lesson	.agents/lessons/typecheck-stack-overflow.md	tsc can crash with a stack overflow when two named edits print a recursive Pi type; undo edits one at a time.
 hand:c23692c80fd1	hand	2026-12-25T10:02:28Z	lesson	.agents/lessons/mcp-lifecycle.md	To fake a network call in a stdio MCP child, pass `NODE_OPTIONS=--import=<stub URL>` and build the URL with `pathToFileURL`, because a raw path with spaces fails.
+hand:a875a8330b9f	hand	2026-12-26T04:05:00Z	lesson	.agents/lessons/hand-break-type-errors.md	A hand break that fails tsc runs no test and reports zero failures; write a break that type-checks.
