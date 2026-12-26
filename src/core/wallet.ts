@@ -132,7 +132,7 @@ function readBids(read: WalletRead, task: string) {
 const hash = (v: unknown): v is string => typeof v === "string" && v.length === 66 && /^0x[0-9a-f]{64}$/i.test(v) && !/^0x0{64}$/i.test(v);
 const LIVE_PAYMENT = new Set(["pending_hold", "held", "disbursement_pending", "disbursed"]);
 
-async function settlement(read: WalletRead, task: string, bidPrice: bigint) {
+export async function settlement(read: WalletRead, task: string, bidPrice: bigint) {
   const reply = await read(["task", "get", "--", task]);
   const job = record(record(reply.data)?.task);
   if (reply.outcome !== "ok" || !job || id(job.id) !== task) return `could not read settlement for posted task ${task}`;

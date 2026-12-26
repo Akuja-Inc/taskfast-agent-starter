@@ -28,6 +28,8 @@ export type Action = {
   samples?: Record<string, Sample>;
   unresolved?: { task: string; tx?: string; step?: "request" | "execute" };
   reusable?: true;
+  // escrow_sign only (funding.ts): tries counted at reservation, and what is known about the last one.
+  funding?: { tries: number; noSend?: true; openBy?: number; checkedAt?: string };
 };
 export type Ledger = {
   actions: Record<string, Action>;
@@ -73,6 +75,23 @@ export function recheck(ledger: Ledger, key: string, check: { limits: Limits | u
     action.day = check.day;
   }
   return null;
+}
+
+// The two transitions of a checked escrow action. `release`: no deposit was sent, so the price is no longer counted.
+export function release(ledger: Ledger, key: string): void {
+  const action = ledger.actions[key];
+  if (action?.status !== "uncertain") throw new Error(`action ${key} is not uncertain`);
+  ledger.spend[action.day] -= action.amount;
+  action.status = "failed";
+}
+
+// `fund`: the escrow holds the deposit, so the price is counted once, whether or not it was released before.
+export function fund(ledger: Ledger, key: string): void {
+  const action = ledger.actions[key];
+  if (action?.status !== "uncertain" && action?.status !== "failed") throw new Error(`action ${key} is not unsettled`);
+  if (action.status === "failed") ledger.spend[action.day] = (ledger.spend[action.day] ?? 0) + action.amount;
+  action.status = "done";
+  delete action.funding;
 }
 
 // Records the dispatch outcome. `ok` settles as `done`; spend is released only for

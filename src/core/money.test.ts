@@ -13,7 +13,7 @@ const EVE = new Date("2026-10-10T23:59:59Z");
 const NEXT = new Date("2026-10-11T00:00:00Z");
 
 it("exports only the ledger, amount and day helpers", () => {
-  expect(Object.keys(money).sort()).toEqual(["amountOf", "moneyPreflight", "recheck", "reserve", "settle", "today", "withOptions"]);
+  expect(Object.keys(money).sort()).toEqual(["amountOf", "fund", "moneyPreflight", "recheck", "release", "reserve", "settle", "today", "withOptions"]);
 });
 
 describe("limits", () => {

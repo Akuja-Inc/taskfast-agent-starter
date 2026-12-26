@@ -78,6 +78,18 @@ export async function setNeeds(tx: Tx, conversation: ConversationId, needs: Need
   return true;
 }
 
+// Removes a key that no longer waits on anyone. An uncertain note with no other key goes with it; a question stays.
+export async function resolveNeed(tx: Tx, conversation: ConversationId, key: string): Promise<void> {
+  const index = await tx.doc(Conversations);
+  const row = index.open[String(conversation)];
+  if (!row?.needs?.keys?.includes(key)) return;
+  const keys = row.needs.keys.filter((other) => other !== key);
+  if (keys.length) row.needs.keys = keys;
+  else if (row.needs.kind === "uncertain") delete row.needs;
+  else delete row.needs.keys;
+  index.revision++;
+}
+
 export async function stampBackground(tx: Tx, conversation: ConversationId, at: string): Promise<void> {
   const index = await tx.doc(Conversations);
   const row = index.open[String(conversation)];

@@ -409,3 +409,26 @@ it("marks a failed sample upload as not sent only for a structured CLI error tha
   expect(uploadNotSent(["task", "claim", "--sample=a", "--", TASK], uncertain("network: boom"))).toBe(false);
   expect(uploadNotSent(bid, { outcome: "ok" })).toBe(false);
 });
+
+it("escrow sign recovery (AGENTS.md, Only a refusal is retried): an approval partial is not sent, a finalize partial is uncertain, and other commands are unchanged", () => {
+  const hash = `0x${"ab".repeat(32)}`;
+  const reply = (code: string, operation: string, args: string[]) => cliOutcome(JSON.stringify({ ok: false, environment: "local", dry_run: false, error: { code, message: "offline", partial: { operation, state: "open_not_sent", signed_tx_hash: hash } } }), "exit 1", "", { env: "local", args });
+  const sign = ["escrow", "sign", "--", TASK];
+  for (const code of ["server", "validation", "auth", "rate_limited"]) {
+    const refused = code === "server" ? "uncertain" : "failed";
+    expect(reply(code, "token_approval", sign)).toMatchObject({ outcome: refused, notSent: true });
+    const finalize = reply(code, "escrow_open", sign);
+    expect(finalize.outcome).toBe("uncertain");
+    expect(finalize).not.toHaveProperty("noSend");
+    expect(finalize).not.toHaveProperty("notSent");
+    expect(reply(code, "token_approval", ["bond", "post", "--", TASK])).not.toHaveProperty("notSent");
+  }
+});
+
+it("escrow sign check (AGENTS.md, One CLI child per command): the dry run gets the unlock file before the operand and is an exact kit command", async () => {
+  const runtime = commandFixture();
+  const args = ["escrow", "sign", "--dry-run", "--", TASK];
+  expect(exactCommand(args)).toBe("escrow sign");
+  const result = await runCli(runtime, args);
+  expect((result.data as { args: string[] }).args).toEqual(["--env", "local", "escrow", "sign", "--dry-run", `--wallet-password-file=${runtime.walletPasswordFile}`, "--", TASK]);
+});

@@ -94,7 +94,7 @@ it("AGENTS.md payout approval is not payment: the terminal alert keeps zero-spen
   ];
   expect(screen(base, 120, NOW).attention.map((item) => item.detail)).toEqual([
     `Payout approval is unconfirmed. This action did not spend money. Do not repeat it. Call task_get with task_id ${task} and check task.settlement.payment_status for disbursed.`,
-    "$15.00 is counted as spent and will not be retried. Check the task on TaskFast, then mark it checked.",
+    "$15.00 is counted as spent and will not be retried without proof that no deposit was sent. Check the task on TaskFast, then mark it checked.",
   ]);
 });
 

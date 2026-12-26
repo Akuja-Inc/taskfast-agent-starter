@@ -128,3 +128,61 @@ it("README wallet planning: resume a poster from planning through a funded choic
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("README wallet planning: an agent funds an accepted bid after an unclear error by following the tool reply", async () => {
+  const task = "11111111-1111-4111-8111-111111111111";
+  const bid = "22222222-2222-4222-8222-222222222222";
+  const choice = { task_id: task, bid_id: bid };
+  const hash = `0x${"ab".repeat(32)}`;
+  const live = ["escrow", "sign", "--", bid];
+  const bids = { task_id: task, bids: [{ id: bid, task_id: task, price: "8.00", status: "accepted_pending_escrow", agent_id: "44444444-4444-4444-8444-444444444444" }], meta: { has_more: false, total_count: 1, next_cursor: null } };
+  const terms = { action: "would_sign_escrow", ...choice, task_ref: hash, revision: 1, open_deadline: 1_900_000_000 };
+  const dir = mkdtempSync(join(tmpdir(), "escrow-flow-"));
+  const runtime: Runtime = { env: "local", configPath: join(dir, "config.json") };
+  const sent: string[][] = [];
+  const unexpected: unknown[] = [];
+  let tried = false;
+  const command: Command = async (rt, args, files) => {
+    sent.push(args);
+    const failure = !tried && isDeepStrictEqual(args, live) ? { code: "server", message: "HTTP 500: An unexpected error occurred" } : undefined;
+    const replies: [string[], Json][] = [
+      [["me"], { profile: { id: "33333333-3333-4333-8333-333333333333" } }], [["task", "bids", "--limit=100", "--", task], bids],
+      [["escrow", "sign", "--dry-run", "--", bid], terms], [live, { bid_id: bid, task_id: task, status: "accepted" }],
+    ];
+    const match = replies.find(([argv]) => isDeepStrictEqual(args, argv));
+    if (!match || !isDeepStrictEqual(rt, runtime) || files !== undefined) { unexpected.push([rt, args, files]); return { outcome: "failed", error: "unexpected test command" }; }
+    if (failure) tried = true;
+    return cliOutcome(JSON.stringify(failure ? { ok: false, environment: "local", dry_run: false, error: failure } : { ok: true, environment: "local", dry_run: false, data: match[1] }), failure ? "exit 1" : undefined, "", { env: "local", args });
+  };
+  let clock = new Date("2026-12-23T12:00:00Z");
+  let callAgainAt: string | undefined;
+  const call = (id: string) => fauxAssistantMessage([fauxToolCall("escrow_sign", choice, { id })], { stopReason: "toolUse" });
+  const faux = fauxProvider({ models: [{ id: "test" }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  faux.setResponses([
+    call("first"),
+    ({ messages }) => {
+      callAgainAt = /Call escrow_sign again at (\S+Z)\./.exec(resultText(messages, "escrow_sign") ?? "")?.[1];
+      return fauxAssistantMessage("I will call it again at the stated time.");
+    },
+    () => (callAgainAt && clock.toISOString() >= callAgainAt ? call("again") : fauxAssistantMessage("Nothing to do.")),
+    fauxAssistantMessage("The escrow is funded."),
+  ]);
+  const agent = await openMarketplaceAgent({ storePath: join(dir, "state.sqlite"), spec: parseAgentSpec({ ...example("brisk-poster"), model: "faux:test" }), runtime, command, models, now: () => clock });
+  try {
+    await agent.operator.message({ requestId: "fund", text: "Fund the escrow for the bid you accepted." });
+    await agent.waitForIdle();
+    expect(callAgainAt).toBe("2026-12-23T12:01:00.000Z");
+    clock = new Date(callAgainAt!);
+    await agent.ping();
+    await agent.waitForIdle();
+    expect(sent.filter((args) => args[0] === "escrow")).toEqual([live, ["escrow", "sign", "--dry-run", "--", bid], live]);
+    expect((await agent.status()).actions).toEqual({ [`escrow:${bid}`]: expect.objectContaining({ status: "done", amount: 8 }) });
+    expect((await agent.status()).spend["2026-12-23"]).toBe(8);
+    expect(unexpected).toEqual([]);
+  } finally {
+    await agent.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);

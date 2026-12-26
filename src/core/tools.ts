@@ -489,7 +489,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   },
   escrow_sign: {
     kind: "money", command: "escrow sign", signs: true,
-    description: "Fund the escrow for a bid you accepted. Commits the bid's price.",
+    description: "Fund the escrow for a bid you accepted. Commits the bid's price. After an unclear result, call it again when its reply says to; the kit checks first and never sends a second deposit.",
     schema: obj({ task_id: s("task UUID"), bid_id: s("bid UUID") }, ["task_id", "bid_id"]),
     args: (i) => ["escrow", "sign", "--", uuid(i.bid_id, "bid_id")],
     key: (i) => `escrow:${uuid(i.bid_id, "bid_id")}`,

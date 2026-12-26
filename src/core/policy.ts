@@ -3,15 +3,16 @@ import { defineDoc, type Conversation, type ConversationId, type DocumentReader,
 import { runCli, stageArtifacts, type CliResult, type Command, type Outcome } from "./cli.js";
 import { agentDirectory } from "./folder.js";
 import { clearOwnUploads, resolveArtifacts, type ResolvedFile } from "./artifacts.js";
-import { moneyPreflight, withOptions, reserve, recheck, settle, today, type Action, type Ledger, type Sample } from "./money.js";
+import { moneyPreflight, withOptions, reserve, recheck, settle, release, fund, today, type Action, type Ledger, type Sample } from "./money.js";
 import { nextAttempt, noteFor, openText, skippedNote } from "./refund.js";
 import { payoutPaymentCheck, payoutResult, payoutTaskFromKey, payoutUncertain } from "./payout-approval.js";
 import { addNote, noteReads, removeNote } from "./notes.js";
-import { Route, setNeeds, stampBackground, type JobStart } from "./conversation-list.js";
+import { Route, resolveNeed, setNeeds, stampBackground, type JobStart } from "./conversation-list.js";
 import { FROZEN, Operator } from "./operator.js";
 import { askOptions, prepare, UUID } from "./tools.js";
 import type { Json, Limits, Runtime } from "./types.js";
-import { bidRefusal, planning, readBidFunds, readWallet } from "./wallet.js";
+import { bidRefusal, planning, readBidFunds, readWallet, settlement } from "./wallet.js";
+import { FUNDING_UNCERTAIN, MAX_TRIES, fundingNote, fundingState, nextCall, stuckText } from "./funding.js";
 
 const SAMPLE_LIFE_MS = 23 * 3600_000;
 type PolicyState = Ledger & {
@@ -149,7 +150,7 @@ export function marketplacePolicy(o: PolicyOptions) {
         action.status = "uncertain";
         const at = routes.get(key);
         const payoutTask = payoutTaskFromKey(key);
-        const text = payoutTask ? payoutUncertain(payoutTask) : action.unresolved ? openText({ task: action.unresolved.task, open: action.unresolved, env: o.runtime.env, attempt: nextAttempt(state.actions, action.unresolved.task), sent: true }) : UNCERTAIN;
+        const text = payoutTask ? payoutUncertain(payoutTask) : key.startsWith("escrow:") ? FUNDING_UNCERTAIN : action.unresolved ? openText({ task: action.unresolved.task, open: action.unresolved, env: o.runtime.env, attempt: nextAttempt(state.actions, action.unresolved.task), sent: true }) : UNCERTAIN;
         if (at !== undefined) await setNeeds(tx, at as ConversationId, { kind: "uncertain", text, at: now().toISOString(), keys: [key] });
       }
     });
@@ -221,7 +222,49 @@ export function marketplacePolicy(o: PolicyOptions) {
       }
       const key = payoutTask ? `${baseKey}:${call.taskId}` : baseKey;
       const state = await snapshot();
-      const prior = state.actions[key];
+      let prior = state.actions[key];
+      // escrow_sign alone may repeat after an unclear outcome, and only on proof (funding.ts). This runs in the
+      // write lane, so two conversations cannot both act on one proof.
+      const escrow = spec.command === "escrow sign";
+      if (escrow && prior && (prior.status === "uncertain" || (prior.status === "failed" && prior.funding))) {
+        const target = { task: (input.task_id as string).toLowerCase(), bid: input.bid_id as string };
+        const tries = prior.funding?.tries ?? 1;
+        const held = (action: Action) => ({ skipped: "outcome unknown; read the current state", at: action.at, note: fundingNote({ ...action, funding: action.funding ?? { tries: 1 } }, now()) });
+        if (now().getTime() < nextCall({ ...prior, funding: prior.funding ?? { tries: 1 } })) return held(prior);
+        // A failed try below the limit already has its proof. Anything else is checked first.
+        if (prior.status === "uncertain" || tries >= MAX_TRIES) {
+          const check = fundingState(await walletRead(["escrow", "sign", "--dry-run", "--", target.bid]), target);
+          let funded = "funded" in check;
+          if ("unreadable" in check) {
+            // The server refuses the dry run once it has bound the escrow. The price read also ties the bid to the task.
+            const price = await moneyPreflight("bidPrice", input, walletRead);
+            const payment = typeof price === "string" ? price : await settlement(walletRead, target.task, BigInt(Math.round(price.amount * 1e6)));
+            funded = typeof payment !== "string" && payment.funded;
+          }
+          const checked = await commit(async (tx) => {
+            const ledger = await tx.doc(Policy);
+            const action = ledger.actions[key]!;
+            if (funded) {
+              fund(ledger, key);
+              await resolveNeed(tx, (await tx.doc(Route, `action:${key}`, conversation)).conversation as ConversationId, key);
+              return { funded: true, absent: false, action: { ...action } };
+            }
+            action.funding ??= { tries: 1 };
+            // Absent: nothing was sent, or the server moved the deadline, which it does only once the old one has
+            // passed on chain with the funding key still empty.
+            const absent = "openBy" in check && (action.funding.noSend === true || (action.funding.openBy !== undefined && check.openBy > action.funding.openBy));
+            if (absent && action.status === "uncertain") release(ledger, key);
+            if (!absent && "openBy" in check) action.funding.openBy ??= check.openBy;
+            action.funding.checkedAt = now().toISOString();
+            const stuck = action.funding.tries >= MAX_TRIES;
+            if (stuck) await setNeeds(tx, conversation, { kind: "uncertain", text: stuckText(target), at: now().toISOString(), keys: [key] });
+            return { funded: false, absent: absent && !stuck, action: { ...action, funding: { ...action.funding } } };
+          });
+          if (checked.funded) return { skipped: "already done", at: checked.action.at, note: "The escrow for this bid is funded. Nothing was sent by this call." };
+          if (!checked.absent) return held(checked.action);
+        }
+        prior = (await snapshot()).actions[key];
+      }
       const refunded = spec.refunds ? (input.task_id as string).toLowerCase() : undefined;
       const attempt = spec.refunds === "step" ? input.attempt as number : 1;
       if (prior && prior.status !== "failed" && !prior.reusable) {
@@ -291,6 +334,11 @@ export function marketplacePolicy(o: PolicyOptions) {
           if (!bidStop || bidStop.notify) await setNeeds(tx, conversation, { kind: "refused", text: stop, at: at.toISOString() });
           return { refused: stop };
         }
+        if (escrow) {
+          // Counted with the reservation, so a crash cannot lose it. A new try needs its own proof.
+          state.actions[key]!.funding = { tries: (prior?.funding?.tries ?? 0) + 1 };
+          await resolveNeed(tx, (await tx.doc(Route, `action:${key}`, conversation)).conversation as ConversationId, key);
+        }
         if (refunded) state.actions[key]!.unresolved = { task: refunded, ...(spec.refunds === "request" ? { step: "request" as const } : {}) };
         // The route commits with the reservation, so a reservation never lacks its conversation.
         const route = await tx.doc(Route, `action:${key}`, conversation);
@@ -302,7 +350,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       if (refusal !== null) return refusal;
       // From here the amount is counted. Any exit before dispatch, such as an abort or a
       // commit Pi revoked, leaves the action uncertain and spent, never `reserved`.
-      const settleWith = (outcome: Outcome, samples?: Record<string, Sample>, sent: { done?: boolean; tx?: string; step?: "request" | "execute"; waited?: boolean; error?: string; note?: string; reverted?: CliResult["reverted"] } = {}) => o.conversation.commit(async (tx) => {
+      const settleWith = (outcome: Outcome, samples?: Record<string, Sample>, sent: { done?: boolean; noSend?: boolean; notSent?: boolean; tx?: string; step?: "request" | "execute"; waited?: boolean; error?: string; note?: string; reverted?: CliResult["reverted"] } = {}) => o.conversation.commit(async (tx) => {
         const at = now().toISOString();
         const state = await tx.doc(Policy);
         settle(state, key, outcome, at, samples);
@@ -313,8 +361,13 @@ export function marketplacePolicy(o: PolicyOptions) {
           if (sent.step) action.unresolved.step = sent.step;
         }
         if (sent.waited) action.reusable = true;
-        if (outcome === "uncertain") {
-          const why = payoutTask ? sent.note ?? payoutUncertain(payoutTask) : !refunded ? UNCERTAIN : action.unresolved
+        // A success or a plain refusal ends the funding record; only an unclear or not-sent try keeps it.
+        if (action.funding && (outcome === "ok" || (outcome === "failed" && !sent.notSent))) delete action.funding;
+        else if (action.funding && (sent.noSend || sent.notSent)) action.funding.noSend = true;
+        const stuck = action.funding !== undefined && action.funding.tries >= MAX_TRIES;
+        if (outcome === "uncertain" || stuck) {
+          const why = stuck ? stuckText({ task: input.task_id as string, bid: input.bid_id as string })
+            : escrow ? FUNDING_UNCERTAIN : payoutTask ? sent.note ?? payoutUncertain(payoutTask) : !refunded ? UNCERTAIN : action.unresolved
             ? openText({ task: refunded, open: action.unresolved, env: o.runtime.env, attempt: nextAttempt(state.actions, refunded), sent: true })
             : noteFor({ tool: refundTool(spec), task: refunded, attempt, next: nextAttempt(state.actions, refunded), outcome, error: sent.error, reverted: sent.reverted, env: o.runtime.env, chainId })!;
           await setNeeds(tx, conversation, { kind: "uncertain", text: `${tool}: ${why}`, at, keys: [key] });
@@ -339,7 +392,7 @@ export function marketplacePolicy(o: PolicyOptions) {
         // it before dispatch; bound commits also reject durable abort marks.
         signal?.throwIfAborted();
       } catch (error) {
-        try { await settleWith("uncertain", undefined, { done: true }); }
+        try { await settleWith("uncertain", undefined, { done: true, noSend: true }); }
         catch (settling) { throw new AggregateError([error, settling], `could not settle ${key} after it was interrupted`); }
         throw error;
       }
@@ -354,8 +407,8 @@ export function marketplacePolicy(o: PolicyOptions) {
       // A money tool that can spend after its own preflight has no failure the kit can
       // call known: the CLI may have signed before it refused, so a failure that would
       // otherwise release the money stays uncertain and never repeats.
-      const uploadFailed = result.outcome === "uncertain" && result.notSent === true && ["bid create", "task submit", "task remedy"].includes(spec.command ?? "");
-      const outcome: Outcome = uploadFailed ? "failed" : result.outcome === "failed" && spec.kind === "money" && spec.spendAfterPreflight === true ? "uncertain" : result.outcome;
+      const provenNotSent = result.outcome === "uncertain" && result.notSent === true && ["bid create", "task submit", "task remedy", "escrow sign"].includes(spec.command ?? "");
+      const outcome: Outcome = provenNotSent ? "failed" : result.outcome === "failed" && spec.kind === "money" && spec.spendAfterPreflight === true ? "uncertain" : result.outcome;
       // settle: the ledger records the outcome even when Pi has since revoked this
       // invocation; only a refusal releases the money.
       const known = Object.values(kept).map((sample) => sample.id);
@@ -364,7 +417,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       const sent = result.sentTx
         ? { tx: result.sentTx, step: result.sentStep }
         : { done: result.outcome !== "uncertain" || result.noSend === true || result.reverted !== undefined, waited: spec.refunds === "step" && result.outcome === "ok" && (result.data as { action?: unknown } | null)?.action === "waiting" };
-      await settleWith(outcome, { ...kept, ...Object.fromEntries(fresh.slice(0, ids.length).map((file, n) => [file.path, { id: ids[n]!, until }])) }, { ...sent, error: result.error, reverted: result.reverted });
+      await settleWith(outcome, { ...kept, ...Object.fromEntries(fresh.slice(0, ids.length).map((file, n) => [file.path, { id: ids[n]!, until }])) }, { ...sent, error: result.error, reverted: result.reverted, noSend: result.noSend, notSent: result.notSent });
       if (refunded) {
         const { actions } = await snapshot();
         const open = actions[key]!.unresolved;
@@ -375,7 +428,10 @@ export function marketplacePolicy(o: PolicyOptions) {
         const body = outcome === "ok" ? result.data ?? {} : { [outcome]: result.error ?? "" };
         return note && typeof body === "object" && !Array.isArray(body) ? { ...body, note } : body;
       }
-      if (outcome !== "ok") return { [outcome]: result.error ?? "" };
+      if (outcome !== "ok") {
+        const funding = escrow ? (await snapshot()).actions[key]! : undefined;
+        return { [outcome]: result.error ?? "", ...(funding?.funding ? { note: fundingNote(funding, now()) } : {}) };
+      }
       const job = spec.starts && o.link ? jobOf(spec.starts, input, result.data) : undefined;
       if (!job) return result.data ?? null;
       try {

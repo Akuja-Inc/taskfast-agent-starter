@@ -1403,7 +1403,7 @@ it("AGENTS.md payout approval is not payment: the browser alert and review draft
   const task = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
   const messages = [
     { id: `payout-approval:${task}:42`, amount: 0, text: `Payout approval is unconfirmed. This action did not spend money. Do not repeat it. Call task_get with task_id ${task} and check task.settlement.payment_status for disbursed.` },
-    { id: `escrow:${task}`, amount: 15, text: "$15.00 is counted as spent and the agent will not retry it. The command may or may not have reached the server." },
+    { id: `escrow:${task}`, amount: 15, text: "$15.00 is counted as spent and the agent will not retry it without proof that no deposit was sent. The command may or may not have reached the server." },
   ];
   for (const { id, amount, text } of messages) {
     const page = bootPage();
@@ -1413,7 +1413,7 @@ it("AGENTS.md payout approval is not payment: the browser alert and review draft
     expect(card.textContent).toContain(text);
     card.querySelector("button.fix")!.listeners.click[0]({});
     expect(page.app.querySelector("form.composer textarea")!.value).toBe(amount === 0
-      ? text : `The action ${id} is uncertain and counted as spent. Read the current marketplace state, tell me whether it reached the server, and do not repeat the write.`);
+      ? text : `The action ${id} is uncertain and counted as spent. Read the current marketplace state, tell me whether it reached the server, and do not repeat the write${id.startsWith("escrow:") ? " unless its own reply says to" : ""}.`);
   }
 });
 

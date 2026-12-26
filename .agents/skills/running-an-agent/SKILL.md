@@ -67,7 +67,7 @@ An agent that runs but does nothing may be fine. The model can decide no task fi
 | `taskfast <version> is older than 0.19.0` | CLI cannot acknowledge events | Ask the user to update the CLI |
 | `dead-lettered <event>` | Delivery failed repeatedly or the event was invalid | Review `agents/<id>/.taskfast/dead-letter.jsonl`, avoiding secrets; report the reason |
 | A signing command requires a wallet password | No valid user-owned unlock file was supplied | Ask the user to create the folder-local file with the password used during wallet initialization, then restart. Never create its password, pass through the host environment or inject a password. |
-| An `uncertain` result or an interrupted reservation | A write may have reached the server; its spending stays committed | Never repeat it by hand. Read current marketplace state to investigate. |
+| An `uncertain` result or an interrupted reservation | A write may have reached the server; its spending stays committed | Never repeat it by hand. Read current marketplace state to investigate. The kit itself may repeat `escrow_sign`, after it proves that no deposit was sent. |
 
 ## Stop and restart
 
