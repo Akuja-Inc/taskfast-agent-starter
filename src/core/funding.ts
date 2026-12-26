@@ -49,11 +49,14 @@ export const escrowText = (key: string, action: Action | undefined): string =>
 
 const HELD = "A write in this conversation is uncertain. It is counted as spent and never retried.";
 const HELD_NO_SPEND = "A write in this conversation is uncertain and never retried.";
-export function heldNotice(keys: readonly string[], actions: Readonly<Record<string, Action>>): string {
+// An `event:` key is an abandoned event and not a write. A note that holds nothing else is not uncertain.
+export function heldNotice(keys: readonly string[], actions: Readonly<Record<string, Action>>): { kind: "uncertain" | "abandoned"; text: string } {
   const payouts = new Set<string>();
   const escrow = new Set<string>();
+  const events: string[] = [];
   let other = false, spent = false;
   for (const key of keys) {
+    if (key.startsWith("event:")) { events.push(`Event ${key.slice("event:".length)} failed its model runs and was abandoned.`); continue; }
     const task = payoutTaskFromKey(key);
     if (key.startsWith("escrow:")) { escrow.add(escrowText(key, actions[key])); continue; }
     if (task) payouts.add(task);
@@ -64,9 +67,7 @@ export function heldNotice(keys: readonly string[], actions: Readonly<Record<str
   notes.unshift(...[...escrow].map((text) => text === FUNDING_UNCERTAIN ? `A write in this conversation is uncertain: ${text}` : text));
   if (!payouts.size) {
     if (other) notes.push(spent ? HELD : HELD_NO_SPEND);
-    return notes.join("\n");
-  }
-  if (spent) notes.push("Other held writes are counted as spent and never retried.");
+  } else if (spent) notes.push("Other held writes are counted as spent and never retried.");
   else if (other) notes.push("Other held writes are uncertain and never retried.");
-  return notes.join("\n");
+  return { kind: notes.length ? "uncertain" : "abandoned", text: [...notes, ...events].join("\n") };
 }

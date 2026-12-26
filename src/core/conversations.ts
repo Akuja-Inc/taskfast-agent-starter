@@ -295,7 +295,7 @@ export function openConversations(host: ConversationsHost) {
             // Writes that went uncertain while the question was open still wait on the operator, unchecked.
             const held = row.needs?.kind === "question" ? row.needs.keys : undefined;
             const at = iso();
-            if (held?.length) row.needs = { kind: "uncertain", text: heldNotice(held, (await tx.doc(Policy)).actions), at, keys: held };
+            if (held?.length) row.needs = { ...heldNotice(held, (await tx.doc(Policy)).actions), at, keys: held };
             else delete row.needs;
             row.activityAt = at;
             index.revision++;
