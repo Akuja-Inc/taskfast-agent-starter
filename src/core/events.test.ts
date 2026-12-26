@@ -6,7 +6,8 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { afterEach, expect, it } from "vitest";
-import { EVENT_RETRY, openEventWork, type EventWorkHost } from "./events.js";
+import { Conversations, type Needs } from "./conversation-list.js";
+import { EVENT_RETRY, Events, openEventWork, type EventWorkHost } from "./events.js";
 import { openAgentStorage } from "./storage.js";
 
 // The event machine against real Pi submissions and persistent SQLite, not a marketplace agent.
@@ -222,4 +223,44 @@ it("dedupes the request after interruption between submit and saving its ID", as
   expect(records.submissions).toEqual([]);
   const page = await reopened.conversation.entries({ order: "ascending" }, 100, undefined, context);
   expect(JSON.stringify(page.items).split("Marketplace event:")).toHaveLength(2);
+});
+
+// The note left on a conversation after `retry("stuck")`, when it held `needs` and `event:stuck` was abandoned.
+async function retried(needs: Omit<Needs, "at">) {
+  const kit = await open();
+  const at = "2026-06-20T12:00:00.000Z";
+  await kit.conversation.commit(async (tx) => {
+    (await tx.doc(Events)).events["event:stuck"] = { kind: "abandoned", event: event("stuck"), attempt: EVENT_RETRY.retries, conversation: 7 as never, submission: 1 as never };
+    (await tx.doc(Conversations)).open["7"] = { kind: "operator", title: "Chat", createdAt: at, activityAt: at, needs: { ...needs, at } };
+  }, context);
+  await kit.work.retry("stuck");
+  expect((await kit.work.read())["event:stuck"].kind).toBe("admitted");
+  return (await kit.harness.snapshot(Conversations, context))!.open["7"]!.needs;
+}
+const WRITE = "submit:11111111-1111-4111-8111-111111111111";
+const WRITE_LINE = "A write in this conversation is uncertain and never retried.";
+const STUCK_LINE = "Event stuck failed its model runs and was abandoned.";
+const OTHER_LINE = "Event two failed its model runs and was abandoned.";
+
+it("needs (AGENTS.md, A question or a refusal for the operator is a note): retry takes the event's line off a note that still holds an uncertain write", async () => {
+  const at = "2026-06-20T12:00:00.000Z";
+  const left = { kind: "uncertain", text: WRITE_LINE, at, keys: [WRITE] };
+  // As an answer builds it, and as a later abandoned event replaces an uncertain note.
+  expect(await retried({ kind: "uncertain", text: `${WRITE_LINE}\n${STUCK_LINE}`, keys: [WRITE, "event:stuck"] })).toEqual(left);
+  expect(await retried({ kind: "abandoned", text: "Event message_received failed 6 model runs and was abandoned.", keys: [WRITE, "event:stuck"] })).toEqual(left);
+});
+
+it("needs (AGENTS.md, A question or a refusal for the operator is a note): retry of one of two abandoned events leaves only the other event's line", async () => {
+  expect(await retried({ kind: "abandoned", text: `${STUCK_LINE}\n${OTHER_LINE}`, keys: ["event:stuck", "event:two"] })).toMatchObject({ kind: "abandoned", keys: ["event:two"], text: OTHER_LINE });
+});
+
+it("needs (AGENTS.md, A question or a refusal for the operator is a note): retry keeps the text of a question, a refusal and a write's own note", async () => {
+  for (const kind of ["question", "refused"] as const) {
+    expect(await retried({ kind, text: "Which?", keys: ["event:stuck", WRITE] })).toMatchObject({ kind, text: "Which?", keys: [WRITE] });
+    const alone = await retried({ kind, text: "Which?", keys: ["event:stuck"] });
+    expect(alone).toMatchObject({ kind, text: "Which?" });
+    expect(alone?.keys).toBeUndefined();
+  }
+  // A write that went uncertain after the event replaced the text: it names no event, so it stays.
+  expect(await retried({ kind: "uncertain", text: "submit_work: check the task.", keys: ["event:stuck", WRITE] })).toMatchObject({ kind: "uncertain", text: "submit_work: check the task.", keys: [WRITE] });
 });
