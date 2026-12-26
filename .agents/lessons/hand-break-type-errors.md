@@ -1,0 +1,1 @@
+- A hand break that does not type-check stops the Vitest global setup (`test/build.ts` runs `tsc`), so no test runs and a JSON report shows zero failures. Read that as an invalid break, not a surviving one, and write a break that compiles. (issue #297)
