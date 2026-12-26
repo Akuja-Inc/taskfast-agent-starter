@@ -432,3 +432,13 @@ it("escrow sign check (AGENTS.md, One CLI child per command): the dry run gets t
   const result = await runCli(runtime, args);
   expect((result.data as { args: string[] }).args).toEqual(["--env", "local", "escrow", "sign", "--dry-run", `--wallet-password-file=${runtime.walletPasswordFile}`, "--", TASK]);
 });
+
+it("gh#282: the fixed RPC list takes the chain ID and one transaction receipt and nothing else", () => {
+  const rpc = (...args: string[]) => exactCommand(["cast", "rpc", "--", ...args]);
+  const hash = `0x${"cd".repeat(32)}`;
+  expect(rpc("eth_chainId")).toBe("cast rpc");
+  expect(rpc("eth_getTransactionReceipt", JSON.stringify([hash]))).toBe("cast rpc");
+  for (const args of [["eth_sendRawTransaction", JSON.stringify([hash])], ["eth_getTransactionReceipt"], ["eth_getTransactionReceipt", JSON.stringify([hash, hash])],
+    ["eth_getTransactionReceipt", JSON.stringify(["0xcd"])], ["eth_getTransactionReceipt", JSON.stringify([hash]), "extra"], ["eth_chainId", JSON.stringify([hash])]]) expect(rpc(...args), args.join(" ")).toBeUndefined();
+  expect(exactCommand(["cast", "rpc", "--rpc-url=http://x", "--", "eth_getTransactionReceipt", JSON.stringify([hash])])).toBeUndefined();
+});

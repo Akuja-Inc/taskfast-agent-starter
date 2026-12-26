@@ -12,6 +12,8 @@ import { view } from "../console.js";
 import { example } from "../../test/example.js";
 import { parseAgentSpec } from "./spec.js";
 import { Conversations } from "./conversations.js";
+import type { Needs } from "./conversation-list.js";
+import { openWorkSummary } from "./summary.js";
 import { FROZEN, Operator } from "./operator.js";
 import { marketplacePolicy, Policy, READ_LIMIT, Route } from "./policy.js";
 import { openAgentStorage } from "./storage.js";
@@ -922,7 +924,7 @@ it("needs (plan 7.12): a freeze between the reservation and the dispatch shows t
 });
 
 const chatRow = { kind: "operator" as const, title: "Chat", createdAt: "2026-06-20T00:00:00.000Z", activityAt: "2026-06-20T00:00:00.000Z" };
-const needsOf = async (kit: Awaited<ReturnType<typeof open>>) => (await kit.harness.snapshot(Conversations, context))?.open[String(kit.conversation.id)]?.needs;
+const needsOf = async (kit: Awaited<ReturnType<typeof open>>, conversation = kit.conversation) => (await kit.harness.snapshot(Conversations, context))?.open[String(conversation.id)]?.needs;
 
 const FEE_ARGS = ["platform", "config"];
 const escrowArgs = ["escrow", "sign", "--", BID_ID];
@@ -2106,4 +2108,190 @@ it("escrow_sign (AGENTS.md, Only a refusal is retried): a fifth try interrupted 
   await kit.policy.initialize();
   expect(await escrowAction(kit)).toMatchObject({ status: "uncertain", amount: 2 });
   expect(await needsOf(kit)).toMatchObject({ kind: "uncertain", keys: [escrowKey], text: STUCK_TEXT });
+});
+
+const refundArgs = ["escrow", "refund", "--", task];
+const cancelArgs = ["task", "cancel", "--", task];
+const stateArgs = ["escrow", "refund", "--dry-run", "--", task];
+const firstTx = `0x${"cd".repeat(32)}`;
+const secondTx = `0x${"ef".repeat(32)}`;
+const receiptArgs = (hash: string) => ["cast", "rpc", "--", "eth_getTransactionReceipt", JSON.stringify([hash])];
+const escrowState = (action: string, chain_id: number | undefined = 42431): CliResult => walletOk({ action, ...(chain_id === undefined ? {} : { chain_id }) });
+const nodeChain = (id = 42431): CliResult => walletOk({ method: "eth_chainId", result: `0x${id.toString(16)}` });
+const receiptOf = (hash: string, change: Record<string, unknown> = {}, method = "eth_getTransactionReceipt"): CliResult => walletOk({ method, result: { status: "0x0", transactionHash: hash, blockNumber: "0x1", ...change } });
+const unclear = (step: "request" | "execute", sentTx = firstTx): CliResult => ({ outcome: "uncertain", error: "server: receipt not seen", sentTx, sentStep: step });
+const sentRefund = (action: string): CliResult => ({ outcome: "ok", data: { action } as never });
+const revertReads = (state: string, hash = firstTx): Array<[string[], CliResult]> => [[stateArgs, escrowState(state)], [chainArgs, nodeChain()], [receiptArgs(hash), receiptOf(hash)]];
+type Kit = Awaited<ReturnType<typeof open>>;
+const listRow = (kit: Kit, id = kit.conversation.id, needs?: Needs) => kit.commit(async (tx) => { (await tx.doc(Conversations)).open[String(id)] = { ...chatRow, ...(needs ? { needs } : {}) }; });
+const attempt = (kit: Kit, n: number, signal?: AbortSignal) => kit.run("escrow_refund", { task_id: task, attempt: n }, kit.commit, signal);
+const summaryOf = async (kit: Kit) => openWorkSummary({ now: new Date(DAY1), open: {}, actions: (await kit.policy.snapshot()).actions, spend: {}, events: {} });
+
+async function refundAfterReopen(expected: Array<[string[], CliResult]>, tool: "task_cancel" | "escrow_refund" = "escrow_refund", respond?: (args: string[], next: (args: string[]) => CliResult) => CliResult) {
+  const market = ledger(expected);
+  const answer = respond ? (args: string[]) => respond(args, market.respond) : market.respond;
+  const first = await open({ respond: answer });
+  await first.policy.initialize();
+  await listRow(first);
+  await first.run(tool, tool === "task_cancel" ? { task_id: task } : { task_id: task, attempt: 1 });
+  await first.harness.close(context);
+  const kit = await open({ dir: first.dir, respond: answer });
+  await kit.policy.initialize();
+  const done = () => { expect(market.unexpected).toEqual([]); expect(market.expected).toEqual([]); };
+  return { kit, market, done, answer };
+}
+
+it("gh#282: a mined revert of a saved refund request sends exactly one new attempt after a reopen", async () => {
+  for (const [tool, sent] of [["task_cancel", cancelArgs], ["escrow_refund", refundArgs]] as const) {
+    const { kit, done } = await refundAfterReopen([[sent, unclear("request")], ...revertReads("would_refund"), [refundArgs, sentRefund("refund_submitted")]], tool);
+    const next = tool === "task_cancel" ? 1 : 2;
+    expect(await attempt(kit, next)).toMatchObject({ action: "refund_submitted" });
+    expect(await attempt(kit, next)).toMatchObject({ skipped: "already done" });
+    done();
+  }
+});
+
+it("gh#282: a mined revert of a saved refund execution sends exactly one new attempt after a reopen", async () => {
+  for (const state of ["waiting", "would_refund"]) {
+    const { kit, done } = await refundAfterReopen([[refundArgs, unclear("execute")], ...revertReads(state), [refundArgs, sentRefund("execute_refund_submitted")]]);
+    expect(await attempt(kit, 2)).toMatchObject({ action: "execute_refund_submitted" });
+    expect(await attempt(kit, 2)).toMatchObject({ skipped: "already done" });
+    done();
+  }
+});
+
+it("gh#282: a missing, pending, unreadable or successful receipt sends nothing", { timeout: 60_000 }, async () => {
+  const thrown: CliResult = { outcome: "uncertain", error: "throw" };
+  const bad: CliResult[] = [
+    walletOk({ method: "eth_getTransactionReceipt", result: null }),
+    receiptOf(firstTx, { blockNumber: null }),
+    receiptOf(firstTx, { status: "0x1" }),
+    receiptOf(secondTx),
+    receiptOf(firstTx, {}, "eth_getTransactionByHash"),
+    { ...receiptOf(firstTx), outcome: "uncertain" },
+    thrown,
+  ];
+  for (const step of ["request", "execute"] as const) {
+    // A would_refund answer without the execute selector leaves a saved request open.
+    for (const reply of bad) {
+      const { kit, done } = await refundAfterReopen([[refundArgs, unclear(step)], [stateArgs, escrowState("would_refund")], [chainArgs, nodeChain()], [receiptArgs(firstTx), reply]], "escrow_refund",
+        (args, next) => { const result = next(args); if (result === thrown) throw new Error("lost"); return result; });
+      expect(await attempt(kit, 2)).toMatchObject({ refused: expect.stringContaining(firstTx) });
+      done();
+    }
+  }
+});
+
+it("gh#282: a revert on another chain sends nothing and its receipt is never read", async () => {
+  const cases: Array<Array<[string[], CliResult]>> = [
+    [[stateArgs, escrowState("would_refund")], [chainArgs, nodeChain(4217)]],
+    [[stateArgs, escrowState("would_refund")], [chainArgs, { outcome: "failed", error: "network: down" }]],
+    [[stateArgs, walletOk({ action: "would_refund" })]],
+  ];
+  for (const reads of cases) {
+    const { kit, done } = await refundAfterReopen([[refundArgs, unclear("execute")], ...reads]);
+    expect(await attempt(kit, 2)).toMatchObject({ refused: expect.stringContaining(firstTx) });
+    done();
+  }
+});
+
+it("gh#282: a second unconfirmed refund blocks the third attempt until its own receipt shows a revert", async () => {
+  const { kit, done } = await refundAfterReopen([
+    [refundArgs, unclear("execute")],
+    ...revertReads("waiting"), [refundArgs, unclear("execute", secondTx)],
+    [stateArgs, escrowState("waiting")], [chainArgs, nodeChain()], [receiptArgs(secondTx), walletOk({ method: "eth_getTransactionReceipt", result: null })],
+    ...revertReads("waiting", secondTx), [refundArgs, sentRefund("execute_refund_submitted")],
+  ]);
+  await attempt(kit, 2);
+  expect(await attempt(kit, 3)).toMatchObject({ refused: expect.stringContaining(secondTx) });
+  expect(await attempt(kit, 3)).toMatchObject({ action: "execute_refund_submitted" });
+  done();
+});
+
+it("gh#282: a call stopped during the receipt read sends nothing and the next call sends once", async () => {
+  const stop = new AbortController();
+  const { kit, done, answer } = await refundAfterReopen([[refundArgs, unclear("execute")], ...revertReads("waiting"), ...revertReads("waiting"), [refundArgs, sentRefund("execute_refund_submitted")]], "escrow_refund",
+    (args, next) => { const result = next(args); if (args[3] === "eth_getTransactionReceipt") stop.abort(); return result; });
+  await expect(attempt(kit, 2, stop.signal)).rejects.toThrow();
+  expect(kit.writes().filter((args) => args[1] === "refund" && args[2] === "--")).toEqual([]);
+  await kit.harness.close(context);
+  const again = await open({ dir: kit.dir, respond: answer });
+  await again.policy.initialize();
+  expect(await attempt(again, 2)).toMatchObject({ action: "execute_refund_submitted" });
+  done();
+});
+
+it("gh#282: the reply and the operator note name the reverted transaction and the next step", async () => {
+  const sentence = `A refund execution transaction was sent and reverted: ${firstTx} (https://explore.testnet.tempo.xyz/tx/${firstTx}). It changed nothing on chain.`;
+  const retried = await refundAfterReopen([[refundArgs, unclear("execute")], ...revertReads("waiting"), [refundArgs, sentRefund("execute_refund_submitted")]]);
+  expect((await needsOf(retried.kit))!.text).toContain("If it failed, the next call reads its receipt and sends one new attempt.");
+  const reply = await attempt(retried.kit, 2) as { note: string };
+  expect(reply.note).toBe(`Earlier: ${sentence} This call: The refund was executed and confirmed. Do not call escrow_refund again for this task.`);
+  retried.done();
+  const refused = await refundAfterReopen([[refundArgs, unclear("execute")], ...revertReads("waiting"), [refundArgs, { outcome: "failed", error: "keystore: locked", noSend: true }]]);
+  await attempt(refused.kit, 2);
+  const needs = (await needsOf(refused.kit))!;
+  for (const part of [sentence, `call escrow_refund with task_id ${task} and attempt 2`, "report the task and hash to TaskFast support"]) expect(needs.text).toContain(part);
+  expect(needs.text).not.toContain("is not confirmed");
+  refused.done();
+});
+
+it("gh#284: a later call that confirms the refund settles the earlier write and clears its note in every conversation", async () => {
+  const cancelled: CliResult = { outcome: "uncertain", error: "cancelled_refund_not_requested: x", noSend: true };
+  const cases: Array<[tool: "task_cancel" | "escrow_refund", sent: CliResult, later: Array<[string[], CliResult]>, next: number]> = [
+    ["escrow_refund", unclear("execute"), [[stateArgs, escrowState("already_refunded")], [refundArgs, sentRefund("already_refunded")]], 2],
+    ["escrow_refund", unclear("request"), [[stateArgs, escrowState("waiting")], [refundArgs, sentRefund("waiting")]], 2],
+    ["escrow_refund", unclear("execute"), [...revertReads("waiting"), [refundArgs, sentRefund("execute_refund_submitted")]], 2],
+    ["task_cancel", cancelled, [[refundArgs, sentRefund("refund_submitted")]], 1],
+    ["task_cancel", cancelled, [[refundArgs, sentRefund("refund_already_requested")]], 1],
+  ];
+  for (const [tool, sent, later, next] of cases) {
+    const key = tool === "task_cancel" ? `cancel:${task}` : `refund:${task}:1`;
+    const { kit, done } = await refundAfterReopen([[tool === "task_cancel" ? cancelArgs : refundArgs, sent], ...later], tool);
+    const other = await kit.peer();
+    await listRow(kit, other.conversation.id, { kind: "uncertain", text: "held", at: DAY1, keys: [key] });
+    expect((await needsOf(kit))!.keys).toEqual([key]);
+    await attempt(kit, next);
+    expect((await kit.policy.snapshot()).actions[key]!.status).toBe("done");
+    expect(await needsOf(kit)).toBeUndefined();
+    expect(await needsOf(kit, other.conversation)).toBeUndefined();
+    expect(await summaryOf(kit)).not.toContain(key);
+    done();
+  }
+});
+
+it("gh#284: a reply that does not confirm the refund keeps the warning", async () => {
+  const cancelled: CliResult = { outcome: "uncertain", error: "cancelled_refund_not_requested: x", noSend: true };
+  const cases: Array<[tool: "task_cancel" | "escrow_refund", sent: CliResult, later: Array<[string[], CliResult]>, next: number]> = [
+    ["escrow_refund", unclear("execute"), [...revertReads("waiting"), [refundArgs, sentRefund("waiting")]], 2],
+    ["task_cancel", cancelled, [[refundArgs, sentRefund("refund_not_pending")]], 1],
+    ["task_cancel", cancelled, [[refundArgs, { outcome: "failed", error: "keystore: locked", noSend: true }]], 1],
+    ["escrow_refund", { outcome: "uncertain", error: "timed out" }, [], 2],
+  ];
+  for (const [tool, sent, later, next] of cases) {
+    const key = tool === "task_cancel" ? `cancel:${task}` : `refund:${task}:1`;
+    const { kit, done } = await refundAfterReopen([[tool === "task_cancel" ? cancelArgs : refundArgs, sent], ...later], tool);
+    await attempt(kit, next);
+    expect((await kit.policy.snapshot()).actions[key]!.status).toBe("uncertain");
+    expect((await needsOf(kit))!.keys).toEqual([key]);
+    expect(await summaryOf(kit)).toContain(key);
+    done();
+  }
+});
+
+it("gh#284: an open question and other held keys stay, and a finished refund never runs again after a reopen", async () => {
+  const key = `refund:${task}:1`;
+  const { kit, done } = await refundAfterReopen([[refundArgs, unclear("execute")], [stateArgs, escrowState("already_refunded")], [refundArgs, sentRefund("already_refunded")]]);
+  const asked = await kit.peer(), mixed = await kit.peer();
+  await listRow(kit, asked.conversation.id, { kind: "question", text: `What about ${task}?`, at: DAY1, keys: [key, "task_approve:x"] });
+  await listRow(kit, mixed.conversation.id, { kind: "uncertain", text: "about the refund", at: DAY1, keys: [key, "task_approve:x"] });
+  await attempt(kit, 2);
+  expect(await needsOf(kit, asked.conversation)).toMatchObject({ kind: "question", text: `What about ${task}?`, keys: ["task_approve:x"] });
+  expect(await needsOf(kit, mixed.conversation)).toMatchObject({ kind: "uncertain", text: "A write in this conversation is uncertain and never retried.", keys: ["task_approve:x"] });
+  done();
+  await kit.harness.close(context);
+  const again = await open({ dir: kit.dir });
+  await again.policy.initialize();
+  for (const n of [1, 2]) expect(await attempt(again, n)).toMatchObject({ skipped: "already done" });
+  expect(again.writes()).toEqual([]);
 });

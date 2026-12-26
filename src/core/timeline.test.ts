@@ -190,3 +190,14 @@ it("keeps a refused or failed write's note with its next step beside the error",
   ])[0]!.replies[0]!.calls;
   expect(calls).toMatchObject([{ outcome: "failed", error: "keystore: locked", note: next }]);
 });
+
+it("gh#283: a read and a successful refund in one reply give one task card under Posted", () => {
+  const timeline = buildTimeline([
+    user("Check the cancelled task.", 1),
+    fauxAssistantMessage([fauxToolCall("task_get", { task_id: task }, { id: "r1" }), fauxToolCall("escrow_refund", { task_id: task, attempt: 1 }, { id: "r2" })], { stopReason: "toolUse" }),
+    result("r1", "task_get", JSON.stringify({ task: { id: task } })),
+    result("r2", "escrow_refund", JSON.stringify({ action: "refund_submitted" })),
+  ]);
+  expect(timeline[0].replies[0].tasks).toHaveLength(1);
+  expect(consoleProjection().taskGroups({ timeline }).POSTED.map(({ id }) => id)).toEqual([task]);
+});
