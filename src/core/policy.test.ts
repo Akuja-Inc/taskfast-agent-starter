@@ -2253,12 +2253,15 @@ it("gh#284: a later call that confirms the refund settles the earlier write and 
     const { kit, done } = await refundAfterReopen([[tool === "task_cancel" ? cancelArgs : refundArgs, sent], ...later], tool);
     const other = await kit.peer();
     await listRow(kit, other.conversation.id, { kind: "uncertain", text: "held", at: DAY1, keys: [key] });
+    const unrelated = ["bond:x", `refund:${otherTask}:1`];
+    await kit.commit(async (tx) => { for (const held of unrelated) (await tx.doc(Policy)).actions[held] = { status: "uncertain", at: DAY1, amount: 0, day: "2026-06-20" }; });
     expect((await needsOf(kit))!.keys).toEqual([key]);
     await attempt(kit, next);
     expect((await kit.policy.snapshot()).actions[key]!.status).toBe("done");
     expect(await needsOf(kit)).toBeUndefined();
     expect(await needsOf(kit, other.conversation)).toBeUndefined();
     expect(await summaryOf(kit)).not.toContain(key);
+    for (const held of unrelated) expect((await kit.policy.snapshot()).actions[held]!.status).toBe("uncertain");
     done();
   }
 });
@@ -2286,10 +2289,12 @@ it("gh#284: a reply that does not confirm the refund keeps the warning", async (
 it("gh#284: an open question and other held keys stay, and a finished refund never runs again after a reopen", async () => {
   const key = `refund:${task}:1`;
   const { kit, done } = await refundAfterReopen([[refundArgs, unclear("execute")], [stateArgs, escrowState("already_refunded")], [refundArgs, sentRefund("already_refunded")]]);
-  const asked = await kit.peer(), mixed = await kit.peer();
+  const asked = await kit.peer(), mixed = await kit.peer(), stopped = await kit.peer();
+  await listRow(kit, stopped.conversation.id, { kind: "refused", text: `No room for task ${task}.`, at: DAY1, keys: [key, "task_approve:x"] });
   await listRow(kit, asked.conversation.id, { kind: "question", text: `What about ${task}?`, at: DAY1, keys: [key, "task_approve:x"] });
-  await listRow(kit, mixed.conversation.id, { kind: "uncertain", text: "about the refund", at: DAY1, keys: [key, "task_approve:x"] });
+  await listRow(kit, mixed.conversation.id, { kind: "uncertain", text: `about the refund of task ${task}`, at: DAY1, keys: [key, "task_approve:x"] });
   await attempt(kit, 2);
+  expect(await needsOf(kit, stopped.conversation)).toMatchObject({ kind: "refused", text: `No room for task ${task}.`, keys: ["task_approve:x"] });
   expect(await needsOf(kit, asked.conversation)).toMatchObject({ kind: "question", text: `What about ${task}?`, keys: ["task_approve:x"] });
   expect(await needsOf(kit, mixed.conversation)).toMatchObject({ kind: "uncertain", text: "A write in this conversation is uncertain and never retried.", keys: ["task_approve:x"] });
   done();
@@ -2298,4 +2303,47 @@ it("gh#284: an open question and other held keys stay, and a finished refund nev
   await again.policy.initialize();
   for (const n of [1, 2]) expect(await attempt(again, n)).toMatchObject({ skipped: "already done" });
   expect(again.writes()).toEqual([]);
+});
+
+const otherTask = "55555555-5555-4555-8555-555555555555";
+
+it("gh#284: confirming one task's refund keeps the hash and next step of another task's refund in the same conversation", async () => {
+  for (const order of [[task, otherTask], [otherTask, task]]) {
+    const tx = (id: string) => (id === task ? firstTx : secondTx);
+    const market = ledger([
+      ...order.map((id): [string[], CliResult] => [["escrow", "refund", "--", id], unclear("execute", tx(id))]),
+      [stateArgs, escrowState("already_refunded")], [refundArgs, sentRefund("already_refunded")],
+    ]);
+    const kit = await open({ respond: market.respond });
+    await kit.policy.initialize();
+    await listRow(kit);
+    for (const id of order) await kit.run("escrow_refund", { task_id: id, attempt: 1 });
+    const before = (await needsOf(kit))!.text;
+    await attempt(kit, 2);
+    const needs = (await needsOf(kit))!;
+    expect(needs.keys).toEqual([`refund:${otherTask}:1`]);
+    for (const part of [secondTx, `call escrow_refund with task_id ${otherTask} and attempt 2`]) expect(needs.text).toContain(part);
+    expect(needs.text).not.toContain(firstTx);
+    if (order[0] === task) expect(needs.text).toBe(before);
+    expect(market.unexpected).toEqual([]);
+    expect(market.expected).toEqual([]);
+  }
+});
+
+it("AGENTS.md, a limit or freeze refusal is a note on the calling conversation: a confirmed refund leaves it as it is", async () => {
+  const approve = ["task", "approve", "--", task];
+  const market = ledger([[refundArgs, unclear("execute")], [approve, { outcome: "uncertain", error: "timed out" }], [stateArgs, escrowState("already_refunded")], [refundArgs, sentRefund("already_refunded")]]);
+  const kit = await open({ respond: market.respond });
+  await kit.policy.initialize();
+  await listRow(kit);
+  await attempt(kit, 1);
+  await kit.run("task_approve", { task_id: task });
+  await kit.commit(async (tx) => { (await tx.doc(Operator)).frozen = true; });
+  await kit.run("post_task", { title: "Edit", description: "Copy edit it.", budget: "15.00", pickup_deadline_hours: 24 });
+  const refused = (await needsOf(kit))!;
+  expect(refused.kind).toBe("refused");
+  await attempt(kit, 2);
+  expect(await needsOf(kit)).toEqual({ ...refused, keys: [`approve:${task}`] });
+  expect(market.unexpected).toEqual([]);
+  expect(market.expected).toEqual([]);
 });

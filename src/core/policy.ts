@@ -94,7 +94,13 @@ const settledRefunds = (actions: Record<string, Action>, task: string) => Object
   .filter(([key, action]) => action.status === "uncertain" && !action.unresolved && (key === `cancel:${task}` || key.startsWith(`refund:${task}:`)))
   .map(([key]) => key);
 
-async function confirmRefunds(tx: Tx, keys: string[]): Promise<void> {
+function waitingText(keys: readonly string[], actions: Record<string, Action>, env: Runtime["env"]): string {
+  const open = keys.flatMap((key) => actions[key]?.unresolved ?? []);
+  const others = keys.filter((key) => !actions[key]?.unresolved);
+  return [...open.map((refund) => openText({ task: refund.task, open: refund, env, attempt: nextAttempt(actions, refund.task), sent: true })), ...(others.length ? [heldNotice(others, actions).text] : [])].join("\n");
+}
+
+async function confirmRefunds(tx: Tx, task: string, keys: string[], env: Runtime["env"]): Promise<void> {
   if (!keys.length) return;
   const { actions } = await tx.doc(Policy);
   const { open: rows } = await tx.doc(Conversations);
@@ -103,7 +109,7 @@ async function confirmRefunds(tx: Tx, keys: string[]): Promise<void> {
     for (const [id, row] of Object.entries(rows)) {
       if (!row.needs?.keys?.includes(key)) continue;
       await resolveNeed(tx, Number(id) as ConversationId, key);
-      if (row.needs?.keys && row.needs.kind !== "question") Object.assign(row.needs, heldNotice(row.needs.keys, actions));
+      if (row.needs?.keys && row.needs.kind === "uncertain" && row.needs.text.includes(task)) row.needs.text = waitingText(row.needs.keys, actions, env);
     }
   }
 }
@@ -161,7 +167,7 @@ export function marketplacePolicy(o: PolicyOptions) {
           }
         }
       }
-      await confirmRefunds(tx, state === "already_refunded" ? settledRefunds(actions, task) : paid ? [] : confirmed);
+      await confirmRefunds(tx, task, state === "already_refunded" ? settledRefunds(actions, task) : paid ? [] : confirmed, o.runtime.env);
     });
     return { chainId, reverted };
   }
@@ -410,7 +416,7 @@ export function marketplacePolicy(o: PolicyOptions) {
           if (sent.step) action.unresolved.step = sent.step;
         }
         if (sent.waited) action.reusable = true;
-        if (sent.confirmed) await confirmRefunds(tx, settledRefunds(state.actions, refunded!));
+        if (sent.confirmed) await confirmRefunds(tx, refunded!, settledRefunds(state.actions, refunded!), o.runtime.env);
         // A success or a plain refusal ends the funding record; only an unclear or not-sent try keeps it.
         if (action.funding && (outcome === "ok" || (outcome === "failed" && !sent.notSent))) delete action.funding;
         else if (action.funding && (sent.noSend || sent.notSent)) action.funding.noSend = true;
