@@ -876,8 +876,8 @@ function attention() {
         const payout = projection.payoutApprovalAlert(item.id);
         return el("div", { class: "card attn" },
           el("div", { class: "attn-head" }, el("span", { class: "sq warn" }, pict("exclaim", 16)), el("span", { class: "tag warn", text: "UNCERTAIN" }), el("strong", { class: "mono", text: item.id }),
-            attnActions(item.id, () => draftInto(payout ?? "The action " + item.id + " is uncertain and counted as spent. Read the current marketplace state, tell me whether it reached the server, and do not repeat the write."))),
-          el("div", { text: payout ?? money(item.amount) + " is counted as spent and the agent will not retry it. The command may or may not have reached the server." }), convLink(item.conversation));
+            attnActions(item.id, () => draftInto(payout ?? "The action " + item.id + " is uncertain and counted as spent. Read the current marketplace state, tell me whether it reached the server, and do not repeat the write" + (item.id.startsWith("escrow:") ? " unless its own reply says to" : "") + "."))),
+          el("div", { text: payout ?? money(item.amount) + " is counted as spent and the agent will not retry it" + (item.id.startsWith("escrow:") ? " without proof that no deposit was sent" : "") + ". The command may or may not have reached the server." }), convLink(item.conversation));
       }
       if (item.kind === "abandoned") return el("div", { class: "card attn" },
         el("div", { class: "attn-head" }, el("span", { class: "sq bad" }, pict("exclaim", 16)), el("span", { class: "tag bad", text: "ABANDONED" }), el("strong", { text: (item.event && item.event.event) || item.id }), el("span", { class: "small", text: " · " + item.attempts + " attempts failed" })),

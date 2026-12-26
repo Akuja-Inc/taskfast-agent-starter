@@ -227,3 +227,12 @@ it("names the first symlink in name order, not creation order, when counting ski
   listing.reversed = true;
   expect(() => countSkillFolders(dir)).toThrow(`${SKILLS_PATH}/a-link is a symlink`);
 });
+
+it("skills prompt (AGENTS.md, Skills are guidance): repeat escrow_sign only when its own reply says to, and no other uncertain write", () => {
+  const dir = agentDir();
+  skill(dir, "notes", "---\nname: notes\ndescription: Notes.\n---\n");
+  const prompt = skillsPrompt(loadSkills(dir));
+  expect(prompt).toContain("never repeat a write whose result was uncertain, and leave restarts, event polling and webhooks to the host. The one exception is escrow_sign: call it again when its own reply says to.");
+  expect(prompt).not.toContain("escrow_sign included");
+  expect(TOOLS.escrow_sign!.description).toContain("After an unclear result, call it again when its reply says to; the kit checks first and never sends a second deposit.");
+});

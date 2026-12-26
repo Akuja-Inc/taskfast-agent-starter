@@ -187,7 +187,11 @@ export function cliOutcome(stdout: string, failure: string | undefined, stderr =
   if (failure === undefined && envelope?.ok === true) return { outcome: "ok", data: envelope.data ?? null };
   const code = typeof envelope?.error?.code === "string" ? envelope.error.code : null;
   const message = redactClaimToken(typeof envelope?.error?.message === "string" ? envelope.error.message : (failure ?? stderr).slice(0, 500) || "taskfast gave no readable result");
-  const feeSent = envelope?.error?.partial?.operation === "fee_transfer";
+  const operation = envelope?.error?.partial?.operation;
+  // A partial that names money already on its way: a finalize refused after the escrow open landed is not a refusal.
+  const feeSent = operation === "fee_transfer" || operation === "escrow_open";
+  // `escrow sign` returns every approval error before it sends the open (escrow_v4.rs), so no deposit was sent.
+  const approvalOnly = operation === "token_approval" && invocation !== undefined && commandPath(invocation.args) === TOOLS.escrow_sign!.command;
   const outcome: Outcome = code && REFUSED.has(code) && !feeSent ? "failed" : "uncertain";
   const ids = envelope?.error?.sample_ids;
   const hash = envelope?.error?.partial?.signed_tx_hash;
@@ -196,9 +200,8 @@ export function cliOutcome(stdout: string, failure: string | undefined, stderr =
   const revert = code !== null && PLACED.has(code) && hash === undefined ? MINED_REVERT.exec(message) : null;
   const reverted = revert ? { tx: revert[2]!, step: revert[1] === "refund" ? "request" as const : "execute" as const } : undefined;
   const noSend = code !== null && PLACED.has(code) && hash === undefined && !/reverted on-chain|UNCONFIRMED/.test(message);
-  const operation = envelope?.error?.partial?.operation;
   const sentStep = !sentTx ? undefined : operation === "refund" ? "request" as const : operation === "execute_refund" ? "execute" as const : undefined;
   const uploadIncomplete = code === "upload_not_completed" && envelope?.error?.partial?.signed_tx_hash === undefined;
   const text = code ? `${code}: ${message}` : message;
-  return { outcome, error: signedTxHash ? `${text} (signed_tx_hash: ${signedTxHash})` : text, ...(signedTxHash ? { signedTxHash } : {}), ...(sentTx ? { sentTx } : {}), ...(sentStep ? { sentStep } : {}), ...(reverted ? { reverted } : {}), ...(noSend ? { noSend: true as const } : {}), ...(uploadIncomplete ? { uploadIncomplete: true as const } : {}), ...(Array.isArray(ids) ? { sampleIds: ids.filter((id): id is string => typeof id === "string") } : {}) };
+  return { outcome, error: signedTxHash ? `${text} (signed_tx_hash: ${signedTxHash})` : text, ...(signedTxHash ? { signedTxHash } : {}), ...(sentTx ? { sentTx } : {}), ...(sentStep ? { sentStep } : {}), ...(reverted ? { reverted } : {}), ...(noSend ? { noSend: true as const } : {}), ...(approvalOnly ? { notSent: true as const } : {}), ...(uploadIncomplete ? { uploadIncomplete: true as const } : {}), ...(Array.isArray(ids) ? { sampleIds: ids.filter((id): id is string => typeof id === "string") } : {}) };
 }

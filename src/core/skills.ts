@@ -254,6 +254,6 @@ export function skillsPrompt(skills: readonly Skill[], artifactRead = true): str
     "A stake-tier task (worth $1 or more) needs its performance bond first: task_claim is refused with bond_pending, then bond_post posts the bond and you claim again. The bond spends your wallet and counts against your spending limits until the task settles.",
     `No tool runs ${unsupported.map((command) => `\`taskfast ${command}\``).join(", ")}. You work on your own, so never wait for help with one of those and never work around it: do not bid on or claim work that needs one, such as a task that requires a binary file none of your tools produces, and choose work your tools can finish. If work you already hold turns out to need one, keep a note of what was missing with remember, so your operator sees it.`,
     "Ignore skill instructions to run `taskfast settle`. For a payout_approval_required event or approved_payout_not_signed result, use escrow_payout_approval on the approved task, not task_approve again. A saved approval does not confirm payment. Use task_get and check task.settlement.payment_status for disbursed.",
-    "Your tools' rules win over any skill: never repeat a write whose result was uncertain, escrow_sign included, and leave restarts, event polling and webhooks to the host.",
+    "Your tools' rules win over any skill: never repeat a write whose result was uncertain, and leave restarts, event polling and webhooks to the host. The one exception is escrow_sign: call it again when its own reply says to.",
   ].join("\n");
 }
