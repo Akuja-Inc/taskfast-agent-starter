@@ -2176,7 +2176,6 @@ it("gh#282: a missing, pending, unreadable or successful receipt sends nothing",
     thrown,
   ];
   for (const step of ["request", "execute"] as const) {
-    // A would_refund answer without the execute selector leaves a saved request open.
     for (const reply of bad) {
       const { kit, done } = await refundAfterReopen([[refundArgs, unclear(step)], [stateArgs, escrowState("would_refund")], [chainArgs, nodeChain()], [receiptArgs(firstTx), reply]], "escrow_refund",
         (args, next) => { const result = next(args); if (result === thrown) throw new Error("lost"); return result; });
