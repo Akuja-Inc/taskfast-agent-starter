@@ -101,7 +101,7 @@ export function consoleProjection() {
       for (const call of reply.calls) if (call.outcome !== "pending") for (const id of callTaskIds(call)) {
         const first = reply.tasks.find((ref) => ref.id === id);
         if (call.name === repair) add(id, repair);
-        else if (first?.via === call.name) place(first);
+        else if (first?.via === call.name || (call.name === "escrow_refund" && call.outcome === "ok")) place({ id, via: call.name });
       }
       reply.tasks.forEach(place);
     }

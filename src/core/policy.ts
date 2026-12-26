@@ -4,7 +4,7 @@ import { runCli, stageArtifacts, type CliResult, type Command, type Outcome } fr
 import { agentDirectory } from "./folder.js";
 import { clearOwnUploads, resolveArtifacts, type ResolvedFile } from "./artifacts.js";
 import { moneyPreflight, withOptions, reserve, recheck, settle, release, fund, today, type Action, type Ledger, type Sample } from "./money.js";
-import { nextAttempt, noteFor, openText, skippedNote } from "./refund.js";
+import { minedRevert, nextAttempt, noteFor, openText, revertedText, skippedNote, type Reverted } from "./refund.js";
 import { payoutPaymentCheck, payoutResult, payoutTaskFromKey, payoutUncertain } from "./payout-approval.js";
 import { addNote, noteReads, removeNote } from "./notes.js";
 import { Conversations, Route, resolveNeed, setNeeds, stampBackground, type JobStart } from "./conversation-list.js";
@@ -12,6 +12,7 @@ import { FROZEN, Operator } from "./operator.js";
 import { askOptions, prepare, UUID } from "./tools.js";
 import type { Json, Limits, Runtime } from "./types.js";
 import { bidRefusal, planning, readBidFunds, readWallet, settlement } from "./wallet.js";
+import type { WalletRead } from "./wallet-quote.js";
 import { FUNDING_UNCERTAIN, MAX_TRIES, escrowText, fundingNote, fundingState, heldNotice, nextCall, stuckText } from "./funding.js";
 
 const SAMPLE_LIFE_MS = 23 * 3600_000;
@@ -87,6 +88,31 @@ const openRefunds = (actions: Record<string, Action>, task: string) => Object.va
 const refundTool = (spec: { refunds?: "request" | "step" }) => (spec.refunds === "request" ? "task_cancel" as const : "escrow_refund" as const);
 
 const EXECUTE_REFUND = "0xe1dca587";
+const REFUND_CONFIRMED = new Set<unknown>(["refund_submitted", "refund_already_requested", "execute_refund_submitted", "already_refunded"]);
+
+const settledRefunds = (actions: Record<string, Action>, task: string) => Object.entries(actions)
+  .filter(([key, action]) => action.status === "uncertain" && !action.unresolved && (key === `cancel:${task}` || key.startsWith(`refund:${task}:`)))
+  .map(([key]) => key);
+
+function waitingText(keys: readonly string[], actions: Record<string, Action>, env: Runtime["env"]): string {
+  const open = keys.flatMap((key) => actions[key]?.unresolved ?? []);
+  const others = keys.filter((key) => !actions[key]?.unresolved);
+  return [...open.map((refund) => openText({ task: refund.task, open: refund, env, attempt: nextAttempt(actions, refund.task), sent: true })), ...(others.length ? [heldNotice(others, actions).text] : [])].join("\n");
+}
+
+async function confirmRefunds(tx: Tx, task: string, keys: string[], env: Runtime["env"]): Promise<void> {
+  if (!keys.length) return;
+  const { actions } = await tx.doc(Policy);
+  const { open: rows } = await tx.doc(Conversations);
+  for (const key of keys) {
+    actions[key]!.status = "done";
+    for (const [id, row] of Object.entries(rows)) {
+      if (!row.needs?.keys?.includes(key)) continue;
+      await resolveNeed(tx, Number(id) as ConversationId, key);
+      if (row.needs?.keys && row.needs.kind === "uncertain" && row.needs.text.includes(task)) row.needs.text = waitingText(row.needs.keys, actions, env);
+    }
+  }
+}
 
 export const READ_LIMIT = 4;
 
@@ -107,21 +133,43 @@ export function marketplacePolicy(o: PolicyOptions) {
     reading++;
     try { return await work(); } finally { reading--; waiting.shift()?.(); }
   }
-  async function readRefundState(task: string): Promise<unknown> {
-    if (!openRefunds((await snapshot()).actions, task).some(({ unresolved }) => unresolved!.tx && unresolved!.step)) return;
-    const result = await command(o.runtime, ["escrow", "refund", "--dry-run", "--", task]);
+  async function readRefundState(task: string, read: WalletRead): Promise<{ chainId?: unknown; reverted?: Reverted }> {
+    const unchecked = openRefunds((await snapshot()).actions, task).filter(({ unresolved }) => unresolved!.tx && unresolved!.step);
+    if (!unchecked.length) return {};
+    const result = await read(["escrow", "refund", "--dry-run", "--", task]);
     const data = result.outcome === "ok" ? result.data as { action?: unknown; chain_id?: unknown; calldata?: unknown } | null : null;
-    const state = data?.action;
+    const state = data?.action, chainId = data?.chain_id;
     const requested = state === "waiting" || (state === "would_refund" && typeof data?.calldata === "string" && data.calldata.startsWith(EXECUTE_REFUND));
     const paid = state === "already_refunded" || state === "refund_not_pending";
-    if (!paid && !requested) return data?.chain_id;
+    const landed = (step: string) => paid || (requested && step === "request");
+    let reverted: Reverted | undefined;
+    if ((state === "waiting" || state === "would_refund") && typeof chainId === "number") {
+      const open = unchecked.find(({ unresolved }) => !landed(unresolved!.step!))?.unresolved;
+      if (open && await minedRevert(read, chainId, open.tx!)) reverted = { tx: open.tx!, step: open.step! };
+    }
+    if (!paid && !requested && !reverted) return { chainId };
     await commit(async (tx) => {
-      for (const action of openRefunds((await tx.doc(Policy)).actions, task)) {
-        const { tx: sent, step } = action.unresolved!;
-        if (sent && step && (paid || step === "request")) delete action.unresolved;
+      const { actions } = await tx.doc(Policy);
+      const confirmed: string[] = [];
+      for (const [key, action] of Object.entries(actions)) {
+        const open = action.unresolved;
+        if (open?.task !== task || !open.tx || !open.step) continue;
+        if (landed(open.step)) { delete action.unresolved; confirmed.push(key); }
+        else if (open.tx === reverted?.tx) {
+          delete action.unresolved;
+          const tool = key.startsWith("cancel:") ? "task_cancel" as const : "escrow_refund" as const;
+          const why = noteFor({ tool, task, attempt: 1, next: nextAttempt(actions, task), outcome: "uncertain", reverted, env: o.runtime.env, chainId })!;
+          const index = await tx.doc(Conversations);
+          for (const row of Object.values(index.open)) {
+            if (row.needs?.kind !== "uncertain" || !row.needs.keys?.includes(key) || !row.needs.text.includes(reverted.tx)) continue;
+            row.needs.text = `${tool}: ${why}`;
+            index.revision++;
+          }
+        }
       }
+      await confirmRefunds(tx, task, state === "already_refunded" ? settledRefunds(actions, task) : paid ? [] : confirmed, o.runtime.env);
     });
-    return data?.chain_id;
+    return { chainId, reverted };
   }
   async function snapshot() {
     const state = await o.read.snapshot(Policy, context);
@@ -306,7 +354,7 @@ export function marketplacePolicy(o: PolicyOptions) {
         if (cleared) return { refused: cleared };
       }
       const read = (args: string[]) => command(o.runtime, args);
-      const chainId = refunded ? await readRefundState(refunded) : undefined;
+      const { chainId, reverted: earlier }: { chainId?: unknown; reverted?: Reverted } = refunded ? await readRefundState(refunded, walletRead) : {};
       let dispatchArgs = args.map((arg) => (arg.startsWith("--sample=") && Object.hasOwn(kept, arg.slice(9)) ? `--sample-id=${kept[arg.slice(9)]!.id}` : arg));
       let amount = 0;
       if (spec.kind === "money") {
@@ -357,7 +405,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       if (refusal !== null) return refusal;
       // From here the amount is counted. Any exit before dispatch, such as an abort or a
       // commit Pi revoked, leaves the action uncertain and spent, never `reserved`.
-      const settleWith = (outcome: Outcome, samples?: Record<string, Sample>, sent: { done?: boolean; noSend?: boolean; notSent?: boolean; tx?: string; step?: "request" | "execute"; waited?: boolean; error?: string; note?: string; reverted?: CliResult["reverted"] } = {}) => o.conversation.commit(async (tx) => {
+      const settleWith = (outcome: Outcome, samples?: Record<string, Sample>, sent: { done?: boolean; noSend?: boolean; notSent?: boolean; tx?: string; step?: "request" | "execute"; waited?: boolean; confirmed?: boolean; error?: string; note?: string; reverted?: CliResult["reverted"] } = {}) => o.conversation.commit(async (tx) => {
         const at = now().toISOString();
         const state = await tx.doc(Policy);
         settle(state, key, outcome, at, samples);
@@ -368,6 +416,7 @@ export function marketplacePolicy(o: PolicyOptions) {
           if (sent.step) action.unresolved.step = sent.step;
         }
         if (sent.waited) action.reusable = true;
+        if (sent.confirmed) await confirmRefunds(tx, refunded!, settledRefunds(state.actions, refunded!), o.runtime.env);
         // A success or a plain refusal ends the funding record; only an unclear or not-sent try keeps it.
         if (action.funding && (outcome === "ok" || (outcome === "failed" && !sent.notSent))) delete action.funding;
         else if (action.funding && (sent.noSend || sent.notSent)) action.funding.noSend = true;
@@ -424,7 +473,8 @@ export function marketplacePolicy(o: PolicyOptions) {
       const sent = result.sentTx
         ? { tx: result.sentTx, step: result.sentStep }
         : { done: result.outcome !== "uncertain" || result.noSend === true || result.reverted !== undefined, waited: spec.refunds === "step" && result.outcome === "ok" && (result.data as { action?: unknown } | null)?.action === "waiting" };
-      await settleWith(outcome, { ...kept, ...Object.fromEntries(fresh.slice(0, ids.length).map((file, n) => [file.path, { id: ids[n]!, until }])) }, { ...sent, error: result.error, reverted: result.reverted, noSend: result.noSend, notSent: result.notSent });
+      const confirmed = spec.refunds === "step" && result.outcome === "ok" && REFUND_CONFIRMED.has((result.data as { action?: unknown } | null)?.action);
+      await settleWith(outcome, { ...kept, ...Object.fromEntries(fresh.slice(0, ids.length).map((file, n) => [file.path, { id: ids[n]!, until }])) }, { ...sent, confirmed, error: result.error, reverted: result.reverted, noSend: result.noSend, notSent: result.notSent });
       if (refunded) {
         const { actions } = await snapshot();
         const open = actions[key]!.unresolved;
@@ -433,7 +483,8 @@ export function marketplacePolicy(o: PolicyOptions) {
           ? openText({ task: refunded, open, env: o.runtime.env, attempt: next, sent: true })
           : noteFor({ tool: refundTool(spec), task: refunded, attempt, next, outcome, data: result.data, error: result.error, reverted: result.reverted, env: o.runtime.env, chainId });
         const body = outcome === "ok" ? result.data ?? {} : { [outcome]: result.error ?? "" };
-        return note && typeof body === "object" && !Array.isArray(body) ? { ...body, note } : body;
+        const told = note && earlier ? `Earlier: ${revertedText(earlier, chainId)} This call: ${note}` : note;
+        return told && typeof body === "object" && !Array.isArray(body) ? { ...body, note: told } : body;
       }
       if (outcome !== "ok") {
         const funding = escrow ? (await snapshot()).actions[key]! : undefined;

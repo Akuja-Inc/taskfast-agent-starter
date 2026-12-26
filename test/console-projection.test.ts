@@ -141,14 +141,26 @@ it("docs/payout-approval-posted: a repair still counts behind a refund card", ()
   expect(projection.taskGroups({ timeline })).toEqual({ POSTED: [{ id: payoutTask, via: "escrow_payout_approval" }], BIDDING: [], "WORKING ON": [] });
 });
 
-it("docs/payout-approval-posted: refund grouping without a repair stays first-tool-only", () => {
+it("docs/refund-posted: a successful refund without a repair is listed under Posted in both orders", () => {
   for (const reverse of [false, true]) {
     const timeline = payoutPostedFixture("escrow_refund", { reverse, refundOnly: true });
     expect(timeline[0].replies[0].tasks).toEqual([{ id: payoutTask, via: reverse ? "escrow_refund" : "task_get" }]);
-    expect(projection.taskGroups({ timeline })).toEqual({
-      POSTED: reverse ? [{ id: payoutTask, via: "escrow_refund" }] : [], BIDDING: [], "WORKING ON": [],
-    });
+    expect(projection.taskGroups({ timeline }).POSTED).toEqual([{ id: payoutTask, via: "escrow_refund" }]);
   }
+});
+
+const readThen = (name: string, body?: object) => [["task_get", { task: { id: payoutTask } }], [name, body]] as const;
+
+it("gh#283: a task read and then refunded in one reply is listed once under Posted in every client", () => {
+  const refunded = readThen("escrow_refund", { action: "refund_submitted" });
+  expect(postedEverywhere(payoutTimeline(refunded))).toEqual(Array(3).fill([payoutTask]));
+  expect(postedEverywhere(payoutTimeline([...refunded, post(later)]))).toEqual(Array(3).fill([payoutTask, later]));
+});
+
+it("gh#283: a pending or failed refund and any other write after a read keep their old groups", () => {
+  const cases = [readThen("escrow_refund"), readThen("escrow_refund", { failed: "No." }), readThen("escrow_refund", { uncertain: "Lost." }),
+    readThen("escrow_sign", { status: "ok" }), readThen("task_approve", { status: "ok" }), readThen("bond_post", { status: "ok" })];
+  for (const calls of cases) expect(projection.taskGroups({ timeline: payoutTimeline(calls) }), calls[1][0]).toEqual({ POSTED: [], BIDDING: [], "WORKING ON": [] });
 });
 
 it("keys turns by their input id and replies by id plus first call, or by place", () => {

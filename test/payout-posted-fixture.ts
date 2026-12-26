@@ -43,7 +43,7 @@ export function payoutGroupingLayouts(row: GroupingCase) {
   return [false, true].flatMap((separate) => [false, true].map((reverse) => ({
     label: `separate=${separate}, reverse=${reverse}`,
     timeline: payoutTimeline(calls, { separate, reverse }),
-    groups: { POSTED: pendingRepair ? row.posted : refundOnly && !separate && !reverse ? 0 : 1, BIDDING: row.bidding, "WORKING ON": row.working },
+    groups: { POSTED: pendingRepair ? row.posted : 1, BIDDING: row.bidding, "WORKING ON": row.working },
   })));
 }
 

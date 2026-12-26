@@ -32,13 +32,15 @@ export async function readQuote(read: WalletRead, target: BidTarget): Promise<Qu
   return { chain, poster, token, deposit, debit };
 }
 
+export async function onChain(read: WalletRead, chain: number): Promise<boolean> {
+  const reply = await read(["cast", "rpc", "--", "eth_chainId"]);
+  const node = record(reply.data);
+  return reply.outcome === "ok" && node?.method === "eth_chainId" && typeof node.result === "string" &&
+    /^0x[0-9a-fA-F]{1,16}$/.test(node.result) && node.result.trim() === node.result && BigInt(node.result) === BigInt(chain);
+}
+
 export async function quotedCash(read: WalletRead, quote: Quote): Promise<bigint | string> {
-  const chainResult = await read(["cast", "rpc", "--", "eth_chainId"]);
-  const chain = record(chainResult.data);
-  if (chainResult.outcome !== "ok" || chain?.method !== "eth_chainId" || typeof chain.result !== "string" ||
-      !/^0x[0-9a-fA-F]{1,16}$/.test(chain.result) || chain.result.trim() !== chain.result || BigInt(chain.result) !== BigInt(quote.chain)) {
-    return "Could not verify the wallet balance on the bid's quoted chain. Check the settlement venue before accepting.";
-  }
+  if (!(await onChain(read, quote.chain))) return "Could not verify the wallet balance on the bid's quoted chain. Check the settlement venue before accepting.";
   const reply = await read(["cast", "call", "--", quote.token, BALANCE_OF, quote.poster]);
   const balance = record(reply.data);
   const amount = Array.isArray(balance?.decoded) && balance.decoded.length === 1 ? units(balance.decoded[0]) : undefined;

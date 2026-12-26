@@ -3495,3 +3495,46 @@ it("shows the next step on a failed refund card when the model writes no text af
   expect(page.app.textContent).toContain("keystore: locked");
   expect(page.app.textContent).toContain(next);
 });
+
+it("gh#284: the page and the terminal show no refund warning after the refund is confirmed", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "refund-cleared-"));
+  const spec = { ...parseAgentSpec(example("brisk-poster")), model: "faux:test" };
+  const faux = fauxProvider({ models: [{ id: "test" }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const expected: Array<[string[], CliResult]> = [
+    [["me"], { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } }],
+    [["escrow", "refund", "--", payoutTask], { outcome: "uncertain", error: "server: receipt not seen", sentTx: `0x${"cd".repeat(32)}`, sentStep: "execute" }],
+    [["escrow", "refund", "--dry-run", "--", payoutTask], { outcome: "ok", data: { action: "already_refunded" } }],
+    [["escrow", "refund", "--", payoutTask], { outcome: "ok", data: { action: "already_refunded" } }],
+  ];
+  let agent: MarketplaceAgent | undefined;
+  try {
+    agent = await openMarketplaceAgent({ storePath: join(dir, "state.sqlite"), runtime: { env: "local", configPath: join(dir, "config.json") }, spec, models,
+      command: async (_runtime, argv) => {
+        const next = expected.shift();
+        return next && JSON.stringify(next[0]) === JSON.stringify(argv) ? next[1] : { outcome: "failed", error: `validation: unexpected ${argv.join(" ")}` };
+      },
+    });
+    const refund = async (attempt: number) => {
+      faux.setResponses([fauxAssistantMessage([fauxToolCall("escrow_refund", { task_id: payoutTask, attempt }, { id: `c${attempt}` })], { stopReason: "toolUse" }), fauxAssistantMessage("Done.")]);
+      await agent!.operator.message({ requestId: `refund-${attempt}`, text: "Get the deposit back." });
+      await agent!.waitForIdle();
+    };
+    const shown = async () => {
+      const live = await view("local", { id: "shop", spec, agent: agent! });
+      const page = bootPage();
+      page.setView(live);
+      page.render();
+      return { cards: page.app.querySelectorAll(".card.attn").length, alerts: screen(live, 120).attention.length, needs: live.conversations.counts.needs };
+    };
+    await refund(1);
+    expect(await shown()).toEqual({ cards: 2, alerts: 1, needs: 1 });
+    await refund(2);
+    expect(expected).toEqual([]);
+    expect(await shown()).toEqual({ cards: 0, alerts: 0, needs: 0 });
+  } finally {
+    await agent?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
