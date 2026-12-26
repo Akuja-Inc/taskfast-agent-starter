@@ -2269,6 +2269,7 @@ it("gh#284: a reply that does not confirm the refund keeps the warning", async (
   const cases: Array<[tool: "task_cancel" | "escrow_refund", sent: CliResult, later: Array<[string[], CliResult]>, next: number]> = [
     ["escrow_refund", unclear("execute"), [...revertReads("waiting"), [refundArgs, sentRefund("waiting")]], 2],
     ["task_cancel", cancelled, [[refundArgs, sentRefund("refund_not_pending")]], 1],
+    ["escrow_refund", unclear("execute"), [[stateArgs, escrowState("refund_not_pending")], [refundArgs, sentRefund("refund_not_pending")]], 2],
     ["task_cancel", cancelled, [[refundArgs, { outcome: "failed", error: "keystore: locked", noSend: true }]], 1],
     ["escrow_refund", { outcome: "uncertain", error: "timed out" }, [], 2],
   ];

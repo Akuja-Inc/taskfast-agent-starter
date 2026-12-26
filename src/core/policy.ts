@@ -163,7 +163,7 @@ export function marketplacePolicy(o: PolicyOptions) {
           }
         }
       }
-      await confirmRefunds(tx, paid ? settledRefunds(actions, task) : confirmed);
+      await confirmRefunds(tx, state === "already_refunded" ? settledRefunds(actions, task) : paid ? [] : confirmed);
     });
     return { chainId, reverted };
   }
