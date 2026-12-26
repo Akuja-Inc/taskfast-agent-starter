@@ -90,7 +90,6 @@ const refundTool = (spec: { refunds?: "request" | "step" }) => (spec.refunds ===
 const EXECUTE_REFUND = "0xe1dca587";
 const REFUND_CONFIRMED = new Set<unknown>(["refund_submitted", "refund_already_requested", "execute_refund_submitted", "already_refunded"]);
 
-// The uncertain cancels and refunds of a task that no longer have a transaction to check.
 const settledRefunds = (actions: Record<string, Action>, task: string) => Object.entries(actions)
   .filter(([key, action]) => action.status === "uncertain" && !action.unresolved && (key === `cancel:${task}` || key.startsWith(`refund:${task}:`)))
   .map(([key]) => key);
@@ -104,7 +103,6 @@ async function confirmRefunds(tx: Tx, keys: string[]): Promise<void> {
     for (const [id, row] of Object.entries(rows)) {
       if (!row.needs?.keys?.includes(key)) continue;
       await resolveNeed(tx, Number(id) as ConversationId, key);
-      // A question keeps its text. Any other note must stop naming the finished refund.
       if (row.needs?.keys && row.needs.kind !== "question") Object.assign(row.needs, heldNotice(row.needs.keys, actions));
     }
   }

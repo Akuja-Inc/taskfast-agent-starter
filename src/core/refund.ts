@@ -20,7 +20,6 @@ const call = (task: string, attempt: number) => `call escrow_refund with task_id
 const explorer = (chainId: unknown, tx: string) => (chainId === MODERATO ? ` (https://explore.testnet.tempo.xyz/tx/${tx})` : "");
 const read = (task: string, env: Env) => `\`taskfast --env ${env} task get -- ${task}\` in the agent folder (it sends nothing) and read data.refund`;
 
-// The receipt answers only for the node's own chain, so another chain is never read.
 export async function minedRevert(read: WalletRead, chainId: number, tx: string): Promise<boolean> {
   if (!Number.isSafeInteger(chainId) || !(await onChain(read, chainId))) return false;
   const reply = await read(["cast", "rpc", "--", "eth_getTransactionReceipt", JSON.stringify([tx])]);
