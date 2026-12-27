@@ -446,6 +446,25 @@ it("conversations (plan 7.10): a crash after the opening input is submitted and 
   expect(userText(await second.agent.transcript(20, id as never)).split("Look at today's bids.").length - 1).toBe(1);
 });
 
+it("conversations (AGENTS.md, the console API): deduplicate the last 24 hours across UTC months before counting or searching", async () => {
+  let at = new Date("2026-06-01T00:00:00.000Z");
+  const { agent, calls } = await kit({ now: () => at });
+  at = new Date("2026-07-01T10:00:00.000Z");
+  const earlier = { id: 9000, kind: "job", title: "Previous title", createdAt: "2026-06-10T12:00:00.000Z", doneAt: "2026-06-30T22:00:00.000Z", taskId: TASK } as const;
+  const latest = { ...earlier, title: "Current title", doneAt: "2026-07-01T06:00:00.000Z" };
+  await agent.conversation.commit(async (tx) => {
+    (await tx.doc(Done, "2026-06", "")).items.push(earlier);
+    (await tx.doc(Done, "2026-07", "")).items.push(latest);
+  }, context);
+  expect((await agent.conversations.overview()).counts.doneToday).toBe(1);
+  const page = await agent.conversations.page({ section: "done", q: "title" });
+  expect(page.rows.map((row) => [row.id, row.title, row.done?.at])).toEqual([[latest.id, latest.title, latest.doneAt]]);
+  expect(page.counts).toMatchObject({ doneToday: 1, doneEarlier: 0 });
+  const oldSearch = await agent.conversations.page({ section: "done", q: "previous" });
+  expect(oldSearch.rows).toEqual([]);
+  expect(calls).toEqual([["me"]]);
+}, 20_000);
+
 it("conversations (plan 7.2: a past month never changes): the second list page reads only this month and last month, and keeps the older counts", async () => {
   const read: string[] = [];
   const months: Record<string, { id: number; kind: "job"; title: string; createdAt: string; doneAt: string }[]> = {};

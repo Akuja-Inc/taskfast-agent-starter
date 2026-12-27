@@ -89,6 +89,11 @@ const taskKey = `task:${TASK}`;
 const taskGet = ["task", "get", "--", TASK];
 const bidCreate = ["bid", "create", "--price=40.00", "--", TASK];
 const taskClaim = ["task", "claim", "--", TASK];
+const deferred = () => {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+};
 const quietPing = async (k: Kit) => {
   k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
   await k.agent.ping();
@@ -1241,6 +1246,136 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
     expect(unexpected).toEqual([]);
   }, 20_000);
 
+  it.each(["before the poll", "during the task read"])("a stale bid stays open for a turn started %s (AGENTS.md, an operator question)", async (timing) => {
+    const readGate = deferred();
+    const started = deferred();
+    const model = deferred();
+    let holdRead = false;
+    const { command, unexpected } = exactJobCli(async () => {
+      if (holdRead) await readGate.promise;
+      return unassigned();
+    });
+    const { k, clock, job } = await staleBid({ command });
+    await quietPing(k);
+    clock.at += DAY;
+    expect(await send(k, { event: "message_received", task_id: TASK })).toBe(job.id);
+    clock.at += 8 * DAY;
+    holdRead = true;
+    const question = "Should I withdraw the bid?";
+    k.faux.setResponses([async () => {
+      started.resolve();
+      await model.promise;
+      return fauxAssistantMessage([fauxToolCall("ask_operator", { question })], { stopReason: "toolUse" });
+    }, fauxAssistantMessage("Nothing to do.")]);
+    const start = async () => {
+      await k.agent.operator.message({ requestId: "question-on-stale-bid", text: "Review this bid.", conversation: job.id });
+      await started.promise;
+      expect(await jobRow(k)).toMatchObject({ id: job.id, state: "running", jobState: "bid placed" });
+    };
+    let poll: Promise<void> | undefined;
+    try {
+      if (timing === "before the poll") await start();
+      poll = k.agent.ping();
+      if (timing === "during the task read") {
+        await vi.waitFor(() => expect(reads(k)).toEqual([taskGet, taskGet]));
+        await start();
+      }
+      readGate.resolve();
+      await poll;
+      k.faux.setResponses([fauxAssistantMessage("Waiting.")]);
+    } finally {
+      readGate.resolve();
+      model.resolve();
+      await poll;
+      await k.agent.waitForIdle();
+    }
+    expect((await k.agent.conversations.overview()).needs).toContainEqual(expect.objectContaining({ id: job.id, needs: expect.objectContaining({ kind: "question", text: question }) }));
+    expect((await k.agent.conversations.page({ section: "done" })).rows.filter((row) => row.id === job.id)).toHaveLength(1);
+    expect(unexpected).toEqual([]);
+  }, 20_000);
+
+  it.each(["operator message", "notice"])("a stale close leaves an admitted %s on the job (AGENTS.md, ACK means durable admission)", async (input) => {
+    const readGate = deferred();
+    const { command, unexpected } = exactJobCli(async () => { await readGate.promise; return unassigned(); });
+    const { k, job } = await staleBid({ command });
+    const poll = k.agent.ping();
+    try {
+      await vi.waitFor(() => expect(reads(k)).toEqual([taskGet]));
+      await k.agent.operator.setPaused(true);
+      if (input === "operator message") {
+        await k.agent.operator.message({ requestId: "buffered-on-stale-bid", text: "Review this bid.", conversation: job.id });
+        expect(await k.agent.operator.queued()).toMatchObject([{ requestId: "buffered-on-stale-bid", conversation: job.id }]);
+      } else {
+        await k.agent.deliver({ event_id: "admitted-on-stale-bid", event: "message_received", task_id: TASK });
+        expect((await k.agent.operator.events())["event:admitted-on-stale-bid"]).toMatchObject({ kind: "admitted" });
+      }
+    } finally {
+      readGate.resolve();
+      await poll;
+    }
+    expect(await jobRow(k)).toMatchObject({ id: job.id, jobState: "bid placed" });
+    expect((await k.agent.conversations.page({ section: "done" })).rows).toEqual([]);
+    expect(k.calls).toEqual([["me"], bidCreate, taskGet]);
+    expect(unexpected).toEqual([]);
+  }, 20_000);
+
+  it.each(["2026-06-10T12:00:00Z", "2026-08-01T12:00:00Z"])("Done lists and counts only the newest close, reopened %s (AGENTS.md, an event belongs to one conversation)", async (reopened) => {
+    const { command, unexpected } = exactJobCli();
+    const { k, clock, job } = await staleBid({ command });
+    k.faux.setResponses([fauxAssistantMessage([fauxToolCall("ask_operator", { question: "What should I check next?" })], { stopReason: "toolUse" }), fauxAssistantMessage("Waiting.")]);
+    await k.agent.ping();
+    await k.agent.waitForIdle();
+    expect((await rows(k)).find((row) => row.kind === "background")?.needs?.kind).toBe("question");
+    const firstAt = new Date(clock.at).toISOString();
+    const first = JSON.parse(await archive(k, "2026-06")).items;
+    expect(first).toMatchObject([{ id: job.id, doneAt: firstAt }]);
+    clock.at = Date.parse(reopened);
+    expect(await send(k, { event: "message_received", task_id: TASK })).toBe(job.id);
+    clock.at += 8 * DAY;
+    expect((await k.agent.conversations.page({ section: "done" })).counts).toMatchObject({ doneToday: 0, doneEarlier: 1 });
+    await quietPing(k);
+    const lastAt = new Date(clock.at).toISOString();
+    const month = lastAt.slice(0, 7);
+    const latest = JSON.parse(await archive(k, month)).items;
+    expect(latest.at(-1)).toMatchObject({ id: job.id, doneAt: lastAt });
+    expect(JSON.parse(await archive(k, "2026-06")).items.slice(0, 1)).toEqual(first);
+    expect(latest).toHaveLength(month === "2026-06" ? 2 : 1);
+    expect(await k.agent.conversations.find(job.id)).toMatchObject({ id: job.id, done: { at: lastAt } });
+    expect((await k.agent.conversations.overview()).counts.doneToday).toBe(1);
+    const page = await k.agent.conversations.page({ section: "done", q: TASK });
+    expect(page.rows.map((row) => [row.id, row.done?.at])).toEqual([[job.id, lastAt]]);
+    expect(page.counts).toMatchObject({ doneToday: 1, doneEarlier: 0 });
+    const next = await k.agent.conversations.page({ section: "done", cursor: `${lastAt}|${job.id}` });
+    expect(next.rows).toEqual([]);
+    clock.at += DAY + 1000;
+    expect((await k.agent.conversations.page({ section: "active" })).counts).toMatchObject({ doneToday: 0, doneEarlier: 1 });
+    expect(k.calls).toEqual([["me"], bidCreate, taskGet, taskGet]);
+    expect(unexpected).toEqual([]);
+  }, 20_000);
+
+  it("a neutral notice during a stale read refreshes only the bid activity (AGENTS.md, an event belongs to one conversation)", async () => {
+    const readGate = deferred();
+    const { command, unexpected } = exactJobCli(async () => { await readGate.promise; return unassigned(); });
+    const { k, clock, job } = await staleBid({ command });
+    const poll = k.agent.ping();
+    try {
+      await vi.waitFor(() => expect(reads(k)).toEqual([taskGet]));
+      clock.at += 1000;
+      expect(await send(k, { event_id: "neutral-during-stale-read", event: "message_received", task_id: TASK })).toBe(job.id);
+      await k.agent.recover();
+      expect((await k.agent.operator.events())["event:neutral-during-stale-read"]).toMatchObject({ kind: "done", conversation: job.id });
+    } finally {
+      k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
+      readGate.resolve();
+      await poll;
+      await k.agent.waitForIdle();
+    }
+    expect(await jobRow(k)).toMatchObject({ id: job.id, side: "work", jobState: "bid placed", jobStateAt: job.jobStateAt, activityAt: new Date(clock.at).toISOString() });
+    expect((await k.agent.conversations.page({ section: "done" })).rows).toEqual([]);
+    expect(k.calls).toEqual([["me"], bidCreate, taskGet]);
+    expect(unexpected).toEqual([]);
+  }, 20_000);
+
   it("a stale close and a notice keep the same job in either order", async () => {
     for (const closeFirst of [false, true]) {
       let release!: () => void;
@@ -1326,9 +1461,9 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
 
 describe("conversations.keepDays hides finished conversations (plan 7.11)", () => {
   const MONTH = 30 * DAY;
-  async function closed(keepDays?: number) {
+  async function closed(keepDays?: number, command: (args: string[]) => Promise<CliResult> = unassigned) {
     const clock = { at: Date.parse("2026-06-01T12:00:00Z") };
-    const k = await kit({ clock, keepDays, command: unassigned });
+    const k = await kit({ clock, keepDays, command });
     await placeBid(k);
     const job = (await jobRow(k))!;
     clock.at += 8 * DAY;
@@ -1368,7 +1503,9 @@ describe("conversations.keepDays hides finished conversations (plan 7.11)", () =
   });
 
   it("a late event for a retired task opens a new job conversation and moves the route to it", async () => {
-    const { k, clock, job } = await closed(30);
+    const { command, unexpected } = exactJobCli();
+    const { k, clock, job } = await closed(30, command);
+    expect(k.calls).toEqual([["me"], bidCreate, taskGet]);
     const oldArchive = await archive(k, "2026-06");
     expect(await routeRecord(k, taskKey)).toMatchObject({ conversation: job.id, finishedJob: { side: "work", jobState: "bid placed", jobStateAt: job.jobStateAt } });
     clock.at += 3 * MONTH;
@@ -1386,6 +1523,7 @@ describe("conversations.keepDays hides finished conversations (plan 7.11)", () =
     expect(await send(k, notice)).toBe(id);
     expect((await rows(k)).filter((row) => row.taskId === TASK)).toHaveLength(1);
     expect(k.calls.slice(before)).toEqual([]);
+    expect(unexpected).toEqual([]);
   }, 20_000);
 
   it("without keepDays nothing is retired, however old", async () => {
