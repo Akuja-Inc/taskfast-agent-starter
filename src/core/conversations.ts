@@ -86,7 +86,7 @@ export const STALE_BID_MS = 7 * 24 * 3600_000;
 // The events that leave a task without a job conversation until a bid or an assignment gives it one.
 const NO_JOB = new Set(["match_blocked"]);
 // Poster events: the agent hired on the task, so its job conversation is the hire side.
-const HIRE = new Set(["bid_received", "submission_fee_blocked"]);
+const HIRE = new Set(["auction_ended", "bid_received", "submission_fee_blocked"]);
 // The last seen state each event leaves a job in; an event not listed leaves it as it was.
 const STATE_AFTER: Record<string, string> = {
   bid_accepted: "bid accepted", task_assigned: "assigned", payment_held: "settling", payment_released: "settling", payment_signature_required: "settling",

@@ -157,6 +157,7 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     await k.agent.deliver(notice);
     await k.agent.recover();
     await k.agent.waitForIdle();
+    await k.agent.recover();
     const jobs = (await rows(k)).filter((row) => row.taskId === TASK);
     expect(jobs).toHaveLength(1);
     expect(jobs[0]).toMatchObject({ kind: "job", side: "hire", jobState: "posted", title: "Edit the guide" });
