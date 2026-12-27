@@ -311,7 +311,7 @@ const savedTabName = new URLSearchParams(location.search).get("tab");
 let navigationUrl = savedTabName && !initialDestination.invalid && savedTabName !== initialDestination.tab ? destinations.href(initialDestination) : location.pathname + location.search;
 history.replaceState({ consoleNavigation: navigationIndex }, "", navigationUrl);
 let token = store.get("token");
-const ui = { agent: initialDestination.agent || (initialDestination.invalid ? null : store.get("agent")), tab: initialDestination.tab, conversation: initialDestination.conversation, missing: false, newChat: null, capability: initialDestination.capability, invalidDestination: initialDestination.invalid, open: new Set(initialDestination.open), raw: new Set(initialDestination.raw), folds: new Set(), checks: new Set(), draft: "", messageError: "", notices: new Map(), error: "", specDraft: null, reopening: false, focusComposer: true, scrollComposer: false, windowN: 12 };
+const ui = { agent: initialDestination.agent || (initialDestination.invalid ? null : store.get("agent")), tab: initialDestination.tab, conversation: initialDestination.conversation, missing: false, newChat: null, capability: initialDestination.capability, invalidDestination: initialDestination.invalid, open: new Set(initialDestination.open), raw: new Set(initialDestination.raw), folds: new Set(), checks: new Set(), draft: "", draftFor: initialDestination.conversation ?? undefined, messageError: "", notices: new Map(), error: "", specDraft: null, reopening: false, focusComposer: true, scrollComposer: false, windowN: 12 };
 let revealLinkedPanels = true;
 let list = null, view = null;
 const drafts = new Map(), startupRequests = new Map();
@@ -530,8 +530,7 @@ function navigate(next, traversed = false) {
   }
   if (next.agent !== ui.agent) {
     ui.listNotice = null;
-    drafts.set(ui.agent, { draft: ui.draft, messageError: ui.messageError });
-    Object.assign(ui, drafts.get(next.agent) || { draft: "", messageError: "" });
+    swapDraft(next.agent, next.conversation);
     ui.agent = next.agent;
     ui.conversation = next.conversation; ui.newChat = null;
     resetList();
@@ -541,10 +540,8 @@ function navigate(next, traversed = false) {
     ui.folds.clear(); ui.checks.clear();
   } else if (next.conversation !== ui.conversation) {
     // Each conversation keeps its own unsent draft; naming the conversation already shown keeps it.
-    const moved = next.conversation !== shownId();
-    if (moved) drafts.set(draftKey(), { draft: ui.draft, messageError: ui.messageError });
+    if (next.conversation !== ui.draftFor) swapDraft(ui.agent, next.conversation);
     ui.conversation = next.conversation;
-    if (moved) Object.assign(ui, drafts.get(draftKey()) || { draft: "", messageError: "" });
   }
   ui.tab = next.tab; ui.capability = next.capability; ui.invalidDestination = next.invalid;
   ui.open = new Set(next.open); ui.raw = new Set(next.raw); ui.error = "";
@@ -622,6 +619,13 @@ function takeView(next) {
     // After the caller has read this view: switching streams drops it.
     queueMicrotask(() => { syncSelection(); render(); });
   }
+  if (opening) {
+    // A restart drops the view. Words typed before it stay with their conversation, whatever opens now.
+    if (ui.draftFor !== undefined && ui.draftFor !== shownId()) swapDraft(ui.agent, shownId());
+    ui.draftFor = shownId();
+    named.add(draftKey());
+    restoreDraft();
+  }
   syncList();
   render();
   return true;
@@ -656,12 +660,54 @@ async function refreshDetail(again = true) {
     if (!controller.signal.aborted && selectionKey() === key && following.key === key && !following.up) dropped = !takeView(next) || !writes.carryable("orders", revisionOf("orders")) || !writes.carryable("notes", revisionOf("notes"));
   } catch (error) {
     // A conversation this agent's list does not name: say so, stop asking, and offer the default. Never show another one.
-    if (!controller.signal.aborted && selectionKey() === key && error.status === 404 && ui.conversation !== null && error.message.startsWith("no conversation")) { ui.missing = true; following.stop(); render(true); }
+    if (!controller.signal.aborted && selectionKey() === key && error.status === 404 && ui.conversation !== null && error.message.startsWith("no conversation")) {
+      // A conversation that no view ever showed cannot own words. They stay in the composer and follow the operator.
+      if (!named.has(draftKey())) ui.draftFor = undefined;
+      ui.missing = true; following.stop(); render(true);
+    }
     else if (!controller.signal.aborted && selectionKey() === key) { ui.error = error.message; render(); }
   } finally { if (detailRequest === controller) detailRequest = null; if (dropped && again) void refreshDetail(false); }
 }
 const chosen = () => ui.conversation === null ? "" : "?c=" + ui.conversation;
-const draftKey = () => ui.conversation === null ? ui.agent : ui.agent + " c" + ui.conversation;
+// A draft belongs to the conversation it was typed in: ui.draftFor, which outlives a dropped view. The agent alone is the key
+// only until a view names the conversation. A list holds that conversation's drafts that are not in the composer, newest last.
+const draftKey = (agent = ui.agent, conversation = ui.draftFor) => agent + (conversation == null ? "" : " c" + conversation);
+function swapDraft(agent, conversation) {
+  if (ui.draft) drafts.set(draftKey(), [...(drafts.get(draftKey()) || []), { draft: ui.draft, messageError: ui.messageError }]);
+  const saved = drafts.get(draftKey(agent, conversation))?.pop();
+  ui.draft = saved?.draft || ""; ui.messageError = saved?.messageError || "";
+  ui.draftFor = conversation ?? undefined;
+}
+const answering = new Set(), named = new Set();
+const inFlight = (text) => session.busy(ui.agent, text, ui.draftFor) || answering.has(draftKey() + "\\n" + text.trim());
+// Brings saved drafts back ahead of the composer's words. Two texts never join while either is being sent.
+function restoreDraft() {
+  const list = drafts.get(draftKey());
+  for (let saved; (saved = list?.at(-1)) && !(ui.draft && (inFlight(saved.draft) || inFlight(ui.draft)));) {
+    list.pop();
+    const failed = saved.messageError || ui.messageError;
+    ui.messageError = ui.draft && failed ? "An earlier message was not confirmed. These words go out as one new message. To retry under its ID, send the earlier words alone." : failed;
+    ui.draft = [saved.draft, ui.draft].filter(Boolean).join("\\n\\n");
+    const textarea = document.querySelector("form.composer textarea");
+    if (textarea) textarea.value = ui.draft;
+  }
+}
+// The host has these words: drop them from the conversation they were sent in, on screen or not. Edited words stay.
+function clearSent(agent, key, draft) {
+  drafts.set(key, (drafts.get(key) || []).filter((saved) => saved.draft !== draft));
+  if (!composerHolds(agent, key, draft)) return;
+  ui.draft = "";
+  const textarea = document.querySelector("form.composer textarea");
+  if (textarea) textarea.value = "";
+}
+// A send that was refused or not confirmed keeps its words, even when newer words replaced them in the composer.
+function keepFailed(agent, key, draft, messageError) {
+  const list = drafts.get(key) || [];
+  for (const saved of list) if (saved.draft === draft) saved.messageError = messageError;
+  if (composerHolds(agent, key, draft)) ui.messageError = messageError;
+  else if (!list.some((saved) => saved.draft === draft)) drafts.set(key, [...list, { draft, messageError }]);
+}
+const composerHolds = (agent, key, draft) => ui.agent === agent && draftKey() === key && ui.draft === draft;
 
 // The conversation list's pages live here, apart from view: a stream push or a conversation switch keeps them.
 // Each section's answer is dropped when a newer request for it was sent or the agent changed.
@@ -1377,21 +1423,21 @@ async function submitMessage(mode) {
   const agent = ui.agent, draft = ui.draft, conversation = convId(), s = view.selected, key = draftKey();
   // A question waiting on you takes the composer's words as its answer.
   if (s && s.needs && s.needs.kind === "question" && s.state !== "done") {
-    if (await answer(s.id, draft.trim(), view.conversations.revision) && ui.agent === agent && ui.draft === draft) { ui.draft = ""; render(true); }
+    const flight = key + "\\n" + draft.trim();
+    if (answering.has(flight)) return;
+    answering.add(flight);
+    const answered = await answer(s.id, draft.trim(), view.conversations.revision).finally(() => answering.delete(flight));
+    if (answered) clearSent(agent, key, draft); else keepFailed(agent, key, draft, "");
+    restoreDraft(); render(answered);
     return;
   }
   ui.messageError = "";
   const sent = await session.send(agent, draft, mode, conversation);
   if (sent.status === "skipped") return;
-  const saved = drafts.get(key);
   if (sent.status === "sent") {
     // An edited draft belongs to a new send. Never clear it on an older admission.
-    if (ui.agent === agent && ui.draft === draft) {
-      ui.draft = "";
-      const textarea = document.querySelector("form.composer textarea");
-      if (textarea) textarea.value = "";
-    }
-    if (saved && saved.draft === draft) drafts.set(key, { draft: "", messageError: "" });
+    clearSent(agent, key, draft);
+    restoreDraft();
     // The operator's own send scrolls into view once it renders, from any position. The
     // admission echo can render before or after this resolution, so the mark clears only
     // when a render sees the view move past it. A send admitted while another agent is
@@ -1400,8 +1446,8 @@ async function submitMessage(mode) {
     await refresh();
   } else {
     const failure = "Message not confirmed. Retry keeps its ID and " + modeLabel(sent.attempt.mode) + " mode. " + sent.reason;
-    if (ui.agent === agent && ui.draft === draft) ui.messageError = failure;
-    if (saved && saved.draft === draft) saved.messageError = failure;
+    keepFailed(agent, key, draft, failure);
+    restoreDraft();
   }
   render();
 }
