@@ -625,6 +625,295 @@ it("clears an admitted draft in its original folder after switching away", async
   expect(page.ui.draft).toBe('');
 });
 
+// A host with agents "shop" (conversations 1, the root and default, and 23) and "slow", whose POSTs the test settles by hand.
+function draftHost(asks = false, initial = 1, link = "/agents/shop", starting = false) {
+  const at = new Date().toISOString();
+  const row = (id: number, over = {}) => ({ id, kind: "job", title: "Job " + id, state: "idle", createdAt: at, activityAt: at, ...over });
+  const rows: Record<number, unknown> = { 1: row(1), 9: row(9), 23: asks ? row(23, { state: "needs-you", needs: { kind: "question", text: "Which one?", at } }) : row(23) };
+  const conversations = { revision: 12, default: initial, counts: { needs: 0, active: 2, doneToday: 0, running: 0, waiting: 0 }, byState: {}, needs: [], slots: { limit: 3, running: [] }, line: { total: 0, rows: [] } };
+  const view = (id: number) => ({ ...demoView(), operator: { ...demoView().operator, paused: false, orderRevision: 0 }, notesRevision: 0, id: "shop", selected: rows[id], conversations });
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const roster = { env: "local", agents: [{ id: "shop", role: "worker", generation: 0, ...(starting ? { state: "starting", phase: "opening" } : { state: "ready" }) }, { id: "slow", role: "worker", state: "starting", phase: "opening", generation: 1 }] };
+  const posts: { path: string; body: Record<string, unknown>; finish: (response: Response) => void }[] = [], unexpected: string[] = [];
+  type Destination = { conversation: number | null };
+  const page = bootPage((path, options) => {
+    const url = String(path), init = options as RequestInit | undefined;
+    if (init?.method === "POST") return new Promise<Response>((finish) => { posts.push({ path: url, body: JSON.parse(String(init.body)), finish }); });
+    if (url === "/api/agents") return Promise.resolve(json(roster));
+    if (url.includes("/stream")) return Promise.resolve(new Response(null, { status: 503 }));
+    const shown = /^\/api\/agents\/shop(?:\?c=(\d+))?$/.exec(url);
+    if (shown) return Promise.resolve(rows[Number(shown[1] ?? 1)] ? json(view(Number(shown[1] ?? 1))) : json({ error: "no conversation " + shown[1] }, 404));
+    if (url.startsWith("/api/agents/shop/conversations?")) return Promise.resolve(json({ rows: [], counts: {}, byState: {} }));
+    unexpected.push(url);
+    return Promise.resolve(json({ error: "unexpected request" }, 500));
+  }, link, { token: "a".repeat(64) }) as ReturnType<typeof bootPage> & { destination: () => Destination; navigate: (next: Destination) => boolean };
+  // A browser drops focus from a removed node; the fake DOM does not, so the page would skip the redraw under it.
+  const blur = () => { if (!page.app.contains(page.document.activeElement)) page.document.activeElement = null; };
+  const ready = async () => { blur(); await settle(); blur(); await page.refresh(); await settle(); };
+  const open = async (id: number | null) => { page.navigate({ ...page.destination(), conversation: id }); await ready(); };
+  const agent = async (id: string) => { page.selectAgent(id); await ready(); };
+  const box = () => page.app.querySelector("form.composer textarea")!.textContent;
+  const setDefault = (id: number) => { conversations.default = id; };
+  // The shop agent starts (no view, the startup composer) or becomes ready.
+  const shop = async (state: "starting" | "ready") => { roster.agents[0] = { id: "shop", role: "worker", state, generation: roster.agents[0].generation + 1, ...(state === "starting" ? { phase: "opening" } : {}) }; await ready(); };
+  return { page, posts, unexpected, open, agent, box, ready, setDefault, shop, rows };
+}
+
+it("gh#308: a message sent from a chosen conversation does not come back as a draft after an agent switch", async () => {
+  const h = draftHost(); await h.ready(); await h.open(23);
+  h.page.ui.draft = "Send this once";
+  const pending = h.page.submitMessage("followUp");
+  await h.agent("slow"); h.page.ui.draft = "Keep this other draft";
+  h.posts[0].finish(new Response(null, { status: 204 })); await pending;
+  expect(h.page.ui.draft).toBe("Keep this other draft");
+  await h.agent("shop"); expect(h.box()).toBe("");
+  await h.open(23); expect(h.box()).toBe("");
+  await h.agent("slow"); expect(h.page.ui.draft).toBe("Keep this other draft");
+  expect(h.posts.map((post) => [post.path, post.body.text, post.body.conversation])).toEqual([["/api/agents/shop/messages", "Send this once", 23]]);
+  expect(h.unexpected).toEqual([]);
+});
+
+it("gh#308: a message sent from the default conversation does not come back after its row is opened by ID and left", async () => {
+  const h = draftHost(); await h.ready();
+  h.page.ui.draft = "Send this once";
+  const pending = h.page.submitMessage("followUp");
+  await h.open(1); await h.open(23);
+  h.posts[0].finish(new Response(null, { status: 204 })); await pending;
+  await h.open(1); expect(h.box()).toBe("");
+  await h.open(23); expect(h.box()).toBe("");
+});
+
+it("gh#308: an unsent draft returns to its own conversation after an agent switch and never moves to another", async () => {
+  const h = draftHost(); await h.ready();
+  h.page.ui.draft = "For one"; await h.open(23);
+  h.page.ui.draft = "For twenty-three"; await h.agent("slow"); await h.agent("shop");
+  expect(h.box()).toBe("For one");
+  await h.open(23); expect(h.box()).toBe("For twenty-three");
+  await h.open(1); expect(h.box()).toBe("For one");
+  await h.open(23); await h.open(null); expect(h.box()).toBe("For one");
+  expect(h.posts).toEqual([]);
+});
+
+it("gh#308: a send that fails after an agent switch keeps its draft, notice and request ID in its conversation", async () => {
+  const h = draftHost(); await h.ready(); await h.open(23);
+  h.page.ui.draft = "Try again";
+  const pending = h.page.submitMessage("steer");
+  await h.agent("slow");
+  h.posts[0].finish(new Response(JSON.stringify({ error: "offline" }), { status: 503 })); await pending;
+  await h.agent("shop"); await h.open(23);
+  expect(h.box()).toBe("Try again"); expect(h.page.app.textContent).toContain("Message not confirmed. Retry keeps its ID and Steer mode.");
+  const retry = h.page.submitMessage("followUp");
+  expect(h.posts[1].body).toEqual(h.posts[0].body);
+  h.posts[1].finish(new Response(null, { status: 204 })); await retry;
+  expect(h.page.ui.draft).toBe("");
+});
+
+it("gh#308: text typed after a send survives the late admission across a switch", async () => {
+  const h = draftHost(); await h.ready(); await h.open(23);
+  h.page.ui.draft = "First";
+  const pending = h.page.submitMessage("followUp");
+  h.page.ui.draft = "Second"; await h.agent("slow");
+  h.posts[0].finish(new Response(null, { status: 204 })); await pending;
+  await h.agent("shop"); await h.open(23); expect(h.box()).toBe("Second");
+});
+
+it("gh#308: an admission clears only its own conversation when another holds the same words", async () => {
+  const h = draftHost(); await h.ready(); await h.open(23);
+  h.page.ui.draft = "yes";
+  const pending = h.page.submitMessage("followUp");
+  await h.open(1); h.page.ui.draft = "yes";
+  h.posts[0].finish(new Response(null, { status: 204 })); await pending;
+  expect(h.page.ui.draft).toBe("yes");
+  await h.open(23); expect(h.box()).toBe("");
+  await h.open(1); expect(h.box()).toBe("yes");
+});
+
+it("gh#308: an answer confirmed after a switch does not come back as a draft, and a refused one is kept", async () => {
+  for (const status of [204, 409]) {
+    const h = draftHost(true); await h.ready(); await h.open(23);
+    h.page.ui.draft = "The second";
+    const pending = h.page.submitMessage("followUp");
+    expect(h.posts[0].body).toMatchObject({ action: "answer", text: "The second" });
+    await h.agent("slow");
+    h.posts[0].finish(status === 204 ? new Response(null, { status }) : new Response(JSON.stringify({ error: "stale" }), { status })); await pending;
+    await h.agent("shop"); await h.open(23); expect(h.box()).toBe(status === 204 ? "" : "The second");
+  }
+});
+
+it("gh#308: text typed while the agent loads is kept with the conversation's saved draft", async () => {
+  const h = draftHost(); await h.ready();
+  h.page.ui.draft = "Saved"; await h.agent("slow");
+  h.page.selectAgent("shop"); h.page.ui.draft = "Typed early"; await h.ready();
+  expect(h.box()).toBe("Saved\n\nTyped early");
+  await h.open(23); expect(h.box()).toBe(""); await h.open(1); expect(h.box()).toBe("Saved\n\nTyped early");
+});
+
+it("gh#308: text typed while the agent loads stays apart from a message still in flight, and joins it only when the send fails", async () => {
+  for (const status of [204, 503]) {
+    const h = draftHost(); await h.ready();
+    h.page.ui.draft = "In flight";
+    const pending = h.page.submitMessage("followUp");
+    await h.agent("slow"); h.page.selectAgent("shop"); h.page.ui.draft = "Typed early"; await h.ready();
+    expect(h.box()).toBe("Typed early");
+    h.posts[0].finish(new Response(status === 204 ? null : JSON.stringify({ error: "offline" }), { status })); await pending;
+    expect(h.page.ui.draft).toBe(status === 204 ? "Typed early" : "In flight\n\nTyped early");
+  }
+});
+
+it("gh#308: a restart of the agent keeps the unsent draft and clears a sent one", async () => {
+  for (const sent of [false, true]) {
+    const h = draftHost(); await h.ready();
+    h.page.ui.draft = "Across a restart";
+    const pending = sent ? h.page.submitMessage("followUp") : undefined;
+    h.page.setRoster([{ id: "shop", state: "starting", phase: "opening", generation: 1 }]);
+    if (sent) { h.posts[0].finish(new Response(null, { status: 204 })); await pending; }
+    await h.page.refresh(); await h.ready(); await h.open(23); await h.open(1);
+    expect(h.box()).toBe(sent ? "" : "Across a restart");
+  }
+});
+
+it("gh#308: starting a new conversation keeps the composer's draft in the one it left", async () => {
+  const h = draftHost(); await h.ready();
+  h.page.ui.draft = "Still unsent";
+  const click = (name: string) => nodes(h.page.app).find((node) => node.tagName === "BUTTON" && node.textContent === name)!.listeners.click[0]({});
+  click("New conversation");
+  h.page.app.querySelector("#new-chat-text")!.listeners.input[0]({ target: { value: "Hello" } });
+  nodes(h.page.app).find((node) => node.tagName === "FORM" && node.querySelector("#new-chat-text"))!.listeners.submit[0]({ preventDefault() {} });
+  h.posts[0].finish(new Response(JSON.stringify({ id: 9 }), { status: 200 })); await h.ready(); await h.ready();
+  expect(h.page.location.search).toBe("?c=9"); expect(h.box()).toBe("");
+  await h.open(1); expect(h.box()).toBe("Still unsent");
+});
+
+it("gh#308: a message still in flight is not overwritten by a second switch, and returns only if its send fails", async () => {
+  for (const [status, typed] of [[503, "Typed early"], [503, ""], [204, "Typed early"], [204, ""]] as const) {
+    const h = draftHost(); await h.ready();
+    h.page.ui.draft = "In flight";
+    const pending = h.page.submitMessage("followUp");
+    await h.agent("slow"); h.page.selectAgent("shop"); h.page.ui.draft = "Typed early"; await h.ready();
+    h.page.ui.draft = typed; await h.open(23); await h.open(1);
+    expect(h.box()).toBe(typed || "In flight");
+    await h.agent("slow");
+    h.posts[0].finish(new Response(status === 204 ? null : JSON.stringify({ error: "offline" }), { status })); await pending;
+    await h.agent("shop");
+    expect(h.box()).toBe([status === 204 ? "" : "In flight", typed].filter(Boolean).join("\n\n"));
+  }
+});
+
+it("gh#308: a sent answer does not join words typed while the agent loads", async () => {
+  const h = draftHost(true, 23); await h.ready(); await h.ready();
+  h.page.ui.draft = "The second";
+  const pending = h.page.submitMessage("followUp");
+  expect(h.posts[0].body).toMatchObject({ action: "answer", text: "The second" });
+  void h.page.submitMessage("followUp");
+  expect(h.posts).toHaveLength(1);
+  await h.agent("slow"); h.page.selectAgent("shop"); h.page.ui.draft = "Typed early"; await h.ready(); await h.ready();
+  expect(h.box()).toBe("Typed early");
+  h.posts[0].finish(new Response(null, { status: 204 })); await pending;
+  expect(h.page.ui.draft).toBe("Typed early");
+  expect(h.unexpected).toEqual([]);
+});
+
+it("gh#308: an older message that fails waits for the newer one, then returns without it", async () => {
+  const h = draftHost(); await h.ready();
+  h.page.ui.draft = "A"; const a = h.page.submitMessage("steer");
+  await h.agent("slow"); await h.agent("shop"); h.page.ui.draft = "B";
+  const b = h.page.submitMessage("followUp");
+  const textarea = h.page.app.querySelector("form.composer textarea")!;
+  textarea.value = "B"; h.page.document.activeElement = textarea;
+  h.posts[0].finish(new Response(JSON.stringify({ error: "offline" }), { status: 503 })); await a;
+  expect(h.page.ui.draft).toBe("B");
+  h.posts[1].finish(new Response(null, { status: 204 })); await b;
+  expect(h.page.ui.draft).toBe("A");
+  // A focused box is not redrawn under the operator, so its value has to be set too.
+  const shown = h.page.app.querySelector("form.composer textarea")!;
+  expect(shown === textarea ? shown.value : shown.textContent).toBe("A");
+  expect(h.page.app.textContent).toContain("Retry keeps its ID and Steer mode");
+  void h.page.submitMessage("followUp");
+  expect(h.posts[2].body).toEqual(h.posts[0].body);
+  expect(h.unexpected).toEqual([]);
+});
+
+it("gh#308: a restart that moves the default conversation leaves the composer's words where they were typed", async () => {
+  for (const [sent, status] of [[true, 204], [true, 503], [false, 0]] as const) {
+    const h = draftHost(); await h.ready();
+    h.page.ui.draft = "Typed in one";
+    const pending = sent ? h.page.submitMessage("followUp") : undefined;
+    h.setDefault(23);
+    h.page.setRoster([{ id: "shop", state: "starting", phase: "opening", generation: 1 }]);
+    await h.page.refresh(); await h.ready(); await h.ready();
+    if (sent) { h.posts[0].finish(new Response(status === 204 ? null : JSON.stringify({ error: "offline" }), { status })); await pending; await h.ready(); }
+    expect(h.page.location.search).toBe("?c=23"); expect(h.box()).toBe("");
+    await h.open(1); expect(h.box()).toBe(status === 204 ? "" : "Typed in one");
+    expect(h.unexpected).toEqual([]);
+  }
+});
+
+it("gh#308: a failed message joined to new words no longer promises that a retry keeps its ID", async () => {
+  const h = draftHost(); await h.ready();
+  h.page.ui.draft = "In flight"; const a = h.page.submitMessage("steer");
+  await h.agent("slow"); h.page.selectAgent("shop"); h.page.ui.draft = "Typed early"; await h.ready();
+  h.posts[0].finish(new Response(JSON.stringify({ error: "offline" }), { status: 503 })); await a;
+  expect(h.page.ui.draft).toBe("In flight\n\nTyped early");
+  h.page.render();
+  expect(h.page.app.textContent).not.toContain("Retry keeps its ID");
+  expect(h.page.app.textContent).toContain("send the earlier words alone");
+  h.page.ui.draft = "In flight";
+  void h.page.submitMessage("followUp");
+  expect(h.posts[1].body).toEqual(h.posts[0].body);
+});
+
+it("gh#308: words typed while another conversation loads belong to that conversation", async () => {
+  const h = draftHost(); await h.ready();
+  h.page.ui.draft = "For one";
+  h.page.navigate({ ...h.page.destination(), conversation: 23 }); h.page.ui.draft = "For twenty-three"; await h.ready();
+  expect(h.box()).toBe("For twenty-three");
+  await h.open(1); expect(h.box()).toBe("For one");
+  expect(h.unexpected).toEqual([]);
+});
+
+it("gh#308: words typed on a conversation link while its agent starts stay with that conversation after Back", async () => {
+  const h = draftHost(false, 1, "/agents/shop?c=23", true); await h.ready();
+  expect(h.page.app.textContent).toContain("Waiting for this agent to be ready");
+  expect(h.box()).toBe("");
+  h.page.ui.draft = "For twenty-three"; await h.agent("slow");
+  h.page.history.back(); await h.ready(); await h.shop("ready");
+  expect(h.page.location.search).toBe("?c=23"); expect(h.box()).toBe("For twenty-three");
+  await h.open(null); expect(h.box()).toBe("");
+  await h.open(23); expect(h.box()).toBe("For twenty-three");
+  expect(h.posts).toEqual([]); expect(h.unexpected).toEqual([]);
+});
+
+it("gh#308: words typed on a first load without a conversation go to the default one", async () => {
+  const h = draftHost(false, 1, "/agents/shop", true); await h.ready();
+  h.page.ui.draft = "No conversation named"; await h.shop("ready");
+  expect(h.box()).toBe("No conversation named");
+  await h.open(23); expect(h.box()).toBe(""); await h.open(1); expect(h.box()).toBe("No conversation named");
+  expect(h.unexpected).toEqual([]);
+});
+
+it("gh#308: words typed on a link to a missing conversation stay reachable", async () => {
+  for (const away of [false, true]) {
+    const h = draftHost(false, 1, "/agents/shop?c=99", true); await h.ready();
+    h.page.ui.draft = "Still reachable";
+    if (away) { await h.agent("slow"); h.page.history.back(); await h.ready(); }
+    await h.shop("ready");
+    expect(h.page.app.textContent).toContain("Open this agent's default conversation");
+    await h.open(null); expect(h.box()).toBe("Still reachable");
+    expect(h.unexpected).toEqual([]);
+  }
+});
+
+it("gh#308: words typed in a shown conversation stay with it when it leaves the list", async () => {
+  const h = draftHost(); await h.ready(); await h.open(23);
+  h.page.ui.draft = "Belongs to twenty-three";
+  const row = h.rows[23]; delete h.rows[23];
+  await h.shop("starting"); await h.shop("ready");
+  expect(h.page.app.textContent).toContain("Open this agent's default conversation");
+  await h.open(null); expect(h.box()).toBe("");
+  h.rows[23] = row; await h.open(23); expect(h.box()).toBe("Belongs to twenty-three");
+  expect(h.unexpected).toEqual([]);
+});
+
 it("polls the roster while a selected detail is hung and ignores its late response after cancellation", async () => {
   let roster: { id: string; state: string; generation: number; reason?: string }[] = [{ id: 'shop', state: 'ready', generation: 3 }];
   let finish!: (response: Response) => void;
