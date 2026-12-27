@@ -311,7 +311,7 @@ const savedTabName = new URLSearchParams(location.search).get("tab");
 let navigationUrl = savedTabName && !initialDestination.invalid && savedTabName !== initialDestination.tab ? destinations.href(initialDestination) : location.pathname + location.search;
 history.replaceState({ consoleNavigation: navigationIndex }, "", navigationUrl);
 let token = store.get("token");
-const ui = { agent: initialDestination.agent || (initialDestination.invalid ? null : store.get("agent")), tab: initialDestination.tab, conversation: initialDestination.conversation, missing: false, newChat: null, capability: initialDestination.capability, invalidDestination: initialDestination.invalid, open: new Set(initialDestination.open), raw: new Set(initialDestination.raw), folds: new Set(), checks: new Set(), draft: "", draftFor: undefined, messageError: "", notices: new Map(), error: "", specDraft: null, reopening: false, focusComposer: true, scrollComposer: false, windowN: 12 };
+const ui = { agent: initialDestination.agent || (initialDestination.invalid ? null : store.get("agent")), tab: initialDestination.tab, conversation: initialDestination.conversation, missing: false, newChat: null, capability: initialDestination.capability, invalidDestination: initialDestination.invalid, open: new Set(initialDestination.open), raw: new Set(initialDestination.raw), folds: new Set(), checks: new Set(), draft: "", draftFor: initialDestination.conversation ?? undefined, messageError: "", notices: new Map(), error: "", specDraft: null, reopening: false, focusComposer: true, scrollComposer: false, windowN: 12 };
 let revealLinkedPanels = true;
 let list = null, view = null;
 const drafts = new Map(), startupRequests = new Map();
@@ -623,6 +623,7 @@ function takeView(next) {
     // A restart drops the view. Words typed before it stay with their conversation, whatever opens now.
     if (ui.draftFor !== undefined && ui.draftFor !== shownId()) swapDraft(ui.agent, shownId());
     ui.draftFor = shownId();
+    named.add(draftKey());
     restoreDraft();
   }
   syncList();
@@ -659,7 +660,11 @@ async function refreshDetail(again = true) {
     if (!controller.signal.aborted && selectionKey() === key && following.key === key && !following.up) dropped = !takeView(next) || !writes.carryable("orders", revisionOf("orders")) || !writes.carryable("notes", revisionOf("notes"));
   } catch (error) {
     // A conversation this agent's list does not name: say so, stop asking, and offer the default. Never show another one.
-    if (!controller.signal.aborted && selectionKey() === key && error.status === 404 && ui.conversation !== null && error.message.startsWith("no conversation")) { ui.missing = true; following.stop(); render(true); }
+    if (!controller.signal.aborted && selectionKey() === key && error.status === 404 && ui.conversation !== null && error.message.startsWith("no conversation")) {
+      // A conversation that no view ever showed cannot own words. They stay in the composer and follow the operator.
+      if (!named.has(draftKey())) ui.draftFor = undefined;
+      ui.missing = true; following.stop(); render(true);
+    }
     else if (!controller.signal.aborted && selectionKey() === key) { ui.error = error.message; render(); }
   } finally { if (detailRequest === controller) detailRequest = null; if (dropped && again) void refreshDetail(false); }
 }
@@ -673,7 +678,7 @@ function swapDraft(agent, conversation) {
   ui.draft = saved?.draft || ""; ui.messageError = saved?.messageError || "";
   ui.draftFor = conversation ?? undefined;
 }
-const answering = new Set();
+const answering = new Set(), named = new Set();
 const inFlight = (text) => session.busy(ui.agent, text, ui.draftFor) || answering.has(draftKey() + "\\n" + text.trim());
 // Brings saved drafts back ahead of the composer's words. Two texts never join while either is being sent.
 function restoreDraft() {

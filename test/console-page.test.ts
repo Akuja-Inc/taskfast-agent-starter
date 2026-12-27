@@ -640,10 +640,9 @@ function draftHost(asks = false, initial = 1, link = "/agents/shop", starting = 
     const url = String(path), init = options as RequestInit | undefined;
     if (init?.method === "POST") return new Promise<Response>((finish) => { posts.push({ path: url, body: JSON.parse(String(init.body)), finish }); });
     if (url === "/api/agents") return Promise.resolve(json(roster));
-    if (url === "/api/agents/shop?c=99") return Promise.resolve(json({ error: "no conversation 99" }, 404));
     if (url.includes("/stream")) return Promise.resolve(new Response(null, { status: 503 }));
     const shown = /^\/api\/agents\/shop(?:\?c=(\d+))?$/.exec(url);
-    if (shown) return Promise.resolve(json(view(Number(shown[1] ?? 1))));
+    if (shown) return Promise.resolve(rows[Number(shown[1] ?? 1)] ? json(view(Number(shown[1] ?? 1))) : json({ error: "no conversation " + shown[1] }, 404));
     if (url.startsWith("/api/agents/shop/conversations?")) return Promise.resolve(json({ rows: [], counts: {}, byState: {} }));
     unexpected.push(url);
     return Promise.resolve(json({ error: "unexpected request" }, 500));
@@ -657,7 +656,7 @@ function draftHost(asks = false, initial = 1, link = "/agents/shop", starting = 
   const setDefault = (id: number) => { conversations.default = id; };
   // The shop agent starts (no view, the startup composer) or becomes ready.
   const shop = async (state: "starting" | "ready") => { roster.agents[0] = { id: "shop", role: "worker", state, generation: roster.agents[0].generation + 1, ...(state === "starting" ? { phase: "opening" } : {}) }; await ready(); };
-  return { page, posts, unexpected, open, agent, box, ready, setDefault, shop };
+  return { page, posts, unexpected, open, agent, box, ready, setDefault, shop, rows };
 }
 
 it("gh#308: a message sent from a chosen conversation does not come back as a draft after an agent switch", async () => {
@@ -902,6 +901,17 @@ it("gh#308: words typed on a link to a missing conversation stay reachable", asy
     await h.open(null); expect(h.box()).toBe("Still reachable");
     expect(h.unexpected).toEqual([]);
   }
+});
+
+it("gh#308: words typed in a shown conversation stay with it when it leaves the list", async () => {
+  const h = draftHost(); await h.ready(); await h.open(23);
+  h.page.ui.draft = "Belongs to twenty-three";
+  const row = h.rows[23]; delete h.rows[23];
+  await h.shop("starting"); await h.shop("ready");
+  expect(h.page.app.textContent).toContain("Open this agent's default conversation");
+  await h.open(null); expect(h.box()).toBe("");
+  h.rows[23] = row; await h.open(23); expect(h.box()).toBe("Belongs to twenty-three");
+  expect(h.unexpected).toEqual([]);
 });
 
 it("polls the roster while a selected detail is hung and ignores its late response after cancellation", async () => {
