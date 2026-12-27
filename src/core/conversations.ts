@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Context } from "@earendil-works/chord/context";
-import { defineDocFamily, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type Tx } from "@earendil-works/pi-durable";
+import { defineDocFamily, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type Tx } from "@earendil-works/pi-durable";
 import { oneLine } from "./notes.js";
 import { Conversations, Done, Retention, Route, type ConversationKind, type ConversationRow, type DoneRow, type Index, type JobStart, type Needs, type RunClass } from "./conversation-list.js";
 import type { CliResult } from "./cli.js";
@@ -152,32 +152,6 @@ export interface ConversationControls {
 class StaleRevision extends Error {}
 
 const bad = (why: string): never => { throw new Error(why); };
-
-function newestDone(items: readonly DoneRow[]): DoneRow[] {
-  const rows = new Map<number, DoneRow>();
-  for (const item of items) {
-    if ((rows.get(item.id)?.doneAt ?? "") <= item.doneAt) rows.set(item.id, item);
-  }
-  return [...rows.values()];
-}
-
-function staleBid(row: ConversationRow | undefined, cutoff: number): row is ConversationRow & { taskId: string } {
-  return row?.kind === "job" && row.taskId !== undefined && row.jobState === "bid placed"
-    && !row.needs && !row.first && !row.pendingRun && Date.parse(row.activityAt) < cutoff;
-}
-
-async function hasJobWork(tx: Tx, id: ConversationId, taskId: string): Promise<boolean> {
-  const live = await tx.doc(LiveDoc, id);
-  if (live.run || live.compactions?.length || (await tx.doc(InboxDoc, id)).items.length) return true;
-  const operator = await tx.doc(Operator);
-  if (operator.messages.some((item) => item.conversation === id) || Object.values(operator.pendingSteers ?? {}).some((item) => item.conversation === id)) return true;
-  return Object.values((await tx.doc(Events)).events).some((work) => {
-    if (work.kind !== "admitted" && work.kind !== "submitted") return false;
-    if (work.conversation !== undefined) return work.conversation === id;
-    const event = work.event;
-    return event !== null && typeof event === "object" && !Array.isArray(event) && event.task_id === taskId;
-  });
-}
 
 export function openConversations(host: ConversationsHost) {
   const { harness, root, context } = host;
@@ -387,7 +361,7 @@ export function openConversations(host: ConversationsHost) {
       const { index, rows, line } = read;
       const since = host.now().getTime() - DAY_MS;
       const { needs, active, byState } = sections(rows);
-      const doneToday = newestDone(await doneRows(recentMonths())).filter((row) => Date.parse(row.doneAt) >= since).length;
+      const doneToday = (await doneRows(recentMonths())).filter((row) => Date.parse(row.doneAt) >= since).length;
       const running = rows.filter((row) => row.live);
       const shown = new Map(rows.map((row) => [row.id as number, row]));
       const waiting = line.flatMap((item) => shown.get(item.id as number) ?? []);
@@ -404,18 +378,14 @@ export function openConversations(host: ConversationsHost) {
       const since = host.now().getTime() - DAY_MS;
       const { needs, active, byState } = sections(rows);
       const all = await allMonths();
+      // Counting reads this and last month every time; an older month never changes, so it is read once and its count kept.
       const latest = pageMonths();
-      const recent = newestDone(await doneRows(latest));
-      const older = all.filter((key) => !latest.includes(key));
-      await Promise.all(older.filter((key) => !pastDoneIds.has(key)).map(async (key) => {
-        pastDoneIds.set(key, new Set((await doneRows([key])).map((row) => row.id)));
-      }));
-      const latestMonth = new Map(recent.map((row) => [row.id, row.doneAt.slice(0, 7)]));
-      for (const key of older) {
-        for (const id of pastDoneIds.get(key)!) if (!latestMonth.has(id)) latestMonth.set(id, key);
-      }
+      const recent = await doneRows(latest);
+      const missing = all.filter((key) => !latest.includes(key) && !pastCounts.has(key));
+      await Promise.all(missing.map(async (key) => { pastCounts.set(key, (await doneRows([key])).length); }));
+      const older = all.reduce((sum, key) => sum + (latest.includes(key) ? 0 : pastCounts.get(key)!), 0);
       const doneToday = recent.filter((row) => Date.parse(row.doneAt) >= since).length;
-      const counts = { needs: needs.length, active: active.length, doneToday, doneEarlier: latestMonth.size - doneToday };
+      const counts = { needs: needs.length, active: active.length, doneToday, doneEarlier: older + recent.length - doneToday };
       const text = q?.toLowerCase();
       const match = (row: { kind: ConversationKind; title: string; taskId?: string; jobState?: string }) =>
         (!state || (state === "chats" ? row.kind === "operator" : row.jobState === state))
@@ -438,9 +408,9 @@ export function openConversations(host: ConversationsHost) {
       if (start < 0) throw new RangeError("cursor is not one this list gave");
       const found: ListRow[] = [];
       for (const key of all.slice(start, start + PAGE_MONTHS)) {
-        const items = newestDone((await harness.snapshot(Done, key, context))?.items ?? []).sort((a, b) => (a.doneAt < b.doneAt ? 1 : a.doneAt > b.doneAt ? -1 : b.id - a.id));
+        const items = [...((await harness.snapshot(Done, key, context))?.items ?? [])].sort((a, b) => (a.doneAt < b.doneAt ? 1 : a.doneAt > b.doneAt ? -1 : b.id - a.id));
         for (const item of items) {
-          if (latestMonth.get(item.id) !== key || !match(item) || !after(item.doneAt, item.id)) continue;
+          if (!match(item) || !after(item.doneAt, item.id)) continue;
           if (found.length === PAGE_ROWS) return { rows: found, next: `${found.at(-1)!.done!.at}|${found.at(-1)!.id}`, counts, byState };
           found.push(doneRow(item));
         }
@@ -458,7 +428,7 @@ export function openConversations(host: ConversationsHost) {
     let found: ListRow | undefined = listed && listRow(listed);
     // A job listed again keeps its old archive row, so the open row wins, then the newest archived one.
     for (const month of found ? [] : o.recent ? await kept(recentMonths()) : await allMonths()) {
-      const item = newestDone(((await harness.snapshot(Done, month, context))?.items ?? []).filter((row) => row.id === id))[0];
+      const item = [...((await harness.snapshot(Done, month, context))?.items ?? [])].reverse().find((row) => row.id === id);
       if (item) { found = doneRow(item); break; }
     }
     if (!found) return undefined;
@@ -516,7 +486,7 @@ export function openConversations(host: ConversationsHost) {
     }
   }
   // The month archives that can hold a row finished in the last 24 hours: this month, and the last one early on its first day.
-  const pastDoneIds = new Map<string, Set<number>>();
+  const pastCounts = new Map<string, number>();
   // This month and the one before it, always: the only months a page reads again.
   const pageMonths = (): string[] => [month(host.now().getTime()), month(Date.UTC(host.now().getUTCFullYear(), host.now().getUTCMonth() - 1, 1))];
   const recentMonths = (): string[] => [...new Set([month(host.now().getTime()), month(host.now().getTime() - DAY_MS)])];
@@ -678,15 +648,13 @@ export function openConversations(host: ConversationsHost) {
     closeStale: async (): Promise<void> => {
       const cutoff = host.now().getTime() - STALE_BID_MS;
       // Never read first, then the longest since a read, so a few jobs whose read keeps failing cannot take every slot.
-      const stale = Object.entries((await read()).open).flatMap(([key, row]) => staleBid(row, cutoff) ? [{ key, taskId: row.taskId, readAt: row.readAt ?? "" }] : [])
-        .sort((a, b) => a.readAt < b.readAt ? -1 : a.readAt > b.readAt ? 1 : 0);
+      const stale = Object.entries((await read()).open).filter(([, row]) => row.kind === "job" && row.jobState === "bid placed" && !row.needs && !row.first && Date.parse(row.activityAt) < cutoff)
+        .sort(([, a], [, b]) => (a.readAt ?? "") < (b.readAt ?? "") ? -1 : (a.readAt ?? "") > (b.readAt ?? "") ? 1 : 0);
       if (!stale.length) return;
-      const live = await liveIds();
       const me = await host.agentId();
       // A few reads per check-in; the rest wait for the next one.
-      for (const { key, taskId } of stale.filter(({ key }) => !live.has(Number(key))).slice(0, STALE_READS)) {
-        const id = Number(key) as ConversationId;
-        const result = await host.readTask(taskId);
+      for (const [key, row] of stale.slice(0, STALE_READS)) {
+        const result = await host.readTask(row.taskId!);
         const body = typeof result.data === "object" && result.data !== null && !Array.isArray(result.data) ? (result.data as Record<string, unknown>) : {};
         // `task get` prints the task under `data.task`.
         const task = typeof body.task === "object" && body.task !== null ? (body.task as Record<string, unknown>) : body;
@@ -697,17 +665,16 @@ export function openConversations(host: ConversationsHost) {
         }
         // `worker_agent_id` is the assigned worker agent; `assigned_account_id` is an account, which is not the profile ID `me` reports.
         const mine = me !== undefined && task.worker_agent_id === me;
-        const known = !mine && await taskRoute(taskId);
+        const known = !mine && await taskRoute(row.taskId!);
         await root.commit(async (tx) => {
           const index = await tx.doc(Conversations);
           const current = index.open[key];
-          if (!staleBid(current, cutoff)) return;
+          if (!current || current.jobState !== "bid placed" || Date.parse(current.activityAt) >= cutoff) return;
           const at = iso();
           if (mine) { current.jobState = "assigned"; current.jobStateAt = at; current.activityAt = at; index.revision++; return; }
-          if (await hasJobWork(tx, id, taskId)) return;
           if (known) {
-            const route = await tx.doc(Route, `task:${taskId}`, id);
-            if (route.conversation === id) {
+            const route = await tx.doc(Route, `task:${row.taskId}`, Number(key));
+            if (route.conversation === Number(key)) {
               const { side, jobState, jobStateAt } = current;
               route.finishedJob = { jobState, ...(side === undefined ? {} : { side }), ...(jobStateAt === undefined ? {} : { jobStateAt }) };
             }
