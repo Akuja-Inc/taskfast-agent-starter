@@ -29,10 +29,14 @@ if (!bombadil) {
   bombadil = join(root, "explore/node_modules/.bin/bombadil");
 }
 
+// A closed terminal fails every later write. That must not stop the cleanup.
+for (const out of [process.stdout, process.stderr]) out.on("error", () => {});
+
 let finish;
 const done = new Promise((resolve) => (finish = resolve));
 process.on("SIGINT", () => finish({ code: 130 }));
 process.on("SIGTERM", () => finish({ code: 143 }));
+process.on("SIGHUP", () => finish({ code: 129 }));
 
 // The trace holds the console token: only this user may read what the run writes.
 process.umask(0o077);

@@ -34,6 +34,8 @@ export const addressNamesTheAgent = settles(() => {
 export const addressNamesThePage = settles(() => !seen.current.nav || seen.current.nav === seen.current.tab);
 // README.md "Messages" and src/core/operator.ts: one send, under one request ID, adds the message once.
 export const oneSendAddsOneMessage = always(() => seen.current.copies.length === 0);
+// The run never opens the Capabilities page (see `stays` below). This fails if that filter is lost.
+export const staysOffCapabilities = always(() => seen.current.tab !== "capabilities");
 
 const sendOnce = registerCustomAction("sendOnce", async (document, window) => {
   const box = document.querySelector<HTMLTextAreaElement>("form.composer textarea");

@@ -27,6 +27,7 @@ if (mode === "broken") {
   process.stderr.write("reproduce: bombadil browser test " + link + "\\n");
   process.exitCode = 2;
 } else if (mode === "sleep") {
+  process.on("SIGTERM", () => process.stdout.write("bye\\n", () => process.exit(0)));
   setInterval(() => {}, 1000);
 } else if (mode === "kill-host") {
   const host = readdirSync("/proc").map(Number).filter(Boolean).find((pid) => {
@@ -127,15 +128,21 @@ onLinux("a host that does not start exits 1 before bombadil runs", async () => {
 }, TIMEOUT);
 
 onLinux("an interrupt exits 130, ends bombadil and the host and removes the folder", async () => {
-  for (const [signal, expected] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
+  for (const [signal, expected] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]] as const) {
     const run = start(["web", "5s"], { FAKE_MODE: "sleep" });
     while (!existsSync(run.record) && run.child.exitCode === null) await new Promise((resolve) => setTimeout(resolve, 100));
     // The script, the host, the fake and the fake's child.
     expect(processes(run.tmp).length).toBeGreaterThanOrEqual(4);
+    // A closed terminal also takes the output away: the launcher's writes fail from then on.
+    if (signal === "SIGHUP") {
+      run.child.stdout.destroy();
+      run.child.stderr.destroy();
+    }
     run.child.kill(signal);
-    const { code, output } = await run.done;
+    const { code } = await run.done;
     expect(code).toBe(expected);
-    expect(readdirSync(run.tmp)).toEqual([traceOf(output).slice(run.tmp.length + 1)]);
+    // Only the trace is left.
+    expect(readdirSync(run.tmp)).toEqual([expect.stringMatching(/^console-explore-web-.*\.trace$/)]);
     expect(processes(run.tmp)).toEqual([]);
   }
 }, TIMEOUT);
