@@ -1,7 +1,7 @@
 // scripts/console-explore.mjs, the command behind `bun run explore` (README.md, "Look for console faults").
 // The script and the synthetic host are real. Only Bombadil is fake, named through BOMBADIL.
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -98,6 +98,8 @@ onLinux("a broken rule exits 2, names the trace and prints no token", async () =
   expect(output).not.toContain(tokenOf(run.recorded().link));
   const trace = traceOf(output);
   expect(readFileSync(trace, "utf8")).toBe("trace");
+  // Readable by this user alone.
+  expect(statSync(trace).mode & 0o077).toBe(0);
   expect(readdirSync(run.tmp)).toEqual([trace.slice(run.tmp.length + 1)]);
   expect(processes(run.tmp)).toEqual([]);
 }, TIMEOUT);

@@ -34,6 +34,8 @@ const done = new Promise((resolve) => (finish = resolve));
 process.on("SIGINT", () => finish({ code: 130 }));
 process.on("SIGTERM", () => finish({ code: 143 }));
 
+// The trace holds the console token: only this user may read what the run writes.
+process.umask(0o077);
 // Directly in the temporary folder: Chrome does not start when its socket path passes 108 bytes.
 const run = mkdtempSync(join(tmpdir(), "bx-"));
 // Outside the run folder, so it stays. It holds the console token, which ends with the host.
