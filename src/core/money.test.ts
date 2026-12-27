@@ -268,6 +268,17 @@ describe("amountOf", () => {
   }
   const page = (bids: object[], next?: string, total = bids.length): CliResult => ({ outcome: "ok", data: { task_id: T, bids: bids as never, meta: { has_more: next !== undefined, total_count: total, ...(next ? { next_cursor: next } : {}) } } });
   const listed = (id: string, status: string, price: string) => ({ id, task_id: T, status, price });
+  function serving(...requests: [string[], CliResult][]) {
+    const unexpected: string[][] = [];
+    let served = 0;
+    const read = async (args: string[]): Promise<CliResult> => {
+      const request = requests[served];
+      if (request && JSON.stringify(args) === JSON.stringify(request[0])) { served++; return request[1]; }
+      unexpected.push(args);
+      return { outcome: "failed" };
+    };
+    return { read, unexpected, served: () => served };
+  }
 
   it("reads escrow's amount from the server's bid list", async () => {
     const f = pages(page([{ id: "other", price: "99.00" }, { id: B, price: "18.50" }]));
@@ -276,19 +287,18 @@ describe("amountOf", () => {
   });
 
   it("follows every page, so a bid past the first page is found", async () => {
+    // AGENTS.md, Code sets every amount, never the model: escrow's amount is the server's price for the chosen bid.
     const afterMid = "eyJ2IjoxLCJkIjoiRjNBOUMxRTIiLCJoIjo0MiwiayI6WyI1LjUwIiwiLTEiLCIxIiwiMiJdfQ";
     const afterTaken = "eyJ2IjoxLCJkIjoiRjNBOUMxRTIiLCJoIjo0MiwiayI6WyI2Ljc1IiwiLTEiLCIzIiwiNCJdfQ";
-    const f = pages(
-      page([listed("7f1d2c3b-4a59-4e48-9d37-6c2b1a0f9e8d", "pending", "4.00"), listed("0e1f2a3b-4c5d-4e6f-8a7b-9c0d1e2f3a4b", "pending", "5.50")], afterMid, 5),
-      page([listed("5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d", "accepted_pending_escrow", "6.10"), listed("c1b2a3f4-e5d6-4c7b-8a09-f8e7d6c5b4a3", "accepted", "6.75")], afterTaken, 5),
-      page([listed(B, "accepted_pending_escrow", "7.25")], undefined, 5),
+    const bidArgs = ["task", "bids", "--limit=100"];
+    const f = serving(
+      [[...bidArgs, "--", T], page([listed("7f1d2c3b-4a59-4e48-9d37-6c2b1a0f9e8d", "pending", "4.00"), listed("0e1f2a3b-4c5d-4e6f-8a7b-9c0d1e2f3a4b", "pending", "5.50")], afterMid, 5)],
+      [[...bidArgs, `--cursor=${afterMid}`, "--", T], page([listed("5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d", "accepted_pending_escrow", "6.10"), listed("c1b2a3f4-e5d6-4c7b-8a09-f8e7d6c5b4a3", "accepted", "6.75")], afterTaken, 5)],
+      [[...bidArgs, `--cursor=${afterTaken}`, "--", T], page([listed(B, "accepted_pending_escrow", "7.25")], undefined, 5)],
     );
     expect(await amountOf("bidPrice", { task_id: T, bid_id: B }, f.read)).toBe(7.25);
-    expect(f.calls).toEqual([
-      ["task", "bids", "--limit=100", "--", T],
-      ["task", "bids", "--limit=100", `--cursor=${afterMid}`, "--", T],
-      ["task", "bids", "--limit=100", `--cursor=${afterTaken}`, "--", T],
-    ]);
+    expect(f.unexpected).toEqual([]);
+    expect(f.served()).toBe(3);
   });
 
   it.each([
