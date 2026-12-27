@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
 
 const script = join(import.meta.dirname, "..", "scripts", "console-explore.mjs");
 const TIMEOUT = 90_000;
@@ -86,80 +86,81 @@ const tokenOf = (link: string) => {
 };
 const traceOf = (output: string) => /^trace: (.+)$/m.exec(output)?.[1] ?? "";
 
-describe.skipIf(process.platform !== "linux")("bun run explore", () => {
-  it("a broken rule exits 2, names the trace and prints no token", async () => {
-    const run = start(["web", "5s"], { FAKE_MODE: "broken" });
-    const { code, output } = await run.done;
-    expect(code).toBe(2);
-    expect(output).toContain("violation at http://127.0.0.1:");
-    expect(output).toContain("#token=<token>");
-    expect(output).not.toContain(tokenOf(run.recorded().link));
-    const trace = traceOf(output);
-    expect(readFileSync(trace, "utf8")).toBe("trace");
-    expect(readdirSync(run.tmp)).toEqual([trace.slice(run.tmp.length + 1)]);
-    expect(processes(run.tmp)).toEqual([]);
-  }, TIMEOUT);
+// The script reads /proc. No describe block: the leg's gate rows name these cases by their bare titles.
+const onLinux = it.skipIf(process.platform !== "linux");
 
-  it("a missing bombadil program exits 1 and leaves no host or folder", async () => {
-    const run = start(["web", "5s"], { BOMBADIL: "/nonexistent/bombadil" });
-    const { code, output } = await run.done;
-    expect(code).toBe(1);
-    expect(output).toContain("/nonexistent/bombadil");
-    expect(readdirSync(run.tmp)).toEqual([]);
-    expect(processes(run.tmp)).toEqual([]);
-  }, TIMEOUT);
+onLinux("a broken rule exits 2, names the trace and prints no token", async () => {
+  const run = start(["web", "5s"], { FAKE_MODE: "broken" });
+  const { code, output } = await run.done;
+  expect(code).toBe(2);
+  expect(output).toContain("violation at http://127.0.0.1:");
+  expect(output).toContain("#token=<token>");
+  expect(output).not.toContain(tokenOf(run.recorded().link));
+  const trace = traceOf(output);
+  expect(readFileSync(trace, "utf8")).toBe("trace");
+  expect(readdirSync(run.tmp)).toEqual([trace.slice(run.tmp.length + 1)]);
+  expect(processes(run.tmp)).toEqual([]);
+}, TIMEOUT);
 
-  it("a host that does not start exits 1 before bombadil runs", async () => {
-    const run = start(["web", "5s"], { TUI_HOST_PORT: "99999" });
-    const { code, output } = await run.done;
-    expect(code).toBe(1);
-    expect(output).toContain("the host ended");
-    expect(existsSync(run.record)).toBe(false);
-    expect(readdirSync(run.tmp)).toEqual([]);
-    expect(processes(run.tmp)).toEqual([]);
-  }, TIMEOUT);
+onLinux("a missing bombadil program exits 1 and leaves no host or folder", async () => {
+  const run = start(["web", "5s"], { BOMBADIL: "/nonexistent/bombadil" });
+  const { code, output } = await run.done;
+  expect(code).toBe(1);
+  expect(output).toContain("/nonexistent/bombadil");
+  expect(readdirSync(run.tmp)).toEqual([]);
+  expect(processes(run.tmp)).toEqual([]);
+}, TIMEOUT);
 
-  it("an interrupt exits 130, ends bombadil and the host and removes the folder", async () => {
-    for (const [signal, expected] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
-      const run = start(["web", "5s"], { FAKE_MODE: "sleep" });
-      while (!existsSync(run.record) && run.child.exitCode === null) await new Promise((resolve) => setTimeout(resolve, 100));
-      // The script, the host, the fake and the fake's child.
-      expect(processes(run.tmp).length).toBeGreaterThanOrEqual(4);
-      run.child.kill(signal);
-      const { code, output } = await run.done;
-      expect(code).toBe(expected);
-      expect(readdirSync(run.tmp)).toEqual([traceOf(output).slice(run.tmp.length + 1)]);
-      expect(processes(run.tmp)).toEqual([]);
-    }
-  }, TIMEOUT);
+onLinux("a host that does not start exits 1 before bombadil runs", async () => {
+  const run = start(["web", "5s"], { TUI_HOST_PORT: "99999" });
+  const { code, output } = await run.done;
+  expect(code).toBe(1);
+  expect(output).toContain("the host ended");
+  expect(existsSync(run.record)).toBe(false);
+  expect(readdirSync(run.tmp)).toEqual([]);
+  expect(processes(run.tmp)).toEqual([]);
+}, TIMEOUT);
 
-  it("a host that ends during the run exits 1", async () => {
-    const run = start(["web", "5s"], { FAKE_MODE: "kill-host" });
+onLinux("an interrupt exits 130, ends bombadil and the host and removes the folder", async () => {
+  for (const [signal, expected] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
+    const run = start(["web", "5s"], { FAKE_MODE: "sleep" });
+    while (!existsSync(run.record) && run.child.exitCode === null) await new Promise((resolve) => setTimeout(resolve, 100));
+    // The script, the host, the fake and the fake's child.
+    expect(processes(run.tmp).length).toBeGreaterThanOrEqual(4);
+    run.child.kill(signal);
     const { code, output } = await run.done;
-    expect(code).toBe(1);
-    expect(output).toContain("the host ended");
+    expect(code).toBe(expected);
     expect(readdirSync(run.tmp)).toEqual([traceOf(output).slice(run.tmp.length + 1)]);
     expect(processes(run.tmp)).toEqual([]);
-  }, TIMEOUT);
+  }
+}, TIMEOUT);
 
-  it("a clean run of each client exits 0 with its own arguments", async () => {
-    const root = join(import.meta.dirname, "..");
-    for (const client of ["web", "tui"] as const) {
-      const run = start([client, "5s"]);
-      const { code, output } = await run.done;
-      expect(code).toBe(0);
-      const { argv, link, envLink, cwd } = run.recorded();
-      expect(output).not.toContain(tokenOf(link));
-      const trace = traceOf(output);
-      if (client === "web") {
-        expect(argv).toEqual(["browser", "test", "--headless", "--no-screenshots", "--time-limit", "5s", "--output-path", trace, link, join(root, "explore", "web.ts")]);
-        expect(envLink).toBeNull();
-      } else {
-        expect(argv).toEqual(["terminal", "test", "--time-limit", "5s", "--columns", "130", "--quiescence-timeout-ms", "40", "--output-path", trace, "--specification", join(root, "explore", "tui.ts"), "--", "bun", "main.tsx"]);
-        expect(envLink).toBe(link);
-        expect(cwd).toBe(join(root, "src", "tui"));
-      }
-      expect(processes(run.tmp)).toEqual([]);
+onLinux("a host that ends during the run exits 1", async () => {
+  const run = start(["web", "5s"], { FAKE_MODE: "kill-host" });
+  const { code, output } = await run.done;
+  expect(code).toBe(1);
+  expect(output).toContain("the host ended");
+  expect(readdirSync(run.tmp)).toEqual([traceOf(output).slice(run.tmp.length + 1)]);
+  expect(processes(run.tmp)).toEqual([]);
+}, TIMEOUT);
+
+onLinux("a clean run of each client exits 0 with its own arguments", async () => {
+  const root = join(import.meta.dirname, "..");
+  for (const client of ["web", "tui"] as const) {
+    const run = start([client, "5s"]);
+    const { code, output } = await run.done;
+    expect(code).toBe(0);
+    const { argv, link, envLink, cwd } = run.recorded();
+    expect(output).not.toContain(tokenOf(link));
+    const trace = traceOf(output);
+    if (client === "web") {
+      expect(argv).toEqual(["browser", "test", "--headless", "--no-screenshots", "--time-limit", "5s", "--output-path", trace, link, join(root, "explore", "web.ts")]);
+      expect(envLink).toBeNull();
+    } else {
+      expect(argv).toEqual(["terminal", "test", "--time-limit", "5s", "--columns", "130", "--quiescence-timeout-ms", "40", "--output-path", trace, "--specification", join(root, "explore", "tui.ts"), "--", "bun", "main.tsx"]);
+      expect(envLink).toBe(link);
+      expect(cwd).toBe(join(root, "src", "tui"));
     }
-  }, TIMEOUT);
-});
+    expect(processes(run.tmp)).toEqual([]);
+  }
+}, TIMEOUT);
