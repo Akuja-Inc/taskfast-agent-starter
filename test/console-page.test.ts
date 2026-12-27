@@ -981,7 +981,8 @@ it("gh#309: words changed while a start is in flight stay after it succeeds", as
   h.posts[0].finish(new Response(JSON.stringify({ id: 9 }), { status: 201 })); await h.ready(); await h.ready();
   expect(h.page.location.search).toBe("?c=9");
   f.click("New conversation"); expect(f.field()?.textContent).toBe("Second");
-  f.submit(); expect(h.posts[1].body.text).toBe("Second"); expect(h.posts[1].body.requestId).not.toBe(h.posts[0].body.requestId);
+  // Even the words already started get a new request ID: the old one would start nothing.
+  f.type("First"); f.submit(); expect(h.posts[1].body.text).toBe("First"); expect(h.posts[1].body.requestId).not.toBe(h.posts[0].body.requestId);
 });
 
 it("gh#311: words typed on a link to a missing conversation return in the default one after an agent switch", async () => {
@@ -998,6 +999,11 @@ it("gh#311: words typed on a link to a conversation that exists stay there after
   h.page.ui.draft = "For twenty-three"; await h.agent("slow"); await h.agent("shop");
   await h.shop("ready"); await h.ready();
   expect(h.box()).toBe("");
+  // The host said once that it exists, so a later 404 (the list hid it) moves nothing.
+  const hidden = h.rows[23]; delete h.rows[23];
+  await h.agent("slow"); await h.agent("shop"); await h.ready();
+  expect(h.box()).toBe("");
+  h.rows[23] = hidden;
   await h.open(23); expect(h.box()).toBe("For twenty-three");
   expect(h.posts).toEqual([]); expect(h.unexpected).toEqual([]);
 });
