@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { example } from "../../test/example.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import { cliOutcome, type Command } from "./cli.js";
@@ -186,3 +186,85 @@ it("README wallet planning: an agent funds an accepted bid after an unclear erro
     rmSync(dir, { recursive: true, force: true });
   }
 }, 60_000);
+
+describe("AGENTS.md wallet planning", () => {
+  it("rechecks a later price page before accepting a pending bid", async () => {
+    const task = "11111111-1111-4111-8111-111111111111";
+    const bid = "22222222-2222-4222-8222-222222222222";
+    const choice = { task_id: task, bid_id: bid };
+    const day = "2026-12-23";
+    const checkedAt = new Date(`${day}T12:00:00Z`);
+    const poster = "0x" + "34".repeat(20);
+    const token = "0x" + "56".repeat(20);
+    const sig = "balanceOf(address)(uint256)";
+    const quote = { ...choice, poster_address: poster, token_address: token, chain_id: 42431, decimals: 6, deposit_base: "8000000", total_debit_base: "8000000" };
+    const afterCheap = "eyJ2IjoxLCJkIjoiRjNBOUMxRTIiLCJoIjo5LCJrIjpbIjYuNTAiLCItMSIsIjIiLCIzIl19";
+    const bidMeta = { total_count: 3, open_count: 3, arrived_since_first_page: 0 };
+    const cheaper = { task_id: task, bids: [
+      { id: "33333333-3333-4333-8333-333333333331", task_id: task, status: "pending", price: "5.00" },
+      { id: "33333333-3333-4333-8333-333333333332", task_id: task, status: "pending", price: "6.50" },
+    ], meta: { ...bidMeta, has_more: true, next_cursor: afterCheap } };
+    const target = { task_id: task, bids: [{ id: bid, task_id: task, status: "pending", price: "8.00" }], meta: { ...bidMeta, has_more: false } };
+    const posted = { kind: "posted", tasks: [{ id: task, status: "open", budget_max: "10.00" }], meta: { has_more: false, total_count: 1 } };
+    const accepted = { ...choice, status: "accepted_pending_escrow", task_status: "payment_pending", next_action: "escrow_sign" };
+    const me = ["me"];
+    const list = ["task", "list", "--kind=posted", "--limit=100"];
+    const taskBids = ["task", "bids", "--limit=100", "--", task];
+    const restOfBids = ["task", "bids", "--limit=100", `--cursor=${afterCheap}`, "--", task];
+    const escrowQuote = ["bid", "escrow-quote", "--", bid];
+    const chainId = ["cast", "rpc", "--", "eth_chainId"];
+    const tokenBalance = ["cast", "call", "--", token, sig, poster];
+    const acceptReads = [taskBids, restOfBids, list, escrowQuote, chainId, tokenBalance];
+    const accept = ["bid", "accept", "--", bid];
+
+    const dir = mkdtempSync(join(tmpdir(), "wallet-flow-pages-"));
+    const runtime: Runtime = { env: "local", configPath: join(dir, ".taskfast", "config.json") };
+    const sent: string[][] = [];
+    const unexpected: Parameters<Command>[] = [];
+    let funded = false;
+    const command: Command = async (rt, args, files) => {
+      sent.push(args);
+      const units = funded ? 8_000_000 : 7_000_000;
+      const replies: [string[], Json][] = [
+        [me, { profile: { id: "33333333-3333-4333-8333-333333333333" } }],
+        [taskBids, cheaper], [restOfBids, target], [list, posted], [escrowQuote, quote],
+        [chainId, { method: "eth_chainId", result: "0xa5bf" }],
+        [tokenBalance, { to: token, sig, raw: "0x" + units.toString(16).padStart(64, "0"), decoded: [String(units)] }],
+      ];
+      if (funded) replies.push([accept, accepted]);
+      const match = replies.find(([argv]) => isDeepStrictEqual(args, argv));
+      if (match && isDeepStrictEqual(rt, runtime) && files === undefined) {
+        return cliOutcome(JSON.stringify({ ok: true, environment: "local", dry_run: false, data: match[1], security_warnings: [] }), undefined);
+      }
+      unexpected.push([rt, args, files]);
+      return cliOutcome(JSON.stringify({ ok: false, environment: "local", dry_run: false, error: { code: "validation", message: "unexpected test command" }, security_warnings: [] }), "exit 7");
+    };
+    const call = (id: string): FauxResponseStep => () => fauxAssistantMessage([fauxToolCall("bid_accept", choice, { id })], { stopReason: "toolUse" });
+    const faux = fauxProvider({ models: [{ id: "test" }] });
+    const models = createModels();
+    models.setProvider(faux.provider);
+    faux.setResponses([call("short"), fauxAssistantMessage("Wait for funds."), call("exact"), fauxAssistantMessage("The bid is accepted, not funded.")]);
+    const agent = await openMarketplaceAgent({ storePath: join(dir, "state.sqlite"), spec: parseAgentSpec({ ...example("brisk-poster"), model: "faux:test" }), runtime, command, models, now: () => checkedAt });
+    const chat = async (requestId: string, text: string) => {
+      await agent.operator.message({ requestId, text });
+      await agent.waitForIdle();
+    };
+    try {
+      expect(sent.splice(0)).toEqual([me]);
+      await chat("short", "Can you accept that bid now?");
+      expect(JSON.parse(resultText(await agent.transcript(30), "bid_accept") ?? "null")?.refused).toContain("Free for this bid: $7. Needed: $8.");
+      expect(await agent.status()).toMatchObject({ actions: {}, spend: {} });
+      expect(sent.splice(0)).toEqual(acceptReads);
+      funded = true;
+      await chat("exact", "The funds arrived. Try accepting that bid again.");
+      expect(JSON.parse(resultText(await agent.transcript(30), "bid_accept") ?? "null")).toMatchObject(accepted);
+      expect(sent).toEqual([...acceptReads, accept]);
+      expect((await agent.status()).actions).toEqual({ [`accept:${bid}`]: expect.objectContaining({ status: "done", amount: 0 }) });
+      expect((await agent.status()).spend[day] ?? 0).toBe(0);
+      expect(unexpected).toEqual([]);
+    } finally {
+      await agent.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});

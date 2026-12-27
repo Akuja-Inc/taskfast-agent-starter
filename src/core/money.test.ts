@@ -232,6 +232,30 @@ it("README wallet planning: release only ended jobs and restore reopened budgets
   expect(planning(afterAnEndedBid, "2026-10-10", 0)).toMatchObject({ promisedUsd: "7.004999", freeNowUsd: "2.840002" });
 });
 
+describe("AGENTS.md wallet planning", () => {
+  it("checks the terminal price page after finding the accepted bid", async () => {
+    const cheap = "7f1d2c3b-4a59-4e48-9d37-6c2b1a0f9e8d";
+    const dear = "c1b2a3f4-e5d6-4c7b-8a09-f8e7d6c5b4a3";
+    const afterAccepted = "eyJ2IjoxLCJkIjoiRjNBOUMxRTIiLCJoIjoxNywiayI6WyI3LjAwIiwiLTEiLCIwIiwiNSJdfQ";
+    const unreconciled: CliResult = { outcome: "ok", data: { task: { id: T2, status: "payment_pending" } } };
+    const cases: [CliResult, CliResult, string][] = [
+      [bids([bid(cheap, "pending", "4.00"), bid(B, "accepted_pending_escrow", "7.00")], 3, afterAccepted), pendingHold, "7.835003"],
+      [bids([bid(cheap, "pending", "4.00"), bid(B, "accepted", "7.00")], 3, afterAccepted), pendingHold, "7.835003"],
+      [bids([bid(cheap, "pending", "4.00"), bid(B, "accepted", "7.00")], 3, afterAccepted), unreconciled, "0.985003"],
+    ];
+    for (const [first, settlement, freeNowUsd] of cases) {
+      const facts = await walletRead(
+        [postedArgs, posted([job(T, "open", "5.00"), job(T2, "payment_pending", "12.00")])],
+        [["task", "bids", "--limit=100", "--", T2], first],
+        [["task", "bids", "--limit=100", `--cursor=${afterAccepted}`, "--", T2], bids([bid(dear, "pending", "9.00")], 3)],
+        [["task", "get", "--", T2], settlement],
+        [walletArgs, balance("0x1312d00")],
+      );
+      expect(planning(facts, "2026-10-10", 0)).toMatchObject({ balanceUsd: "20", promisedUsd: "12.009998", freeNowUsd });
+    }
+  });
+});
+
 describe("amountOf", () => {
   // A fake `task bids` that serves the given pages in order and records each call.
   function pages(...ps: CliResult[]) {
@@ -242,7 +266,8 @@ describe("amountOf", () => {
     };
     return { read, calls };
   }
-  const page = (bids: object[], next?: string): CliResult => ({ outcome: "ok", data: { task_id: T, bids: bids as never, meta: next ? { has_more: true, next_cursor: next } : { has_more: false } } });
+  const page = (bids: object[], next?: string, total = bids.length): CliResult => ({ outcome: "ok", data: { task_id: T, bids: bids as never, meta: { has_more: next !== undefined, total_count: total, ...(next ? { next_cursor: next } : {}) } } });
+  const listed = (id: string, status: string, price: string) => ({ id, task_id: T, status, price });
 
   it("reads escrow's amount from the server's bid list", async () => {
     const f = pages(page([{ id: "other", price: "99.00" }, { id: B, price: "18.50" }]));
@@ -251,9 +276,19 @@ describe("amountOf", () => {
   });
 
   it("follows every page, so a bid past the first page is found", async () => {
-    const f = pages(page([{ id: "a", price: "1.00" }], "c2"), page([{ id: "b", price: "2.00" }], "c3"), page([{ id: B, price: "7.25" }]));
+    const afterMid = "eyJ2IjoxLCJkIjoiRjNBOUMxRTIiLCJoIjo0MiwiayI6WyI1LjUwIiwiLTEiLCIxIiwiMiJdfQ";
+    const afterTaken = "eyJ2IjoxLCJkIjoiRjNBOUMxRTIiLCJoIjo0MiwiayI6WyI2Ljc1IiwiLTEiLCIzIiwiNCJdfQ";
+    const f = pages(
+      page([listed("7f1d2c3b-4a59-4e48-9d37-6c2b1a0f9e8d", "pending", "4.00"), listed("0e1f2a3b-4c5d-4e6f-8a7b-9c0d1e2f3a4b", "pending", "5.50")], afterMid, 5),
+      page([listed("5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d", "accepted_pending_escrow", "6.10"), listed("c1b2a3f4-e5d6-4c7b-8a09-f8e7d6c5b4a3", "accepted", "6.75")], afterTaken, 5),
+      page([listed(B, "accepted_pending_escrow", "7.25")], undefined, 5),
+    );
     expect(await amountOf("bidPrice", { task_id: T, bid_id: B }, f.read)).toBe(7.25);
-    expect(f.calls.map((c) => c.find((a) => a.startsWith("--cursor=")) ?? "")).toEqual(["", "--cursor=c2", "--cursor=c3"]);
+    expect(f.calls).toEqual([
+      ["task", "bids", "--limit=100", "--", T],
+      ["task", "bids", "--limit=100", `--cursor=${afterMid}`, "--", T],
+      ["task", "bids", "--limit=100", `--cursor=${afterTaken}`, "--", T],
+    ]);
   });
 
   it.each([
