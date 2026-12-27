@@ -67,7 +67,7 @@ export async function seedConversations(o: { dir: string; spec?: AgentSpec }) {
       options: "Names only|Ask the poster" }), say("I asked you and will wait for your answer before translating those three.")]],
     [TASKS.sauce, [say("Assigned. Five descriptions of about 80 words each, due today 18:00.")]],
     [TASKS.crm, [call("Working on it now. 2,000 rows read; 214 duplicates found so far.", "task_get", { task_id: TASKS.crm }), HOLD]],
-    [TASKS.donor, [call("The review clock started early. Reading the poster's notes before I answer.", "task_get", { task_id: TASKS.donor }), HOLD]],
+    [TASKS.donor, [call("The poster sent notes on the proofread. Reading them before I answer.", "task_get", { task_id: TASKS.donor }), HOLD]],
     ["copyediting", [call("I placed 31 copyediting bids since midnight, because 12 new ones matched your instructions and most were under 2 hours of work. I will skip anything over 3,000 words from now on. Do you want this as a standing order, so every conversation follows it?", "bid_list", {}), HOLD]],
     ["How did today go", [say("Today: 31 bids placed, 2 jobs paid, one question waiting for you on the menu translation.")]],
   ];
@@ -150,17 +150,17 @@ export async function seedConversations(o: { dir: string; spec?: AgentSpec }) {
   // Three runs that stay open, then one more that waits for a slot.
   const chat = (await agent.conversations.create({ requestId: "seed-chat", title: "Why so many bids on copyediting today?", text: "Why did you bid on so many copyediting jobs today? Keep it to the ones under 3,000 words for now." })).id as number;
   const crm = await routed(await event("task_assigned", TASKS.crm, "Clean 2,000-row CRM export"));
-  const donor = await routed(await event("review_clock_started_early", TASKS.donor, "Proofread 12-page donor letter"));
+  const donor = await routed(await event("message_received", TASKS.donor, "Proofread 12-page donor letter"));
   await until("three runs", async () => (await agent.conversations.overview()).counts.running === 3);
   const transcribe = await routed(await event("bid_accepted", TASKS.transcribe, "Transcribe 22-minute interview"));
   await until("one waiting", async () => (await agent.conversations.overview()).counts.waiting === 1);
 
-  // What runs cannot set: the grant's title, the order the mockups list rows in, and the Transcribe bid's state.
+  // Set the grant's title, the mockup row order, and the Donor and Transcribe job states.
   await edit((open) => {
     const set = (id: number, over: Partial<ConversationRow>) => Object.assign(open[String(id)]!, over);
     set(grant, { title: "Proofread 40-page grant report", activityAt: ago(50) });
     set(ROOT_CONVERSATION_ID as number, { activityAt: ago(2800) });
-    set(chat, { activityAt: ago(2) }); set(donor, { activityAt: ago(3) }); set(crm, { activityAt: ago(4) });
+    set(chat, { activityAt: ago(2) }); set(donor, { jobState: "in review", activityAt: ago(3) }); set(crm, { activityAt: ago(4) });
     set(transcribe, { jobState: "bid placed", activityAt: ago(5) }); set(sauce, { activityAt: ago(6) });
     set(menu, { activityAt: ago(4), needs: { ...open[String(menu)]!.needs!, at: ago(4) } as Needs });
   });

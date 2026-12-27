@@ -83,16 +83,44 @@ export const BACKGROUND = "Background";
 export const DAY_RESET = "reset at 00:00 UTC";
 export const STALE_READS = 5;
 export const STALE_BID_MS = 7 * 24 * 3600_000;
-// The events that leave a task without a job conversation until a bid or an assignment gives it one.
-const NO_JOB = new Set(["match_blocked"]);
-// Poster events: the agent hired on the task, so its job conversation is the hire side.
-const HIRE = new Set(["auction_ended", "bid_received", "submission_fee_blocked"]);
-// The last seen state each event leaves a job in; an event not listed leaves it as it was.
-const STATE_AFTER: Record<string, string> = {
-  bid_accepted: "bid accepted", task_assigned: "assigned", payment_held: "settling", payment_released: "settling", payment_signature_required: "settling",
-  payout_approval_required: "settling", payment_disbursed: "paid", task_disputed: "disputed", dispute_resolved: "closed", bid_rejected: "closed",
-  review_clock_started_early: "in review",
+type LinkedState = string | ((current: string | undefined) => string | undefined);
+type EventRule =
+  | { route: "job"; side: JobStart["side"] | "either"; first: string | ((data: Record<string, unknown>) => string); linked?: LinkedState }
+  | { route: "background"; side: "none"; withTask?: "work" }
+  | { route: "ignore"; side: "none" };
+
+const BEFORE_FUNDING = new Set(["posted", "bid placed", "bid accepted"]);
+const BEFORE_HAND_IN = new Set([
+  "blocked_on_submission_fee_debt", "pending_evaluation", "open", "bidding", "payment_pending", "awaiting_stake",
+  "assigned", "unassigned", "in_progress", "abandoned", "expired", "rejected",
+]);
+function earlyClockState({ status }: Record<string, unknown>): string {
+  if (typeof status !== "string" || !BEFORE_HAND_IN.has(status)) return "posted";
+  return status === "in_progress" ? "working" : status.replaceAll("_", " ");
+}
+
+export const EVENT_ROUTES: Readonly<Record<string, EventRule>> = {
+  auction_ended: { route: "job", side: "hire", first: "posted" },
+  bid_received: { route: "job", side: "hire", first: "posted" },
+  submission_fee_blocked: { route: "job", side: "hire", first: "posted" },
+  payment_signature_required: { route: "job", side: "hire", first: "bid accepted", linked: (current) => current !== undefined && BEFORE_FUNDING.has(current) ? "bid accepted" : undefined },
+  payout_approval_required: { route: "job", side: "hire", first: "settling", linked: "settling" },
+  review_clock_started_early: { route: "job", side: "hire", first: earlyClockState },
+  task_assigned: { route: "job", side: "work", first: "assigned", linked: "assigned" },
+  bid_accepted: { route: "job", side: "work", first: "bid accepted", linked: "bid accepted" },
+  bid_rejected: { route: "job", side: "work", first: "closed", linked: "closed" },
+  payment_held: { route: "job", side: "work", first: "settling", linked: "settling" },
+  payment_released: { route: "job", side: "work", first: "settling", linked: "settling" },
+  payment_disbursed: { route: "job", side: "work", first: "paid", linked: "paid" },
+  task_disputed: { route: "job", side: "work", first: "disputed", linked: "disputed" },
+  dispute_resolved: { route: "job", side: "work", first: "closed", linked: "closed" },
+  review_received: { route: "job", side: "work", first: "assigned" },
+  message_received: { route: "job", side: "either", first: "assigned" },
+  match_blocked: { route: "background", side: "none" },
+  saved_search_match: { route: "background", side: "none", withTask: "work" },
+  test: { route: "ignore", side: "none" },
 };
+const UNKNOWN_EVENT: EventRule = { route: "job", side: "work", first: "assigned" };
 
 export interface ConversationControls {
   list(): Promise<ConversationListing[]>;
@@ -160,32 +188,33 @@ export function openConversations(host: ConversationsHost) {
   const taskRoute = (taskId: string) => harness.snapshot(Route, `task:${taskId}`, context);
   const ownerless = { kind: "ownerless" } as const;
   // Makes a done job conversation listed again under its old name, or records the state it was last seen in.
-  async function touch(taskId: string, conversation: number, seed: { title: string; side: "work" | "hire"; state?: string }): Promise<void> {
+  async function touch(conversation: number, seed: JobStart & { linked?: LinkedState }, title: string): Promise<void> {
     await root.commit(async (tx) => {
       const index = await tx.doc(Conversations);
       const at = iso();
-      const made = !index.open[String(conversation)];
-      // A row listed again has no state of its own, so it gets the one a new job would: an event that names none still shows one.
-      const state = seed.state ?? (made ? (seed.side === "hire" ? "posted" : "assigned") : undefined);
+      const key = String(conversation);
+      const row = index.open[key];
       // The new row carries its state in the literal: Pi tracks the stored node, not the object assigned to it.
-      if (made) index.open[String(conversation)] = { kind: "job", title: seed.title, taskId, side: seed.side, createdAt: at, activityAt: at, ...(state ? { jobState: state, jobStateAt: at } : {}) };
-      const row = index.open[String(conversation)]!;
-      if (!made && state) { row.jobState = state; row.jobStateAt = at; }
-      row.activityAt = at;
+      if (!row) index.open[key] = { kind: "job", title, taskId: seed.taskId, side: seed.side, jobState: seed.state, jobStateAt: at, createdAt: at, activityAt: at };
+      else {
+        const state = typeof seed.linked === "function" ? seed.linked(row.jobState) : seed.linked;
+        if (state) { row.jobState = state; row.jobStateAt = at; }
+        row.activityAt = at;
+      }
       index.revision++;
     }, context);
   }
   // A conversation for one job. Its row and its `task:` route commit together, so a task never has one without the other.
-  async function openJob(job: Omit<JobStart, "state"> & { state?: string; first?: boolean }): Promise<{ id: ConversationId; created: boolean }> {
+  async function openJob(job: JobStart & { linked?: LinkedState; first?: boolean }): Promise<{ id: ConversationId; created: boolean }> {
     const known = await taskRoute(job.taskId);
     const title = oneLine(job.title ?? `Task ${job.taskId.slice(0, 8)}`).trim().slice(0, TITLE_MAX) || "Job";
-    if (known && !(await hidden(known.conversation))) { await touch(job.taskId, known.conversation, { title: known.title ?? title, side: job.side, state: job.state }); return { id: known.conversation as ConversationId, created: false }; }
+    if (known && !(await hidden(known.conversation))) { await touch(known.conversation, job, known.title ?? title); return { id: known.conversation as ConversationId, created: false }; }
     const made = await harness.createConversation({
       ownership: ownerless, agent: { model: host.model },
       init: async (tx, id) => {
         const at = iso();
         const index = await tx.doc(Conversations);
-        index.open[String(id)] = { kind: "job", title, taskId: job.taskId, side: job.side, jobState: job.state ?? (job.side === "hire" ? "posted" : "assigned"), jobStateAt: at, createdAt: at, activityAt: at, ...(job.first ? { first: { requestId: `first:${id}`, text: job.line } } : {}) };
+        index.open[String(id)] = { kind: "job", title, taskId: job.taskId, side: job.side, jobState: job.state, jobStateAt: at, createdAt: at, activityAt: at, ...(job.first ? { first: { requestId: `first:${id}`, text: job.line } } : {}) };
         index.revision++;
         const route = await tx.doc(Route, `task:${job.taskId}`, id);
         route.conversation = id; route.at = at; route.title = title;
@@ -538,14 +567,14 @@ export function openConversations(host: ConversationsHost) {
       const taskId = typeof event.task_id === "string" && event.task_id ? event.task_id : undefined;
       const data = typeof event.data === "object" && event.data !== null && !Array.isArray(event.data) ? event.data : {};
       const title = typeof data.title === "string" && data.title.trim() ? data.title : undefined;
-      if (taskId) {
-        const known = await taskRoute(taskId);
-        if (known || !NO_JOB.has(event.event)) {
-          const side = HIRE.has(event.event) ? "hire" : "work";
-          // A known job keeps its state unless the event names a new one; only a new job conversation gets a default.
-          const state = STATE_AFTER[event.event] ?? (known ? undefined : side === "hire" ? "posted" : "assigned");
-          return (await openJob({ taskId, side, state, title, line: "" })).id;
-        }
+      const rule = Object.hasOwn(EVENT_ROUTES, event.event) ? EVENT_ROUTES[event.event]! : UNKNOWN_EVENT;
+      if (taskId && rule.route === "job") {
+        const side = rule.side === "hire" ? "hire" : "work";
+        const state = typeof rule.first === "function" ? rule.first(data) : rule.first;
+        return (await openJob({ taskId, side, state, linked: rule.linked, title, line: "" })).id;
+      }
+      if (taskId && rule.route === "background" && (rule.withTask || await taskRoute(taskId))) {
+        return (await openJob({ taskId, side: "work", state: "assigned", title, line: "" })).id;
       }
       return openBackground();
     }),
@@ -561,7 +590,7 @@ export function openConversations(host: ConversationsHost) {
     },
     // A job started inside a conversation: it gets its own conversation unless it has one. Never waits on a gate pass.
     link: (job: JobStart, from: ConversationId): Promise<{ id: ConversationId; created: boolean; own: boolean }> => onLine(async () => {
-      const made = await openJob({ ...job, first: true });
+      const made = await openJob({ ...job, linked: job.state, first: true });
       if (made.created) host.kick();
       return { ...made, own: made.id === from };
     }),
