@@ -4,7 +4,7 @@ What changed.
 
 ## What this work built
 
-After the PR opens, run `archify-pr pr attach <pr> --manifest <out>/pr-pack.receipt.json --target body` so that Archify puts its diagram between the two marker lines below. If `archify-pr pr preflight` returns `materiality.shouldOffer: false`, write `N/A — no behavior delta` in place of the two marker lines. Keep lifecycle lines outside them. If the attach step fails or the skill is not installed, report it and draw no diagram by hand. Then delete this paragraph.
+Each `archify-pr` command is `node <archify-pr skill folder>/bin/archify-pr.mjs`, and that folder is usually `~/.agents/skills/archify-pr`. After the PR opens, run `archify-pr pr attach <pr> --manifest <out>/pr-pack.receipt.json --target body` so that Archify puts its diagram between the two marker lines below. If `archify-pr pr preflight` returns `materiality.shouldOffer: false`, write `N/A — no behavior delta` in place of the two marker lines. Keep lifecycle lines outside them. If the attach step fails or the skill is not installed, report it and draw no diagram by hand. Then delete this paragraph.
 
 <!-- archify-pr-pack:start -->
 <!-- archify-pr-pack:end -->

@@ -15,7 +15,7 @@ The PR is already open; `ship-pr` opened it and hands off here. This repo has no
 
 3. Poll the checks as JSON from a script file with an iteration cap: count pending and failed checks with `gh pr checks N --json bucket --jq 'map(select(.bucket == "pending" or .bucket == "fail")) | length'`, and read failures from the same call with `.bucket == "fail"`. Never grep the text output of `gh pr checks`: poll the JSON. Run the loop as one background command so the session can report completion itself, not as a foreground sleep.
 
-4. On a red check, read the failing job with `gh run view <run-id> --log-failed`, fix the cause in the code, and push a fix commit. Never amend or force-push a commit a reviewer may already have read. Every push restarts CI, so return to step 3 afterwards.
+4. On a red check, read the failing job with `gh run view <run-id> --log-failed`, fix the cause in the code, and push a fix commit. Never amend or force-push a commit a reviewer may already have read. Every push restarts CI, so return to step 3 afterwards. After any push, including the rebase in step 2, make and attach the Archify diagram again as `ship-pr` step 7 says.
 
 5. Read review comments with `gh pr view N --comments` and reply in every thread, either with the fix commit or with the reason the code stands. Never resolve another person's thread, even after fixing it: resolution belongs to the maintainer. Leave the thread open with your reply on it.
 
