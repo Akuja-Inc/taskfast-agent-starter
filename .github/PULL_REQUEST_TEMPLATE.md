@@ -4,23 +4,10 @@ What changed.
 
 ## What this work built
 
-If the PR changes runtime behavior (host lifecycle, event admission, policy or state transitions, a tool or CLI command shape, console or TUI behavior), replace the placeholder below with 1–3 Mermaid diagrams. Draw the diff, not the whole system. Every node must trace to a change in this PR, or give minimal orientation context to a reviewer. Then delete these guidance bullets. If the PR has no runtime behavior delta (docs-only, styling, internal-only renames, test-only, or config/infra that changes no runtime behavior), write `N/A — no behavior delta` here. Keep the section and delete the rest.
+After the PR opens, run `archify-pr pr attach <pr> --manifest <out>/pr-pack.receipt.json --target body` so that Archify puts its diagram between the two marker lines below. If `archify-pr pr preflight` returns `materiality.shouldOffer: false`, write `N/A — no behavior delta` in place of the two marker lines. Keep lifecycle lines outside them. If the attach step fails or the skill is not installed, report it and draw no diagram by hand. Then delete this paragraph.
 
-- Pick the views that fit this change:
-  - `flowchart TD` — workflow, state machine, branch / reject paths
-  - `sequenceDiagram` — information flow between actors (host, CLI children, server, streams, console)
-  - `erDiagram` — store document / ledger record / agent-file schema changes
-  - `flowchart LR` — where this PR sits in a stack (highlight this PR, dash future work)
-- Highlight the delta. In flowcharts and ER diagrams, color new or materially changed nodes green (`style NodeID fill:#1a7f37,color:#fff`, dark enough for white-text contrast). Color reject/failure paths `fill:#f8d7da,color:#24292f`. Color side effects and async waits `fill:#fff3cd,color:#24292f`. Leave pre-existing context unstyled. Never let color be the only signal; include `NEW` / `CHANGED` text in the node label itself. `style` does not apply to sequence diagrams. In sequence diagrams, mark the delta with labels instead (`Note over A,B: ...`, `NEW:` prefixes on messages).
-- GitHub Mermaid rules: wrap labels that contain punctuation (`:`, `()`, `,`, `#`, `/`) in double quotes. Use `<br/>` inside labels, not literal newlines. Use stable alphanumeric node IDs.
-- NEVER put lifecycle markers (`Part of #N`, `Closes #N`) inside a Mermaid fence or any other code fence; the marker parser does not match inside fenced code.
-
-```mermaid
-flowchart TD
-  Entry[Existing entry point] --> NewStep["New or changed step"]
-  NewStep --> Outcome[Resulting state or side effect]
-  style NewStep fill:#1a7f37,color:#fff
-```
+<!-- archify-pr-pack:start -->
+<!-- archify-pr-pack:end -->
 
 ## Source issue
 
@@ -101,7 +88,7 @@ Specific areas that reviewers must inspect:
 
 Apply **A + D** to every PR; apply **B** and **C** by risk surface:
 
-- **A — body evidence (always):** the Summary, the Source-issue marker, the **What this work built** Mermaid diagram, the **Tests result**, and the Contract proof. Behavioral PRs require the diagram; if the PR has no behavior delta, write `N/A — no behavior delta`. For Markdown-only PRs, write `N/A — Markdown-only change` under Tests and Evidence.
+- **A — body evidence (always):** the Summary, the Source-issue marker, the **What this work built** Archify diagram, the **Tests result**, and the Contract proof. Behavioral PRs require the diagram; if `archify-pr pr preflight` returns `materiality.shouldOffer: false`, write `N/A — no behavior delta`. For Markdown-only PRs, write `N/A — Markdown-only change` under Tests and Evidence.
 - **D — gates (always):** merge only when the PR's required `CI` workflow checks are green.
 - **B — visual (required for TUI / console changes):** any `src/tui/` or console change MUST include before/after screenshots or a GIF in this PR. Commit the images under `docs/` and embed them here as images pinned to a commit SHA; a bare link is not enough:
 - **C — reproducible (situational):** logic / policy / money-math changes → one repro command (`run X`, expect `Y`) or a self-verifying fixture:
