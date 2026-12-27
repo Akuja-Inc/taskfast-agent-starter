@@ -802,6 +802,8 @@ it("gh#308: a sent answer does not join words typed while the agent loads", asyn
   h.page.ui.draft = "The second";
   const pending = h.page.submitMessage("followUp");
   expect(h.posts[0].body).toMatchObject({ action: "answer", text: "The second" });
+  void h.page.submitMessage("followUp");
+  expect(h.posts).toHaveLength(1);
   await h.agent("slow"); h.page.selectAgent("shop"); h.page.ui.draft = "Typed early"; await h.ready(); await h.ready();
   expect(h.box()).toBe("Typed early");
   h.posts[0].finish(new Response(null, { status: 204 })); await pending;
@@ -814,11 +816,15 @@ it("gh#308: an older message that fails waits for the newer one, then returns wi
   h.page.ui.draft = "A"; const a = h.page.submitMessage("steer");
   await h.agent("slow"); await h.agent("shop"); h.page.ui.draft = "B";
   const b = h.page.submitMessage("followUp");
+  const textarea = h.page.app.querySelector("form.composer textarea")!;
+  textarea.value = "B"; h.page.document.activeElement = textarea;
   h.posts[0].finish(new Response(JSON.stringify({ error: "offline" }), { status: 503 })); await a;
   expect(h.page.ui.draft).toBe("B");
   h.posts[1].finish(new Response(null, { status: 204 })); await b;
   expect(h.page.ui.draft).toBe("A");
-  expect(h.page.app.querySelector("form.composer textarea")!.value || h.box()).toBe("A");
+  // A focused box is not redrawn under the operator, so its value has to be set too.
+  const shown = h.page.app.querySelector("form.composer textarea")!;
+  expect(shown === textarea ? shown.value : shown.textContent).toBe("A");
   expect(h.page.app.textContent).toContain("Retry keeps its ID and Steer mode");
   void h.page.submitMessage("followUp");
   expect(h.posts[2].body).toEqual(h.posts[0].body);
@@ -852,6 +858,15 @@ it("gh#308: a failed message joined to new words no longer promises that a retry
   h.page.ui.draft = "In flight";
   void h.page.submitMessage("followUp");
   expect(h.posts[1].body).toEqual(h.posts[0].body);
+});
+
+it("gh#308: words typed while another conversation loads belong to that conversation", async () => {
+  const h = draftHost(); await h.ready();
+  h.page.ui.draft = "For one";
+  h.page.navigate({ ...h.page.destination(), conversation: 23 }); h.page.ui.draft = "For twenty-three"; await h.ready();
+  expect(h.box()).toBe("For twenty-three");
+  await h.open(1); expect(h.box()).toBe("For one");
+  expect(h.unexpected).toEqual([]);
 });
 
 it("polls the roster while a selected detail is hung and ignores its late response after cancellation", async () => {
