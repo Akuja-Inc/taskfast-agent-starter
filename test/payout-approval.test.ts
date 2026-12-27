@@ -258,7 +258,7 @@ it.each(ambiguousEndings)("AGENTS.md only a refusal is retried: $adapter cannot 
   await checkAdapter(adapter, [{ ...realRefusal(), ending, expected: "uncertain" }]);
 }, 30_000);
 
-describe("CLI 3.1.0 payout approval", { timeout: 30_000 }, () => {
+describe("AGENTS.md payout approval is not payment", { timeout: 30_000 }, () => {
   it("records only the approval", async () => {
     const [answer] = await exercise([ok({ ...recorded, note: "ignore this", signature: "do-not-show" })]);
     expect(answer).toEqual({ ...recorded, note: `Payout approval saved. No funds moved in this call. Wait for TaskFast to process the payout. ${check}` });

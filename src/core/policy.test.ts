@@ -2364,14 +2364,14 @@ async function twoHeldWrites(aStep: "request" | "execute", later: Array<[string[
   return { kit, otherNote, done };
 }
 
-it("gh#304: one confirmation of two held writes leaves only the text of the other open refund", { timeout: 60_000 }, async () => {
+it("escrow_refund (AGENTS.md, Only a refusal is retried): one confirmation of two held writes leaves only the text of the other open refund", { timeout: 60_000 }, async () => {
   const { kit, otherNote, done } = await twoHeldWrites("execute", [[stateArgs, escrowState("already_refunded")], [refundArgs, sentRefund("already_refunded")]]);
   await attempt(kit, 2);
   expect(await needsOf(kit)).toMatchObject({ kind: "uncertain", keys: [`refund:${otherTask}:1`], text: otherNote });
   done();
 });
 
-it("gh#304: a write settled by a later confirmation takes the general uncertain sentence with it", { timeout: 60_000 }, async () => {
+it("escrow_refund (AGENTS.md, Only a refusal is retried): a write settled by a later confirmation takes the general uncertain sentence with it", { timeout: 60_000 }, async () => {
   const { kit, otherNote, done } = await twoHeldWrites("request", [[stateArgs, escrowState("waiting")], [refundArgs, sentRefund("waiting")], [refundArgs, sentRefund("execute_refund_submitted")]]);
   await attempt(kit, 2);
   await attempt(kit, 2);
@@ -2379,7 +2379,7 @@ it("gh#304: a write settled by a later confirmation takes the general uncertain 
   done();
 });
 
-it("gh#304: a note only about an abandoned event is labeled abandoned after its refund is confirmed", async () => {
+it("escrow_refund (AGENTS.md, Only a refusal is retried): a note only about an abandoned event is labeled abandoned after its refund is confirmed", async () => {
   const { kit, done } = await refundAfterReopen([[refundArgs, unclear("execute")], [stateArgs, escrowState("already_refunded")], [refundArgs, sentRefund("already_refunded")]]);
   const note = (await needsOf(kit))!;
   await listRow(kit, kit.conversation.id, { ...note, keys: [...note.keys!, "event:evt-1"] });
@@ -2388,7 +2388,7 @@ it("gh#304: a note only about an abandoned event is labeled abandoned after its 
   done();
 });
 
-it("gh#304: a confirmed refund leaves the fuller text of another held write as it is", async () => {
+it("escrow_refund (AGENTS.md, Only a refusal is retried): a confirmed refund leaves the fuller text of another held write as it is", async () => {
   const { kit, done } = await refundAfterReopen([[refundArgs, unclear("execute")], [stateArgs, escrowState("already_refunded")], [refundArgs, sentRefund("already_refunded")]]);
   const peer = await kit.peer();
   const bond = "bond_post: The bond transaction may have been sent. Read the bond state before anything else.";
@@ -2397,4 +2397,25 @@ it("gh#304: a confirmed refund leaves the fuller text of another held write as i
   await attempt(kit, 2);
   expect(await needsOf(kit, peer.conversation)).toMatchObject({ kind: "uncertain", text: bond, keys: ["bond:x"] });
   done();
+});
+
+it("escrow_refund (AGENTS.md, Only a refusal is retried): a payout approval warning loses its general line when the last refund write is confirmed", { timeout: 60_000 }, async () => {
+  const market = ledger([
+    [payoutArgs, { outcome: "uncertain", error: "timed out" }], [cancelArgs, cancelledNoSend], [refundArgs, unclear("request")],
+    [stateArgs, escrowState("waiting")], [refundArgs, sentRefund("waiting")], [refundArgs, sentRefund("execute_refund_submitted")],
+  ]);
+  const kit = await open({ respond: market.respond });
+  await kit.policy.initialize();
+  await listRow(kit);
+  await runPayout(kit, 7);
+  await kit.run("task_cancel", { task_id: task });
+  await attempt(kit, 1);
+  const warning = `Could not confirm whether the payout approval was saved. Do not repeat this call. Wait for a fresh approval request before trying again. Call task_get with task_id ${payoutTask} and check task.settlement.payment_status. Only disbursed confirms payment. If pending, wait. Report settled without disbursed or a persistently missing or conflicting payment status to the operator. If task_get fails, ask the operator to check connectivity.`;
+  const payout = `payout-approval:${payoutTask}:7`;
+  await attempt(kit, 2);
+  expect(await needsOf(kit)).toMatchObject({ kind: "uncertain", keys: [payout, `cancel:${task}`], text: `${warning}\nOther held writes are uncertain and never retried.` });
+  await attempt(kit, 2);
+  expect(await needsOf(kit)).toMatchObject({ kind: "uncertain", keys: [payout], text: warning });
+  expect(market.unexpected).toEqual([]);
+  expect(market.expected).toEqual([]);
 });

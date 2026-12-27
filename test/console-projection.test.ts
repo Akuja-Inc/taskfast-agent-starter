@@ -57,7 +57,7 @@ it("lists each task once per group, in first-seen order, by the tool that touche
   expect(projection.taskGroups(view)).toEqual({ POSTED: [], BIDDING: [{ id: other, via: "bid_create" }], "WORKING ON": [{ id: TASK, via: "bond_post" }] });
 });
 
-it("AGENTS.md payout approval appears once under Posted", () => {
+it("docs/payout-approval-posted/README.md: payout approval appears once under Posted", () => {
   const old = "22222222-2222-4222-8222-222222222222";
   const payout = { id: TASK, via: "escrow_payout_approval" };
   const view = pausedView();
