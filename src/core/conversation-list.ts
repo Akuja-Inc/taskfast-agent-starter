@@ -41,7 +41,10 @@ export const Conversations = defineDoc<Index>({
 // touches only its own key. `task:<task_id>` is the task's job conversation, set once and never moved;
 // `action:<key>` is the conversation that reserved the action. Session-scoped and never evicted, like the
 // ledger. `title` lets a done job conversation reopen under its old name.
-export const Route = defineDocFamily<{ conversation: number; at: string; title?: string }, number>({
+export const Route = defineDocFamily<{
+  conversation: number; at: string; title?: string;
+  finishedJob?: Pick<ConversationRow, "side" | "jobState" | "jobStateAt">;
+}, number>({
   kind: "taskfast.route", version: 1, scope: "session", family: true, checkpointWhen: () => false,
   initial: (conversation) => ({ conversation, at: "" }),
 });
