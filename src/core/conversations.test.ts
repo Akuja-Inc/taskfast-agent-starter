@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { example } from "../../test/example.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import type { CliResult } from "./cli.js";
@@ -28,7 +28,7 @@ afterEach(async () => {
 });
 const agentId = "33333333-3333-4333-8333-333333333333";
 const post = { title: "Edit the guide", description: "Copy edit the short guide.", budget: "10.00", pickup_deadline_hours: 24 };
-async function kit(options: { dir?: string; limits?: Limits; command?: (args: string[]) => Promise<CliResult>; now?: () => Date; unattended?: boolean } = {}) {
+async function kit(options: { dir?: string; limits?: Limits; command?: (args: string[]) => Promise<CliResult>; now?: () => Date; unattended?: boolean; beforeCommit?: (batch: string) => void; log?: (line: string) => void } = {}) {
   const counts = { commits: 0, batches: [] as string[] };
   let dir = options.dir;
   if (!dir) { dir = mkdtempSync(join(tmpdir(), "conversations-")); dirs.push(dir); }
@@ -39,12 +39,21 @@ async function kit(options: { dir?: string; limits?: Limits; command?: (args: st
   const agent = await openMarketplaceAgent({
     storePath: join(dir, "state.sqlite"),
     spec: { ...parseAgentSpec(example("brisk-poster")), model: "faux:test", ...(options.limits ? { limits: options.limits } : {}) },
-    runtime: { env: "staging", configPath: join(dir, "config.json") }, models, ...(options.unattended ? { unattended: true } : {}), ...(options.now ? { now: options.now, recoverEveryMs: 60_000 } : {}),
+    runtime: { env: "staging", configPath: join(dir, "config.json") }, models, log: options.log,
+    ...(options.unattended ? { unattended: true } : {}), ...(options.now ? { now: options.now, recoverEveryMs: 60_000 } : {}),
     openStorage: async (file) => new Proxy(await openAgentStorage(file), {
       get(target, key) {
         const value: unknown = Reflect.get(target, key);
         if (typeof value !== "function") return value;
-        return (...args: unknown[]) => { if (key === "commit") { counts.commits++; counts.batches.push(JSON.stringify(args[0])); } return (value as (...a: unknown[]) => unknown).apply(target, args); };
+        return (...args: unknown[]) => {
+          if (key === "commit") {
+            const batch = JSON.stringify(args[0]);
+            counts.commits++;
+            counts.batches.push(batch);
+            options.beforeCommit?.(batch);
+          }
+          return (value as (...a: unknown[]) => unknown).apply(target, args);
+        };
       },
     }),
     command: async (_runtime, args): Promise<CliResult> => {
@@ -60,6 +69,154 @@ async function kit(options: { dir?: string; limits?: Limits; command?: (args: st
 const idle = async (agent: MarketplaceAgent, id: number) => (await agent.conversations.open(id as never))!.waitForIdle(context);
 const rowOf = async (agent: MarketplaceAgent, id: number) => (await agent.conversations.list()).find((row) => row.id === id);
 const userText = (messages: Awaited<ReturnType<MarketplaceAgent["transcript"]>>) => JSON.stringify(messages.filter((message) => message.role === "user"));
+
+const TASK = "11111111-1111-4111-8111-111111111111";
+const taskKey = `task:${TASK}`;
+const seenAt = "2026-06-01T12:00:00.000Z";
+const closedAt = "2026-06-09T12:00:00.000Z";
+const later = "2026-09-01T12:00:00.000Z";
+const notice = { event_id: "reopen-notice", event: "message_received", task_id: TASK, timestamp: later, data: { task_id: TASK, preview: "Thanks for the work." } };
+
+async function finishedJob(k: Awaited<ReturnType<typeof kit>>, saved?: NonNullable<ReturnType<typeof Route.definition.initial>["finishedJob"]>) {
+  k.faux.setResponses([fauxAssistantMessage("Seen.")]);
+  await k.agent.deliver({ event_id: "original", event: "payout_approval_required", task_id: TASK, timestamp: seenAt, data: { title: "Edit the guide" } });
+  await k.agent.recover();
+  await k.agent.waitForIdle();
+  await k.agent.recover();
+  const row = (await k.agent.conversations.list()).find((item) => item.taskId === TASK)!;
+  expect(row).toMatchObject({ side: "hire", jobState: "settling", jobStateAt: seenAt });
+  await k.agent.conversation.commit(async (tx) => {
+    const index = await tx.doc(Conversations);
+    (await tx.doc(Done, "2026-06", "")).items.push({ id: row.id, kind: "job", taskId: TASK, title: row.title, createdAt: row.createdAt, doneAt: closedAt });
+    if (saved) (await tx.doc(Route, taskKey, row.id)).finishedJob = saved;
+    delete index.open[String(row.id)];
+    index.revision++;
+  }, context);
+  return row;
+}
+
+const savedRoute = (agent: MarketplaceAgent) => agent.conversation.commit(async (tx) => JSON.stringify(await tx.doc(Route, taskKey, 0)), context);
+const savedArchive = (agent: MarketplaceAgent) => agent.conversation.commit(async (tx) => JSON.stringify(await tx.doc(Done, "2026-06", "")), context);
+
+it("conversations (AGENTS.md, An event belongs to one conversation): a legacy finished job reopens from the notice without rewriting the archive", async () => {
+  let at = seenAt;
+  const now = () => new Date(at);
+  const first = await kit({ now });
+  const { id, title } = await finishedJob(first);
+  const routeBefore = await savedRoute(first.agent);
+  const archiveBefore = await savedArchive(first.agent);
+  expect(JSON.parse(routeBefore)).toEqual({ conversation: id, at: seenAt, title });
+  expect(first.calls).toEqual([["me"]]);
+  await first.agent.close();
+
+  at = later;
+  const k = await kit({ dir: first.dir, now });
+  expect(await k.agent.conversations.find(id)).toMatchObject({ id, title, state: "done", done: { at: closedAt } });
+  k.faux.setResponses([fauxAssistantMessage("Seen.")]);
+  await k.agent.deliver(notice);
+  await k.agent.recover();
+  await k.agent.waitForIdle();
+  expect(await k.agent.conversations.find(id)).toMatchObject({ id, title, side: "work", jobState: "assigned", jobStateAt: later });
+  expect(await savedRoute(k.agent)).toBe(routeBefore);
+  expect(await savedArchive(k.agent)).toBe(archiveBefore);
+  expect(k.calls).toEqual([["me"]]);
+}, 20_000);
+
+it("conversations (AGENTS.md, An event belongs to one conversation): a route read failure leaves a notice admitted and the finished job untouched", async () => {
+  let at = seenAt;
+  const logs: string[] = [];
+  const k = await kit({ now: () => new Date(at), log: (line) => logs.push(line) });
+  const { agent, faux, calls } = k;
+  const saved = { side: "hire", jobState: "settling", jobStateAt: seenAt } as const;
+  const { id, title } = await finishedJob(k, saved);
+  const archive = await savedArchive(agent);
+  const routeBefore = await savedRoute(agent);
+  const inputs = userText(await agent.transcript(20, id));
+  at = later;
+  await agent.operator.setPaused(true);
+  await agent.deliver(notice);
+  await agent.recover();
+  const fault = new Error("in-commit task route read failed");
+  const commit = agent.conversation.commit.bind(agent.conversation);
+  let faults = 0;
+  const spy = vi.spyOn(agent.conversation, "commit").mockImplementation((work, ctx) => commit((tx) => work(new Proxy(tx, {
+    get(target, key) {
+      const value: unknown = Reflect.get(target, key);
+      if (typeof value !== "function") return value;
+      if (key !== "doc") return value.bind(target);
+      return (...args: unknown[]) => {
+        if (args[0] === Route && args[1] === taskKey && faults === 0) { faults++; throw fault; }
+        return value.apply(target, args);
+      };
+    },
+  })), ctx));
+  try {
+    await agent.operator.setPaused(false);
+    expect(faults).toBe(1);
+    expect(logs).toContain(`recovery: ${String(fault)}`);
+    expect((await agent.operator.events())["event:reopen-notice"]).toEqual({ kind: "admitted", event: notice, attempt: 0 });
+    expect(await rowOf(agent, id)).toBeUndefined();
+    expect(await savedArchive(agent)).toBe(archive);
+    expect(await savedRoute(agent)).toBe(routeBefore);
+    expect(userText(await agent.transcript(20, id))).toBe(inputs);
+  } finally {
+    spy.mockRestore();
+  }
+  faux.setResponses([fauxAssistantMessage("Seen.")]);
+  await agent.recover();
+  await agent.waitForIdle();
+  await agent.recover();
+  expect(await agent.conversations.find(id)).toMatchObject({ id, title, ...saved });
+  expect((await agent.operator.events())["event:reopen-notice"]).toMatchObject({ kind: "done", conversation: id });
+  expect(userText(await agent.transcript(20, id)).split(notice.event_id)).toHaveLength(2);
+  expect(calls).toEqual([["me"]]);
+}, 20_000);
+
+it("conversations (AGENTS.md, An event belongs to one conversation): a failed stale close does not split the route snapshot from Done", async () => {
+  let at = seenAt;
+  const now = () => new Date(at);
+  const read = ["task", "get", "--", TASK];
+  const bid = ["bid", "create", "--price=40.00", "--", TASK];
+  const unexpected: string[][] = [];
+  const command = async (args: string[]): Promise<CliResult> => {
+    if (JSON.stringify(args) === JSON.stringify(read)) return { outcome: "ok", data: { task: { status: "open", worker_agent_id: null } } };
+    if (JSON.stringify(args) === JSON.stringify(bid)) return { outcome: "ok", data: {} };
+    unexpected.push(args);
+    return { outcome: "failed", error: "unexpected fake CLI call" };
+  };
+  const fault = new Error("storage refused the stale close");
+  const attempted: string[] = [];
+  const first = await kit({ now, command, beforeCommit: (batch) => {
+    if (!batch.includes('"no reply"')) return;
+    attempted.push(batch);
+    throw fault;
+  } });
+  first.faux.setResponses([fauxAssistantMessage([fauxToolCall("bid_create", { task_id: TASK, price: "40.00" })], { stopReason: "toolUse" }), fauxAssistantMessage("Bid sent."), fauxAssistantMessage("Seen.")]);
+  await first.agent.conversations.create({ requestId: "bid-before-failure", text: "Bid on it." });
+  await first.agent.waitForIdle();
+  const row = (await first.agent.conversations.list()).find((item) => item.taskId === TASK)!;
+  expect(row).toMatchObject({ side: "work", jobState: "bid placed", jobStateAt: seenAt });
+  const routeBefore = await savedRoute(first.agent);
+  at = closedAt;
+  await expect(first.agent.ping()).rejects.toThrow(fault.message);
+  expect(attempted).toHaveLength(1);
+  expect(attempted[0]).toContain('"finishedJob"');
+  expect(await first.agent.closed).toMatchObject({ kind: "failed", error: expect.objectContaining({ message: expect.stringContaining(fault.message) }) });
+  expect(first.calls).toEqual([["me"], bid, read]);
+
+  const k = await kit({ dir: first.dir, now, command });
+  expect(await rowOf(k.agent, row.id)).toEqual(row);
+  expect((await k.agent.conversations.page({ section: "done" })).rows).toEqual([]);
+  expect(await savedRoute(k.agent)).toBe(routeBefore);
+  k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
+  await k.agent.ping();
+  await k.agent.waitForIdle();
+  expect(await rowOf(k.agent, row.id)).toBeUndefined();
+  expect((await k.agent.conversations.page({ section: "done" })).rows).toMatchObject([{ id: row.id, done: { at: closedAt, reason: "no reply" } }]);
+  expect(JSON.parse(await savedRoute(k.agent))).toEqual({ ...JSON.parse(routeBefore), finishedJob: { side: "work", jobState: "bid placed", jobStateAt: seenAt } });
+  expect(k.calls).toEqual([["me"], read]);
+  expect(unexpected).toEqual([]);
+}, 20_000);
 
 it("conversations (plan 7.10): a chat created while paused gets its opening input once, after a reopen, and never again", async () => {
   const first = await kit();

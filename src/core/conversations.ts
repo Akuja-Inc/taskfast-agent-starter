@@ -194,11 +194,17 @@ export function openConversations(host: ConversationsHost) {
       const at = iso();
       const key = String(conversation);
       const row = index.open[key];
-      // The new row carries its state in the literal: Pi tracks the stored node, not the object assigned to it.
-      if (!row) index.open[key] = { kind: "job", title, taskId: seed.taskId, side: seed.side, jobState: seed.state, jobStateAt: at, createdAt: at, activityAt: at };
-      else {
-        const state = typeof seed.linked === "function" ? seed.linked(row.jobState) : seed.linked;
-        if (state) { row.jobState = state; row.jobStateAt = at; }
+      const saved = row ?? (await tx.doc(Route, `task:${seed.taskId}`, conversation)).finishedJob;
+      const linked = saved && (typeof seed.linked === "function" ? seed.linked(saved.jobState) : seed.linked);
+      if (!row) {
+        const jobState = linked ?? (saved ? saved.jobState : seed.state);
+        const jobStateAt = linked || !saved ? at : saved.jobStateAt;
+        index.open[key] = {
+          kind: "job", title, taskId: seed.taskId, side: saved?.side ?? seed.side, createdAt: at, activityAt: at,
+          ...(jobState === undefined ? {} : { jobState }), ...(jobStateAt === undefined ? {} : { jobStateAt }),
+        };
+      } else {
+        if (linked) { row.jobState = linked; row.jobStateAt = at; }
         row.activityAt = at;
       }
       index.revision++;
@@ -218,6 +224,7 @@ export function openConversations(host: ConversationsHost) {
         index.revision++;
         const route = await tx.doc(Route, `task:${job.taskId}`, id);
         route.conversation = id; route.at = at; route.title = title;
+        delete route.finishedJob;
       },
     }, context);
     return { id: made.id, created: true };
@@ -658,12 +665,20 @@ export function openConversations(host: ConversationsHost) {
         }
         // `worker_agent_id` is the assigned worker agent; `assigned_account_id` is an account, which is not the profile ID `me` reports.
         const mine = me !== undefined && task.worker_agent_id === me;
+        const known = !mine && await taskRoute(row.taskId!);
         await root.commit(async (tx) => {
           const index = await tx.doc(Conversations);
           const current = index.open[key];
           if (!current || current.jobState !== "bid placed" || Date.parse(current.activityAt) >= cutoff) return;
           const at = iso();
           if (mine) { current.jobState = "assigned"; current.jobStateAt = at; current.activityAt = at; index.revision++; return; }
+          if (known) {
+            const route = await tx.doc(Route, `task:${row.taskId}`, Number(key));
+            if (route.conversation === Number(key)) {
+              const { side, jobState, jobStateAt } = current;
+              route.finishedJob = { jobState, ...(side === undefined ? {} : { side }), ...(jobStateAt === undefined ? {} : { jobStateAt }) };
+            }
+          }
           (await tx.doc(Done, at.slice(0, 7), "")).items.push(finish(index, key, at, NO_REPLY));
         }, context);
       }
