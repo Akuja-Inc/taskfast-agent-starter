@@ -626,27 +626,28 @@ it("clears an admitted draft in its original folder after switching away", async
 });
 
 // A host with agents "shop" (conversations 1, the root and default, and 23) and "slow", whose POSTs the test settles by hand.
-function draftHost(asks = false, initial = 1) {
+function draftHost(asks = false, initial = 1, link = "/agents/shop", starting = false) {
   const at = new Date().toISOString();
   const row = (id: number, over = {}) => ({ id, kind: "job", title: "Job " + id, state: "idle", createdAt: at, activityAt: at, ...over });
   const rows: Record<number, unknown> = { 1: row(1), 9: row(9), 23: asks ? row(23, { state: "needs-you", needs: { kind: "question", text: "Which one?", at } }) : row(23) };
   const conversations = { revision: 12, default: initial, counts: { needs: 0, active: 2, doneToday: 0, running: 0, waiting: 0 }, byState: {}, needs: [], slots: { limit: 3, running: [] }, line: { total: 0, rows: [] } };
   const view = (id: number) => ({ ...demoView(), operator: { ...demoView().operator, paused: false, orderRevision: 0 }, notesRevision: 0, id: "shop", selected: rows[id], conversations });
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
-  const roster = { env: "local", agents: [{ id: "shop", role: "worker", state: "ready", generation: 0 }, { id: "slow", role: "worker", state: "starting", phase: "opening", generation: 1 }] };
+  const roster = { env: "local", agents: [{ id: "shop", role: "worker", generation: 0, ...(starting ? { state: "starting", phase: "opening" } : { state: "ready" }) }, { id: "slow", role: "worker", state: "starting", phase: "opening", generation: 1 }] };
   const posts: { path: string; body: Record<string, unknown>; finish: (response: Response) => void }[] = [], unexpected: string[] = [];
   type Destination = { conversation: number | null };
   const page = bootPage((path, options) => {
     const url = String(path), init = options as RequestInit | undefined;
     if (init?.method === "POST") return new Promise<Response>((finish) => { posts.push({ path: url, body: JSON.parse(String(init.body)), finish }); });
     if (url === "/api/agents") return Promise.resolve(json(roster));
+    if (url === "/api/agents/shop?c=99") return Promise.resolve(json({ error: "no conversation 99" }, 404));
     if (url.includes("/stream")) return Promise.resolve(new Response(null, { status: 503 }));
     const shown = /^\/api\/agents\/shop(?:\?c=(\d+))?$/.exec(url);
     if (shown) return Promise.resolve(json(view(Number(shown[1] ?? 1))));
     if (url.startsWith("/api/agents/shop/conversations?")) return Promise.resolve(json({ rows: [], counts: {}, byState: {} }));
     unexpected.push(url);
     return Promise.resolve(json({ error: "unexpected request" }, 500));
-  }, "/agents/shop", { token: "a".repeat(64) }) as ReturnType<typeof bootPage> & { destination: () => Destination; navigate: (next: Destination) => boolean };
+  }, link, { token: "a".repeat(64) }) as ReturnType<typeof bootPage> & { destination: () => Destination; navigate: (next: Destination) => boolean };
   // A browser drops focus from a removed node; the fake DOM does not, so the page would skip the redraw under it.
   const blur = () => { if (!page.app.contains(page.document.activeElement)) page.document.activeElement = null; };
   const ready = async () => { blur(); await settle(); blur(); await page.refresh(); await settle(); };
@@ -654,7 +655,9 @@ function draftHost(asks = false, initial = 1) {
   const agent = async (id: string) => { page.selectAgent(id); await ready(); };
   const box = () => page.app.querySelector("form.composer textarea")!.textContent;
   const setDefault = (id: number) => { conversations.default = id; };
-  return { page, posts, unexpected, open, agent, box, ready, setDefault };
+  // The shop agent starts (no view, the startup composer) or becomes ready.
+  const shop = async (state: "starting" | "ready") => { roster.agents[0] = { id: "shop", role: "worker", state, generation: roster.agents[0].generation + 1, ...(state === "starting" ? { phase: "opening" } : {}) }; await ready(); };
+  return { page, posts, unexpected, open, agent, box, ready, setDefault, shop };
 }
 
 it("gh#308: a message sent from a chosen conversation does not come back as a draft after an agent switch", async () => {
@@ -867,6 +870,38 @@ it("gh#308: words typed while another conversation loads belong to that conversa
   expect(h.box()).toBe("For twenty-three");
   await h.open(1); expect(h.box()).toBe("For one");
   expect(h.unexpected).toEqual([]);
+});
+
+it("gh#308: words typed on a conversation link while its agent starts stay with that conversation after Back", async () => {
+  const h = draftHost(false, 1, "/agents/shop?c=23", true); await h.ready();
+  expect(h.page.app.textContent).toContain("Waiting for this agent to be ready");
+  expect(h.box()).toBe("");
+  h.page.ui.draft = "For twenty-three"; await h.agent("slow");
+  h.page.history.back(); await h.ready(); await h.shop("ready");
+  expect(h.page.location.search).toBe("?c=23"); expect(h.box()).toBe("For twenty-three");
+  await h.open(null); expect(h.box()).toBe("");
+  await h.open(23); expect(h.box()).toBe("For twenty-three");
+  expect(h.posts).toEqual([]); expect(h.unexpected).toEqual([]);
+});
+
+it("gh#308: words typed on a first load without a conversation go to the default one", async () => {
+  const h = draftHost(false, 1, "/agents/shop", true); await h.ready();
+  h.page.ui.draft = "No conversation named"; await h.shop("ready");
+  expect(h.box()).toBe("No conversation named");
+  await h.open(23); expect(h.box()).toBe(""); await h.open(1); expect(h.box()).toBe("No conversation named");
+  expect(h.unexpected).toEqual([]);
+});
+
+it("gh#308: words typed on a link to a missing conversation stay reachable", async () => {
+  for (const away of [false, true]) {
+    const h = draftHost(false, 1, "/agents/shop?c=99", true); await h.ready();
+    h.page.ui.draft = "Still reachable";
+    if (away) { await h.agent("slow"); h.page.history.back(); await h.ready(); }
+    await h.shop("ready");
+    expect(h.page.app.textContent).toContain("Open this agent's default conversation");
+    await h.open(null); expect(h.box()).toBe("Still reachable");
+    expect(h.unexpected).toEqual([]);
+  }
 });
 
 it("polls the roster while a selected detail is hung and ignores its late response after cancellation", async () => {
