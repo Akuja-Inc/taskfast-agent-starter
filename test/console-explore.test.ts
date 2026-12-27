@@ -23,6 +23,7 @@ writeFileSync(process.env.FAKE_RECORD, JSON.stringify({ argv, link, envLink: pro
 const mode = process.env.FAKE_MODE;
 if (mode === "broken") {
   process.stdout.write("violation at " + link + "\\n");
+  process.stdout.write("\\u001b[1mscreen " + [...link].join("\\u001b[0m") + "\\n");
   process.stderr.write("reproduce: bombadil browser test " + link + "\\n");
   process.exitCode = 2;
 } else if (mode === "sleep") {
@@ -95,6 +96,8 @@ onLinux("a broken rule exits 2, names the trace and prints no token", async () =
   expect(code).toBe(2);
   expect(output).toContain("violation at http://127.0.0.1:");
   expect(output).toContain("#token=<token>");
+  // A screen dump, where escape codes split the token, is not printed.
+  expect(output).not.toContain("\u001b[");
   expect(output).not.toContain(tokenOf(run.recorded().link));
   const trace = traceOf(output);
   expect(readFileSync(trace, "utf8")).toBe("trace");

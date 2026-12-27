@@ -44,6 +44,9 @@ const env = { ...process.env, TMPDIR: run };
 
 // Every line a child prints leaves through here, so none carries the console token.
 const redact = (line) => line.replace(/token=[0-9a-f]+/gi, "token=<token>");
+// The terminal run also prints every screen, gigabytes of it, with escape codes between the
+// letters that would hide a token from redact. The trace holds the screens.
+const print = (out) => (line) => { if (!line.includes("\x1b[")) out.write(`${redact(line)}\n`); };
 const lines = (stream, take) => createInterface({ input: stream }).on("line", take);
 const closed = (child) => new Promise((resolve) => child.once("close", resolve));
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -84,8 +87,8 @@ try {
       detached: true,
     });
     explorerClosed = closed(explorer);
-    lines(explorer.stdout, (line) => process.stdout.write(`${redact(line)}\n`));
-    lines(explorer.stderr, (line) => process.stderr.write(`${redact(line)}\n`));
+    lines(explorer.stdout, print(process.stdout));
+    lines(explorer.stderr, print(process.stderr));
     explorer.on("error", (error) => finish({ code: 1, why: `${bombadil} did not start: ${error.message}` }));
     explorer.on("exit", (code) => finish({ code: code ?? 1 }));
     result = await done;

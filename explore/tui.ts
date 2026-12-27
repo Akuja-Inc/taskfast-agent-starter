@@ -13,8 +13,9 @@ const seen = extract(({ grid }) => {
   // The typed text is on the row under the composer's title, right of the box's left edge.
   const title = rows.findIndex((row) => row.includes(COMPOSER));
   const typed = title < 0 ? "" : rows[title + 1]?.slice(rows[title]!.indexOf(COMPOSER) - 1) ?? "";
-  // The whole text to the box's edge: keys typed after the digits make it another message.
-  const sent = rows.flatMap((row) => /\bYOU +\d\d:\d\d +([05-9]{16}[^│█▀▄]*)/.exec(row)?.[1]?.trimEnd() ?? []);
+  // Only a whole text counts: it ends at the box's edge, and the reply is on the next row. A text
+  // clipped by a resize, or wrapped onto a second row, can share its start with another message.
+  const sent = rows.flatMap((row, index) => /— |No reply yet/.test(rows[index + 1] ?? "") ? /\bYOU +\d\d:\d\d +([05-9]{16}[^│█▀▄]*)[│█▀▄]/.exec(row)?.[1]?.trimEnd() ?? [] : []);
   const composer: "empty" | "digits" | "other" = title < 0 ? "other"
     : screen.includes("Your message to the agent") ? "empty" : /[05-9]{8}/.test(typed) ? "digits" : "other";
   return {
