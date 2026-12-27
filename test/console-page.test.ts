@@ -781,6 +781,19 @@ it("gh#308: starting a new conversation keeps the composer's draft in the one it
   await h.open(1); expect(h.box()).toBe("Still unsent");
 });
 
+it("gh#308: a message still in flight is not overwritten by a second switch, and returns only if its send fails", async () => {
+  for (const [status, typed] of [[503, "Typed early"], [503, ""], [204, "Typed early"], [204, ""]] as const) {
+    const h = draftHost(); await h.ready();
+    h.page.ui.draft = "In flight";
+    const pending = h.page.submitMessage("followUp");
+    await h.agent("slow"); h.page.selectAgent("shop"); h.page.ui.draft = "Typed early"; await h.ready();
+    h.page.ui.draft = typed; await h.agent("slow");
+    h.posts[0].finish(new Response(status === 204 ? null : JSON.stringify({ error: "offline" }), { status })); await pending;
+    await h.agent("shop");
+    expect(h.box()).toBe([status === 204 ? "" : "In flight", typed].filter(Boolean).join("\n\n"));
+  }
+});
+
 it("polls the roster while a selected detail is hung and ignores its late response after cancellation", async () => {
   let roster: { id: string; state: string; generation: number; reason?: string }[] = [{ id: 'shop', state: 'ready', generation: 3 }];
   let finish!: (response: Response) => void;
