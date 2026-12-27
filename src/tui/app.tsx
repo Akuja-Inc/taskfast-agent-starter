@@ -414,6 +414,8 @@ export function App(p: AppProps) {
       const made = await api("POST", `${agentPath(id)}/conversations`, { requestId, text }) as { id?: unknown };
       if (typeof made?.id !== "number") throw new Error("The host named no conversation.");
       startIds.delete(attempt);
+      const saved = drafts.get(id);
+      if (saved?.newText.trim() === text) drafts.set(id, { ...saved, newText: "" });
       if (closed || agentId() !== id) return;
       if (ui().newText.trim() === text) setUi({ ...ui(), newText: "", editing: undefined });
       setUi({ ...ui(), cursor: undefined, reply: 0, open: [], raw: [], queuedRequestId: undefined, panel: ui().panel === "queue" ? "timeline" : ui().panel });
