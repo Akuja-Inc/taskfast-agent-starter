@@ -10,7 +10,7 @@ import { startConsole, type ConsoleView } from "../console.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import type { CliResult } from "./cli.js";
 import { Conversations, EVENT_ROUTES, type ListPage } from "./conversations.js";
-import { Retention } from "./conversation-list.js";
+import { Done, Retention } from "./conversation-list.js";
 import { Operator } from "./operator.js";
 import { Policy, Route } from "./policy.js";
 import { parseAgentSpec } from "./spec.js";
@@ -141,6 +141,61 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(await send(k, { event: "message_received", task_id: TASK })).toBe(job.id);
     expect((await jobRow(k))?.id).toBe(job.id);
   });
+
+  it("a message reopens a finished hire job with its last seen state after a restart", async () => {
+    const clock = { at: Date.parse("2026-06-10T09:00:00Z") };
+    const k = await kit({ clock });
+    const initialCalls = k.calls.length;
+    const id = (await send(k, payoutRequired(TASK)))!;
+    const job = (await jobRow(k))!;
+    const jobStateAt = new Date(clock.at).toISOString();
+    expect(job).toMatchObject({ id, title: "Edit the guide", side: "hire", jobState: "settling", jobStateAt });
+    const originalInputs = await userTexts(k, id);
+    expect(originalInputs).toHaveLength(1);
+    const doneAt = "2026-06-20T12:00:00.000Z";
+    await k.agent.conversation.commit(async (tx) => {
+      const index = await tx.doc(Conversations);
+      (await tx.doc(Done, "2026-06", "")).items.push({ id, kind: "job", title: job.title, createdAt: job.createdAt, doneAt, taskId: TASK });
+      Object.assign(await tx.doc(Route, `task:${TASK}`, id), { finishedJob: { side: "hire", jobState: "settling", jobStateAt } });
+      delete index.open[String(id)];
+      index.revision++;
+    }, context);
+    expect(k.calls.slice(initialCalls)).toEqual([]);
+    await k.agent.close();
+
+    clock.at = Date.parse("2026-09-01T12:00:00Z");
+    const again = await kit({ dir: k.dir, clock });
+    const reopenCalls = again.calls.length;
+    const token = "routing-console-test-token";
+    const host = await startConsole({ port: 0, token, env: "local", agents: () => [{ id: "poster", spec: again.spec, agent: again.agent }] });
+    try {
+      const selected = async () => {
+        const response = await fetch(`http://127.0.0.1:${host.port}/api/agents/poster?c=${id}`, { headers: { authorization: `Bearer ${token}` } });
+        expect(response.status).toBe(200);
+        return ((await response.json()) as ConsoleView).selected;
+      };
+      expect(await selected()).toMatchObject({ id, title: job.title, state: "done", done: { at: doneAt } });
+      expect(await jobRow(again)).toBeUndefined();
+      const notice = {
+        event_id: "notice-reopens-hire", event: "message_received", task_id: TASK, timestamp: new Date(clock.at).toISOString(),
+        data: { task_id: TASK, title: "A different title", message_id: taskNumber(50), sender_id: taskNumber(51), preview: "Thanks for the work." },
+      };
+      again.faux.setResponses([fauxAssistantMessage("Seen.")]);
+      await again.agent.deliver(notice);
+      await again.agent.recover();
+      await again.agent.waitForIdle();
+      await again.agent.recover();
+      expect(await again.agent.operator.events()).toMatchObject({ "event:notice-reopens-hire": { kind: "done", conversation: id } });
+      expect((await rows(again)).filter((row) => row.kind === "job").map((row) => row.id)).toEqual([id]);
+      expect(await userTexts(again, id)).toEqual([...originalInputs, `Marketplace event:\n${JSON.stringify(notice)}`]);
+      expect(again.calls.slice(reopenCalls)).toEqual([]);
+      const reopened = (await selected())!;
+      expect([reopened.id, reopened.title, reopened.kind]).toEqual([id, job.title, "job"]);
+      expect([reopened.side, reopened.jobState, reopened.jobStateAt]).toEqual(["hire", "settling", jobStateAt]);
+    } finally {
+      await host.close();
+    }
+  }, 20_000);
 
   it("the three unlinked poster notices open hire jobs with their first states", async () => {
     const k = await kit();
