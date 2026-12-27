@@ -530,8 +530,7 @@ function navigate(next, traversed = false) {
   }
   if (next.agent !== ui.agent) {
     ui.listNotice = null;
-    drafts.set(ui.agent, { draft: ui.draft, messageError: ui.messageError });
-    Object.assign(ui, drafts.get(next.agent) || { draft: "", messageError: "" });
+    swapDraft(next);
     ui.agent = next.agent;
     ui.conversation = next.conversation; ui.newChat = null;
     resetList();
@@ -541,10 +540,8 @@ function navigate(next, traversed = false) {
     ui.folds.clear(); ui.checks.clear();
   } else if (next.conversation !== ui.conversation) {
     // Each conversation keeps its own unsent draft; naming the conversation already shown keeps it.
-    const moved = next.conversation !== shownId();
-    if (moved) drafts.set(draftKey(), { draft: ui.draft, messageError: ui.messageError });
+    if (next.conversation !== shownId()) swapDraft(next);
     ui.conversation = next.conversation;
-    if (moved) Object.assign(ui, drafts.get(draftKey()) || { draft: "", messageError: "" });
   }
   ui.tab = next.tab; ui.capability = next.capability; ui.invalidDestination = next.invalid;
   ui.open = new Set(next.open); ui.raw = new Set(next.raw); ui.error = "";
@@ -622,6 +619,7 @@ function takeView(next) {
     // After the caller has read this view: switching streams drops it.
     queueMicrotask(() => { syncSelection(); render(); });
   }
+  if (opening) restoreDraft();
   syncList();
   render();
   return true;
@@ -661,7 +659,37 @@ async function refreshDetail(again = true) {
   } finally { if (detailRequest === controller) detailRequest = null; if (dropped && again) void refreshDetail(false); }
 }
 const chosen = () => ui.conversation === null ? "" : "?c=" + ui.conversation;
-const draftKey = () => ui.conversation === null ? ui.agent : ui.agent + " c" + ui.conversation;
+// A draft belongs to one conversation, whether or not the address names it. The agent alone is the key only until its view
+// names the conversation. An entry holds a draft that is not in the composer; "held" is an older one, still in flight, that
+// restoreDraft left behind when newer words were saved over it.
+const draftKey = (agent = ui.agent, conversation = shownId()) => agent + (conversation == null ? "" : " c" + conversation);
+function swapDraft(next) {
+  const from = draftKey(), held = drafts.get(from);
+  if (ui.draft || !held) drafts.set(from, { draft: ui.draft, messageError: ui.messageError, held });
+  const key = draftKey(next.agent, next.conversation), saved = drafts.get(key);
+  ui.draft = saved?.draft || ""; ui.messageError = saved?.messageError || "";
+  if (saved?.held) drafts.set(key, saved.held); else drafts.delete(key);
+}
+// The view named the conversation: bring its draft back ahead of anything typed while it loaded.
+function restoreDraft() {
+  const key = draftKey();
+  for (let saved; (saved = drafts.get(key)) && !(ui.draft && session.busy(ui.agent, saved.draft, shownId()));) {
+    if (saved.held) drafts.set(key, saved.held); else drafts.delete(key);
+    ui.draft = [saved.draft, ui.draft].filter(Boolean).join("\\n\\n");
+    ui.messageError = saved.messageError || ui.messageError;
+  }
+}
+// The host has these words: drop them from the conversation they were sent in, on screen or not. Edited words stay.
+function clearSent(agent, key, draft) {
+  const entry = drafts.get(key);
+  if (entry?.held?.draft === draft) entry.held = entry.held.held;
+  if (entry?.draft === draft) { if (entry.held) drafts.set(key, entry.held); else drafts.delete(key); }
+  if (!composerHolds(agent, key, draft)) return;
+  ui.draft = "";
+  const textarea = document.querySelector("form.composer textarea");
+  if (textarea) textarea.value = "";
+}
+const composerHolds = (agent, key, draft) => ui.agent === agent && ui.draft === draft && (draftKey() === key || shownId() === undefined);
 
 // The conversation list's pages live here, apart from view: a stream push or a conversation switch keeps them.
 // Each section's answer is dropped when a newer request for it was sent or the agent changed.
@@ -1377,21 +1405,15 @@ async function submitMessage(mode) {
   const agent = ui.agent, draft = ui.draft, conversation = convId(), s = view.selected, key = draftKey();
   // A question waiting on you takes the composer's words as its answer.
   if (s && s.needs && s.needs.kind === "question" && s.state !== "done") {
-    if (await answer(s.id, draft.trim(), view.conversations.revision) && ui.agent === agent && ui.draft === draft) { ui.draft = ""; render(true); }
+    if (await answer(s.id, draft.trim(), view.conversations.revision)) { clearSent(agent, key, draft); render(true); }
     return;
   }
   ui.messageError = "";
   const sent = await session.send(agent, draft, mode, conversation);
   if (sent.status === "skipped") return;
-  const saved = drafts.get(key);
   if (sent.status === "sent") {
     // An edited draft belongs to a new send. Never clear it on an older admission.
-    if (ui.agent === agent && ui.draft === draft) {
-      ui.draft = "";
-      const textarea = document.querySelector("form.composer textarea");
-      if (textarea) textarea.value = "";
-    }
-    if (saved && saved.draft === draft) drafts.set(key, { draft: "", messageError: "" });
+    clearSent(agent, key, draft);
     // The operator's own send scrolls into view once it renders, from any position. The
     // admission echo can render before or after this resolution, so the mark clears only
     // when a render sees the view move past it. A send admitted while another agent is
@@ -1400,8 +1422,10 @@ async function submitMessage(mode) {
     await refresh();
   } else {
     const failure = "Message not confirmed. Retry keeps its ID and " + modeLabel(sent.attempt.mode) + " mode. " + sent.reason;
-    if (ui.agent === agent && ui.draft === draft) ui.messageError = failure;
-    if (saved && saved.draft === draft) saved.messageError = failure;
+    const saved = drafts.get(key);
+    if (composerHolds(agent, key, draft)) ui.messageError = failure;
+    for (const entry of [saved, saved?.held]) if (entry?.draft === draft) entry.messageError = failure;
+    if (draftKey() === key) restoreDraft();
   }
   render();
 }
