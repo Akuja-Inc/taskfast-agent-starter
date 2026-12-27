@@ -149,7 +149,7 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(await jobRow(k, THIRD)).toMatchObject({ side: "work", jobState: "assigned" });
   });
 
-  it("auction_ended opens one posted hiring job for an unlinked auction", async () => {
+  it("auction_ended opens one posted hire job for an unlinked auction", async () => {
     const k = await kit();
     const before = k.calls.length;
     const notice = { event_id: "auction-three-bids", ...auctionEnded(TASK, 3) };
