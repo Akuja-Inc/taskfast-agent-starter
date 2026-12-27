@@ -14,6 +14,7 @@ from playwright.async_api import async_playwright, expect
 
 OUT = Path(__file__).resolve().parent
 ROOT = OUT.parent.parent
+CAPTURES = Path(os.environ.get("CAPTURE_DIR") or OUT)
 SAVED = "Approval saved. Check payment status in task_get."
 CLOCK = "Ask the operator to correct the host clock before requesting a new payout approval."
 PAYMENT = "Only disbursed confirms payment."
@@ -57,7 +58,7 @@ async def web(origin, token, label):
                 await expect(page.get_by_text(CLOCK, exact=True)).to_be_visible()
                 await page.get_by_role("button", name="1 tool call", exact=True).click()
                 await expect(page.get_by_text(PAYMENT, exact=False)).to_be_visible()
-            await page.screenshot(path=OUT / f"web-{name}-{label}.png", full_page=True)
+            await page.screenshot(path=CAPTURES / f"web-{name}-{label}.png", full_page=True)
             await page.close()
         await browser.close()
 
@@ -110,7 +111,7 @@ def capture(root, label):
         assert ("POSTED · 1" in pane()) == (label != "before"), pane()
         windows = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
         window = re.search(r'(0x[0-9a-f]+) "' + re.escape(title) + '"', windows)[1]
-        subprocess.run(["import", "-window", window, str(OUT / f"tui-{label}.png")], check=True)
+        subprocess.run(["import", "-window", window, str(CAPTURES / f"tui-{label}.png")], check=True)
         asyncio.run(web(origin, token, label))
     finally:
         if terminal:
@@ -123,6 +124,7 @@ def capture(root, label):
 
 label = sys.argv[1]
 assert label in ("before", "after", "uncertain"), label
+CAPTURES.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(prefix="payout-approval-proof-") as scratch:
     capture(target(label, scratch), label)
 print(f"{label}: desktop, phone and terminal captured")
