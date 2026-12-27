@@ -653,7 +653,12 @@ export function openConversations(host: ConversationsHost) {
       if (!stale.length) return;
       const me = await host.agentId();
       // A few reads per check-in; the rest wait for the next one.
-      for (const [key, row] of stale.slice(0, STALE_READS)) {
+      let reads = 0;
+      for (const [key, row] of stale) {
+        if (reads === STALE_READS) break;
+        const known = await taskRoute(row.taskId!);
+        if (known?.conversation === Number(key) && known.finishedJob) continue;
+        reads++;
         const result = await host.readTask(row.taskId!);
         const body = typeof result.data === "object" && result.data !== null && !Array.isArray(result.data) ? (result.data as Record<string, unknown>) : {};
         // `task get` prints the task under `data.task`.
@@ -665,7 +670,6 @@ export function openConversations(host: ConversationsHost) {
         }
         // `worker_agent_id` is the assigned worker agent; `assigned_account_id` is an account, which is not the profile ID `me` reports.
         const mine = me !== undefined && task.worker_agent_id === me;
-        const known = !mine && await taskRoute(row.taskId!);
         await root.commit(async (tx) => {
           const index = await tx.doc(Conversations);
           const current = index.open[key];
@@ -675,6 +679,7 @@ export function openConversations(host: ConversationsHost) {
           if (known) {
             const route = await tx.doc(Route, `task:${row.taskId}`, Number(key));
             if (route.conversation === Number(key)) {
+              if (route.finishedJob) return;
               const { side, jobState, jobStateAt } = current;
               route.finishedJob = { jobState, ...(side === undefined ? {} : { side }), ...(jobStateAt === undefined ? {} : { jobStateAt }) };
             }
