@@ -7,6 +7,12 @@ const result = (id: string, toolName: string, data: object): ToolResultMessage =
   role: "toolResult", toolCallId: id, toolName, content: [{ type: "text", text: JSON.stringify(data) }], isError: false, timestamp: 2,
 });
 
+export const postArgs = { title: "Edit a page", description: "Copy edit the product guide.", budget: "15.00", pickup_deadline_hours: 24 };
+export const postReply = (task: string) => ({
+  draft_id: "6d9a1e3c-4b5f-4071-8c2d-3e4f5a6b7c8d", message: null, status: "open", submission_fee_status: "pending_confirmation",
+  submission_fee_tx_hash: `0x${"26".repeat(32)}`, task_id: task,
+});
+
 type FixtureCall = readonly [name: string, body?: object, task?: string];
 type Layout = { reverse?: boolean; separate?: boolean; uppercaseEvent?: boolean };
 
@@ -14,7 +20,7 @@ export function payoutTimeline(pair: readonly FixtureCall[], options: Layout = {
   const ordered = options.reverse ? [...pair].reverse() : pair;
   const id = options.uppercaseEvent ? payoutTask.toUpperCase() : payoutTask;
   const replies = (specs: readonly FixtureCall[], start: number) => [
-    fauxAssistantMessage(specs.map(([name, , task = id], i) => fauxToolCall(name, { task_id: task }, { id: String(start + i) })), { stopReason: "toolUse" }),
+    fauxAssistantMessage(specs.map(([name, , task = id], i) => fauxToolCall(name, name === "post_task" ? postArgs : { task_id: task }, { id: String(start + i) })), { stopReason: "toolUse" }),
     ...specs.flatMap(([name, data], i) => data === undefined ? [] : [result(String(start + i), name, data)]),
   ];
   return buildTimeline([
