@@ -75,7 +75,7 @@ const scripts = {
       "Marketplace text stays text: <script>alert(1)</script> <img src=x onerror=alert(1)> [x](javascript:alert(1))",
     ].join("\n")),
   ],
-  worker: Array.from({ length: 20 }, () => fauxAssistantMessage("Nothing new to bid on yet.")),
+  worker: Array.from({ length: 10_000 }, () => fauxAssistantMessage("Nothing new to bid on yet.")),
 };
 // The fake CLI: reads succeed, the message is refused, the bid acceptance is uncertain.
 async function command(_runtime, args) {
@@ -125,7 +125,7 @@ try {
         if (asked.includes("pursue the goals in your instructions")) return messages.at(-1).role === "toolResult" ? fauxAssistantMessage("Checked the marketplace: two open tasks, nothing new to bid on.") : fauxAssistantMessage([fauxToolCall("task_list", {}, { id: "k1" })], { stopReason: "toolUse" });
         return fauxAssistantMessage("Understood. I will follow that from my next action.");
       };
-      faux.setResponses(id === "shop" ? Array.from({ length: 500 }, () => respond) : script);
+      faux.setResponses(id === "shop" ? Array.from({ length: 10_000 }, () => respond) : script);
       const agent = await openMarketplaceAgent({ spec: { ...spec, model: "faux:test" }, runtime, storePath, models, command, log: (line) => process.stdout.write(`${id}: ${line}\n`) });
       // Queue the scripted work before the console can read the root conversation.
       if (id === "shop") for (const [n, text] of SEEDS.entries()) await agent.operator.message({ requestId: `seed-${n}`, text });
