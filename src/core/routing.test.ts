@@ -118,6 +118,7 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
   const OPENERS = ["task_assigned", "bid_accepted", "auction_ended", "bid_received", "bid_rejected", "payment_held", "payment_released", "payment_disbursed", "payment_signature_required", "payout_approval_required", "task_disputed", "dispute_resolved", "review_clock_started_early", "review_received", "message_received"];
   it.each(OPENERS)("row 2: %s for an unlinked task opens a job conversation and links it; without a task_id it opens none", async (name) => {
     const k = await kit();
+    const before = k.calls.length;
     const id = await send(k, { event: name, task_id: TASK });
     const job = await jobRow(k);
     expect(job).toMatchObject({ id, kind: "job", taskId: TASK });
@@ -126,15 +127,17 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(await send(k, { event: name, task_id: TASK })).toBe(id);
     expect((await rows(k)).filter((row) => row.taskId === TASK)).toHaveLength(1);
     // Broken precondition: no task_id, so the event has no job to belong to.
-    const none = await send(k, { event: name, data: { task_id: OTHER, title: "A job named only in data" } });
+    const nested = { task_id: OTHER, title: "A job named only in data" };
+    const none = await send(k, { event: name, data: nested });
     expect(none).not.toBe(id);
     expect((await rows(k)).find((row) => row.kind === "background")).toMatchObject({ id: none });
     expect((await rows(k)).filter((row) => row.kind === "job")).toHaveLength(1);
-    const other = await send(k, { event: name, task_id: OTHER });
+    const other = await send(k, { event: name, task_id: OTHER, data: nested });
     expect(other).not.toBe(none);
     expect(other).not.toBe(id);
     expect(await jobRow(k, OTHER)).toMatchObject({ id: other });
-  });
+    expect(k.calls.slice(before)).toEqual([]);
+  }, 20_000);
 
   it("row 2 (default row): submission_fee_blocked for an unlinked task opens a job conversation on the hire side, posted; bid_received does the same", async () => {
     const k = await kit();
@@ -201,6 +204,7 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
 
   it("auction_ended preserves a linked hire job in either order with payment_held", async () => {
     const k = await kit();
+    const before = k.calls.length;
     const FIRST = "44444444-4444-4444-8444-444444444441";
     const SECOND = "44444444-4444-4444-8444-444444444442";
     const first = await send(k, directBid(FIRST, "66666666-6666-4666-8666-666666666661"));
@@ -215,6 +219,7 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(await jobRow(k, FIRST)).toMatchObject({ id: first, side: "hire", jobState: "settling" });
     expect(await jobRow(k, SECOND)).toMatchObject({ id: second, side: "hire", jobState: "settling" });
     expect((await rows(k)).filter((row) => row.kind === "job")).toHaveLength(2);
+    expect(k.calls.slice(before)).toEqual([]);
   }, 30_000);
 
   it.each(["match_blocked"])("row 3: %s for an unlinked task goes to an event conversation and writes no task: route; for a linked task it goes to the job", async (name) => {
