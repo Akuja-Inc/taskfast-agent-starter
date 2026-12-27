@@ -30,7 +30,8 @@
     "agents": "tsc -p tsconfig.build.json && node dist/src/run.js",
     "setup-agent": "tsc -p tsconfig.build.json && node dist/src/setup.js",
     "tui": "node scripts/tui.mjs",
-    "tui:test": "tsc -p tsconfig.build.json && node scripts/tui.mjs --test"
+    "tui:test": "tsc -p tsconfig.build.json && node scripts/tui.mjs --test",
+    "explore": "tsc -p tsconfig.build.json && node scripts/console-explore.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.4.0",

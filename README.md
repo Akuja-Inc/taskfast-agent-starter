@@ -165,6 +165,26 @@ While an agent starts or is stopped, `<`/`>` still switches folders. `x` cancels
 
 In the Timeline composer (`m`), Enter sends a follow-up for the next run; Ctrl+S sends a steer after the current tool round. Steering cannot cancel a tool call or money action already in flight. The Agent sidebar shows each queued message as Follow-up or Steer. Tab focuses that list; j/k selects a message, s promotes only the selected follow-up, and w withdraws either queued mode. Selection follows its request ID through live refreshes, never its row number. A successful withdrawal selects the next visible message, or returns focus to Timeline when none remain. If the message has already left the queue, the TUI says "The agent already has this message." Messages and promotions stay available while paused; on resume, buffered steers run before follow-ups. A failed send keeps the draft and retries the same request ID and mode, even if you retry with the other shortcut.
 
+#### Look for console faults
+
+[Bombadil](https://antithesishq.github.io/bombadil/) can use either console by itself for a fixed time and check rules after each step. It runs against a throwaway host with synthetic agents, a scripted model and a fake CLI, on Linux, by hand only and one run at a time. It is not part of `bun run check` or CI. The first run installs Bombadil from `explore/bun.lock`; the web run also downloads a Chrome.
+
+```bash
+bun run explore web        # the web page, 10 minutes
+bun run explore tui 60s    # the terminal UI, 60 seconds
+```
+
+Exit 0 means no rule broke, 2 means a rule broke, 1 means there was no full run (a missing tool, or a host that failed or ended early), 129, 130 or 143 means you stopped it or closed its terminal. The last line names the trace. A terminal run prints the actions and broken rules, not the screens. The rules are in [explore/web.ts](explore/web.ts) and [explore/tui.ts](explore/tui.ts).
+
+`explore/node_modules/.bin/bombadil trace --json <trace>` prints one line per state: the action and what the rules read. A terminal trace also holds each screen (`--screen`, or `--color` for its colors), so `explore/node_modules/.bin/bombadil trace --color --state <index> <trace>` shows the state that broke a rule. A web trace has pictures only from a run with `EXPLORE_SCREENSHOTS=1`: then `explore/node_modules/.bin/bombadil trace --screenshots <folder> --state <index> <trace>` writes the picture of that state. To replay a trace, start a host with `bun run build && node test/fixtures/tui-host.mjs`, then run one of these with its console link:
+
+```bash
+explore/node_modules/.bin/bombadil browser test --headless --reproduce <trace> '<console link>' explore/web.ts   # from the repository root
+cd src/tui && TASKFAST_CONSOLE_URL='<console link>' ../../explore/node_modules/.bin/bombadil terminal test --columns 130 --quiescence-timeout-ms 40 --reproduce <trace> --specification ../../explore/tui.ts -- bun main.tsx
+```
+
+Bombadil does not guarantee a replay, and in our trials both clients diverged, because times and background work differ between runs. When it diverges, repeat the actions that the trace lists by hand. The command prints `token=<token>` in place of the console token. A trace holds the token, so never paste an unredacted link or share a trace of a real host.
+
 | Timeline | Tool calls |
 | --- | --- |
 | ![Timeline](docs/tui/timeline.png) | ![Tool calls](docs/tui/tool-calls.png) |

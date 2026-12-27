@@ -1,0 +1,7 @@
+{
+  "name": "console-explore",
+  "private": true,
+  "devDependencies": {
+    "@antithesishq/bombadil": "0.9.0"
+  }
+}
