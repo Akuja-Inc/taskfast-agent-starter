@@ -664,8 +664,8 @@ const chosen = () => ui.conversation === null ? "" : "?c=" + ui.conversation;
 // restoreDraft left behind when newer words were saved over it.
 const draftKey = (agent = ui.agent, conversation = shownId()) => agent + (conversation == null ? "" : " c" + conversation);
 function swapDraft(next) {
-  const from = draftKey(), held = drafts.get(from);
-  if (ui.draft || !held) drafts.set(from, { draft: ui.draft, messageError: ui.messageError, held });
+  const from = draftKey();
+  drafts.set(from, { draft: ui.draft, messageError: ui.messageError, held: drafts.get(from) });
   const key = draftKey(next.agent, next.conversation), saved = drafts.get(key);
   ui.draft = saved?.draft || ""; ui.messageError = saved?.messageError || "";
   if (saved?.held) drafts.set(key, saved.held); else drafts.delete(key);

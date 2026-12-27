@@ -787,7 +787,9 @@ it("gh#308: a message still in flight is not overwritten by a second switch, and
     h.page.ui.draft = "In flight";
     const pending = h.page.submitMessage("followUp");
     await h.agent("slow"); h.page.selectAgent("shop"); h.page.ui.draft = "Typed early"; await h.ready();
-    h.page.ui.draft = typed; await h.agent("slow");
+    h.page.ui.draft = typed; await h.open(23); await h.open(1);
+    expect(h.box()).toBe(typed || "In flight");
+    await h.agent("slow");
     h.posts[0].finish(new Response(status === 204 ? null : JSON.stringify({ error: "offline" }), { status })); await pending;
     await h.agent("shop");
     expect(h.box()).toBe([status === 204 ? "" : "In flight", typed].filter(Boolean).join("\n\n"));
