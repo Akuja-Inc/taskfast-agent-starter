@@ -85,6 +85,7 @@ const routeRecord = (k: Kit, key: string) => k.agent.conversation.commit(async (
 });
 const route = async (k: Kit, key: string) => (await routeRecord(k, key))?.conversation;
 const archive = (k: Kit, month: string) => k.agent.conversation.commit(async (tx) => JSON.stringify(await tx.doc(Done, month, "")), context);
+const doneRows = (month: string, id: number) => (JSON.parse(month) as { items: { id: number }[] }).items.filter((row) => row.id === id);
 const taskKey = `task:${TASK}`;
 const taskGet = ["task", "get", "--", TASK];
 const bidCreate = ["bid", "create", "--price=40.00", "--", TASK];
@@ -112,6 +113,17 @@ function exactJobCli(read = unassigned, claim = false) {
       return { outcome: "failed", error: "unexpected fake CLI call" };
     },
   };
+}
+
+function staleJobCli(reading: string[]) {
+  const unexpected: string[][] = [];
+  const command = async (args: string[]): Promise<CliResult> => {
+    if (args[0] === "bid") return { outcome: "ok", data: {} };
+    if (args[0] === "task" && reading.includes(args[3]!)) return unassigned();
+    unexpected.push(args);
+    return { outcome: "failed", error: "unexpected fake CLI call" };
+  };
+  return { unexpected, command };
 }
 
 async function staleBid(options: Parameters<typeof kit>[0] = {}) {
@@ -266,6 +278,12 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
       const row = (await jobRow(k, taskId))!;
       expect(row).toMatchObject({ id, side: "side" in saved ? saved.side : "work" });
       expect([row.jobState, row.jobStateAt]).toEqual([state, moved ? new Date(clock.at).toISOString() : "jobStateAt" in saved ? saved.jobStateAt : undefined]);
+      const seen = [row.jobState, row.jobStateAt];
+      clock.at += 1000;
+      expect(await send(k, { event: "message_received", task_id: taskId })).toBe(id);
+      const kept = (await jobRow(k, taskId))!;
+      expect([kept.jobState, kept.jobStateAt]).toEqual(seen);
+      expect(kept.activityAt).toBe(new Date(clock.at).toISOString());
     }
     expect(k.calls.slice(before)).toEqual([]);
   }, 30_000);
@@ -1122,18 +1140,22 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
   const reads = (k: Kit) => k.calls.filter((args) => args[0] === "task" && args[1] === "get");
 
   it("reads the task once and closes the job as 'no reply' when nothing changed; a later event reopens the same conversation", async () => {
-    const { k, clock, job } = await aged(unassigned);
-    clock.at += 8 * DAY;
-    k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
-    await k.agent.ping();
-    await k.agent.waitForIdle();
-    expect(reads(k)).toEqual([["task", "get", "--", TASK]]);
+    const { command, unexpected } = exactJobCli();
+    const { k, clock, job } = await staleBid({ command });
+    const closedAt = new Date(clock.at).toISOString();
+    await quietPing(k);
+    expect(k.calls).toEqual([["me"], bidCreate, taskGet]);
     expect(await jobRow(k)).toBeUndefined();
     // Done means off the open list; the archive keeps it by month.
     expect(await k.agent.conversation.commit(async (tx) => Object.keys((await tx.doc(Conversations)).open), context)).not.toContain(String(job.id));
+    expect(await k.agent.conversations.find(job.id)).toMatchObject({ id: job.id, state: "done", done: { at: closedAt, reason: "no reply" } });
+    expect(doneRows(await archive(k, closedAt.slice(0, 7)), job.id)).toEqual([{ id: job.id, kind: "job", title: job.title, createdAt: job.createdAt, doneAt: closedAt, reason: "no reply", taskId: TASK }]);
+    expect(await routeRecord(k, taskKey)).toMatchObject({ conversation: job.id, finishedJob: { side: "work", jobState: "bid placed", jobStateAt: job.jobStateAt } });
     expect(await send(k, { event: "message_received", task_id: TASK })).toBe(job.id);
-    expect((await jobRow(k))?.id).toBe(job.id);
-  });
+    expect(await jobRow(k)).toMatchObject({ id: job.id, side: "work", jobState: "bid placed", jobStateAt: job.jobStateAt });
+    expect(k.calls).toEqual([["me"], bidCreate, taskGet]);
+    expect(unexpected).toEqual([]);
+  }, 20_000);
 
   it("closes nothing before the 7 days are over, and reads nothing", async () => {
     const { k, clock } = await aged();
@@ -1146,14 +1168,15 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
   });
 
   it("keeps the job open as assigned when the read shows the task was assigned to this agent", async () => {
-    const { k, clock } = await aged(async () => ({ outcome: "ok", data: { task: { ...taskRead, worker_agent_id: ME, assigned_account_id: ACCOUNT } } }));
-    clock.at += 8 * DAY;
-    k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
-    await k.agent.ping();
-    await k.agent.waitForIdle();
-    expect(reads(k)).toHaveLength(1);
-    expect(await jobRow(k)).toMatchObject({ jobState: "assigned" });
-  });
+    const mine = async (): Promise<CliResult> => ({ outcome: "ok", data: { task: { ...taskRead, worker_agent_id: ME, assigned_account_id: ACCOUNT } } });
+    const { command, unexpected } = exactJobCli(mine);
+    const { k, clock, job } = await staleBid({ command });
+    await quietPing(k);
+    expect(k.calls).toEqual([["me"], bidCreate, taskGet]);
+    expect(await jobRow(k)).toMatchObject({ id: job.id, side: "work", jobState: "assigned", jobStateAt: new Date(clock.at).toISOString() });
+    expect(await routeRecord(k, taskKey)).toEqual({ conversation: job.id, at: job.createdAt, title: job.title });
+    expect(unexpected).toEqual([]);
+  }, 20_000);
 
   it("closes the job when only the account ID matches the profile ID: the worker agent is somebody else", async () => {
     const { k, clock } = await aged(async () => ({ outcome: "ok", data: { task: { ...taskRead, worker_agent_id: OTHER, assigned_account_id: ME } } }));
@@ -1217,34 +1240,98 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
     await k.agent.waitForIdle();
     expect(reads(k).slice(before).map((args) => args[3])).toContain(tasks[5]);
     expect(await jobRow(k, tasks[5]!)).toBeUndefined();
+    for (const task of tasks.slice(0, 5)) {
+      expect(await jobRow(k, task), task).toMatchObject({ jobState: "bid placed" });
+      expect(await routeRecord(k, `task:${task}`), task).not.toHaveProperty("finishedJob");
+    }
+    expect(await routeRecord(k, `task:${tasks[5]}`)).toMatchObject({ finishedJob: { side: "work", jobState: "bid placed" } });
   });
 
-  it("a job closed as no reply reopens with its bid state and can age out again", async () => {
+  it("a reopened bid stays open without another task read after quiet weeks and a restart", async () => {
     const { command, unexpected } = exactJobCli();
     const { k, clock, job } = await staleBid({ command });
-    await quietPing(k);
-    expect(await jobRow(k)).toBeUndefined();
-    expect(k.calls).toEqual([["me"], bidCreate, taskGet]);
+    const closedAt = new Date(clock.at).toISOString();
+    const month = closedAt.slice(0, 7);
     const saved = { side: "work", jobState: "bid placed", jobStateAt: job.jobStateAt };
+    const closed = [{ id: job.id, kind: "job", title: job.title, createdAt: job.createdAt, doneAt: closedAt, reason: "no reply", taskId: TASK }];
+    await quietPing(k);
+    expect(k.calls).toEqual([["me"], bidCreate, taskGet]);
+    expect(await jobRow(k)).toBeUndefined();
     expect(await routeRecord(k, taskKey)).toMatchObject({ conversation: job.id, finishedJob: saved });
-    expect(await k.agent.conversations.find(job.id)).toMatchObject({ state: "done", done: { at: new Date(clock.at).toISOString(), reason: "no reply" } });
+    expect(doneRows(await archive(k, month), job.id)).toEqual(closed);
     await k.agent.close();
 
     clock.at += DAY;
     const again = await kit({ dir: k.dir, clock, command });
     expect(await send(again, { event: "message_received", task_id: TASK })).toBe(job.id);
-    expect(await jobRow(again)).toMatchObject({ id: job.id, ...saved, activityAt: new Date(clock.at).toISOString() });
-    await quietPing(again);
+    const reopenedAt = new Date(clock.at).toISOString();
+    expect(await jobRow(again)).toMatchObject({ id: job.id, ...saved, activityAt: reopenedAt });
     expect(again.calls).toEqual([["me"]]);
-    expect(await jobRow(again)).toBeDefined();
+    await again.agent.close();
 
-    clock.at += 8 * DAY;
-    await quietPing(again);
-    expect(again.calls).toEqual([["me"], taskGet]);
-    expect(await jobRow(again)).toBeUndefined();
-    expect(await again.agent.conversations.find(job.id)).toMatchObject({ state: "done", done: { at: new Date(clock.at).toISOString(), reason: "no reply" } });
+    const third = await kit({ dir: again.dir, clock, command });
+    for (const days of [8, 16]) {
+      clock.at = Date.parse(reopenedAt) + days * DAY;
+      await quietPing(third);
+      expect(await jobRow(third), `quiet for ${days} days`).toMatchObject({ id: job.id, ...saved, activityAt: reopenedAt });
+      expect(doneRows(await archive(third, month), job.id)).toEqual(closed);
+    }
+    expect(await routeRecord(third, taskKey)).toMatchObject({ conversation: job.id, finishedJob: saved });
+    expect(third.calls).toEqual([["me"]]);
+    const question = "Should I withdraw the bid?";
+    third.faux.setResponses([fauxAssistantMessage([fauxToolCall("ask_operator", { question })], { stopReason: "toolUse" }), fauxAssistantMessage("Waiting.")]);
+    await third.agent.operator.message({ requestId: "question-on-reopened-bid", text: "Review this bid.", conversation: job.id });
+    await third.agent.waitForIdle();
+    expect((await third.agent.conversations.overview()).needs).toContainEqual(expect.objectContaining({ id: job.id, needs: expect.objectContaining({ kind: "question", text: question }) }));
+    expect(third.calls).toEqual([["me"]]);
     expect(unexpected).toEqual([]);
-  }, 20_000);
+  }, 40_000);
+
+  it("one poll skips a reopened bid and closes a first-time stale bid", async () => {
+    const lateBid = ["bid", "create", "--price=40.00", "--", OTHER];
+    const lateGet = ["task", "get", "--", OTHER];
+    const { command, unexpected } = staleJobCli([TASK, OTHER]);
+    const { k, clock, job } = await staleBid({ command });
+    const firstClose = new Date(clock.at).toISOString();
+    await quietPing(k);
+    expect(await jobRow(k)).toBeUndefined();
+    clock.at += DAY;
+    const reopenAt = new Date(clock.at).toISOString();
+    expect(await send(k, { event: "message_received", task_id: TASK })).toBe(job.id);
+    await placeBid(k, OTHER);
+    const late = (await jobRow(k, OTHER))!;
+    expect(await jobRow(k)).toMatchObject({ id: job.id, side: "work", jobState: "bid placed", jobStateAt: job.jobStateAt });
+    expect(late).toMatchObject({ side: "work", jobState: "bid placed", jobStateAt: reopenAt });
+    clock.at += 8 * DAY;
+    await quietPing(k);
+    expect(k.calls).toEqual([["me"], bidCreate, taskGet, lateBid, lateGet]);
+    expect(await jobRow(k)).toMatchObject({ id: job.id, side: "work", jobState: "bid placed", jobStateAt: job.jobStateAt });
+    expect(doneRows(await archive(k, reopenAt.slice(0, 7)), job.id)).toEqual([{ id: job.id, kind: "job", title: job.title, createdAt: job.createdAt, doneAt: firstClose, reason: "no reply", taskId: TASK }]);
+    expect(await jobRow(k, OTHER)).toBeUndefined();
+    expect(await k.agent.conversations.find(late.id)).toMatchObject({ id: late.id, state: "done", done: { at: new Date(clock.at).toISOString(), reason: "no reply" } });
+    expect(await routeRecord(k, `task:${OTHER}`)).toMatchObject({ conversation: late.id, finishedJob: { side: "work", jobState: "bid placed", jobStateAt: reopenAt } });
+    expect(unexpected).toEqual([]);
+  }, 30_000);
+
+  it("a reopened bid takes no slot from five first-time stale bids", async () => {
+    const tasks = Array.from({ length: 6 }, (_, n) => `44444444-4444-4444-8444-44444444444${n}`);
+    const read = (taskId: string) => ["task", "get", "--", taskId];
+    const { command, unexpected } = staleJobCli([TASK, ...tasks]);
+    const { k, clock, job } = await staleBid({ command });
+    await quietPing(k);
+    expect(await jobRow(k)).toBeUndefined();
+    clock.at += DAY;
+    expect(await send(k, { event: "message_received", task_id: TASK })).toBe(job.id);
+    for (const task of tasks) await placeBid(k, task);
+    expect(await jobRow(k)).toMatchObject({ id: job.id, side: "work", jobState: "bid placed", jobStateAt: job.jobStateAt });
+    clock.at += 8 * DAY;
+    await quietPing(k);
+    expect(k.calls).toEqual([["me"], bidCreate, taskGet, ...tasks.map((taskId) => ["bid", "create", "--price=40.00", "--", taskId]), ...tasks.slice(0, 5).map(read)]);
+    await quietPing(k);
+    expect(k.calls.slice(k.calls.length - 1)).toEqual([read(tasks[5]!)]);
+    expect(await jobRow(k)).toMatchObject({ id: job.id, side: "work", jobState: "bid placed", jobStateAt: job.jobStateAt });
+    expect(unexpected).toEqual([]);
+  }, 60_000);
 
   it("a neutral notice during a stale read refreshes only the bid activity (AGENTS.md, an event belongs to one conversation)", async () => {
     const readGate = deferred();
@@ -1309,10 +1396,11 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
   it("a stale close saves only the snapshot for its own task route", async () => {
     for (const relation of ["matching", "different", "absent"]) {
       const { command, unexpected } = exactJobCli();
-      const { k, job } = await staleBid({ command });
+      const { k, clock, job } = await staleBid({ command });
       if (relation === "different") {
         const other = (await send(k, { event: "task_assigned", task_id: OTHER }))!;
-        await k.agent.conversation.commit(async (tx) => { (await tx.doc(Route, taskKey, job.id)).conversation = other; }, context);
+        const own = { side: "work", jobState: "assigned", jobStateAt: new Date(clock.at).toISOString() };
+        await k.agent.conversation.commit(async (tx) => Object.assign(await tx.doc(Route, taskKey, job.id), { conversation: other, finishedJob: own }), context);
       } else if (relation === "absent") {
         await k.agent.conversation.commit((tx) => tx.retireDoc(Route, taskKey), context);
       }

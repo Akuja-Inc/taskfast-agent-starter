@@ -120,7 +120,53 @@ it("conversations (AGENTS.md, An event belongs to one conversation): a legacy fi
   expect(await savedRoute(k.agent)).toBe(routeBefore);
   expect(await savedArchive(k.agent)).toBe(archiveBefore);
   expect(k.calls).toEqual([["me"]]);
-}, 20_000);
+  at = new Date(Date.parse(later) + 8 * 24 * 3600_000).toISOString();
+  for (const poll of [1, 2]) {
+    k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
+    await k.agent.ping();
+    await k.agent.waitForIdle();
+    expect(await k.agent.conversations.find(id), `poll ${poll}`).toMatchObject({ id, title, side: "work", jobState: "assigned", jobStateAt: later });
+    expect(k.calls).toEqual([["me"]]);
+  }
+  expect(await savedRoute(k.agent)).toBe(routeBefore);
+  expect(await savedArchive(k.agent)).toBe(archiveBefore);
+}, 30_000);
+
+it("conversations (AGENTS.md, An event belongs to one conversation): a failed poll route lookup dispatches no task read", async () => {
+  const row: ConversationRow = { kind: "job", title: "Edit the guide", taskId: TASK, side: "work", jobState: "bid placed", jobStateAt: seenAt, createdAt: seenAt, activityAt: seenAt };
+  const finishedJob = { side: "work", jobState: "bid placed", jobStateAt: seenAt };
+  const sentinel = new Error("task route snapshot failed");
+  const lookups: string[] = [];
+  const reads: string[] = [];
+  const commits: string[] = [];
+  let unread = true;
+  const conversations = openConversations({
+    harness: {
+      snapshot: async (def: unknown, ...rest: unknown[]) => {
+        if (def === Conversations) return { initialized: true, revision: 1, open: { 7: row } };
+        if (def !== Route) return undefined;
+        lookups.push(rest[0] as string);
+        if (unread) throw sentinel;
+        return { conversation: 7, at: seenAt, title: row.title, finishedJob };
+      },
+    } as never,
+    root: { id: 0 as never, commit: async () => { commits.push("commit"); } } as never,
+    context, model: { provider: "faux", modelId: "test" }, now: () => new Date(closedAt),
+    maySchedule: async () => true, fresh: async () => {}, queue: { admit: async () => ({}) } as never,
+    cap: { start: async () => ({ started: true }), waiting: async () => [], limit: 3 } as never,
+    work: async () => ({ actions: {}, spend: {}, events: {} }), kick: () => {},
+    readTask: async (taskId: string) => { reads.push(taskId); return { outcome: "ok" }; }, agentId: async () => undefined,
+  });
+  await expect(conversations.closeStale()).rejects.toBe(sentinel);
+  expect(lookups).toEqual([taskKey]);
+  expect(reads).toEqual([]);
+  expect(commits).toEqual([]);
+  unread = false;
+  await conversations.closeStale();
+  expect(lookups).toEqual([taskKey, taskKey]);
+  expect(reads).toEqual([]);
+  expect(commits).toEqual([]);
+});
 
 it("conversations (AGENTS.md, An event belongs to one conversation): a route read failure leaves a notice admitted and the finished job untouched", async () => {
   let at = seenAt;
@@ -217,6 +263,69 @@ it("conversations (AGENTS.md, An event belongs to one conversation): a failed st
   expect(k.calls).toEqual([["me"], read]);
   expect(unexpected).toEqual([]);
 }, 20_000);
+
+it("conversations (AGENTS.md, An event belongs to one conversation): a delayed first poll cannot close a bid that another poll closed and a notice reopened", async () => {
+  let at = seenAt;
+  const now = () => new Date(at);
+  const read = ["task", "get", "--", TASK];
+  const bid = ["bid", "create", "--price=40.00", "--", TASK];
+  const saved = { side: "work", jobState: "bid placed", jobStateAt: seenAt };
+  const gets: string[][] = [];
+  const unexpected: string[][] = [];
+  let held = Promise.resolve();
+  const command = async (args: string[]): Promise<CliResult> => {
+    if (JSON.stringify(args) === JSON.stringify(bid)) return { outcome: "ok", data: {} };
+    if (JSON.stringify(args) === JSON.stringify(read)) {
+      if (gets.push(args) === 1) await held;
+      return { outcome: "ok", data: { task: { status: "open", worker_agent_id: null } } };
+    }
+    unexpected.push(args);
+    return { outcome: "failed", error: "unexpected fake CLI call" };
+  };
+  const k = await kit({ now, command });
+  k.faux.setResponses([fauxAssistantMessage([fauxToolCall("bid_create", { task_id: TASK, price: "40.00" })], { stopReason: "toolUse" }), fauxAssistantMessage("Bid sent."), fauxAssistantMessage("Seen.")]);
+  await k.agent.conversations.create({ requestId: "bid-before-delayed-poll", text: "Bid on it." });
+  await k.agent.waitForIdle();
+  const row = (await k.agent.conversations.list()).find((item) => item.taskId === TASK)!;
+  expect(row).toMatchObject({ side: "work", jobState: "bid placed", jobStateAt: seenAt });
+  const routeBefore = await savedRoute(k.agent);
+  const reopened = { conversation: row.id, at: seenAt, title: row.title, finishedJob: saved };
+  let release = () => {};
+  at = closedAt;
+  held = new Promise<void>((resolve) => { release = resolve; });
+  const delayed = k.agent.ping();
+  try {
+    await vi.waitFor(() => expect(gets).toEqual([read]));
+    k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
+    await k.agent.ping();
+    await k.agent.waitForIdle();
+    expect(gets).toEqual([read, read]);
+    expect(await rowOf(k.agent, row.id)).toBeUndefined();
+    expect(JSON.parse(await savedRoute(k.agent))).toEqual(reopened);
+    at = seenAt;
+    k.faux.setResponses([fauxAssistantMessage("Seen.")]);
+    await k.agent.deliver(notice);
+    await k.agent.recover();
+    await k.agent.waitForIdle();
+    expect(await rowOf(k.agent, row.id)).toMatchObject({ id: row.id, ...saved, activityAt: seenAt });
+  } finally {
+    at = closedAt;
+    held = Promise.resolve();
+    release();
+    k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
+    await delayed;
+    await k.agent.waitForIdle();
+  }
+  expect((await k.agent.conversations.page({ section: "done" })).rows.filter((item) => item.id === row.id)).toMatchObject([{ id: row.id, done: { at: closedAt, reason: "no reply" } }]);
+  expect(await rowOf(k.agent, row.id)).toMatchObject({ id: row.id, ...saved, activityAt: seenAt });
+  expect(JSON.parse(await savedRoute(k.agent))).toEqual(reopened);
+  k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
+  await k.agent.ping();
+  await k.agent.waitForIdle();
+  expect(gets).toEqual([read, read]);
+  expect(k.calls).toEqual([["me"], bid, read, read]);
+  expect(unexpected).toEqual([]);
+}, 30_000);
 
 it("conversations (plan 7.10): a chat created while paused gets its opening input once, after a reopen, and never again", async () => {
   const first = await kit();
