@@ -286,8 +286,7 @@ describe("amountOf", () => {
     expect(f.calls).toEqual([["task", "bids", "--limit=100", "--", T]]);
   });
 
-  it("follows every page, so a bid past the first page is found", async () => {
-    // AGENTS.md, Code sets every amount, never the model: escrow's amount is the server's price for the chosen bid.
+  it("AGENTS.md, Code sets every amount, never the model: escrow uses the chosen bid's server price past the first page", async () => {
     const afterMid = "eyJ2IjoxLCJkIjoiRjNBOUMxRTIiLCJoIjo0MiwiayI6WyI1LjUwIiwiLTEiLCIxIiwiMiJdfQ";
     const afterTaken = "eyJ2IjoxLCJkIjoiRjNBOUMxRTIiLCJoIjo0MiwiayI6WyI2Ljc1IiwiLTEiLCIzIiwiNCJdfQ";
     const bidArgs = ["task", "bids", "--limit=100"];

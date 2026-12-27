@@ -6,9 +6,10 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { example } from "../../test/example.js";
+import { startConsole, type ConsoleView } from "../console.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import type { CliResult } from "./cli.js";
-import { Conversations } from "./conversations.js";
+import { Conversations, EVENT_ROUTES, type ListPage } from "./conversations.js";
 import { Retention } from "./conversation-list.js";
 import { Operator } from "./operator.js";
 import { Policy, Route } from "./policy.js";
@@ -43,8 +44,9 @@ async function kit(options: { dir?: string; running?: number; keepDays?: number;
   const models = createModels();
   models.setProvider(faux.provider);
   const calls: string[][] = [];
+  const spec = { ...parseAgentSpec(example("brisk-poster")), model: "faux:test", ...(options.running || options.keepDays ? { conversations: { ...(options.running ? { running: options.running } : {}), ...(options.keepDays ? { keepDays: options.keepDays } : {}) } } : {}) };
   const agent = await openMarketplaceAgent({
-    storePath: join(dir, "state.sqlite"), spec: { ...parseAgentSpec(example("brisk-poster")), model: "faux:test", ...(options.running || options.keepDays ? { conversations: { ...(options.running ? { running: options.running } : {}), ...(options.keepDays ? { keepDays: options.keepDays } : {}) } } : {}) },
+    storePath: join(dir, "state.sqlite"), spec,
     runtime: { env: "staging", configPath: join(dir, "config.json") }, models, recoverEveryMs: 60_000,
     ...(options.clock ? { now: () => new Date(options.clock!.at) } : {}),
     command: async (_runtime, args): Promise<CliResult> => {
@@ -55,7 +57,7 @@ async function kit(options: { dir?: string; running?: number; keepDays?: number;
     },
   });
   agents.push(agent);
-  return { agent, faux, dir, calls };
+  return { agent, faux, dir, calls, spec };
 }
 type Kit = Awaited<ReturnType<typeof kit>>;
 
@@ -72,7 +74,15 @@ async function send(k: Kit, fields: Partial<MarketEvent> & { event: string }): P
 const rows = async (k: Kit) => k.agent.conversations.list();
 const jobRow = async (k: Kit, taskId = TASK) => (await rows(k)).find((row) => row.taskId === taskId);
 const transcript = async (k: Kit, id: number) => JSON.stringify(await k.agent.transcript(50, id as never));
-const route = (k: Kit, key: string) => k.agent.conversation.commit(async (tx) => (await tx.doc(Route, key, 0)).conversation, context);
+const noRoute = new Error("no task route");
+const route = (k: Kit, key: string) => k.agent.conversation.commit(async (tx) => {
+  const { conversation, at } = await tx.doc(Route, key, 0);
+  if (!at) throw noRoute;
+  return conversation;
+}, context).catch((error: unknown) => {
+  if (error !== noRoute) throw error;
+  return undefined;
+});
 const userTexts = async (k: Kit, id: number) => (await k.agent.transcript(50, id as never))
   .filter((message) => message.role === "user")
   .map((message) => typeof message.content === "string" ? message.content : message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join(""));
@@ -101,7 +111,7 @@ const payoutRequired = (task_id: string) => ({
   event: "payout_approval_required", task_id, timestamp,
   data: { task_id, title: "Edit the guide", status: "complete", payment: payment("disbursement_pending"), signing_url: signingUrl(task_id) },
 });
-const earlyClock = (task_id: string, status: string | undefined) => ({
+const earlyClock = (task_id: string, status: string | number | null | undefined) => ({
   event: "review_clock_started_early", task_id, timestamp,
   data: { task_id, title: "Edit the guide", ...(status === undefined ? {} : { status }), payment: payment("held"), submitted_at: timestamp, review_deadline_on_chain: "2026-06-12T09:10:00.000Z" },
 });
@@ -205,42 +215,141 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(k.calls.slice(calls)).toEqual([]);
   }, 30_000);
 
-  const OPENERS = ["task_assigned", "bid_accepted", "auction_ended", "bid_received", "bid_rejected", "payment_held", "payment_released", "payment_disbursed", "payment_signature_required", "payout_approval_required", "task_disputed", "dispute_resolved", "review_clock_started_early", "review_received", "message_received"];
-  it.each(OPENERS)("row 2: %s for an unlinked task opens a job conversation and links it; without a task_id it opens none", async (name) => {
+  const otherOpeners = {
+    auction_ended: ["hire", "posted"], bid_received: ["hire", "posted"], submission_fee_blocked: ["hire", "posted"],
+    task_assigned: ["work", "assigned"], bid_accepted: ["work", "bid accepted"], bid_rejected: ["work", "closed"],
+    payment_held: ["work", "settling"], payment_released: ["work", "settling"], payment_disbursed: ["work", "paid"],
+    task_disputed: ["work", "disputed"], dispute_resolved: ["work", "closed"], review_received: ["work", "assigned"],
+    message_received: ["either", "assigned"],
+  } as const;
+
+  it("the OpenAPI event inventory has an explicit route and side for every event", () => {
+    const yaml = readFileSync(join(import.meta.dirname, "../../test/fixtures/openapi.yaml"), "utf8");
+    const schemas = new Map([...yaml.matchAll(/^    (\w+):\n((?: {5,}[^\n]*\n|\n)+)/gm)].map(([, name, body]) => [name!, body!]));
+    const inventory = schemas.get("WebhookEvent")?.split("      oneOf:\n")[1]?.trimEnd();
+    expect(inventory, "WebhookEvent.oneOf").toBeTruthy();
+    const fromSpec = inventory!.split("\n").map((ref) => {
+      const name = /^        - \$ref: '#\/components\/schemas\/(\w+)'$/.exec(ref)?.[1];
+      const schema = name && schemas.get(name);
+      expect(schema, ref).toBeTruthy();
+      const event = /^        event:\n          type: string\n          enum: \["([a-z_]+)"\]$/m.exec(schema!)?.[1];
+      expect(event, `${name}.properties.event must name one event`).toBeDefined();
+      return event!;
+    });
+    expect(new Set(fromSpec).size).toBe(fromSpec.length);
+    const published = [...new Set([...fromSpec, "auction_ended"])].sort();
+    const expected = {
+      ...Object.fromEntries(Object.entries(otherOpeners).map(([event, [side]]) => [event, { route: "job", side }])),
+      payment_signature_required: { route: "job", side: "hire" },
+      payout_approval_required: { route: "job", side: "hire" },
+      review_clock_started_early: { route: "job", side: "hire" },
+      match_blocked: { route: "background", side: "none" },
+      saved_search_match: { route: "background", side: "none" },
+      test: { route: "ignore", side: "none" },
+    };
+    expect(Object.keys(expected).sort()).toEqual(published);
+    expect(Object.keys(EVENT_ROUTES).sort()).toEqual(published);
+    expect(Object.fromEntries(Object.entries(EVENT_ROUTES).map(([event, { route, side }]) => [event, { route, side }]))).toEqual(expected);
+  });
+
+  it("known job openers keep their named sides and states outside the three poster notices", async () => {
     const k = await kit();
     const before = k.calls.length;
-    const id = await send(k, { event: name, task_id: TASK });
-    const job = await jobRow(k);
-    expect(job).toMatchObject({ id, kind: "job", taskId: TASK });
-    expect(await route(k, `task:${TASK}`)).toBe(id);
-    // A second event for the same task is the same conversation, never a second one.
-    expect(await send(k, { event: name, task_id: TASK })).toBe(id);
-    expect((await rows(k)).filter((row) => row.taskId === TASK)).toHaveLength(1);
-    // Broken precondition: no task_id, so the event has no job to belong to.
-    const nested = { task_id: OTHER, title: "A job named only in data" };
-    const none = await send(k, { event: name, data: nested });
-    expect(none).not.toBe(id);
-    expect((await rows(k)).find((row) => row.kind === "background")).toMatchObject({ id: none });
-    expect((await rows(k)).filter((row) => row.kind === "job")).toHaveLength(1);
-    const other = await send(k, { event: name, task_id: OTHER, data: nested });
-    expect(other).not.toBe(none);
-    expect(other).not.toBe(id);
-    expect(await jobRow(k, OTHER)).toMatchObject({ id: other });
+    for (const [n, [event, [side, jobState]]] of Object.entries(otherOpeners).entries()) {
+      const task_id = taskNumber(n);
+      const id = await send(k, { event, task_id });
+      expect.soft(await jobRow(k, task_id), event).toMatchObject({ id, kind: "job", side: side === "either" ? "work" : side, jobState });
+      expect(await route(k, `task:${task_id}`)).toBe(id);
+      expect(await send(k, { event, task_id })).toBe(id);
+      expect((await rows(k)).filter((row) => row.taskId === task_id)).toHaveLength(1);
+    }
+    expect(k.calls.slice(before)).toEqual([]);
+  }, 30_000);
+
+  it("the envelope task ID wins a conflict with the data task ID", async () => {
+    const k = await kit();
+    const before = k.calls.length;
+    const first = await send(k, auctionEnded(TASK, 1));
+    const seed = await jobRow(k);
+    const nested = { task_id: TASK, title: "The task in data" };
+    const event = { event: "payment_held", timestamp, data: nested };
+    const id = await send(k, { ...event, task_id: OTHER });
+    expect(id).not.toBe(first);
+    expect(await jobRow(k, OTHER)).toMatchObject({ id, taskId: OTHER, side: "work", jobState: "settling" });
+    expect(await route(k, `task:${OTHER}`)).toBe(id);
+    for (const task_id of [undefined, null, ""]) {
+      const background = await send(k, { ...event, ...(task_id === undefined ? {} : { task_id }) });
+      expect((await rows(k)).find((row) => row.kind === "background")).toMatchObject({ id: background });
+    }
+    expect(await jobRow(k)).toEqual(seed);
+    expect(await route(k, `task:${TASK}`)).toBe(first);
+    expect((await rows(k)).filter((row) => row.kind === "job")).toHaveLength(2);
     expect(k.calls.slice(before)).toEqual([]);
   }, 20_000);
 
-  it("row 2 (default row): submission_fee_blocked for an unlinked task opens a job conversation on the hire side, posted; bid_received does the same", async () => {
+  it("unknown event names keep the runtime routing default", async () => {
     const k = await kit();
-    await send(k, { event: "submission_fee_blocked", task_id: TASK });
-    expect(await jobRow(k)).toMatchObject({ side: "hire", jobState: "posted" });
-    expect(await jobRow(k, OTHER)).toBeUndefined();
-    await send(k, { event: "bid_received", task_id: OTHER });
-    expect(await jobRow(k, OTHER)).toMatchObject({ side: "hire", jobState: "posted" });
-    // A work-side event for a new task is not hire side.
-    const THIRD = "33333333-3333-4333-8333-333333333334";
-    await send(k, { event: "message_received", task_id: THIRD });
-    expect(await jobRow(k, THIRD)).toMatchObject({ side: "work", jobState: "assigned" });
-  });
+    const before = k.calls.length;
+    const linked = await send(k, auctionEnded(TASK, 1));
+    for (const [n, event] of ["future_event", "__proto__", "constructor", "toString"].entries()) {
+      const task_id = taskNumber(n);
+      const id = await send(k, { event, task_id });
+      expect(await jobRow(k, task_id), event).toMatchObject({ id, kind: "job", side: "work", jobState: "assigned" });
+      expect(await route(k, `task:${task_id}`)).toBe(id);
+      expect(await send(k, { event, task_id })).toBe(id);
+      expect((await rows(k)).filter((row) => row.taskId === task_id)).toHaveLength(1);
+      const background = await send(k, { event });
+      expect((await rows(k)).find((row) => row.kind === "background")).toMatchObject({ id: background });
+      expect(await send(k, { event, task_id: TASK })).toBe(linked);
+      expect(await jobRow(k)).toMatchObject({ id: linked, side: "hire", jobState: "posted" });
+    }
+    expect(k.calls.slice(before)).toEqual([]);
+  }, 20_000);
+
+  it("a poster opens the delivered event's hire job in the console view", async () => {
+    const k = await kit();
+    const token = "routing-console-test-token";
+    const before = k.calls.length;
+    const id = await send(k, signatureRequired(TASK));
+    expect(await route(k, `task:${TASK}`)).toBe(id);
+    const host = await startConsole({ port: 0, token, env: "local", agents: () => [{ id: "poster", spec: k.spec, agent: k.agent }] });
+    try {
+      const get = async (path: string) => {
+        const response = await fetch(`http://127.0.0.1:${host.port}/api/agents/poster${path}`, { headers: { authorization: `Bearer ${token}` } });
+        expect(response.status, path).toBe(200);
+        return response.json();
+      };
+      const selected = await get(`?c=${id}`) as ConsoleView;
+      const job = { id, kind: "job", taskId: TASK, side: "hire", jobState: "bid accepted" };
+      expect(selected.selected).toMatchObject(job);
+      expect(selected.conversations.byState["bid accepted"]).toBe(1);
+      const filtered = await get("/conversations?section=active&state=bid+accepted") as ListPage;
+      expect(filtered.byState["bid accepted"]).toBe(1);
+      expect(filtered.rows).toHaveLength(1);
+      expect(filtered.rows[0]).toMatchObject(job);
+      expect((await get("/conversations?section=active&state=settling") as ListPage).rows).toEqual([]);
+      expect(k.calls.slice(before)).toEqual([]);
+    } finally {
+      await host.close();
+    }
+  }, 20_000);
+
+  it("early review clock opens from task status rather than the chain clock", async () => {
+    const k = await kit();
+    const before = k.calls.length;
+    const cases = [
+      ["in_progress", "working"], ["assigned", "assigned"], ["blocked_on_submission_fee_debt", "blocked on submission fee debt"],
+      ["pending_evaluation", "pending evaluation"], ["open", "open"], ["bidding", "bidding"], ["payment_pending", "payment pending"],
+      ["awaiting_stake", "awaiting stake"], ["unassigned", "unassigned"], ["abandoned", "abandoned"], ["expired", "expired"], ["rejected", "rejected"],
+      [undefined, "posted"], [null, "posted"], [1, "posted"], ["not_a_status", "posted"], ["under_review", "posted"],
+    ] as const;
+    for (const [n, [status, jobState]] of cases.entries()) {
+      const task = taskNumber(n);
+      const id = await send(k, earlyClock(task, status));
+      expect.soft(await jobRow(k, task), String(status)).toMatchObject({ id, side: "hire", jobState });
+    }
+    expect(k.calls.slice(before)).toEqual([]);
+  }, 20_000);
 
   it("auction_ended opens one posted hire job for an unlinked auction", async () => {
     const k = await kit();
@@ -312,42 +421,35 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(k.calls.slice(before)).toEqual([]);
   }, 30_000);
 
-  it.each(["match_blocked"])("row 3: %s for an unlinked task goes to an event conversation and writes no task: route; for a linked task it goes to the job", async (name) => {
+  it("Background alerts and test events keep their special routes", async () => {
     const k = await kit();
-    const id = await send(k, { event: name, task_id: TASK });
-    expect(await jobRow(k)).toBeUndefined();
-    expect(JSON.stringify(await k.agent.operator.events())).toContain(`"${name}"`);
-    expect(await transcript(k, id!)).toContain(name);
-    // No job exists, so nothing was linked: bidding now opens the first job conversation for the task.
-    const chat = await placeBid(k);
-    const job = (await jobRow(k))!;
-    expect(job.id).not.toBe(id);
-    expect(job.id).not.toBe(chat);
-    expect(await send(k, { event: name, task_id: TASK })).toBe(job.id);
-  });
-
-  it("row 4: saved_search_match names its task only in data, so it opens an event conversation and no job", async () => {
-    const k = await kit();
-    const id = await send(k, { event: "saved_search_match", data: { task_id: TASK, title: "A new job" } });
-    expect(await jobRow(k)).toBeUndefined();
-    expect(await transcript(k, id!)).toContain("saved_search_match");
-    // Broken precondition: the same event with a top-level task_id is a job event.
-    const job = await send(k, { event: "saved_search_match", task_id: TASK });
-    expect(await jobRow(k)).toMatchObject({ id: job });
-  });
-
-  it("row 5: a test event is acknowledged and neither stored nor routed nor run", async () => {
-    const k = await kit();
-    k.faux.setResponses([fauxAssistantMessage("Must not run.")]);
-    await k.agent.deliver({ event_id: "ev-test", event: "test" });
+    const before = k.calls.length;
+    const match = { event: "match_blocked", task_id: TASK };
+    const search = { event: "saved_search_match", timestamp, data: { task_id: OTHER, title: "A new job", status: "open", matched_search_ids: [taskNumber(1)] } };
+    const background = await send(k, match);
+    expect(await send(k, search)).toBe(background);
+    expect((await rows(k)).find((row) => row.kind === "background")).toMatchObject({ id: background });
+    expect((await rows(k)).filter((row) => row.kind === "job")).toEqual([]);
+    expect(await route(k, `task:${TASK}`)).toBeUndefined();
+    expect(await route(k, `task:${OTHER}`)).toBeUndefined();
+    const linked = await send(k, { event: "bid_accepted", task_id: TASK });
+    expect(await send(k, match)).toBe(linked);
+    expect(await jobRow(k)).toMatchObject({ id: linked, side: "work", jobState: "bid accepted" });
+    const synthetic = await send(k, { ...search, task_id: OTHER });
+    expect(synthetic).not.toBe(background);
+    expect(await jobRow(k, OTHER)).toMatchObject({ id: synthetic, side: "work", jobState: "assigned" });
+    expect(await route(k, `task:${OTHER}`)).toBe(synthetic);
+    const eventKeys = Object.keys(await k.agent.operator.events()).sort();
+    const list = await rows(k);
+    const runs = k.faux.state.callCount;
+    await k.agent.deliver({ event_id: "ev-test", event: "test", timestamp, data: { message: "Test", agent_id: ME } });
+    await k.agent.recover();
     await k.agent.waitForIdle();
-    expect(await k.agent.operator.events()).toEqual({});
-    expect(k.faux.state.callCount).toBe(0);
-    expect((await rows(k)).map((row) => row.title)).toEqual(["Earlier conversation"]);
-    // Broken precondition: any other event name is stored.
-    await send(k, { event: "message_received", task_id: TASK });
-    expect(Object.keys(await k.agent.operator.events())).toHaveLength(1);
-  });
+    expect(Object.keys(await k.agent.operator.events()).sort()).toEqual(eventKeys);
+    expect(await rows(k)).toEqual(list);
+    expect(k.faux.state.callCount).toBe(runs);
+    expect(k.calls.slice(before)).toEqual([]);
+  }, 20_000);
 
   it("row 6: ping queues one check-in at a time on the Background conversation, and the next once it has finished", async () => {
     const k = await kit();
@@ -1023,12 +1125,16 @@ describe("conversations.keepDays hides finished conversations (plan 7.11)", () =
     const { k, clock, job } = await closed(30);
     clock.at += 3 * MONTH;
     await ping(k);
-    const id = await send(k, { event: "message_received", task_id: TASK });
+    const before = k.calls.length;
+    const notice = signatureRequired(TASK);
+    const id = await send(k, notice);
     expect(id).not.toBe(job.id);
-    expect(await jobRow(k)).toMatchObject({ id, taskId: TASK });
-    expect(await k.agent.conversation.commit(async (tx) => (await tx.doc(Route, `task:${TASK}`, 0)).conversation, context)).toBe(id);
-    expect(await send(k, { event: "message_received", task_id: TASK })).toBe(id);
-  });
+    expect(await jobRow(k)).toMatchObject({ id, taskId: TASK, side: "hire", jobState: "bid accepted" });
+    expect(await route(k, `task:${TASK}`)).toBe(id);
+    expect(await send(k, notice)).toBe(id);
+    expect((await rows(k)).filter((row) => row.taskId === TASK)).toHaveLength(1);
+    expect(k.calls.slice(before)).toEqual([]);
+  }, 20_000);
 
   it("without keepDays nothing is retired, however old", async () => {
     const { k, clock, job } = await closed();
