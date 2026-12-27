@@ -7,7 +7,7 @@ import { moneyPreflight, withOptions, reserve, recheck, settle, release, fund, t
 import { minedRevert, nextAttempt, noteFor, openText, revertedText, skippedNote, type Reverted } from "./refund.js";
 import { payoutPaymentCheck, payoutResult, payoutTaskFromKey, payoutUncertain } from "./payout-approval.js";
 import { addNote, noteReads, removeNote } from "./notes.js";
-import { Conversations, Route, resolveNeed, setNeeds, stampBackground, type JobStart, type Needs } from "./conversation-list.js";
+import { Conversations, Route, resolveNeed, setNeeds, stampBackground, type JobStart } from "./conversation-list.js";
 import { FROZEN, Operator } from "./operator.js";
 import { askOptions, prepare, UUID } from "./tools.js";
 import type { Json, Limits, Runtime } from "./types.js";
@@ -94,26 +94,23 @@ const settledRefunds = (actions: Record<string, Action>, task: string) => Object
   .filter(([key, action]) => action.status === "uncertain" && !action.unresolved && (key === `cancel:${task}` || key.startsWith(`refund:${task}:`)))
   .map(([key]) => key);
 
-const GENERAL_HELD = /^(A write in this conversation is uncertain|Other held writes are)/m;
-
-function waitingNote(keys: readonly string[], actions: Record<string, Action>, env: Runtime["env"]): Pick<Needs, "kind" | "text"> {
+function waitingText(keys: readonly string[], actions: Record<string, Action>, env: Runtime["env"]): string {
   const open = keys.flatMap((key) => actions[key]?.unresolved ?? []);
   const others = keys.filter((key) => !actions[key]?.unresolved);
-  const held = others.length ? heldNotice(others, actions) : undefined;
-  const text = [...open.map((refund) => openText({ task: refund.task, open: refund, env, attempt: nextAttempt(actions, refund.task), sent: true })), ...(held ? [held.text] : [])].join("\n");
-  return { kind: open.length ? "uncertain" : held!.kind, text };
+  return [...open.map((refund) => openText({ task: refund.task, open: refund, env, attempt: nextAttempt(actions, refund.task), sent: true })), ...(others.length ? [heldNotice(others, actions).text] : [])].join("\n");
 }
 
 async function confirmRefunds(tx: Tx, task: string, keys: string[], env: Runtime["env"]): Promise<void> {
   if (!keys.length) return;
   const { actions } = await tx.doc(Policy);
   const { open: rows } = await tx.doc(Conversations);
-  for (const key of keys) actions[key]!.status = "done";
-  for (const [id, row] of Object.entries(rows)) {
-    const settled = keys.filter((key) => row.needs?.keys?.includes(key));
-    if (!settled.length) continue;
-    for (const key of settled) await resolveNeed(tx, Number(id) as ConversationId, key);
-    if (row.needs?.keys && row.needs.kind === "uncertain" && (row.needs.text.includes(task) || GENERAL_HELD.test(row.needs.text))) Object.assign(row.needs, waitingNote(row.needs.keys, actions, env));
+  for (const key of keys) {
+    actions[key]!.status = "done";
+    for (const [id, row] of Object.entries(rows)) {
+      if (!row.needs?.keys?.includes(key)) continue;
+      await resolveNeed(tx, Number(id) as ConversationId, key);
+      if (row.needs?.keys && row.needs.kind === "uncertain" && row.needs.text.includes(task)) row.needs.text = waitingText(row.needs.keys, actions, env);
+    }
   }
 }
 
