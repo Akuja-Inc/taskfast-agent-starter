@@ -33,7 +33,9 @@ export const wideScreenShowsConversations = always(now(() => seen.current.listMi
 // README.md "Terminal UI": the TUI keeps the token in memory, so no screen shows it.
 export const tokenNeverOnScreen = always(() => !seen.current.token);
 // README.md "Terminal UI" and src/console-session.ts: a retry keeps its request ID, so one send adds the message once.
-export const oneSendAddsOneMessage = always(() => seen.current.copies.length === 0);
+// A resize reflows the old frame until the redraw, which can cut messages to the same start, so a
+// repeat counts only when it lasts 500 ms.
+export const oneSendAddsOneMessage = always(now(() => seen.current.copies.length > 0).implies(eventually(() => seen.current.copies.length === 0).within(500, "milliseconds")));
 
 const type = (pattern: string): ActionTemplate => ({ TypeText: { Regexp: pattern } });
 // Not q, which ends the run, and not o, which starts xdg-open.
