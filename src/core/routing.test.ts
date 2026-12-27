@@ -62,7 +62,7 @@ type Kit = Awaited<ReturnType<typeof kit>>;
 let serial = 0;
 // Delivers one event, lets its run finish, and answers where routing sent it.
 async function send(k: Kit, fields: Partial<MarketEvent> & { event: string }): Promise<number | undefined> {
-  const event_id = `ev-${++serial}`;
+  const event_id = `90000000-0000-4000-8000-${String(++serial).padStart(12, "0")}`;
   k.faux.setResponses([fauxAssistantMessage("Seen.")]);
   await k.agent.deliver({ event_id, ...fields });
   await k.agent.recover();
@@ -87,6 +87,23 @@ const directBid = (task_id: string, bid_id: string): Partial<MarketEvent> & { ev
 const paymentHeld = (task_id: string): Partial<MarketEvent> & { event: string } => ({
   event: "payment_held", task_id, timestamp: "2026-06-10T09:10:00.000Z",
   data: { task_id, title: "Edit the guide", status: "payment_pending", payment: { amount: "40.00", status: "held", held_at: "2026-06-10T09:10:00Z" } },
+});
+
+const taskNumber = (n: number) => `70000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const timestamp = "2026-06-10T09:10:00.000Z";
+const payment = (status: string) => ({ payment_id: "88888888-8888-4888-8888-888888888888", amount: "40.0000", status });
+const signingUrl = (taskId: string) => `https://example.invalid/tasks/${taskId}`;
+const signatureRequired = (task_id: string) => ({
+  event: "payment_signature_required", task_id, timestamp,
+  data: { task_id, title: "Edit the guide", status: "payment_pending", payment: { ...payment("pending_hold"), poster_signature_deadline: "2026-06-11T09:10:00.000Z" }, signing_url: signingUrl(task_id) },
+});
+const payoutRequired = (task_id: string) => ({
+  event: "payout_approval_required", task_id, timestamp,
+  data: { task_id, title: "Edit the guide", status: "complete", payment: payment("disbursement_pending"), signing_url: signingUrl(task_id) },
+});
+const earlyClock = (task_id: string, status: string | undefined) => ({
+  event: "review_clock_started_early", task_id, timestamp,
+  data: { task_id, title: "Edit the guide", ...(status === undefined ? {} : { status }), payment: payment("held"), submitted_at: timestamp, review_deadline_on_chain: "2026-06-12T09:10:00.000Z" },
 });
 
 // A job placed from a chat, so that the task has a job conversation to route to.
@@ -114,6 +131,79 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(await send(k, { event: "message_received", task_id: TASK })).toBe(job.id);
     expect((await jobRow(k))?.id).toBe(job.id);
   });
+
+  it("the three unlinked poster notices open hire jobs with their first states", async () => {
+    const k = await kit();
+    const calls = k.calls.length;
+    for (const [event, jobState] of [
+      [signatureRequired(TASK), "bid accepted"],
+      [payoutRequired(OTHER), "settling"],
+      [earlyClock(taskNumber(1), "in_progress"), "working"],
+    ] as const) {
+      const id = await send(k, event);
+      const jobs = (await rows(k)).filter((row) => row.taskId === event.task_id);
+      expect(jobs).toHaveLength(1);
+      expect(await route(k, `task:${event.task_id}`)).toBe(id);
+      expect.soft(jobs[0], event.event).toMatchObject({ id, kind: "job", side: "hire", jobState });
+    }
+    expect(k.calls.slice(calls)).toEqual([]);
+  }, 20_000);
+
+  it("the three poster notices keep the linked job side and apply their own state rules", async () => {
+    const clock = { at: Date.parse("2026-06-10T09:00:00Z") };
+    const k = await kit({ clock });
+    const calls = k.calls.length;
+    const signatureCases = [
+      ["posted", "bid accepted", true], ["bid placed", "bid accepted", true], ["bid accepted", "bid accepted", true],
+      ["assigned", "assigned", false], ["working", "working", false], ["settling", "settling", false],
+      ["in review", "in review", false], ["paid", "paid", false], ["disputed", "disputed", false], ["closed", "closed", false],
+      [undefined, undefined, false], ["legacy", "legacy", false],
+    ] as const;
+    const cases = [
+      ...signatureCases.map(([from, to, moved]) => ({ notice: signatureRequired, from, to, moved })),
+      { notice: payoutRequired, from: "working", to: "settling", moved: true },
+      { notice: (id: string) => earlyClock(id, "in_progress"), from: "posted", to: "posted", moved: false },
+    ];
+    let n = 10;
+    for (const side of ["hire", "work"]) {
+      for (const { notice, from, to, moved } of cases) {
+        const task = taskNumber(n++);
+        const id = await send(k, side === "hire" ? auctionEnded(task, 2) : { event: "task_assigned", task_id: task });
+        const stamp = new Date(clock.at).toISOString();
+        expect(await jobRow(k, task)).toMatchObject({ id, side, jobStateAt: stamp });
+        await k.agent.conversation.commit(async (tx) => {
+          const row = (await tx.doc(Conversations)).open[String(id)]!;
+          if (from === undefined) delete row.jobState;
+          else row.jobState = from;
+        }, context);
+        clock.at += 1000;
+        const event = notice(task);
+        const label = `${event.event}: ${side} / ${from}`;
+        expect(await send(k, event)).toBe(id);
+        expect(await route(k, `task:${task}`)).toBe(id);
+        const jobs = (await rows(k)).filter((row) => row.taskId === task);
+        expect(jobs).toHaveLength(1);
+        expect.soft(jobs[0], label).toMatchObject({ id, side, jobStateAt: moved ? new Date(clock.at).toISOString() : stamp });
+        expect.soft(jobs[0]!.jobState, label).toBe(to);
+      }
+    }
+    for (const heldFirst of [false, true]) {
+      const task = taskNumber(n++);
+      const id = await send(k, auctionEnded(task, 2));
+      clock.at += 1000;
+      const first = heldFirst ? paymentHeld(task) : signatureRequired(task);
+      const second = heldFirst ? signatureRequired(task) : paymentHeld(task);
+      expect(await send(k, first)).toBe(id);
+      expect.soft(await jobRow(k, task), first.event).toMatchObject({ id, side: "hire", jobState: heldFirst ? "settling" : "bid accepted" });
+      const firstStamp = new Date(clock.at).toISOString();
+      clock.at += 1000;
+      expect(await send(k, second)).toBe(id);
+      expect.soft(await jobRow(k, task), second.event).toMatchObject({ id, side: "hire", jobState: "settling", jobStateAt: heldFirst ? firstStamp : new Date(clock.at).toISOString() });
+      expect(await route(k, `task:${task}`)).toBe(id);
+      expect((await rows(k)).filter((row) => row.taskId === task)).toHaveLength(1);
+    }
+    expect(k.calls.slice(calls)).toEqual([]);
+  }, 30_000);
 
   const OPENERS = ["task_assigned", "bid_accepted", "auction_ended", "bid_received", "bid_rejected", "payment_held", "payment_released", "payment_disbursed", "payment_signature_required", "payout_approval_required", "task_disputed", "dispute_resolved", "review_clock_started_early", "review_received", "message_received"];
   it.each(OPENERS)("row 2: %s for an unlinked task opens a job conversation and links it; without a task_id it opens none", async (name) => {
