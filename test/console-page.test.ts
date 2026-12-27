@@ -122,7 +122,7 @@ const bootPage = (fetch: (path?: unknown, init?: unknown) => Promise<unknown> = 
   const boot = new Function(
     "document", "Node", "sessionStorage", "localStorage", "location", "history",
     "addEventListener", "ResizeObserver", "fetch", "matchMedia", "setInterval", "confirm", "innerHeight", "scrollY", "scrollBy",
-    `${script}\nreturn { header, turnCard, replyBlock, lastSaid, timelineTab, showFrom, jumpTo, onScroll, render, refresh, selectAgent, selectTab, destination, navigate, capabilities, location, history, setDiscard(value) { confirm = () => value; }, acceptView(next) { takeView(next); }, streamUp(up) { following.up = up; }, startupAction, ui, document, app, unlock, submitMessage, promoteMessage, withdrawMessage, viaLabel, setRoster(entries) { token = 'test'; list = { env: 'local', agents: entries }; if (!ui.agent) ui.agent = entries[0]?.id; syncSelection(); render(); }, setView(next) { token = 'test'; ui.agent = 'shop'; list = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] }; view = next; following.key = 'test shop 0'; following.up = true; }, setEnv(env) { list = { ...list, env }; } };`,
+    `${script}\nreturn { header, turnCard, replyBlock, lastSaid, timelineTab, showFrom, jumpTo, onScroll, render, refresh, selectAgent, selectTab, destination, navigate, openConversation, capabilities, location, history, setDiscard(value) { confirm = () => value; }, acceptView(next) { takeView(next); }, streamUp(up) { following.up = up; }, startupAction, ui, document, app, unlock, submitMessage, promoteMessage, withdrawMessage, viaLabel, setRoster(entries) { token = 'test'; list = { env: 'local', agents: entries }; if (!ui.agent) ui.agent = entries[0]?.id; syncSelection(); render(); }, setView(next) { token = 'test'; ui.agent = 'shop'; list = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] }; view = next; following.key = 'test shop 0'; following.up = true; }, setEnv(env) { list = { ...list, env }; } };`,
   );
   return Object.assign(boot(
     fakeDocument, FakeNode, storage, storage,
@@ -636,14 +636,19 @@ function draftHost(asks = false, initial = 1, link = "/agents/shop", starting = 
   const roster = { env: "local", agents: [{ id: "shop", role: "worker", generation: 0, ...(starting ? { state: "starting", phase: "opening" } : { state: "ready" }) }, { id: "slow", role: "worker", state: "starting", phase: "opening", generation: 1 }] };
   const posts: { path: string; body: Record<string, unknown>; finish: (response: Response) => void }[] = [], unexpected: string[] = [];
   type Destination = { conversation: number | null };
+  let fault = 0, held: Promise<void> | undefined;
+  const setFault = (status: number) => { fault = status; };
+  const hold99 = () => { let release!: () => void; held = new Promise((resolve) => { release = resolve; }); return () => release(); };
   const page = bootPage((path, options) => {
     const url = String(path), init = options as RequestInit | undefined;
     if (init?.method === "POST") return new Promise<Response>((finish) => { posts.push({ path: url, body: JSON.parse(String(init.body)), finish }); });
     if (url === "/api/agents") return Promise.resolve(json(roster));
     if (url.includes("/stream")) return Promise.resolve(new Response(null, { status: 503 }));
-    const shown = /^\/api\/agents\/shop(?:\?c=(\d+))?$/.exec(url);
+    const shown = /^\/api\/agents\/(?:shop|slow)(?:\?c=(\d+))?$/.exec(url);
+    if (shown?.[1] === "99" && fault) return Promise.resolve(json({ error: "offline" }, fault));
+    if (shown?.[1] === "99" && held) return held.then(() => json({ error: "no conversation 99" }, 404));
     if (shown) return Promise.resolve(rows[Number(shown[1] ?? 1)] ? json(view(Number(shown[1] ?? 1))) : json({ error: "no conversation " + shown[1] }, 404));
-    if (url.startsWith("/api/agents/shop/conversations?")) return Promise.resolve(json({ rows: [], counts: {}, byState: {} }));
+    if (/^\/api\/agents\/(shop|slow)\/conversations\?/.test(url)) return Promise.resolve(json({ rows: [], counts: {}, byState: {} }));
     unexpected.push(url);
     return Promise.resolve(json({ error: "unexpected request" }, 500));
   }, link, { token: "a".repeat(64) }) as ReturnType<typeof bootPage> & { destination: () => Destination; navigate: (next: Destination) => boolean };
@@ -656,7 +661,8 @@ function draftHost(asks = false, initial = 1, link = "/agents/shop", starting = 
   const setDefault = (id: number) => { conversations.default = id; };
   // The shop agent starts (no view, the startup composer) or becomes ready.
   const shop = async (state: "starting" | "ready") => { roster.agents[0] = { id: "shop", role: "worker", state, generation: roster.agents[0].generation + 1, ...(state === "starting" ? { phase: "opening" } : {}) }; await ready(); };
-  return { page, posts, unexpected, open, agent, box, ready, setDefault, shop, rows };
+  const slowReady = async () => { roster.agents[1] = { id: "slow", role: "worker", state: "ready", generation: 2 }; await ready(); };
+  return { slowReady, page, posts, unexpected, open, agent, box, ready, setDefault, shop, rows, setFault, hold99 };
 }
 
 it("gh#308: a message sent from a chosen conversation does not come back as a draft after an agent switch", async () => {
@@ -912,6 +918,136 @@ it("gh#308: words typed in a shown conversation stay with it when it leaves the 
   await h.open(null); expect(h.box()).toBe("");
   h.rows[23] = row; await h.open(23); expect(h.box()).toBe("Belongs to twenty-three");
   expect(h.unexpected).toEqual([]);
+});
+
+
+const newChatForm = (h: ReturnType<typeof draftHost>) => {
+  const click = (name: string) => nodes(h.page.app).find((node) => node.tagName === "BUTTON" && node.textContent === name)!.listeners.click[0]({});
+  const field = () => h.page.app.querySelector("#new-chat-text");
+  const type = (value: string) => field()!.listeners.input[0]({ target: { value } });
+  const title = (value: string) => h.page.app.querySelector('[data-focus="new-title"]')!.listeners.input[0]({ target: { value } });
+  const submit = () => h.page.app.querySelector("form.new-chat")!.listeners.submit[0]({ preventDefault() {} });
+  return { click, field, type, title, submit };
+};
+
+it("gh#309: unsent words of the New conversation form return with their agent", async () => {
+  const h = draftHost(); await h.ready(); const f = newChatForm(h);
+  f.click("New conversation"); f.title("Launch"); f.type("Plan the launch");
+  await h.agent("slow"); expect(f.field()).toBeNull();
+  await h.agent("shop");
+  expect(f.field()?.textContent).toBe("Plan the launch");
+  expect(h.page.app.querySelector('[data-focus="new-title"]')!.getAttribute("value")).toBe("Launch");
+  expect(h.box()).toBe(""); expect(h.posts).toEqual([]); expect(h.unexpected).toEqual([]);
+});
+
+it("gh#309: opening another conversation closes the New conversation form and keeps its words", async () => {
+  const h = draftHost(); await h.ready(); const f = newChatForm(h);
+  f.click("New conversation"); f.type("Plan the launch");
+  // A row click, not navigate(): only openConversation closes the form.
+  (h.page as unknown as { openConversation: (id: number) => void }).openConversation(23); await h.ready();
+  expect(f.field()).toBeNull(); expect(h.box()).toBe("");
+  f.click("New conversation"); expect(f.field()?.textContent).toBe("Plan the launch");
+  f.click("Cancel"); f.click("New conversation"); expect(f.field()?.textContent).toBe("");
+});
+
+it("gh#309: started words do not come back, wherever the operator is when the host answers", async () => {
+  for (const away of [false, true]) {
+    const h = draftHost(); await h.ready(); const f = newChatForm(h);
+    f.click("New conversation"); f.type("Start once"); f.submit();
+    if (away) await h.agent("slow");
+    h.posts[0].finish(new Response(JSON.stringify({ id: 9 }), { status: 201 })); await h.ready(); await h.ready();
+    if (away) { expect(h.page.ui.agent).toBe("slow"); await h.agent("shop"); expect(f.field()).toBeNull(); }
+    f.click("New conversation"); expect(f.field()?.textContent).toBe("");
+    expect(h.posts).toHaveLength(1);
+  }
+});
+
+it("gh#309: a start that fails after the operator left shows its words, reason and request ID again", async () => {
+  for (const leave of ["agent", "conversation"]) {
+    const h = draftHost(); await h.ready(); const f = newChatForm(h);
+    f.click("New conversation"); f.type("Try again"); f.submit();
+    if (leave === "agent") await h.agent("slow"); else { (h.page as unknown as { openConversation: (id: number) => void }).openConversation(23); await h.ready(); }
+    h.posts[0].finish(new Response(JSON.stringify({ error: "offline" }), { status: 503 })); await h.ready();
+    if (leave === "agent") { expect(f.field()).toBeNull(); await h.agent("shop"); }
+    expect(f.field()?.textContent).toBe("Try again");
+    expect(h.page.app.querySelector("form.new-chat .error")!.textContent).toContain("keeps its request ID");
+    f.submit(); expect(h.posts[1].body).toEqual(h.posts[0].body);
+  }
+});
+
+it("gh#309: words changed while a start is in flight stay after it succeeds", async () => {
+  const h = draftHost(); await h.ready(); const f = newChatForm(h);
+  f.click("New conversation"); f.type("First"); f.submit(); f.type("Second");
+  h.posts[0].finish(new Response(JSON.stringify({ id: 9 }), { status: 201 })); await h.ready(); await h.ready();
+  expect(h.page.location.search).toBe("?c=9");
+  f.click("New conversation"); expect(f.field()?.textContent).toBe("Second");
+  // Even the words already started get a new request ID: the old one would start nothing.
+  f.type("First"); f.submit(); expect(h.posts[1].body.text).toBe("First"); expect(h.posts[1].body.requestId).not.toBe(h.posts[0].body.requestId);
+});
+
+it("gh#311: words typed on a link to a missing conversation return in the default one after an agent switch", async () => {
+  const h = draftHost(false, 23, "/agents/shop?c=99", true); await h.ready();
+  h.page.ui.draft = "Where did I go"; await h.agent("slow"); await h.agent("shop");
+  await h.shop("ready"); await h.ready();
+  expect(h.page.location.search).toBe("?c=23"); expect(h.box()).toBe("Where did I go");
+  await h.open(1); expect(h.box()).toBe(""); await h.open(23); expect(h.box()).toBe("Where did I go");
+  expect(h.posts).toEqual([]); expect(h.unexpected).toEqual([]);
+});
+
+it("gh#311: words typed on a link to a conversation that exists stay there after an agent switch", async () => {
+  const h = draftHost(false, 1, "/agents/shop?c=23", true); await h.ready();
+  h.page.ui.draft = "For twenty-three"; await h.agent("slow"); await h.agent("shop");
+  await h.shop("ready"); await h.ready();
+  expect(h.box()).toBe("");
+  // The host said once that it exists, so a later 404 (the list hid it) moves nothing.
+  const hidden = h.rows[23]; delete h.rows[23];
+  await h.agent("slow"); await h.agent("shop"); await h.ready();
+  expect(h.box()).toBe("");
+  h.rows[23] = hidden;
+  await h.open(23); expect(h.box()).toBe("For twenty-three");
+  expect(h.posts).toEqual([]); expect(h.unexpected).toEqual([]);
+});
+
+it("gh#311: an unclear answer about a linked conversation moves nothing, and the next visit asks again", async () => {
+  const h = draftHost(false, 1, "/agents/shop?c=99", true); await h.ready();
+  h.page.ui.draft = "Not lost"; h.setFault(503); await h.agent("slow"); await h.agent("shop");
+  await h.shop("ready"); await h.ready();
+  expect(h.page.ui.draft).toBe(""); expect(h.box()).toBe("");
+  h.setFault(0); await h.agent("slow"); await h.agent("shop"); await h.ready();
+  const shown = h.page.app.querySelector("form.composer textarea")!;
+  expect([h.page.ui.draft, shown.value || shown.textContent]).toEqual(["Not lost", "Not lost"]); expect(h.unexpected).toEqual([]);
+});
+
+it("gh#309: the New conversation form of one agent never shows or sends the words of another", async () => {
+  const h = draftHost(); await h.ready(); await h.slowReady(); const f = newChatForm(h);
+  f.click("New conversation"); f.type("For shop");
+  await h.agent("slow"); await h.ready(); expect(f.field()).toBeNull();
+  f.click("New conversation"); expect(f.field()?.textContent).toBe(""); f.type("For slow"); f.submit();
+  expect(h.posts.map((post) => [post.path, post.body.text])).toEqual([["/api/agents/slow/conversations", "For slow"]]);
+  await h.agent("shop"); expect(f.field()?.textContent).toBe("For shop"); expect(h.unexpected).toEqual([]);
+});
+
+it("gh#311: words of a missing conversation wait for the default one when the operator returns to another by link", async () => {
+  const h = draftHost(false, 23, "/agents/shop?c=99", true); await h.ready();
+  h.page.ui.draft = "For the default"; await h.agent("slow"); await h.shop("ready");
+  h.page.navigate({ ...h.page.destination(), agent: "shop", conversation: 1 } as never); await h.ready(); await h.ready();
+  expect(h.page.ui.draft).toBe(""); expect(h.box()).toBe("");
+  await h.open(null); await h.ready();
+  expect(h.page.location.search).toBe("?c=23"); expect(h.page.ui.draft).toBe("For the default");
+  expect(h.unexpected).toEqual([]);
+});
+
+it("gh#311: a late answer about a missing conversation never puts its words in another agent or conversation", async () => {
+  for (const go of ["agent", "conversation"]) {
+    const h = draftHost(false, 1, "/agents/shop?c=99", true); await h.ready();
+    h.page.ui.draft = "Late"; const release = h.hold99(); await h.agent("slow"); await h.agent("shop");
+    await h.shop("ready"); await h.ready();
+    if (go === "agent") await h.agent("slow"); else await h.open(23);
+    release(); await h.ready();
+    expect(go === "agent" ? h.page.ui.draft : h.box()).toBe("");
+    if (go === "agent") await h.agent("shop"); else await h.open(1);
+    expect(h.box()).toBe("Late"); expect(h.unexpected).toEqual([]);
+  }
 });
 
 it("polls the roster while a selected detail is hung and ignores its late response after cancellation", async () => {

@@ -2977,3 +2977,29 @@ test("plan 7.12 TUI: a 409 on an archive shows the host's reason and is not sent
     expect(archives).toHaveLength(1);
   } finally { spy.mockRestore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
 }, 60_000);
+
+test("gh#309 TUI: a start confirmed after an agent switch does not bring its words back", async () => {
+  const own = await startHost();
+  const real = globalThis.fetch;
+  let release = () => {}; const held = new Promise<void>((resolve) => { release = resolve; });
+  const texts: string[] = [];
+  const spy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: any, init?: any) => {
+    const reply = await real(input, init);
+    if (init?.method === "POST" && String(input).endsWith("/api/agents/shop/conversations")) { texts.push(JSON.parse(init.body).text); await held; }
+    return reply;
+  }, { preconnect: real.preconnect }));
+  const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length));
+  try {
+    await d.until((frame) => frame.includes("Earlier conversation [UNCERTAIN]"));
+    d.keys.pressKey("n"); await d.until((frame) => frame.includes("New conversation · Enter start"));
+    await d.keys.typeText("Start once only"); d.keys.pressEnter();
+    await d.until(() => texts.length === 1);
+    await closeLine(d); d.keys.pressKey(">");
+    await d.until((frame) => frame.includes("worker") && !frame.includes("Earlier conversation [UNCERTAIN]") && !frame.includes("Loading"));
+    release(); await Bun.sleep(300);
+    d.keys.pressKey("<"); await d.until((frame) => frame.includes("shop") && frame.includes("Earlier conversation [UNCERTAIN]")); await settled(d);
+    d.keys.pressKey("n"); const line = await d.until((frame) => frame.includes("New conversation · Enter start"));
+    expect(line).not.toContain("│Start once only"); expect(line.split("New conversation · Enter start")[1]).not.toContain("Start once only");
+    expect(texts).toEqual(["Start once only"]);
+  } finally { release(); spy.mockRestore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);

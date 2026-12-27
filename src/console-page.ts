@@ -311,7 +311,7 @@ const savedTabName = new URLSearchParams(location.search).get("tab");
 let navigationUrl = savedTabName && !initialDestination.invalid && savedTabName !== initialDestination.tab ? destinations.href(initialDestination) : location.pathname + location.search;
 history.replaceState({ consoleNavigation: navigationIndex }, "", navigationUrl);
 let token = store.get("token");
-const ui = { agent: initialDestination.agent || (initialDestination.invalid ? null : store.get("agent")), tab: initialDestination.tab, conversation: initialDestination.conversation, missing: false, newChat: null, capability: initialDestination.capability, invalidDestination: initialDestination.invalid, open: new Set(initialDestination.open), raw: new Set(initialDestination.raw), folds: new Set(), checks: new Set(), draft: "", draftFor: initialDestination.conversation ?? undefined, messageError: "", notices: new Map(), error: "", specDraft: null, reopening: false, focusComposer: true, scrollComposer: false, windowN: 12 };
+const ui = { agent: initialDestination.agent || (initialDestination.invalid ? null : store.get("agent")), tab: initialDestination.tab, conversation: initialDestination.conversation, missing: false, capability: initialDestination.capability, invalidDestination: initialDestination.invalid, open: new Set(initialDestination.open), raw: new Set(initialDestination.raw), folds: new Set(), checks: new Set(), draft: "", draftFor: initialDestination.conversation ?? undefined, messageError: "", notices: new Map(), error: "", specDraft: null, reopening: false, focusComposer: true, scrollComposer: false, windowN: 12 };
 let revealLinkedPanels = true;
 let list = null, view = null;
 const drafts = new Map(), startupRequests = new Map();
@@ -532,7 +532,7 @@ function navigate(next, traversed = false) {
     ui.listNotice = null;
     swapDraft(next.agent, next.conversation);
     ui.agent = next.agent;
-    ui.conversation = next.conversation; ui.newChat = null;
+    ui.conversation = next.conversation;
     resetList();
     if (ui.agent) store.set("agent", ui.agent); else store.drop("agent");
     view = null;
@@ -606,7 +606,7 @@ let detailRequest = null, rosterRequest = null;
 const lag = { orders: 0, notes: 0 }; // local bumps after our own writes; only a host list counts as newer
 function takeView(next) {
   if (view && (next.operator.orderRevision < view.operator.orderRevision || next.notesRevision < view.notesRevision)) return false;
-  const opening = !view || !!view.switching;
+  const opening = !view || !!view.switching, byDefault = ui.conversation === null;
   view = next; lag.orders = lag.notes = 0;
   writes.viewed("orders", items("orders").length); writes.viewed("notes", items("notes").length);
   // A link without c opens the agent's default conversation: the newest that needs you, else the newest active one.
@@ -625,6 +625,7 @@ function takeView(next) {
     ui.draftFor = shownId();
     named.add(draftKey());
     restoreDraft();
+    if (byDefault) void reclaimDrafts(ui.agent, draftKey());
   }
   syncList();
   render();
@@ -678,6 +679,9 @@ function swapDraft(agent, conversation) {
   ui.draft = saved?.draft || ""; ui.messageError = saved?.messageError || "";
   ui.draftFor = conversation ?? undefined;
 }
+// The New conversation form is an unsent draft of its agent. Closed, it keeps its words.
+const newChatKey = (agent = ui.agent) => agent + " new";
+const newChat = () => drafts.get(newChatKey())?.find((chat) => chat.open);
 const answering = new Set(), named = new Set();
 const inFlight = (text) => session.busy(ui.agent, text, ui.draftFor) || answering.has(draftKey() + "\\n" + text.trim());
 // Brings saved drafts back ahead of the composer's words. Two texts never join while either is being sent.
@@ -690,6 +694,20 @@ function restoreDraft() {
     ui.draft = [saved.draft, ui.draft].filter(Boolean).join("\\n\\n");
     const textarea = document.querySelector("form.composer textarea");
     if (textarea) textarea.value = ui.draft;
+  }
+}
+// Words typed on a link before any view showed its conversation. Only the host knows whether it exists: when it does they
+// stay there, when it does not they go to the default conversation. Any other answer moves nothing; the next visit asks again.
+async function reclaimDrafts(agent, home) {
+  for (const key of [...drafts.keys()]) {
+    if (!key.startsWith(agent + " c") || named.has(key) || !drafts.get(key)?.length) continue;
+    try { await api("GET", "/api/agents/" + encodeURIComponent(agent) + "?c=" + key.slice(agent.length + 2)); named.add(key); }
+    catch (error) {
+      if (error.status !== 404 || !error.message.startsWith("no conversation")) continue;
+      drafts.set(home, [...(drafts.get(key) || []), ...(drafts.get(home) || [])]);
+      drafts.delete(key);
+      if (draftKey() === home) { restoreDraft(); render(); }
+    }
   }
 }
 // The host has these words: drop them from the conversation they were sent in, on screen or not. Edited words stay.
@@ -955,7 +973,7 @@ const stateRank = (key) => STATE_ORDER.includes(key) ? STATE_ORDER.indexOf(key) 
 const convHref = (id) => destinations.href(destinationAt({ tab: "timeline", conversation: id, open: [], raw: [] }));
 function openConversation(id) {
   const focused = document.activeElement && document.activeElement.getAttribute && document.activeElement.getAttribute("data-focus");
-  ui.newChat = null;
+  const chat = newChat(); if (chat) chat.open = false;
   if (navigate(destinationAt({ tab: "timeline", conversation: id, open: [], raw: [] })) && focused) [...document.querySelectorAll("[data-focus]")].find((node) => node.getAttribute("data-focus") === focused)?.focus({ preventScroll: true });
 }
 function followConversation(event, id) {
@@ -1022,7 +1040,7 @@ function convsColumn() {
     el("div", { class: "find" },
       el("label", { class: "search" }, el("span", { class: "sr-only", text: "Search conversations" }), icon(GLYPH.search, 16),
         el("input", { type: "search", placeholder: "Search jobs", "data-focus": "conv-search", value: convList.q, oninput: (e) => searchFor(e.target.value) })),
-      el("button", { type: "button", class: "primary", "data-focus": "conv-new", "aria-pressed": String(!!ui.newChat), onclick: () => { ui.newChat = ui.newChat || { title: "", text: "" }; render(true); document.querySelector("#new-chat-text")?.focus(); } }, icon(GLYPH.plus, 16), "New conversation")),
+      el("button", { type: "button", class: "primary", "data-focus": "conv-new", "aria-pressed": String(!!newChat()), onclick: () => { const [chat] = drafts.get(newChatKey()) || [{ title: "", text: "" }]; chat.open = true; drafts.set(newChatKey(), [chat]); render(true); document.querySelector("#new-chat-text")?.focus(); } }, icon(GLYPH.plus, 16), "New conversation")),
     el("div", { class: "convs-list" }, listBody()));
 }
 // The one status pill: a job's last seen state, else what waits on you, else Done.
@@ -1115,7 +1133,7 @@ function modelPanel() {
 }
 // A new operator chat: one request ID per attempt, kept by a retry of the same words.
 async function createChat() {
-  const chat = ui.newChat, agent = ui.agent;
+  const chat = newChat(), agent = ui.agent;
   if (!chat || chat.pending || !ready()) return;
   const text = chat.text.trim(), title = chat.title.trim();
   if (!text) { chat.error = "Write the first message."; render(true); return; }
@@ -1124,16 +1142,18 @@ async function createChat() {
   try {
     const made = await api("POST", "/api/agents/" + encodeURIComponent(agent) + "/conversations", { requestId: chat.attempt.requestId, text, ...(title ? { title } : {}) });
     chat.pending = false;
-    if (ui.newChat === chat) ui.newChat = null;
+    chat.attempt = null;
+    // Words changed since the send stay for the next start.
+    if (drafts.get(newChatKey(agent))?.[0] === chat && chat.text.trim() === text) drafts.delete(newChatKey(agent));
     if (ui.agent === agent) openConversation(made.id);
   } catch (error) {
-    chat.pending = false;
+    chat.pending = false; chat.open = true;
     chat.error = "Not confirmed. Sending again keeps its request ID, so it starts once. " + error.message;
     render(true);
   }
 }
 function newChatCard() {
-  const chat = ui.newChat;
+  const chat = newChat();
   return el("form", { class: "card new-chat", "aria-label": "New conversation", onsubmit: (e) => { e.preventDefault(); createChat(); } },
     band("New conversation", "an operator chat beside the jobs"),
     el("label", {}, "Title (optional)", el("input", { type: "text", maxlength: 200, "data-focus": "new-title", value: chat.title, oninput: (e) => { chat.title = e.target.value; } })),
@@ -1141,7 +1161,7 @@ function newChatCard() {
     el("div", { class: "small", text: "It starts fresh, with shared memory and open work. This chat runs beside the jobs. A bid placed here opens its own job conversation." }),
     el("div", { style: "display:flex;gap:10px;flex-wrap:wrap" },
       el("button", { type: "submit", class: "primary", "aria-disabled": String(!!chat.pending), text: chat.pending ? "Starting…" : "Start conversation" }),
-      el("button", { type: "button", onclick: () => { ui.newChat = null; render(true); }, text: "Cancel" })),
+      el("button", { type: "button", onclick: () => { drafts.delete(newChatKey()); render(true); }, text: "Cancel" })),
     el("div", { class: "error", role: "status", text: chat.error || "" }));
 }
 function missingConversation() {
@@ -1565,7 +1585,7 @@ function timelineTab() {
   return el("div", { class: many ? "page three" : "page" },
     many ? convsColumn() : null,
     el("main", {},
-      many && ui.newChat ? newChatCard() : null,
+      many && newChat() ? newChatCard() : null,
       op.paused ? el("div", { class: "note", role: "status" }, el("strong", { text: "Paused. " }), "New events are still received and stored, so nothing is lost. " + waiting + " waiting; they run in order when you resume. Check-ins are skipped while paused.") : null,
       s ? convHeader() : null,
       many ? needsCards() : null,
@@ -1870,7 +1890,7 @@ function render(force = false) {
   // Queue and admission feedback update above without rebuilding a typed draft.
   // An empty composer keeps the existing full live refresh and gets focus back.
   const taHadFocus = activeTag === "TEXTAREA";
-  if (!changed && taHadFocus && (ui.draft || ui.newChat) && ui.tab === "timeline") return;
+  if (!changed && taHadFocus && (ui.draft || newChat()) && ui.tab === "timeline") return;
   if (taHadFocus) ui.focusComposer = true;
   const focused = !changed && document.activeElement?.getAttribute("data-focus");
   // Only real growth follows: a status or queue push renders without scrolling.
