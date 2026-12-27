@@ -22,6 +22,8 @@ const WALLET_ACTIONS: Record<Role, string> = {
   both: "post a job, bid on a task, or accept a bid",
 };
 
+const AUCTION_RESULT = "An auction_ended event is the one notice for the ended auction of a task you posted: it carries data.bid_count and no bid, and a direct bid still arrives as bid_received. When data.bid_count is 0 there are no bids to read. Otherwise call task_bids with the event's top-level task_id and limit 25. Keep limit 25 on every call with a cursor. The list starts with the cheapest bids, so follow next_cursor only when you need more bids. Never read the event's bids_url.";
+
 // The whole system prompt: the instructions, the agent's own notes, then the user's
 // standing orders, which the agent cannot change.
 export function marketplacePrompt(spec: AgentSpec, notes: readonly string[], orders: readonly string[], inputFiles = true): string {
@@ -38,6 +40,7 @@ export function buildSystemPrompt({ role, instructions, dials }: AgentSpec, inpu
     `You are ${MANNER[dials.temperament]}.`,
     `${MARKET[role]}, writing the way you normally would.`,
     `Before you ${WALLET_ACTIONS[role]}, call wallet_balance and use skill_read with skill "${WALLET_PLANNING_NAME}".`,
+    ...(role === "worker" ? [] : [AUCTION_RESULT]),
     ...(role === "poster" || !inputFiles ? [] : ["Before you bid on a task, call task_files."]),
     ...(role === "both" ? ["While jobs you posted wait on a worker or a review, keep calling discover and bidding on other work."] : []),
   ].join("\n");

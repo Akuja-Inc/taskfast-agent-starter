@@ -77,6 +77,13 @@ describe("prepare", () => {
     expect(prepare("discover", { cursor: next }).args).toEqual(["discover", `--cursor=${next}`]);
   });
 
+  it("task_bids sends the page size the auction prompt asks for, 25, on the first call and on a call with a cursor", () => {
+    const next = "eyJpZCI6IjQyIn0=";
+    expect(prepare("task_bids", { task_id: T, limit: 25 }).args).toEqual(["task", "bids", "--limit=25", "--", T]);
+    expect(prepare("task_bids", { task_id: T, cursor: next, limit: 25 }).args).toEqual(["task", "bids", `--cursor=${next}`, "--limit=25", "--", T]);
+    expect(prepare("task_bids", { task_id: T }).args).toEqual(["task", "bids", "--", T]);
+  });
+
   it("filters discover by every capability a task must require", () => {
     expect(prepare("discover", { capability: "writing, research" }).args).toEqual(["discover", "--capability=writing", "--capability=research"]);
     // A stored call with one tag still runs as it did.
