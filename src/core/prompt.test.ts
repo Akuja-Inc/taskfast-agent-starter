@@ -77,14 +77,15 @@ describe("marketplacePrompt", () => {
 
   it("tells only hiring roles how to read held and task-ordered bids", () => {
     const sentences = [
-      "Only a fresh, successful, empty first page (no cursor) proves no bids: meta.bids_held_back must be false, or absent with no possible running auction (e.g. status is not bidding).",
-      "Failed reads, empty later pages and past zero counts prove nothing; direct bids can arrive after an auction.",
-      "Wait for auction_ended if bids are held, or if the flag is absent and the auction may still be running.",
+      "Use only a fresh, successful, empty first page (no cursor) to prove no bids.",
+      "meta.bids_held_back false means complete; true means held: wait for auction_ended.",
+      "If absent (older CLI or server), trust the page only after this task's auction_ended or if you know it has no auction.",
+      "Otherwise don't cancel for lack of bids; tell the owner the count is unknown and the taskfast CLI needs updating.",
+      "Task status is not auction evidence.",
       "A non-null meta.bidding_closes_at is only a schedule.",
-      "On auction_ended, data.bid_count 0 means no auction bids to read.",
-      "For a positive count, read a fresh first page with task_bids, the event's top-level task_id and limit 25.",
-      "This shortcut never justifies cancellation.",
-      "Direct bids arrive as bid_received.",
+      "On auction_ended, data.bid_count 0 skips only the results read.",
+      "If positive, read a fresh first page with task_bids, the event's top-level task_id and limit 25.",
+      "Direct bids can arrive later as bid_received.",
       "Keep limit 25 on every call with a cursor, and follow meta.next_cursor only when you need more bids.",
       "The list is in the task's own order, not cheapest first, and by default that order counts trust as well as price.",
       "To compare bids, use order_price when a bid has it; the amount you pay is price.",
@@ -94,6 +95,7 @@ describe("marketplacePrompt", () => {
     const auctionLines = (prompt: string) => prompt.split("\n").filter((line) => /auction|bid_count|bids_url/.test(line));
     const prompt = buildSystemPrompt(spec("poster", "brisk"));
     for (const sentence of sentences) expect.soft(prompt).toContain(sentence);
+    expect.soft(prompt).not.toMatch(/status is (?:not )?(?:open|bidding)/i);
     expect(prompt).not.toContain("The list starts with the cheapest bids");
     expect(auctionLines(prompt)).toEqual([instruction]);
     expect(auctionLines(prompt)[0]).not.toMatch(/accept|sort|filter|bid_id/);

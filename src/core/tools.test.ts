@@ -111,12 +111,15 @@ describe("prepare", () => {
     expect(bids).toContain("in the task's own order, not cheapest first: by default that order counts trust as well as price.");
     expect(bids).toContain("To compare bids, use order_price when a bid has it; the amount you pay is price.");
     for (const [tool, description] of [["task_bids", bids], ["task_cancel", cancel]]) {
-      expect.soft(description, tool).toContain("Only a fresh, successful, empty first page (no cursor) proves no bids: meta.bids_held_back must be false, or absent with no possible running auction (e.g. status is not bidding).");
-      expect.soft(description, tool).toContain("Failed reads, empty later pages and past zero counts prove nothing; direct bids can arrive after an auction.");
-      expect.soft(description, tool).toContain("Wait for auction_ended if bids are held, or if the flag is absent and the auction may still be running.");
-      expect.soft(description, tool).toContain("On auction_ended, data.bid_count 0 means no auction bids to read.");
-      expect.soft(description, tool).toContain("For a positive count, read a fresh first page.");
-      expect.soft(description, tool).toContain("This shortcut never justifies cancellation.");
+      expect.soft(description, tool).toContain("Use only a fresh, successful, empty first page (no cursor) to prove no bids.");
+      expect.soft(description, tool).toContain("meta.bids_held_back false means complete; true means held: wait for auction_ended.");
+      expect.soft(description, tool).toContain("If absent (older CLI or server), trust the page only after this task's auction_ended or if you know it has no auction.");
+      expect.soft(description, tool).toContain("Otherwise don't cancel for lack of bids; tell the owner the count is unknown and the taskfast CLI needs updating.");
+      expect.soft(description, tool).toContain("Task status is not auction evidence.");
+      expect.soft(description, tool).not.toMatch(/status is (?:not )?(?:open|bidding)/i);
+      expect.soft(description, tool).toContain("On auction_ended, data.bid_count 0 skips only the results read.");
+      expect.soft(description, tool).toContain("If positive, read a fresh first page.");
+      expect.soft(description, tool).toContain("Direct bids can arrive later.");
     }
     expect.soft(bids).toContain("A non-null meta.bidding_closes_at is only a schedule.");
     expect(bids).not.toContain("The list starts with the cheapest bids");
