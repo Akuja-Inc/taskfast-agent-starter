@@ -85,7 +85,7 @@ describe("marketplacePrompt", () => {
       "The auction_ended event carries data.bid_count, not the bids; a direct bid arrives as bid_received.",
       "On auction_ended, do not read bids if data.bid_count is 0.",
       "If data.bid_count is positive, read a fresh first page without a cursor.",
-      "Use task_bids with the event's top-level task_id and limit 25.",
+      "For that read, use task_bids with the event's top-level task_id and limit 25.",
       "Keep limit 25 on every call with a cursor, and follow meta.next_cursor only when you need more bids.",
       "The list is in the task's own order, not cheapest first, and by default that order counts trust as well as price.",
       "To compare bids, use order_price when a bid has it; the amount you pay is price.",

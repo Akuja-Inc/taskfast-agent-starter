@@ -121,7 +121,7 @@ describe("prepare", () => {
     expect(bids).toContain("A non-null meta.bidding_closes_at is the scheduled end, not proof that the auction ended.");
     expect(bids).not.toContain("The list starts with the cheapest bids");
     expect(cancel).toContain("Cancel a task of yours before work starts (open, bidding, assigned, unassigned, awaiting stake or abandoned).");
-    expect(cancel).toContain("Before cancelling for lack of bids, check task_bids.");
+    expect(cancel).toContain("Before cancelling for lack of bids, check task_bids unless auction_ended already reported zero.");
     expect(cancel).toContain("The same call requests the refund of a funded task. Call it once per task. The reply's note says what was sent and what to call next.");
     expect(cancel).toContain("If the task IS cancelled but the refund is not requested or is unconfirmed, do not cancel again: call escrow_refund with the task_id and attempt 1. It sends nothing while an earlier refund transaction is unconfirmed.");
   });
@@ -575,29 +575,54 @@ describe("artifact_read", () => {
   });
 });
 
+const bidArgs = (task: string) => ["task", "bids", "--limit=25", "--", task];
 const BIDS_BIN = `#!${process.execPath}
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 const here = dirname(process.argv[1]);
-const argv = process.argv.slice(2);
-appendFileSync(join(here, "calls.jsonl"), JSON.stringify(argv) + "\\n");
+const argv = JSON.stringify(process.argv.slice(2));
+appendFileSync(join(here, "calls.jsonl"), argv + "\\n");
 const page = (data) => process.stdout.write(JSON.stringify({ ok: true, environment: "local", dry_run: false, data, security_warnings: [] }));
 const refused = (code, message) => {
   process.stdout.write(JSON.stringify({ ok: false, environment: "local", dry_run: false, error: { code, message } }));
   process.exitCode = 1;
 };
-if (argv.join(" ") === "--version") process.stdout.write("taskfast 5.0.0\\n");
-else if (argv.join(" ") === "artifact download --help") process.stdout.write("Download a delivered file.\\n");
-else if (argv.join(" ") === "--env local me") page({ profile: { id: "33333333-3333-4333-8333-333333333333" } });
-else if (argv.slice(0, 4).join(" ") === "--env local task bids") {
+if (argv === '["--version"]') process.stdout.write("taskfast 5.0.0\\n");
+else if (argv === '["artifact","download","--help"]') process.stdout.write("Download a delivered file.\\n");
+else if (argv === '["--env","local","me"]') page({ profile: { id: "33333333-3333-4333-8333-333333333333" } });
+else {
   const file = join(here, "pages.json");
-  const pages = JSON.parse(readFileSync(file, "utf8"));
-  const data = pages.shift();
-  writeFileSync(file, JSON.stringify(pages));
-  if (data) page(data);
-  else refused("server", "no page is left to serve");
-} else refused("usage", "this call is not scripted");
+  const [next, ...rest] = JSON.parse(readFileSync(file, "utf8"));
+  if (!next || argv !== JSON.stringify(next.argv)) refused("usage", "this call is not scripted");
+  else {
+    writeFileSync(file, JSON.stringify(rest));
+    if (next.data === null) refused("server", "bid read failed");
+    else page(next.data);
+  }
+}
 `;
+
+function bidHost(pages: { task: string; data: object | null }[]) {
+  const root = mkdtempSync(join(tmpdir(), "held-bids-"));
+  roots.push(root);
+  writeFileSync(join(root, "taskfast"), BIDS_BIN, { mode: 0o700 });
+  writeFileSync(join(root, "pages.json"), JSON.stringify(pages.map(({ task, data }) => ({ argv: ["--env", "local", ...bidArgs(task)], data }))));
+  vi.stubEnv("TASKFAST_BIN", join(root, "taskfast"));
+  return {
+    root,
+    runtime: { env: "local" as const, configPath: join(root, "config.json") },
+    calls: () => readFileSync(join(root, "calls.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]),
+  };
+}
+
+it("AGENTS.md one CLI child per command sends full bid argv and refuses an unmatched request", async () => {
+  const data = { task_id: T, bids: [], meta: {} };
+  const host = bidHost([{ task: T, data }]);
+  const wrong = [bidArgs(A), ["task", "bids", "--limit=24", "--", T], ["task", "bids", "--cursor=next", ...bidArgs(T).slice(2)]];
+  for (const args of wrong) expect(await runCli(host.runtime, args)).toMatchObject({ error: "usage: this call is not scripted" });
+  expect(await runCli(host.runtime, bidArgs(T))).toEqual({ outcome: "ok", data });
+  expect(host.calls()).toEqual([...wrong, bidArgs(T)].map((args) => ["--env", "local", ...args]));
+});
 
 it("passes held, legacy and released bid pages to the poster model", async () => {
   const TASK = "11111111-1111-4111-8111-111111111111";
@@ -610,18 +635,14 @@ it("passes held, legacy and released bid pages to the poster model", async () =>
   });
   const held = { task_id: TASK, bids: [], meta: meta(0, { bids_held_back: true, bidding_closes_at: "2026-12-27T23:08:15Z", bid_order: "medium", sort: "task" }) };
   const legacy = { task_id: TASK, bids: [], meta: meta(0, {}) };
+  const direct = { ...legacy, task_id: T };
   const released = {
     task_id: TASK,
     bids: [bid(FIRST, "125.0000", "125.0000", "100", null), bid(SECOND, "100.0000", "150.0000", null, "50")],
     meta: meta(2, { bid_order: "medium", sort: "task", bids_held_back: false, bidding_closes_at: null }),
   };
-  const pages = [held, legacy, released];
-  const root = mkdtempSync(join(tmpdir(), "held-bids-"));
-  roots.push(root);
-  writeFileSync(join(root, "taskfast"), BIDS_BIN, { mode: 0o700 });
-  writeFileSync(join(root, "pages.json"), JSON.stringify(pages));
-  vi.stubEnv("TASKFAST_BIN", join(root, "taskfast"));
-  const calls = () => existsSync(join(root, "calls.jsonl")) ? readFileSync(join(root, "calls.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]) : [];
+  const pages = [held, legacy, direct, null, released];
+  const host = bidHost(pages.map((data) => ({ task: data?.task_id ?? T, data })));
   const faux = fauxProvider({ models: [{ id: "test" }] });
   const models = createModels();
   models.setProvider(faux.provider);
@@ -629,10 +650,10 @@ it("passes held, legacy and released bid pages to the poster model", async () =>
   const sections = (messages: Message[]) => Object.assign({}, ...messages.flatMap((message) => message.role === "system" ? [message.sections ?? {}] : [])) as Record<string, string | null | undefined>;
   const descriptions = (messages: Message[]) => Object.fromEntries(messages.flatMap((message) => message.role === "system" ? message.toolsAdded ?? [] : []).filter((tool) => tool.name === "task_bids" || tool.name === "task_cancel").map((tool) => [tool.name, tool.description]));
   const seen: { tool: string; isError: boolean; text: string; prompt: string | null | undefined; tools: Record<string, string> }[] = [];
-  const read = () => faux.setResponses([
+  const read = (task_id = TASK) => faux.setResponses([
     (input) => {
       seen.push({ tool: "", isError: true, text: "", prompt: sections(input.messages).marketplace, tools: descriptions(input.messages) });
-      return fauxAssistantMessage([fauxToolCall("task_bids", { task_id: TASK, limit: 25 }, { id: `bids-${seen.length}` })], { stopReason: "toolUse" });
+      return fauxAssistantMessage([fauxToolCall("task_bids", { task_id, limit: 25 }, { id: `bids-${seen.length}` })], { stopReason: "toolUse" });
     },
     (input) => {
       const result = input.messages.filter((message) => message.role === "toolResult").at(-1)!;
@@ -642,25 +663,35 @@ it("passes held, legacy and released bid pages to the poster model", async () =>
   ]);
   let agent: Awaited<ReturnType<typeof openMarketplaceAgent>> | undefined;
   try {
-    agent = await openMarketplaceAgent({ storePath: join(root, "state.sqlite"), spec, runtime: { env: "local", configPath: join(root, "config.json") }, models, recoverEveryMs: 60_000 });
+    agent = await openMarketplaceAgent({ storePath: join(host.root, "state.sqlite"), spec, runtime: host.runtime, models, recoverEveryMs: 60_000 });
     read();
     await agent.operator.message({ requestId: "held", text: "Read the bids on your task." });
     await agent.waitForIdle();
     read();
-    await agent.operator.message({ requestId: "legacy", text: "Read the bids on your task again." });
+    await agent.operator.message({ requestId: "legacy", text: "Read the bids on your task again. The auction may still be running." });
+    await agent.waitForIdle();
+    read(T);
+    await agent.operator.message({ requestId: "direct", text: "Read the bids on my task without an auction." });
+    await agent.waitForIdle();
+    read(T);
+    await agent.operator.message({ requestId: "unavailable", text: "Read the bids again on the task without an auction." });
     await agent.waitForIdle();
     read();
     await agent.deliver({ event_id: "90000000-0000-4000-8000-000000000001", event: "auction_ended", task_id: TASK, timestamp: "2026-12-27T23:08:15Z", data: { task_id: TASK, title: "Edit the guide", status: "bidding", bid_count: 2, bids_url: `https://taskfast.app/api/tasks/${TASK}/bids` } });
     await agent.recover();
     await agent.waitForIdle();
+    faux.setResponses([fauxAssistantMessage("No bids to read.")]);
+    await agent.deliver({ event_id: "90000000-0000-4000-8000-000000000002", event: "auction_ended", task_id: A, timestamp: "2026-12-27T23:08:15Z", data: { task_id: A, title: "Review the guide", status: "open", bid_count: 0 } });
+    await agent.recover();
+    await agent.waitForIdle();
   } finally {
     await agent?.close();
   }
-  expect(seen.map(({ tool, isError, text }) => ({ tool, isError, page: JSON.parse(text) }))).toEqual(pages.map((page) => ({ tool: "task_bids", isError: false, page })));
+  expect(seen.map(({ tool, isError, text }) => ({ tool, isError, page: JSON.parse(text) }))).toEqual(pages.map((page) => ({ tool: "task_bids", isError: false, page: page ?? { error: "server: bid read failed" } })));
   for (const { prompt, tools } of seen) {
     expect(prompt).toContain(buildSystemPrompt(spec));
     expect(tools).toEqual({ task_bids: TOOLS.task_bids!.description, task_cancel: TOOLS.task_cancel!.description });
   }
-  expect(calls()).toEqual([["--version"], ["artifact", "download", "--help"], ["--env", "local", "me"], ...pages.map(() => ["--env", "local", "task", "bids", "--limit=25", "--", TASK])]);
-  expect(faux.state.callCount).toBe(pages.length * 2);
+  expect(host.calls(), "AGENTS.md one CLI child per command").toEqual([["--version"], ["artifact", "download", "--help"], ["--env", "local", "me"], ...[TASK, TASK, T, T, TASK].map((task) => ["--env", "local", ...bidArgs(task)])]);
+  expect(faux.state.callCount).toBe(pages.length * 2 + 1);
 }, 20_000);
