@@ -76,18 +76,25 @@ describe("marketplacePrompt", () => {
   });
 
   it("tells only hiring roles how to read held and task-ordered bids", () => {
-    const instruction = "An auction_ended event is the one notice for the ended auction of a task you posted: it carries data.bid_count and no bid, and a direct bid still arrives as bid_received. Before it arrives, an empty task_bids list does not mean that nobody has bid while meta.bids_held_back is true or absent: true means the bids are held back until the auction ends, and absent means the hold status is unknown. meta.bidding_closes_at, when it is not null, is only the scheduled end: wait for auction_ended, not for that time. When data.bid_count is 0 there are no bids to read. Otherwise call task_bids with the event's top-level task_id and limit 25, without a cursor, so the first page is fresh. Keep limit 25 on every call with a cursor, and follow meta.next_cursor only when you need more bids. The list is in the task's own order, not cheapest first, and by default that order counts trust as well as price. To compare bids, use order_price when a bid has it; the amount you pay is price. Never read the event's bids_url.";
+    const sentences = [
+      "For tasks without a running auction, a successfully read empty page means no bids even without the hold flag.",
+      "A failed bid read leaves the count unknown, not zero.",
+      "A true meta.bids_held_back means bids are held back; if absent, the hold status is unknown.",
+      "Wait for auction_ended only if the task's auction may still be running (for example, status is bidding) and the page is empty with meta.bids_held_back true or absent.",
+      "A non-null meta.bidding_closes_at is the scheduled end, not proof that the auction ended.",
+      "The auction_ended event carries data.bid_count, not the bids; a direct bid arrives as bid_received.",
+      "On auction_ended, do not read bids if data.bid_count is 0.",
+      "If data.bid_count is positive, read a fresh first page without a cursor.",
+      "Use task_bids with the event's top-level task_id and limit 25.",
+      "Keep limit 25 on every call with a cursor, and follow meta.next_cursor only when you need more bids.",
+      "The list is in the task's own order, not cheapest first, and by default that order counts trust as well as price.",
+      "To compare bids, use order_price when a bid has it; the amount you pay is price.",
+      "Never read the event's bids_url.",
+    ];
+    const instruction = sentences.join(" ");
     const auctionLines = (prompt: string) => prompt.split("\n").filter((line) => /auction|bid_count|bids_url/.test(line));
     const prompt = buildSystemPrompt(spec("poster", "brisk"));
-    expect(prompt).toContain("An auction_ended event is the one notice for the ended auction of a task you posted: it carries data.bid_count and no bid, and a direct bid still arrives as bid_received.");
-    expect(prompt).toContain("Before it arrives, an empty task_bids list does not mean that nobody has bid while meta.bids_held_back is true or absent: true means the bids are held back until the auction ends, and absent means the hold status is unknown.");
-    expect(prompt).toContain("meta.bidding_closes_at, when it is not null, is only the scheduled end: wait for auction_ended, not for that time.");
-    expect(prompt).toContain("When data.bid_count is 0 there are no bids to read.");
-    expect(prompt).toContain("Otherwise call task_bids with the event's top-level task_id and limit 25, without a cursor, so the first page is fresh.");
-    expect(prompt).toContain("Keep limit 25 on every call with a cursor, and follow meta.next_cursor only when you need more bids.");
-    expect(prompt).toContain("The list is in the task's own order, not cheapest first, and by default that order counts trust as well as price.");
-    expect(prompt).toContain("To compare bids, use order_price when a bid has it; the amount you pay is price.");
-    expect(prompt).toContain("Never read the event's bids_url.");
+    for (const sentence of sentences) expect.soft(prompt).toContain(sentence);
     expect(prompt).not.toContain("The list starts with the cheapest bids");
     expect(auctionLines(prompt)).toEqual([instruction]);
     expect(auctionLines(prompt)[0]).not.toMatch(/accept|sort|filter|bid_id/);
