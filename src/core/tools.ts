@@ -376,7 +376,7 @@ export const TOOLS: Record<string, ToolSpec> = {
 
   task_bids: {
     kind: "read", command: "task bids",
-    description: "Bids received on one of your tasks.",
+    description: "Bids received on one of your tasks, one page of { task_id, bids, meta } in the task's own order, not cheapest first: by default that order counts trust as well as price. To compare bids, use order_price when a bid has it; the amount you pay is price. Before the task's auction_ended event, the bids may be held back: when meta.bids_held_back is true, an empty list does not mean that nobody has bid, and when it is absent, the hold status is unknown, so an empty list proves nothing either way. meta.bidding_closes_at, when it is not null, is only the scheduled end, not proof that the auction ended: wait for auction_ended, then read the first page again without a cursor.",
     schema: obj({ task_id: s("task UUID"), ...PAGE }, ["task_id"]),
     args: (i) => ["task", "bids", ...page(i), "--", uuid(i.task_id, "task_id")],
   },
@@ -450,7 +450,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   },
   task_cancel: {
     kind: "write", command: "task cancel", signs: true, refunds: "request",
-    description: "Cancel a task of yours before work starts (open, bidding, assigned, unassigned, awaiting stake or abandoned). The same call requests the refund of a funded task. Call it once per task. The reply's note says what was sent and what to call next. If the task IS cancelled but the refund is not requested or is unconfirmed, do not cancel again: call escrow_refund with the task_id and attempt 1. It sends nothing while an earlier refund transaction is unconfirmed.",
+    description: "Cancel a task of yours before work starts (open, bidding, assigned, unassigned, awaiting stake or abandoned). Before you cancel a task because nobody has bid, read task_bids: while meta.bids_held_back is true or absent, the bids may be held back until auction_ended, so wait for that event and read the first page again before you decide. The same call requests the refund of a funded task. Call it once per task. The reply's note says what was sent and what to call next. If the task IS cancelled but the refund is not requested or is unconfirmed, do not cancel again: call escrow_refund with the task_id and attempt 1. It sends nothing while an earlier refund transaction is unconfirmed.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
     args: (i) => ["task", "cancel", "--", uuid(i.task_id, "task_id")],
     key: (i) => `cancel:${uuid(i.task_id, "task_id")}`,
