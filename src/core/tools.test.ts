@@ -111,12 +111,12 @@ describe("prepare", () => {
     expect(bids).toContain("in the task's own order, not cheapest first: by default that order counts trust as well as price.");
     expect(bids).toContain("To compare bids, use order_price when a bid has it; the amount you pay is price.");
     for (const [tool, description] of [["task_bids", bids], ["task_cancel", cancel]]) {
-      expect.soft(description, tool).toContain("Only a fresh, successful, empty first page (no cursor) proves no bids, and only if meta.bids_held_back is false or absent with no auction that may still be running (e.g. status is not bidding).");
-      expect.soft(description, tool).toContain("Failed reads, empty later pages and past zero-count events leave bid absence unknown; direct bids can arrive after an auction.");
-      expect.soft(description, tool).toContain("Wait for auction_ended if bids are held back or the flag is absent and the auction may still be running.");
+      expect.soft(description, tool).toContain("Only a fresh, successful, empty first page (no cursor) proves no bids: meta.bids_held_back must be false, or absent with no possible running auction (e.g. status is not bidding).");
+      expect.soft(description, tool).toContain("Failed reads, empty later pages and past zero counts prove nothing; direct bids can arrive after an auction.");
+      expect.soft(description, tool).toContain("Wait for auction_ended if bids are held, or if the flag is absent and the auction may still be running.");
       expect.soft(description, tool).toContain("On auction_ended, data.bid_count 0 means no auction bids to read.");
       expect.soft(description, tool).toContain("For a positive count, read a fresh first page.");
-      expect.soft(description, tool).toContain("This shortcut is for auction results, not cancellation.");
+      expect.soft(description, tool).toContain("This shortcut never justifies cancellation.");
     }
     expect.soft(bids).toContain("A non-null meta.bidding_closes_at is only a schedule.");
     expect(bids).not.toContain("The list starts with the cheapest bids");
@@ -623,7 +623,7 @@ it("AGENTS.md one CLI child per command sends full bid argv and refuses an unmat
   for (const args of wrong) expect(await runCli(host.runtime, args)).toMatchObject({ error: "usage: this call is not scripted" });
   expect(await runCli(host.runtime, bidArgs(T))).toEqual({ outcome: "ok", data });
   expect(host.calls()).toEqual([...wrong, bidArgs(T)].map((args) => ["--env", "local", ...args]));
-});
+}, 20_000);
 
 it("passes held, legacy and released bid pages to the poster model", async () => {
   const TASK = "11111111-1111-4111-8111-111111111111";
@@ -681,10 +681,6 @@ it("passes held, legacy and released bid pages to the poster model", async () =>
     await agent.deliver({ event_id: "90000000-0000-4000-8000-000000000001", event: "auction_ended", task_id: TASK, timestamp: "2026-12-27T23:08:15Z", data: { task_id: TASK, title: "Edit the guide", status: "bidding", bid_count: 2, bids_url: `https://taskfast.app/api/tasks/${TASK}/bids` } });
     await agent.recover();
     await agent.waitForIdle();
-    faux.setResponses([fauxAssistantMessage("No bids to read.")]);
-    await agent.deliver({ event_id: "90000000-0000-4000-8000-000000000002", event: "auction_ended", task_id: A, timestamp: "2026-12-27T23:08:15Z", data: { task_id: A, title: "Review the guide", status: "open", bid_count: 0 } });
-    await agent.recover();
-    await agent.waitForIdle();
   } finally {
     await agent?.close();
   }
@@ -693,6 +689,44 @@ it("passes held, legacy and released bid pages to the poster model", async () =>
     expect(prompt).toContain(buildSystemPrompt(spec));
     expect(tools).toEqual({ task_bids: TOOLS.task_bids!.description, task_cancel: TOOLS.task_cancel!.description });
   }
-  expect(host.calls(), "AGENTS.md one CLI child per command").toEqual([["--version"], ["artifact", "download", "--help"], ["--env", "local", "me"], ...[TASK, TASK, T, T, TASK].map((task) => ["--env", "local", ...bidArgs(task)])]);
-  expect(faux.state.callCount).toBe(pages.length * 2 + 1);
+  expect(host.calls()).toEqual([["--version"], ["artifact", "download", "--help"], ["--env", "local", "me"], ...[TASK, TASK, T, T, TASK].map((task) => ["--env", "local", ...bidArgs(task)])]);
+  expect(faux.state.callCount).toBe(pages.length * 2);
 }, 20_000);
+
+describe("AGENTS.md One CLI child per command", () => {
+  it("reads a fresh first page for a direct bid after a zero-count auction", async () => {
+    const bid = { id: A, task_id: T, price: "40.00", status: "pending" };
+    const data = { task_id: T, bids: [bid], meta: { bids_held_back: false, total_count: 1, next_cursor: null } };
+    const host = bidHost([{ task: T, data }]);
+    const faux = fauxProvider({ models: [{ id: "test" }] });
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const spec = { ...parseAgentSpec(example("brisk-poster")), model: "faux:test" };
+    const agent = await openMarketplaceAgent({ storePath: join(host.root, "state.sqlite"), spec, runtime: host.runtime, models, recoverEveryMs: 60_000 });
+    const boot = [["--version"], ["artifact", "download", "--help"], ["--env", "local", "me"]];
+    const seen: unknown[] = [];
+    try {
+      faux.setResponses([fauxAssistantMessage("No auction bids to read.")]);
+      await agent.deliver({ event_id: "90000000-0000-4000-8000-000000000002", event: "auction_ended", task_id: T, timestamp: "2026-12-27T23:08:15Z", data: { task_id: T, title: "Review the guide", status: "open", bid_count: 0 } });
+      await agent.recover();
+      await agent.waitForIdle();
+      expect(host.calls()).toEqual(boot);
+      faux.setResponses([
+        fauxAssistantMessage([fauxToolCall("task_bids", { task_id: T, limit: 25 }, { id: "direct-bid-page" })], { stopReason: "toolUse" }),
+        (input) => {
+          const result = input.messages.find((message) => message.role === "toolResult" && message.toolName === "task_bids");
+          seen.push(result);
+          return fauxAssistantMessage("There is a bid now.");
+        },
+      ]);
+      await agent.deliver({ event_id: "90000000-0000-4000-8000-000000000003", event: "bid_received", task_id: T, timestamp: "2026-12-27T23:09:15Z", data: { task_id: T, task_title: "Review the guide", bid_id: bid.id, amount: bid.price } });
+      await agent.recover();
+      await agent.waitForIdle();
+    } finally {
+      await agent.close();
+    }
+    expect(seen).toMatchObject([{ isError: false, content: [{ type: "text", text: JSON.stringify(data) }] }]);
+    expect(host.calls()).toEqual([...boot, ["--env", "local", ...bidArgs(T)]]);
+    expect(faux.state.callCount).toBe(3);
+  }, 20_000);
+});

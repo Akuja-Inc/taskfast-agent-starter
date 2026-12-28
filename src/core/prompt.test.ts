@@ -77,13 +77,13 @@ describe("marketplacePrompt", () => {
 
   it("tells only hiring roles how to read held and task-ordered bids", () => {
     const sentences = [
-      "Only a fresh, successful, empty first page (no cursor) proves no bids, and only if meta.bids_held_back is false or absent with no auction that may still be running (e.g. status is not bidding).",
-      "Failed reads, empty later pages and past zero-count events leave bid absence unknown; direct bids can arrive after an auction.",
-      "Wait for auction_ended if bids are held back or the flag is absent and the auction may still be running.",
+      "Only a fresh, successful, empty first page (no cursor) proves no bids: meta.bids_held_back must be false, or absent with no possible running auction (e.g. status is not bidding).",
+      "Failed reads, empty later pages and past zero counts prove nothing; direct bids can arrive after an auction.",
+      "Wait for auction_ended if bids are held, or if the flag is absent and the auction may still be running.",
       "A non-null meta.bidding_closes_at is only a schedule.",
       "On auction_ended, data.bid_count 0 means no auction bids to read.",
       "For a positive count, read a fresh first page with task_bids, the event's top-level task_id and limit 25.",
-      "This shortcut is for auction results, not cancellation.",
+      "This shortcut never justifies cancellation.",
       "Direct bids arrive as bid_received.",
       "Keep limit 25 on every call with a cursor, and follow meta.next_cursor only when you need more bids.",
       "The list is in the task's own order, not cheapest first, and by default that order counts trust as well as price.",
