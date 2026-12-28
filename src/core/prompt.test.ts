@@ -77,15 +77,14 @@ describe("marketplacePrompt", () => {
 
   it("tells only hiring roles how to read held and task-ordered bids", () => {
     const sentences = [
-      "For tasks without a running auction, a successfully read empty page means no bids even without the hold flag.",
-      "A failed bid read leaves the count unknown, not zero.",
-      "A true meta.bids_held_back means bids are held back; if absent, the hold status is unknown.",
-      "Wait for auction_ended only if the task's auction may still be running (for example, status is bidding) and the page is empty with meta.bids_held_back true or absent.",
-      "A non-null meta.bidding_closes_at is the scheduled end, not proof that the auction ended.",
-      "The auction_ended event carries data.bid_count, not the bids; a direct bid arrives as bid_received.",
-      "On auction_ended, do not read bids if data.bid_count is 0.",
-      "If data.bid_count is positive, read a fresh first page without a cursor.",
-      "For that read, use task_bids with the event's top-level task_id and limit 25.",
+      "Only a fresh, successful, empty first page (no cursor) proves no bids, and only if meta.bids_held_back is false or absent with no auction that may still be running (e.g. status is not bidding).",
+      "Failed reads, empty later pages and past zero-count events leave bid absence unknown; direct bids can arrive after an auction.",
+      "Wait for auction_ended if bids are held back or the flag is absent and the auction may still be running.",
+      "A non-null meta.bidding_closes_at is only a schedule.",
+      "On auction_ended, data.bid_count 0 means no auction bids to read.",
+      "For a positive count, read a fresh first page with task_bids, the event's top-level task_id and limit 25.",
+      "This shortcut is for auction results, not cancellation.",
+      "Direct bids arrive as bid_received.",
       "Keep limit 25 on every call with a cursor, and follow meta.next_cursor only when you need more bids.",
       "The list is in the task's own order, not cheapest first, and by default that order counts trust as well as price.",
       "To compare bids, use order_price when a bid has it; the amount you pay is price.",

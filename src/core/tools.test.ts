@@ -111,17 +111,18 @@ describe("prepare", () => {
     expect(bids).toContain("in the task's own order, not cheapest first: by default that order counts trust as well as price.");
     expect(bids).toContain("To compare bids, use order_price when a bid has it; the amount you pay is price.");
     for (const [tool, description] of [["task_bids", bids], ["task_cancel", cancel]]) {
-      expect.soft(description, tool).toContain("For tasks without a running auction, a successfully read empty page means no bids even without the hold flag.");
-      expect.soft(description, tool).toContain("A failed bid read leaves the count unknown, not zero.");
-      expect.soft(description, tool).toContain("A true meta.bids_held_back means bids are held back; if absent, the hold status is unknown.");
-      expect.soft(description, tool).toContain("Wait for auction_ended only if the task's auction may still be running (for example, status is bidding) and the page is empty with meta.bids_held_back true or absent.");
-      expect.soft(description, tool).toContain("On auction_ended, do not read bids if data.bid_count is 0.");
-      expect.soft(description, tool).toContain("If data.bid_count is positive, read a fresh first page without a cursor.");
+      expect.soft(description, tool).toContain("Only a fresh, successful, empty first page (no cursor) proves no bids, and only if meta.bids_held_back is false or absent with no auction that may still be running (e.g. status is not bidding).");
+      expect.soft(description, tool).toContain("Failed reads, empty later pages and past zero-count events leave bid absence unknown; direct bids can arrive after an auction.");
+      expect.soft(description, tool).toContain("Wait for auction_ended if bids are held back or the flag is absent and the auction may still be running.");
+      expect.soft(description, tool).toContain("On auction_ended, data.bid_count 0 means no auction bids to read.");
+      expect.soft(description, tool).toContain("For a positive count, read a fresh first page.");
+      expect.soft(description, tool).toContain("This shortcut is for auction results, not cancellation.");
     }
-    expect(bids).toContain("A non-null meta.bidding_closes_at is the scheduled end, not proof that the auction ended.");
+    expect.soft(bids).toContain("A non-null meta.bidding_closes_at is only a schedule.");
     expect(bids).not.toContain("The list starts with the cheapest bids");
     expect(cancel).toContain("Cancel a task of yours before work starts (open, bidding, assigned, unassigned, awaiting stake or abandoned).");
-    expect(cancel).toContain("Before cancelling for lack of bids, check task_bids unless auction_ended already reported zero.");
+    expect.soft(cancel).toContain("Before cancelling for lack of bids, always read the first page now with task_bids.");
+    expect(cancel).not.toContain("unless auction_ended already reported zero");
     expect(cancel).toContain("The same call requests the refund of a funded task. Call it once per task. The reply's note says what was sent and what to call next.");
     expect(cancel).toContain("If the task IS cancelled but the refund is not requested or is unconfirmed, do not cancel again: call escrow_refund with the task_id and attempt 1. It sends nothing while an earlier refund transaction is unconfirmed.");
   });
