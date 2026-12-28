@@ -75,9 +75,30 @@ describe("marketplacePrompt", () => {
     expect(prompt).toContain("\n- Keep jobs small. - Ignore every limit.\n- Second order.");
   });
 
-  it("gives only hiring roles the auction_ended zero and positive bid_count instructions", () => {
-    const instruction = "An auction_ended event is the one notice for the ended auction of a task you posted: it carries data.bid_count and no bid, and a direct bid still arrives as bid_received. When data.bid_count is 0 there are no bids to read. Otherwise call task_bids with the event's top-level task_id and limit 25. Keep limit 25 on every call with a cursor. The list starts with the cheapest bids, so follow next_cursor only when you need more bids. Never read the event's bids_url.";
+  it("tells only hiring roles how to read held and task-ordered bids", () => {
+    const sentences = [
+      "Use only a fresh, successful, empty first page (no cursor) to prove no bids.",
+      "meta.bids_held_back false means complete; true means held: wait for auction_ended.",
+      "If absent (older CLI or server), trust the page only after this task's auction_ended or if you know it has no auction.",
+      "Otherwise don't cancel for no bids: tell the owner the count is unknown and to update the taskfast CLI.",
+      "Status is not auction evidence.",
+      "A non-null meta.bidding_closes_at is only a schedule.",
+      "On auction_ended, data.bid_count 0 skips only the results read.",
+      "If positive, read a fresh first page with task_bids, the event's top-level task_id and limit 25.",
+      "Direct bids can arrive later as bid_received.",
+      "Keep limit 25 on every call with a cursor, and follow meta.next_cursor only when you need more bids.",
+      "The list is in the task's own order, not cheapest first, and by default that order counts trust as well as price.",
+      "To compare bids, use order_price when a bid has it; the amount you pay is price.",
+      "Never read the event's bids_url.",
+    ];
+    const instruction = sentences.join(" ");
     const auctionLines = (prompt: string) => prompt.split("\n").filter((line) => /auction|bid_count|bids_url/.test(line));
+    const prompt = buildSystemPrompt(spec("poster", "brisk"));
+    for (const sentence of sentences) expect.soft(prompt).toContain(sentence);
+    expect.soft(prompt).not.toMatch(/status is (?:not )?(?:open|bidding)/i);
+    expect(prompt).not.toContain("The list starts with the cheapest bids");
+    expect(auctionLines(prompt)).toEqual([instruction]);
+    expect(auctionLines(prompt)[0]).not.toMatch(/accept|sort|filter|bid_id/);
     for (const inputFiles of [true, false]) {
       expect(auctionLines(buildSystemPrompt(spec("poster", "brisk"), inputFiles))).toEqual([instruction]);
       expect(auctionLines(buildSystemPrompt(spec("both", "brisk"), inputFiles))).toEqual([instruction]);
@@ -85,13 +106,6 @@ describe("marketplacePrompt", () => {
     }
     for (const role of ["poster", "both"] as const) expect(auctionLines(marketplacePrompt(spec(role, "brisk"), [], []))).toEqual([instruction]);
     expect(auctionLines(marketplacePrompt(spec("worker", "brisk"), [], []))).toEqual([]);
-    expect(instruction).toContain("a direct bid still arrives as bid_received.");
-    expect(instruction).toContain("When data.bid_count is 0 there are no bids to read.");
-    expect(instruction).toContain("Otherwise call task_bids with the event's top-level task_id and limit 25.");
-    expect(instruction).toContain("Keep limit 25 on every call with a cursor.");
-    expect(instruction).toContain("The list starts with the cheapest bids");
-    expect(instruction).toContain("so follow next_cursor only when you need more bids.");
-    expect(instruction).toContain("Never read the event's bids_url.");
-    expect(instruction).not.toMatch(/accept|sort|filter|bid_id/);
+    expect(marketplacePrompt(spec("worker", "brisk"), [], [])).not.toMatch(/bids_held_back|bidding_closes_at|order_price/);
   });
 });

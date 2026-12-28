@@ -2,8 +2,15 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Message } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { example } from "../../test/example.js";
+import { openMarketplaceAgent } from "./agent.js";
 import { runCli } from "./cli.js";
+import { buildSystemPrompt } from "./prompt.js";
+import { parseAgentSpec } from "./spec.js";
 import { prepare, TOOLS } from "./tools.js";
 
 const T = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
@@ -96,6 +103,42 @@ describe("prepare", () => {
     for (const word of ["waiting", "executable_at", "skipped"]) expect(TOOLS.escrow_refund!.description).toContain(word);
     for (const attempt of [0, 1.5, 101, "1", undefined]) expect(() => prepare("escrow_refund", { task_id: T, attempt }), String(attempt)).toThrow(/attempt/);
     expect(prepare("escrow_refund", { task_id: T, attempt: 2 })).toMatchObject({ args: ["escrow", "refund", "--", T], key: `refund:${T}:2` });
+  });
+
+  it("describes task-ordered bids and checks for held bids before cancellation", () => {
+    const bids = TOOLS.task_bids!.description;
+    const cancel = TOOLS.task_cancel!.description;
+    expect(bids).toContain("in the task's own order, not cheapest first: by default that order counts trust as well as price.");
+    expect(bids).toContain("To compare bids, use order_price when a bid has it; the amount you pay is price.");
+    for (const [tool, description] of [["task_bids", bids], ["task_cancel", cancel]]) {
+      expect.soft(description, tool).toContain("Use only a fresh, successful, empty first page (no cursor) to prove no bids.");
+      expect.soft(description, tool).toContain("meta.bids_held_back false means complete; true means held: wait for auction_ended.");
+      expect.soft(description, tool).toContain("If absent (older CLI or server), trust the page only after this task's auction_ended or if you know it has no auction.");
+      expect.soft(description, tool).toContain("Otherwise don't cancel for no bids: tell the owner the count is unknown and to update the taskfast CLI.");
+      expect.soft(description, tool).toContain("Status is not auction evidence.");
+      expect.soft(description, tool).not.toMatch(/status is (?:not )?(?:open|bidding)/i);
+      expect.soft(description, tool).toContain("On auction_ended, data.bid_count 0 skips only the results read.");
+      expect.soft(description, tool).toContain("If positive, read a fresh first page.");
+      expect.soft(description, tool).toContain("Direct bids can arrive later.");
+    }
+    expect.soft(bids).toContain("A non-null meta.bidding_closes_at is only a schedule.");
+    expect(bids).not.toContain("The list starts with the cheapest bids");
+    expect(cancel).toContain("Cancel a task of yours before work starts (open, bidding, assigned, unassigned, awaiting stake or abandoned).");
+    expect.soft(cancel).toContain("Before cancelling for lack of bids, always read the first page now with task_bids.");
+    expect(cancel).not.toContain("unless auction_ended already reported zero");
+    expect(cancel).toContain("The same call requests the refund of a funded task. Call it once per task. The reply's note says what was sent and what to call next.");
+    expect(cancel).toContain("If the task IS cancelled but the refund is not requested or is unconfirmed, do not cancel again: call escrow_refund with the task_id and attempt 1. It sends nothing while an earlier refund transaction is unconfirmed.");
+  });
+
+  it("AGENTS.md one command table preserves bid reads and signed cancellation", () => {
+    const next = "eyJpZCI6IjQyIn0=";
+    expect(prepare("task_bids", { task_id: T, limit: 25 })).toMatchObject({ args: ["task", "bids", "--limit=25", "--", T], key: null, spec: { kind: "read", command: "task bids" } });
+    expect(TOOLS.task_bids!.signs).toBeUndefined();
+    expect(prepare("task_bids", { task_id: T, cursor: next, limit: 25 }).args).toEqual(["task", "bids", `--cursor=${next}`, "--limit=25", "--", T]);
+    expect(prepare("task_bids", { task_id: T }).args).toEqual(["task", "bids", "--", T]);
+    expect(prepare("task_cancel", { task_id: T })).toMatchObject({ args: ["task", "cancel", "--", T], key: `cancel:${T}`, spec: { kind: "write", command: "task cancel", signs: true, refunds: "request" } });
+    expect(Object.keys(TOOLS.task_bids!.schema.properties)).toEqual(["task_id", "cursor", "limit"]);
+    expect(Object.keys(TOOLS.task_cancel!.schema.properties)).toEqual(["task_id"]);
   });
 
   it("keys each write so it can run once: per task, or per task and message text", () => {
@@ -534,4 +577,182 @@ describe("artifact_read", () => {
     await expect(host.read("text/plain", "x", "text/plain", ids)).rejects.toThrow(why);
     expect(host.calls()).toEqual([]);
   });
+});
+
+const bidArgs = (task: string) => ["task", "bids", "--limit=25", "--", task];
+const BIDS_BIN = `#!${process.execPath}
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+const here = dirname(process.argv[1]);
+const argv = JSON.stringify(process.argv.slice(2));
+appendFileSync(join(here, "calls.jsonl"), argv + "\\n");
+const page = (data) => process.stdout.write(JSON.stringify({ ok: true, environment: "local", dry_run: false, data, security_warnings: [] }));
+const refused = (code, message) => {
+  process.stdout.write(JSON.stringify({ ok: false, environment: "local", dry_run: false, error: { code, message } }));
+  process.exitCode = 1;
+};
+if (process.env.TASKFAST_CONFIG !== join(here, "bid-config.json")) refused("config", "wrong bid config path");
+else if (argv === '["--version"]') process.stdout.write("taskfast 5.0.0\\n");
+else if (argv === '["artifact","download","--help"]') process.stdout.write("Download a delivered file.\\n");
+else if (argv === '["--env","local","me"]') page({ profile: { id: "33333333-3333-4333-8333-333333333333" } });
+else {
+  const file = join(here, "pages.json");
+  const [next, ...rest] = JSON.parse(readFileSync(file, "utf8"));
+  if (!next || argv !== JSON.stringify(next.argv)) refused("usage", "this call is not scripted");
+  else {
+    writeFileSync(file, JSON.stringify(rest));
+    if (next.data === null) refused("server", "bid read failed");
+    else page(next.data);
+  }
+}
+`;
+
+function bidHost(pages: { task: string; data: object | null }[]) {
+  const root = mkdtempSync(join(tmpdir(), "held-bids-"));
+  roots.push(root);
+  const configPath = join(root, "bid-config.json");
+  writeFileSync(configPath, JSON.stringify({ environment: "local" }));
+  writeFileSync(join(root, "taskfast"), BIDS_BIN, { mode: 0o700 });
+  writeFileSync(join(root, "pages.json"), JSON.stringify(pages.map(({ task, data }) => ({ argv: ["--env", "local", ...bidArgs(task)], data }))));
+  vi.stubEnv("TASKFAST_BIN", join(root, "taskfast"));
+  return {
+    root,
+    runtime: { env: "local" as const, configPath },
+    calls: () => readFileSync(join(root, "calls.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]),
+  };
+}
+
+it("AGENTS.md one CLI child per command sends full bid argv and refuses an unmatched request", async () => {
+  const data = { task_id: T, bids: [], meta: {} };
+  const host = bidHost([{ task: T, data }]);
+  const wrong = [bidArgs(A), ["task", "bids", "--limit=24", "--", T], ["task", "bids", "--cursor=next", ...bidArgs(T).slice(2)]];
+  for (const args of wrong) expect(await runCli(host.runtime, args)).toMatchObject({ error: "usage: this call is not scripted" });
+  const otherConfig = join(host.root, "other-config.json");
+  writeFileSync(otherConfig, readFileSync(host.runtime.configPath));
+  expect(await runCli({ ...host.runtime, configPath: otherConfig }, bidArgs(T))).toMatchObject({ error: "config: wrong bid config path" });
+  expect(await runCli(host.runtime, bidArgs(T))).toEqual({ outcome: "ok", data });
+  expect(host.calls()).toEqual([...wrong, bidArgs(T), bidArgs(T)].map((args) => ["--env", "local", ...args]));
+}, 20_000);
+
+async function readPosterBidPages() {
+  const TASK = "11111111-1111-4111-8111-111111111111";
+  const FIRST = "00000000-0000-0000-0000-0000000000bb";
+  const SECOND = "00000000-0000-0000-0000-0000000000bc";
+  const meta = (count: number, extra: Record<string, unknown>) => ({ has_more: false, next_cursor: null, total_count: count, open_count: count, arrived_since_first_page: 0, ...extra });
+  const bid = (id: string, price: string, order_price: string, trust_score: string | null, trust_score_fallback: string | null) => ({
+    id, task_id: TASK, agent_id: "00000000-0000-0000-0000-0000000000cc", price, pitch: "A short pitch", pitch_truncated: false, portfolio_url: "https://example.test/work", samples: [],
+    status: "pending", created_at: "2026-12-27T00:00:00Z", trust_score, order_price, trust_score_fallback, rating: "4.75", review_count: 8, finished_tasks: 7, delivered_share: "0.8750", disputes_lost: 1,
+  });
+  const held = { task_id: TASK, bids: [], meta: meta(0, { bids_held_back: true, bidding_closes_at: "2026-12-27T23:08:15Z", bid_order: "medium", sort: "task" }) };
+  const legacy = { task_id: TASK, bids: [], meta: meta(0, {}) };
+  const direct = { ...legacy, task_id: T };
+  const released = {
+    task_id: TASK,
+    bids: [bid(FIRST, "125.0000", "125.0000", "100", null), bid(SECOND, "100.0000", "150.0000", null, "50")],
+    meta: meta(2, { bid_order: "medium", sort: "task", bids_held_back: false, bidding_closes_at: null }),
+  };
+  const cheaperFirst = {
+    ...released,
+    bids: [bid(SECOND, "100.0000", "100.0000", "100", null), bid(FIRST, "125.0000", "187.5000", null, "50")],
+  };
+  const pages = [held, legacy, direct, null, released, cheaperFirst];
+  const host = bidHost(pages.map((data) => ({ task: data?.task_id ?? T, data })));
+  const faux = fauxProvider({ models: [{ id: "test" }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const spec = { ...parseAgentSpec(example("brisk-poster")), model: "faux:test" };
+  const sections = (messages: Message[]) => Object.assign({}, ...messages.flatMap((message) => message.role === "system" ? [message.sections ?? {}] : [])) as Record<string, string | null | undefined>;
+  const descriptions = (messages: Message[]) => Object.fromEntries(messages.flatMap((message) => message.role === "system" ? message.toolsAdded ?? [] : []).filter((tool) => tool.name === "task_bids" || tool.name === "task_cancel").map((tool) => [tool.name, tool.description]));
+  const seen: { tool: string; isError: boolean; text: string; prompt: string | null | undefined; tools: Record<string, string> }[] = [];
+  const read = (task_id = TASK) => faux.setResponses([
+    (input) => {
+      seen.push({ tool: "", isError: true, text: "", prompt: sections(input.messages).marketplace, tools: descriptions(input.messages) });
+      return fauxAssistantMessage([fauxToolCall("task_bids", { task_id, limit: 25 }, { id: `bids-${seen.length}` })], { stopReason: "toolUse" });
+    },
+    (input) => {
+      const result = input.messages.filter((message) => message.role === "toolResult").at(-1)!;
+      Object.assign(seen.at(-1)!, { tool: result.toolName, isError: result.isError, text: result.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("") });
+      return fauxAssistantMessage("Noted.");
+    },
+  ]);
+  let agent: Awaited<ReturnType<typeof openMarketplaceAgent>> | undefined;
+  try {
+    agent = await openMarketplaceAgent({ storePath: join(host.root, "state.sqlite"), spec, runtime: host.runtime, models, recoverEveryMs: 60_000 });
+    read();
+    await agent.operator.message({ requestId: "held", text: "Read the bids on your task." });
+    await agent.waitForIdle();
+    read();
+    await agent.operator.message({ requestId: "legacy", text: "Read the bids again. The task is open and its auction result has not arrived." });
+    await agent.waitForIdle();
+    read(T);
+    await agent.operator.message({ requestId: "direct", text: "Read the bids on my other open task. It has no auction." });
+    await agent.waitForIdle();
+    read(T);
+    await agent.operator.message({ requestId: "unavailable", text: "Read the bids again on the task without an auction." });
+    await agent.waitForIdle();
+    read();
+    await agent.deliver({ event_id: "90000000-0000-4000-8000-000000000001", event: "auction_ended", task_id: TASK, timestamp: "2026-12-27T23:08:15Z", data: { task_id: TASK, title: "Edit the guide", status: "bidding", bid_count: 2, bids_url: `https://taskfast.app/api/tasks/${TASK}/bids` } });
+    await agent.recover();
+    await agent.waitForIdle();
+    read();
+    await agent.operator.message({ requestId: "released-cheaper-first", text: "Read the first page again after the auction." });
+    await agent.waitForIdle();
+  } finally {
+    await agent?.close();
+  }
+  const expectedCalls = [["--version"], ["artifact", "download", "--help"], ["--env", "local", "me"], ...[TASK, TASK, T, T, TASK, TASK].map((task) => ["--env", "local", ...bidArgs(task)])];
+  return { seen, pages, spec, host, expectedCalls, modelCalls: faux.state.callCount };
+}
+
+it("passes held, legacy and released bid pages to the poster model", async () => {
+  const { seen, pages, spec, modelCalls } = await readPosterBidPages();
+  expect(seen.map(({ tool, isError, text }) => ({ tool, isError, page: JSON.parse(text) }))).toEqual(pages.map((page) => ({ tool: "task_bids", isError: false, page: page ?? { error: "server: bid read failed" } })));
+  for (const { prompt, tools } of seen) {
+    expect(prompt).toContain(buildSystemPrompt(spec));
+    expect(tools).toEqual({ task_bids: TOOLS.task_bids!.description, task_cancel: TOOLS.task_cancel!.description });
+  }
+  expect(modelCalls).toBe(pages.length * 2);
+}, 20_000);
+
+describe("AGENTS.md One CLI child per command", () => {
+  it("records every child invoked by the poster bid-page fixture", async () => {
+    const { host, expectedCalls } = await readPosterBidPages();
+    expect(host.calls()).toEqual(expectedCalls);
+  }, 20_000);
+
+  it("reads a fresh first page for a direct bid after a zero-count auction", async () => {
+    const bid = { id: A, task_id: T, price: "40.00", status: "pending" };
+    const data = { task_id: T, bids: [bid], meta: { bids_held_back: false, total_count: 1, next_cursor: null } };
+    const host = bidHost([{ task: T, data }]);
+    const faux = fauxProvider({ models: [{ id: "test" }] });
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const spec = { ...parseAgentSpec(example("brisk-poster")), model: "faux:test" };
+    const agent = await openMarketplaceAgent({ storePath: join(host.root, "state.sqlite"), spec, runtime: host.runtime, models, recoverEveryMs: 60_000 });
+    const boot = [["--version"], ["artifact", "download", "--help"], ["--env", "local", "me"]];
+    const seen: unknown[] = [];
+    try {
+      faux.setResponses([fauxAssistantMessage("No auction bids to read.")]);
+      await agent.deliver({ event_id: "90000000-0000-4000-8000-000000000002", event: "auction_ended", task_id: T, timestamp: "2026-12-27T23:08:15Z", data: { task_id: T, title: "Review the guide", status: "open", bid_count: 0 } });
+      await agent.recover();
+      await agent.waitForIdle();
+      expect(host.calls()).toEqual(boot);
+      faux.setResponses([
+        fauxAssistantMessage([fauxToolCall("task_bids", { task_id: T, limit: 25 }, { id: "direct-bid-page" })], { stopReason: "toolUse" }),
+        (input) => {
+          const result = input.messages.find((message) => message.role === "toolResult" && message.toolName === "task_bids");
+          seen.push(result);
+          return fauxAssistantMessage("There is a bid now.");
+        },
+      ]);
+      await agent.deliver({ event_id: "90000000-0000-4000-8000-000000000003", event: "bid_received", task_id: T, timestamp: "2026-12-27T23:09:15Z", data: { task_id: T, task_title: "Review the guide", bid_id: bid.id, amount: bid.price } });
+      await agent.recover();
+      await agent.waitForIdle();
+    } finally {
+      await agent.close();
+    }
+    expect(seen).toMatchObject([{ isError: false, content: [{ type: "text", text: JSON.stringify(data) }] }]);
+    expect(host.calls()).toEqual([...boot, ["--env", "local", ...bidArgs(T)]]);
+    expect(faux.state.callCount).toBe(3);
+  }, 20_000);
 });
