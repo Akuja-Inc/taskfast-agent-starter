@@ -114,8 +114,8 @@ describe("prepare", () => {
       expect.soft(description, tool).toContain("Use only a fresh, successful, empty first page (no cursor) to prove no bids.");
       expect.soft(description, tool).toContain("meta.bids_held_back false means complete; true means held: wait for auction_ended.");
       expect.soft(description, tool).toContain("If absent (older CLI or server), trust the page only after this task's auction_ended or if you know it has no auction.");
-      expect.soft(description, tool).toContain("Otherwise don't cancel for lack of bids; tell the owner the count is unknown and the taskfast CLI needs updating.");
-      expect.soft(description, tool).toContain("Task status is not auction evidence.");
+      expect.soft(description, tool).toContain("Otherwise don't cancel for no bids: tell the owner the count is unknown and to update the taskfast CLI.");
+      expect.soft(description, tool).toContain("Status is not auction evidence.");
       expect.soft(description, tool).not.toMatch(/status is (?:not )?(?:open|bidding)/i);
       expect.soft(description, tool).toContain("On auction_ended, data.bid_count 0 skips only the results read.");
       expect.soft(description, tool).toContain("If positive, read a fresh first page.");
@@ -591,7 +591,8 @@ const refused = (code, message) => {
   process.stdout.write(JSON.stringify({ ok: false, environment: "local", dry_run: false, error: { code, message } }));
   process.exitCode = 1;
 };
-if (argv === '["--version"]') process.stdout.write("taskfast 5.0.0\\n");
+if (process.env.TASKFAST_CONFIG !== join(here, "bid-config.json")) refused("config", "wrong bid config path");
+else if (argv === '["--version"]') process.stdout.write("taskfast 5.0.0\\n");
 else if (argv === '["artifact","download","--help"]') process.stdout.write("Download a delivered file.\\n");
 else if (argv === '["--env","local","me"]') page({ profile: { id: "33333333-3333-4333-8333-333333333333" } });
 else {
@@ -609,12 +610,14 @@ else {
 function bidHost(pages: { task: string; data: object | null }[]) {
   const root = mkdtempSync(join(tmpdir(), "held-bids-"));
   roots.push(root);
+  const configPath = join(root, "bid-config.json");
+  writeFileSync(configPath, JSON.stringify({ environment: "local" }));
   writeFileSync(join(root, "taskfast"), BIDS_BIN, { mode: 0o700 });
   writeFileSync(join(root, "pages.json"), JSON.stringify(pages.map(({ task, data }) => ({ argv: ["--env", "local", ...bidArgs(task)], data }))));
   vi.stubEnv("TASKFAST_BIN", join(root, "taskfast"));
   return {
     root,
-    runtime: { env: "local" as const, configPath: join(root, "config.json") },
+    runtime: { env: "local" as const, configPath },
     calls: () => readFileSync(join(root, "calls.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]),
   };
 }
@@ -624,11 +627,14 @@ it("AGENTS.md one CLI child per command sends full bid argv and refuses an unmat
   const host = bidHost([{ task: T, data }]);
   const wrong = [bidArgs(A), ["task", "bids", "--limit=24", "--", T], ["task", "bids", "--cursor=next", ...bidArgs(T).slice(2)]];
   for (const args of wrong) expect(await runCli(host.runtime, args)).toMatchObject({ error: "usage: this call is not scripted" });
+  const otherConfig = join(host.root, "other-config.json");
+  writeFileSync(otherConfig, readFileSync(host.runtime.configPath));
+  expect(await runCli({ ...host.runtime, configPath: otherConfig }, bidArgs(T))).toMatchObject({ error: "config: wrong bid config path" });
   expect(await runCli(host.runtime, bidArgs(T))).toEqual({ outcome: "ok", data });
-  expect(host.calls()).toEqual([...wrong, bidArgs(T)].map((args) => ["--env", "local", ...args]));
+  expect(host.calls()).toEqual([...wrong, bidArgs(T), bidArgs(T)].map((args) => ["--env", "local", ...args]));
 }, 20_000);
 
-it("passes held, legacy and released bid pages to the poster model", async () => {
+async function readPosterBidPages() {
   const TASK = "11111111-1111-4111-8111-111111111111";
   const FIRST = "00000000-0000-0000-0000-0000000000bb";
   const SECOND = "00000000-0000-0000-0000-0000000000bc";
@@ -645,7 +651,11 @@ it("passes held, legacy and released bid pages to the poster model", async () =>
     bids: [bid(FIRST, "125.0000", "125.0000", "100", null), bid(SECOND, "100.0000", "150.0000", null, "50")],
     meta: meta(2, { bid_order: "medium", sort: "task", bids_held_back: false, bidding_closes_at: null }),
   };
-  const pages = [held, legacy, direct, null, released];
+  const cheaperFirst = {
+    ...released,
+    bids: [bid(SECOND, "100.0000", "100.0000", "100", null), bid(FIRST, "125.0000", "187.5000", null, "50")],
+  };
+  const pages = [held, legacy, direct, null, released, cheaperFirst];
   const host = bidHost(pages.map((data) => ({ task: data?.task_id ?? T, data })));
   const faux = fauxProvider({ models: [{ id: "test" }] });
   const models = createModels();
@@ -672,10 +682,10 @@ it("passes held, legacy and released bid pages to the poster model", async () =>
     await agent.operator.message({ requestId: "held", text: "Read the bids on your task." });
     await agent.waitForIdle();
     read();
-    await agent.operator.message({ requestId: "legacy", text: "Read the bids on your task again. The auction may still be running." });
+    await agent.operator.message({ requestId: "legacy", text: "Read the bids again. The task is open and its auction result has not arrived." });
     await agent.waitForIdle();
     read(T);
-    await agent.operator.message({ requestId: "direct", text: "Read the bids on my task without an auction." });
+    await agent.operator.message({ requestId: "direct", text: "Read the bids on my other open task. It has no auction." });
     await agent.waitForIdle();
     read(T);
     await agent.operator.message({ requestId: "unavailable", text: "Read the bids again on the task without an auction." });
@@ -684,19 +694,32 @@ it("passes held, legacy and released bid pages to the poster model", async () =>
     await agent.deliver({ event_id: "90000000-0000-4000-8000-000000000001", event: "auction_ended", task_id: TASK, timestamp: "2026-12-27T23:08:15Z", data: { task_id: TASK, title: "Edit the guide", status: "bidding", bid_count: 2, bids_url: `https://taskfast.app/api/tasks/${TASK}/bids` } });
     await agent.recover();
     await agent.waitForIdle();
+    read();
+    await agent.operator.message({ requestId: "released-cheaper-first", text: "Read the first page again after the auction." });
+    await agent.waitForIdle();
   } finally {
     await agent?.close();
   }
+  const expectedCalls = [["--version"], ["artifact", "download", "--help"], ["--env", "local", "me"], ...[TASK, TASK, T, T, TASK, TASK].map((task) => ["--env", "local", ...bidArgs(task)])];
+  return { seen, pages, spec, host, expectedCalls, modelCalls: faux.state.callCount };
+}
+
+it("passes held, legacy and released bid pages to the poster model", async () => {
+  const { seen, pages, spec, modelCalls } = await readPosterBidPages();
   expect(seen.map(({ tool, isError, text }) => ({ tool, isError, page: JSON.parse(text) }))).toEqual(pages.map((page) => ({ tool: "task_bids", isError: false, page: page ?? { error: "server: bid read failed" } })));
   for (const { prompt, tools } of seen) {
     expect(prompt).toContain(buildSystemPrompt(spec));
     expect(tools).toEqual({ task_bids: TOOLS.task_bids!.description, task_cancel: TOOLS.task_cancel!.description });
   }
-  expect(host.calls()).toEqual([["--version"], ["artifact", "download", "--help"], ["--env", "local", "me"], ...[TASK, TASK, T, T, TASK].map((task) => ["--env", "local", ...bidArgs(task)])]);
-  expect(faux.state.callCount).toBe(pages.length * 2);
+  expect(modelCalls).toBe(pages.length * 2);
 }, 20_000);
 
 describe("AGENTS.md One CLI child per command", () => {
+  it("records every child invoked by the poster bid-page fixture", async () => {
+    const { host, expectedCalls } = await readPosterBidPages();
+    expect(host.calls()).toEqual(expectedCalls);
+  }, 20_000);
+
   it("reads a fresh first page for a direct bid after a zero-count auction", async () => {
     const bid = { id: A, task_id: T, price: "40.00", status: "pending" };
     const data = { task_id: T, bids: [bid], meta: { bids_held_back: false, total_count: 1, next_cursor: null } };
