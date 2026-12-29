@@ -2491,11 +2491,12 @@ describe("one review of a participant in 24 hours, on any task", () => {
   });
 
   it.each([
-    ["fails", walletError("not_found")],
-    ["has no task", walletOk({})],
-  ])("sends nothing when the task read %s", async (_why, result) => {
+    ["fails", walletError("not_found"), account],
+    ["has no task", walletOk({}), account],
+    ["names the worker agent but not its account", walletOk({ task: { id: task, status: "complete", worker_agent_id: agent } }), agent],
+  ])("sends nothing when the task read %s", async (_why, result, reviewee) => {
     const kit = await openWallet([[["task", "get", "--", task], result]]);
-    expect(await kit.run("review_create", review(task, account))).toEqual({ refused: expect.stringContaining("Nothing was sent") });
+    expect(await kit.run("review_create", review(task, reviewee))).toEqual({ refused: expect.stringContaining("Nothing was sent") });
     expect((await kit.policy.snapshot()).actions).toEqual({});
     kit.checked();
   });

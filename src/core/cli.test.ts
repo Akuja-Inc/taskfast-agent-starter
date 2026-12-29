@@ -445,11 +445,12 @@ it("gh#282: the fixed RPC list takes the chain ID and one transaction receipt an
 
 it("AGENTS.md, Only a refusal is retried: review_cooldown is read from the message only for a review create validation refusal", () => {
   const task = "11111111-1111-4111-8111-111111111111";
-  const flag = (command: string, code = "validation") => cliOutcome(
-    JSON.stringify({ ok: false, error: { code, message: "validation [review_cooldown]: refused" } }), "exit 7", "",
-    { env: "local", args: [...command.split(" "), "--", task], exitCode: 7 },
-  ).reviewCooldown;
+  const stdout = (code: string) => JSON.stringify({ ok: false, error: { code, message: "validation [review_cooldown]: refused" } });
+  const flag = (command: string, code = "validation") =>
+    cliOutcome(stdout(code), "exit 7", "", { env: "local", args: [...command.split(" "), "--", task], exitCode: 7 }).reviewCooldown;
   expect(flag("review create")).toBe(true);
+  // A reply that is not tied to a command cannot be a review refusal.
+  expect(cliOutcome(stdout("validation"), "exit 7", "").reviewCooldown).toBeUndefined();
   expect(flag("bid create")).toBeUndefined();
   expect(flag("review create", "auth")).toBeUndefined();
 });
