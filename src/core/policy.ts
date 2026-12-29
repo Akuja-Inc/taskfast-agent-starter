@@ -16,10 +16,15 @@ import type { WalletRead } from "./wallet-quote.js";
 import { FUNDING_UNCERTAIN, MAX_TRIES, escrowText, fundingNote, fundingState, heldNotice, nextCall, stuckText } from "./funding.js";
 
 const SAMPLE_LIFE_MS = 23 * 3600_000;
+const REVIEW_COOLDOWN_MS = 24 * 3600_000;
+// The CLI prints the server's 409 code only inside its message.
+const REVIEW_COOLDOWN = "validation: validation [review_cooldown]:";
 type PolicyState = Ledger & {
   identity: { env: Runtime["env"]; agentId: string } | null;
   memory: string[];
   memoryRevision?: number;
+  // Reviewee ID to the time TaskFast takes another review of them.
+  reviewedUntil?: Record<string, string>;
 };
 
 // Session-scoped: neither resets nor compaction nor another conversation can rewind
@@ -325,6 +330,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       }
       const refunded = spec.refunds ? (input.task_id as string).toLowerCase() : undefined;
       const attempt = spec.refunds === "step" ? input.attempt as number : 1;
+      const reviewee = spec.command === "review create" ? (input.reviewee_id as string).toLowerCase() : undefined;
       if (prior && prior.status !== "failed" && !prior.reusable) {
         if (payoutTask) return skippedPayout(prior, payoutTask);
         const reply = skipped(prior);
@@ -383,6 +389,8 @@ export function marketplacePolicy(o: PolicyOptions) {
           return { refused: openText({ task: refunded!, open: worst.unresolved!, env: o.runtime.env, attempt: nextAttempt(state.actions, refunded!), sent: false, chainId }) };
         }
         const at = now();
+        const until = reviewee ? state.reviewedUntil?.[reviewee] : undefined;
+        if (until && until > at.toISOString()) return { refused: `TaskFast takes one review of a participant in 24 hours. The limit is for each participant, not for each task. Nothing was sent. Review this participant again after ${until}.` };
         const day = today(at);
         const frozen = needsFreezeCheck && (await tx.doc(Operator)).frozen;
         const bidStop = funding && bidRefusal(funding, state.spend[day] ?? 0, o.limits, frozen);
@@ -412,6 +420,9 @@ export function marketplacePolicy(o: PolicyOptions) {
         const at = now().toISOString();
         const state = await tx.doc(Policy);
         settle(state, key, outcome, at, samples);
+        if (reviewee && (outcome === "ok" || (outcome === "failed" && sent.error?.startsWith(REVIEW_COOLDOWN)))) {
+          (state.reviewedUntil ??= {})[reviewee] = new Date(Date.parse(at) + REVIEW_COOLDOWN_MS).toISOString();
+        }
         const action = state.actions[key]!;
         if (sent.done) delete action.unresolved;
         else if (sent.tx && action.unresolved) {
