@@ -2430,9 +2430,14 @@ describe("one review of a participant in 24 hours, on any task", () => {
   const blocked = { refused: expect.stringContaining("for each participant, not for each task") };
   const lastMinute = "2026-06-21T23:58:00Z";
   const dayLater = "2026-06-21T23:59:00Z";
+  const start = async (options?: Parameters<typeof open>[0]) => {
+    const kit = await open(options);
+    await kit.policy.initialize();
+    return kit;
+  };
 
   it("sends one review for two jobs with the same partner, and still reviews another", async () => {
-    const kit = await open();
+    const kit = await start();
     await kit.run("review_create", review(task, partner));
     expect(await kit.run("review_create", review(second, partner))).toEqual(blocked);
     await kit.run("review_create", review(second, stranger));
@@ -2441,10 +2446,10 @@ describe("one review of a participant in 24 hours, on any task", () => {
 
   it("remembers a review_cooldown refusal for 24 hours, also after a restart", async () => {
     const clock = { at: DAY1 };
-    const first = await open({ clock, respond: refusedBy("review_cooldown") });
+    const first = await start({ clock, respond: refusedBy("review_cooldown") });
     expect(await first.run("review_create", review(task, partner))).toEqual({ failed: expect.stringContaining("review_cooldown") });
     await first.harness.close(context);
-    const again = await open({ dir: first.dir, clock });
+    const again = await start({ dir: first.dir, clock });
     clock.at = lastMinute;
     expect(await again.run("review_create", review(second, partner))).toEqual(blocked);
     expect(again.writes()).toEqual([]);
@@ -2454,7 +2459,7 @@ describe("one review of a participant in 24 hours, on any task", () => {
   });
 
   it("does not remember any other refusal", async () => {
-    const kit = await open({ respond: refusedBy("task_not_complete") });
+    const kit = await start({ respond: refusedBy("task_not_complete") });
     await kit.run("review_create", review(task, partner));
     await kit.run("review_create", review(second, partner));
     expect(kit.writes()).toEqual([sent(task, partner), sent(second, partner)]);
