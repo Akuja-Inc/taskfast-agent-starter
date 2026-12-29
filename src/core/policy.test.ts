@@ -2419,3 +2419,44 @@ it("escrow_refund (AGENTS.md, Only a refusal is retried): a payout approval warn
   expect(market.unexpected).toEqual([]);
   expect(market.expected).toEqual([]);
 });
+
+describe("one review of a participant in 24 hours, on any task", () => {
+  const second = "22222222-2222-4222-8222-222222222222";
+  const partner = "55555555-5555-4555-8555-555555555555";
+  const stranger = "66666666-6666-4666-8666-666666666666";
+  const review = (taskId: string, reviewee: string) => ({ task_id: taskId, reviewee_id: reviewee, rating: 5, comment: "Clean work" });
+  const sent = (taskId: string, reviewee: string) => ["review", "create", `--reviewee-id=${reviewee}`, "--rating=5", "--comment=Clean work", "--", taskId];
+  const refusedBy = (code: string) => () => cliOutcome(JSON.stringify({ ok: false, error: { code: "validation", message: `validation [${code}]: refused` } }), "exit 7");
+  const blocked = { refused: expect.stringContaining("for each participant, not for each task") };
+  const lastMinute = "2026-06-21T23:58:00Z";
+  const dayLater = "2026-06-21T23:59:00Z";
+
+  it("sends one review for two jobs with the same partner, and still reviews another", async () => {
+    const kit = await open();
+    await kit.run("review_create", review(task, partner));
+    expect(await kit.run("review_create", review(second, partner))).toEqual(blocked);
+    await kit.run("review_create", review(second, stranger));
+    expect(kit.writes()).toEqual([sent(task, partner), sent(second, stranger)]);
+  });
+
+  it("remembers a review_cooldown refusal for 24 hours, also after a restart", async () => {
+    const clock = { at: DAY1 };
+    const first = await open({ clock, respond: refusedBy("review_cooldown") });
+    expect(await first.run("review_create", review(task, partner))).toEqual({ failed: expect.stringContaining("review_cooldown") });
+    await first.harness.close(context);
+    const again = await open({ dir: first.dir, clock });
+    clock.at = lastMinute;
+    expect(await again.run("review_create", review(second, partner))).toEqual(blocked);
+    expect(again.writes()).toEqual([]);
+    clock.at = dayLater;
+    await again.run("review_create", review(second, partner));
+    expect(again.writes()).toEqual([sent(second, partner)]);
+  });
+
+  it("does not remember any other refusal", async () => {
+    const kit = await open({ respond: refusedBy("task_not_complete") });
+    await kit.run("review_create", review(task, partner));
+    await kit.run("review_create", review(second, partner));
+    expect(kit.writes()).toEqual([sent(task, partner), sent(second, partner)]);
+  });
+});
