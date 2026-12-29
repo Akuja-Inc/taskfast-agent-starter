@@ -1,6 +1,21 @@
 # Marketplace read loop evidence
 
-The CLI trace for trial `56c90b558222`, agent `p07`, has uninterrupted runs of 13 `task list` calls and 9 `task get` calls. It does not record the model requests, arguments or reply bodies. The offline test repeats those lengths with a scripted model, fixed replies and a CLI recorder. It reproduces one possible cause without claiming to identify the source of every trial call.
+The CLI trace for trial `56c90b558222`, agent `p07`, has uninterrupted runs of 13 `task list` calls and 9 `task get` calls. The offline test uses those lengths with a scripted model, fixed replies and a CLI recorder.
+
+The same agent's saved conversation in `.pi-state/staging/state.sqlite` contains 405 consecutive OpenRouter model calls to `task_list` with `{"kind":"mine"}` within one input. Each has a distinct tool call ID, a matched successful result and the same complete JSON value. The excerpt omits call IDs and shows only the list, kind and count:
+
+```text
+assistant → task_list {"kind":"mine"}
+tool result → {"kind":"mine","tasks":[],"meta":{"total_count":0}}
+assistant → task_list {"kind":"mine"}
+tool result → {"kind":"mine","tasks":[],"meta":{"total_count":0}}
+assistant → task_list {"kind":"mine"}
+tool result → {"kind":"mine","tasks":[],"meta":{"total_count":0}}
+assistant → task_list {"kind":"mine"}
+tool result → {"kind":"mine","tasks":[],"meta":{"total_count":0}}
+```
+
+The conversation proves that the model issued these repeated reads. It does not attribute every trial command or measure what a new trial would save.
 
 | Event | Model read on the same job conversation | Before | After |
 | --- | --- | ---: | ---: |
@@ -20,12 +35,13 @@ The guard keeps comparison state in memory for the current conversation and plac
 | Any | New run, placed steer or reopen | Start with no baseline or pending claim. | Pi retains submissions. Policy retains the ledger and notes. |
 | Comparing | New request or changed result | Save its latest fingerprint and reset the streak. | The model gets the fresh result. |
 | Comparing | Failed, incomplete or non-read result | Clear the comparison. Do not vote to end the turn. | The model gets the result or error. |
+| Comparing | An unobserved tool or whole round | At the next observed round, clear the comparison. | Pi runs the intervening tools normally. |
 | Comparing | Unchanged read | Count the repeat. Warn at two and ask to stop at three. For a batch, every call must vote. | Pi completes issued tools and saves their results. |
-| Comparing | Known `bond_pending` claim refusal | Hold termination for that claim across unrelated writes. Do not count unchanged reads while it is pending. | Policy records the existing known refusal and can admit a fresh attempt. |
-| Pending claim | That claim succeeds or gets a different result | Resume comparison from a fresh baseline. | Policy records the actual outcome and refuses unsafe retries as before. |
+| Comparing | Known `bond_pending` claim refusal | Skip comparison on the next five `task_get` calls for that task only. | Policy records the existing known refusal and can admit a fresh attempt. |
+| Pending claim | That claim succeeds, gets a different result, or the agent turns down the task | End the exception. | Policy records the actual outcome and refuses unsafe retries as before. |
 | Stop vote | A bid is already queued, or arrives just after the run ends | No admission change. | Pi atomically settles the run and starts selected queued inputs. Later inputs start normally. |
 
-The CLI capture at `test/fixtures/cli/gh70/claim-bond-pending.json` identifies `bond_pending` inside a `validation` refusal. The read-loop guard recognizes that specific wait. It does not add a retry code to policy, a timer, or a turn limit for a pending claim. The model can finish the turn, resume progress with a confirmed claim, or receive new input. The existing CLI timeout still bounds each command, not the whole exempt turn.
+The CLI capture at `test/fixtures/cli/gh70/claim-bond-pending.json` identifies `bond_pending` inside a `validation` refusal. Five targeted reads cover one check before posting a bond and four before retrying the claim. Repeating the same refusal does not renew that allowance. Unrelated lists and task details follow the ordinary stop rule. The guard does not add a retry code to policy, a timer, or a global turn limit.
 
 ## Hand-break checks
 
@@ -42,4 +58,6 @@ Each row names independently applied edits. For each edit, the named test failed
 | Shows the wait reason for alternating reads | Delay the warning until three repeats. |
 | Preserves the bond pending claim retry | Ignore a pending claim; clear it on an unrelated write; keep it after a different refusal. |
 
-The hand-break checks do not exercise eviction at the maximum map size or an abort between the snapshot and vote. Neither is needed to establish the reported replay counts.
+Round one added failing regressions for skipped rounds and slots, 17 rotating keys, malformed pages and claim grace. Hand-breaks also disabled bid comparison or wallet comparison, reordered bids in the fingerprint, and accepted unknown wallet room. The corresponding tests failed. Restoring the guard passed all 23 tests.
+
+The hand-break checks do not exercise eviction at the maximum number of tracked conversations or an abort between the snapshot and vote. Neither is needed to establish the reported replay counts.

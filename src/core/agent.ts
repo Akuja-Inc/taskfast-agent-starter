@@ -159,8 +159,8 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         const state = await api.snapshot(LiveDoc, conversation, ctx);
         ctx.abortSignal?.throwIfAborted();
         const request = tool.kind === "read" && !tool.via ? prepare(name, args).args : undefined;
-        const claim = name === "task_claim" ? prepare(name, args).key : null;
-        const observed = readLoop.observe(conversation, state, name, request, result, claim);
+        const task = name === "task_claim" || name === "task_refuse" ? prepare(name, args).args.at(-1) : undefined;
+        const observed = readLoop.observe(conversation, state, name, request, result, task);
         return { output: [{ type: "text", text: JSON.stringify(observed.result) }], ...(observed.terminate ? { control: { terminate: true as const } } : {}) };
       } catch (error) {
         readLoop.clear(conversation);
