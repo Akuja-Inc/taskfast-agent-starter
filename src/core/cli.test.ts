@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync, truncateSync, utimesSync, symlinkSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync, truncateSync, utimesSync, symlinkSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi, describe } from "vitest";
@@ -64,20 +64,23 @@ it("AGENTS.md one CLI child signs payout approval but not settle", async () => {
   const record = join(dirname(runtime.configPath), "payout-argv");
   const recorded = { task_id: TASK, action: "not_needed" };
   writeFileSync(join(dirname(runtime.configPath), "taskfast"), `#!${process.execPath}
-const { writeFileSync } = require('node:fs');
+const { appendFileSync } = require('node:fs');
 const args = process.argv.slice(2);
-const processFacts = { args, environmentNames: Object.keys(process.env).sort() };
-if (args[2] === 'escrow') writeFileSync(${JSON.stringify(record)}, JSON.stringify(processFacts));
+const processFacts = { args, environmentNames: Object.keys(process.env).sort(), config: process.env.TASKFAST_CONFIG, cwd: process.cwd() };
+appendFileSync(${JSON.stringify(record)}, JSON.stringify(processFacts) + String.fromCharCode(10));
 process.stdout.write(JSON.stringify({ ok: true, environment: 'local', dry_run: false, data: args[2] === 'escrow' ? ${JSON.stringify(recorded)} : processFacts }));
 `, { mode: 0o700 });
   expect(await runCli(runtime, args)).toEqual({ outcome: "ok", data: recorded });
-  expect(JSON.parse(readFileSync(record, "utf8"))).toEqual({
-    args: ["--env", "local", "escrow", "payout-approval", `--wallet-password-file=${runtime.walletPasswordFile}`, "--", TASK], environmentNames,
-  });
+  const host = { environmentNames, config: runtime.configPath, cwd: realpathSync(dirname(runtime.configPath)) };
+  const payout = { args: ["--env", "local", "escrow", "payout-approval", `--wallet-password-file=${runtime.walletPasswordFile}`, "--", TASK], ...host };
+  const calls = () => readFileSync(record, "utf8").trim().split(String.fromCharCode(10)).map((line) => JSON.parse(line));
+  expect(calls()).toEqual([payout]);
   const retired = ["settle", "--", TASK];
   expect(signs(retired)).toBe(false);
   expect(exactCommand(retired)).toBeUndefined();
-  expect(await runCli(runtime, ["me"])).toEqual({ outcome: "ok", data: { args: ["--env", "local", "me"], environmentNames } });
+  const me = { args: ["--env", "local", "me"], ...host };
+  expect(await runCli(runtime, ["me"])).toEqual({ outcome: "ok", data: me });
+  expect(calls()).toEqual([payout, me]);
 });
 
 it("leaves unsigned reads and unconfigured signing commands unchanged", async () => {

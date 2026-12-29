@@ -80,7 +80,7 @@ describe("marketplacePrompt", () => {
       "Use only a fresh, successful, empty first page (no cursor) to prove no bids.",
       "meta.bids_held_back false means complete; true means held: wait for auction_ended.",
       "If absent (older CLI or server), trust the page only after this task's auction_ended or if you know it has no auction.",
-      "Otherwise don't cancel for no bids: tell the owner the count is unknown and to update the taskfast CLI.",
+      "Otherwise don't cancel for no bids: wait for auction_ended, and tell the owner the count is unknown and to check that both the TaskFast server and the taskfast CLI support meta.bids_held_back.",
       "Status is not auction evidence.",
       "A non-null meta.bidding_closes_at is only a schedule.",
       "On auction_ended, data.bid_count 0 skips only the results read.",
