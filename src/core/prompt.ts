@@ -42,6 +42,7 @@ export function buildSystemPrompt({ role, instructions, dials }: AgentSpec, inpu
     `Before you ${WALLET_ACTIONS[role]}, call wallet_balance and use skill_read with skill "${WALLET_PLANNING_NAME}".`,
     ...(role === "worker" ? [] : [AUCTION_RESULT]),
     ...(role === "poster" || !inputFiles ? [] : ["Before you bid on a task, call task_files."]),
+    ...(role === "poster" ? [] : ["If task_claim is refused with bond_pending, post the required bond if you have not posted it, then retry the claim when the bond is verified. Do not post the bond twice or keep polling when you cannot make progress."]),
     ...(role === "both" ? ["While jobs you posted wait on a worker or a review, keep calling discover and bidding on other work."] : []),
   ].join("\n");
 }

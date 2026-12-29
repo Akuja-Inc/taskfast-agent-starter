@@ -3,11 +3,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { ConversationId, LiveState } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it } from "vitest";
 import { openMarketplaceAgent, type AgentOptions, type MarketplaceAgent } from "./agent.js";
 import { example } from "../../test/example.js";
-import type { CliResult } from "./cli.js";
+import { failingStorage } from "../../test/failing-storage.js";
+import { cliOutcome, type CliResult } from "./cli.js";
+import { openReadLoop } from "./read-loop.js";
 import { parseAgentSpec } from "./spec.js";
+import { buildTimeline } from "./timeline.js";
+import type { Json } from "./types.js";
 
 const task = "11111111-1111-4111-8111-111111111111";
 const agentId = "33333333-3333-4333-8333-333333333333";
@@ -38,20 +44,23 @@ async function open(options: Partial<AgentOptions> = {}) {
   respond(["me"], () => ok({ profile: { id: agentId } }));
   respond(posted, () => ok(page));
   respond(get, () => ok({ task: knownTask }));
-  const agent = await openMarketplaceAgent({
-    storePath, runtime, models, recoverEveryMs: 60000,
-    spec: { ...parseAgentSpec(example("brisk-poster")), model: "faux:test" },
-    command: async (rt, args, files) => {
-      calls.push(args);
-      const reply = routes.get(JSON.stringify(args));
-      if (reply && rt.env === runtime.env && rt.configPath === runtime.configPath && rt.walletPasswordFile === undefined && files === undefined) return reply();
-      unexpected.push(args);
-      return { outcome: "uncertain", error: "unexpected invocation" };
-    },
-    ...options,
-  });
-  opened.add(agent);
-  return { agent, faux, calls, unexpected, respond };
+  const reopen = async () => {
+    const agent = await openMarketplaceAgent({
+      storePath, runtime, models, recoverEveryMs: 60000,
+      spec: { ...parseAgentSpec(example("brisk-poster")), model: "faux:test" },
+      command: async (rt, args, files) => {
+        calls.push(args);
+        const reply = routes.get(JSON.stringify(args));
+        if (reply && rt.env === runtime.env && rt.configPath === runtime.configPath && rt.walletPasswordFile === undefined && files === undefined) return reply();
+        unexpected.push(args);
+        return { outcome: "uncertain", error: "unexpected invocation" };
+      },
+      ...options,
+    });
+    opened.add(agent);
+    return agent;
+  };
+  return { agent: await reopen(), faux, calls, unexpected, respond, reopen };
 }
 
 type Call = [name: string, args?: Record<string, string | number>];
@@ -62,13 +71,38 @@ const round = (...calls: Call[]) => fauxAssistantMessage(calls.map(([name, args]
 const repeat = (n: number, call: Call) => Array.from({ length: n }, () => round(call));
 const end = () => fauxAssistantMessage("Done");
 const sees = (text: string, response: ReturnType<typeof end>): FauxResponseFactory => ({ messages }) => {
-  expect(messages.findLast((message) => message.role === "user")?.content).toContain(text);
+  expect(messages.filter((message) => message.role === "user").at(-1)?.content).toContain(text);
   return response;
 };
 async function settle(agent: MarketplaceAgent) {
   await agent.recover();
   await agent.waitForIdle();
   await agent.recover();
+}
+
+let inputId = 0;
+const message = (agent: MarketplaceAgent, text = "Check work", conversation?: ConversationId, steer?: true) =>
+  agent.operator.message({ requestId: `input-${++inputId}`, text, ...(conversation === undefined ? {} : { conversation }), ...(steer ? { steer } : {}) });
+const requestCount = (kit: Awaited<ReturnType<typeof open>>) => kit.faux.state.callCount;
+const toolResults = async (agent: MarketplaceAgent, conversation?: ConversationId) =>
+  (await agent.transcript(120, conversation)).filter((entry) => entry.role === "toolResult").flatMap((entry) => entry.content.flatMap((part) => part.type === "text" ? [part.text] : []));
+function hold() {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  return { held, release };
+}
+
+const warn = "No change. Act on what you know or wait for an event or check-in.";
+const wait = "No change. Waiting for an event or check-in.";
+
+function compare() {
+  const loop = openReadLoop();
+  let generation = 1;
+  return (result: Json, call: Call = list, identity = true) => {
+    const [name, args] = call;
+    const state = { run: { first: identity ? 1 : undefined, inputs: [1], taskId: generation++, turns: generation }, tools: [{}] } as LiveState;
+    return loop.observe(1 as ConversationId, state, name, [JSON.stringify(args)], result);
+  };
 }
 
 describe("AGENTS.md Pi owns conversation", () => {
@@ -90,5 +124,315 @@ describe("AGENTS.md Pi owns conversation", () => {
     expect(unexpected).toEqual([]);
     expect({ lists: calls.filter((args) => args[1] === "list").length, gets: calls.filter((args) => args[1] === "get").length, firstRequests, secondRequests: faux.state.callCount - firstRequests }).toEqual({ lists: 4, gets: 4, firstRequests: 4, secondRequests: 4 });
     expect(calls).toEqual([["me"], ...Array.from({ length: 4 }, () => posted), ...Array.from({ length: 4 }, () => get)]);
+  }, 15000);
+
+  it("distinguishes task order from changed work", () => {
+    const row = { ...knownTask, settlement: { payment_status: "held" }, open_deadline: 12, budget: "5.00" };
+    const other = { ...knownTask, id: agentId };
+    const ranked: Call = ["task_bids", { task_id: task }];
+    const base = { ...page, tasks: [row, other] };
+    const reordered = { meta: base.meta, tasks: [other, { budget: row.budget, open_deadline: 12, settlement: row.settlement, status: row.status, id: task }], kind: base.kind };
+    const hit = compare();
+    expect(hit(base)).toEqual({ result: base });
+    expect(hit(reordered)).toEqual({ result: reordered });
+    expect(hit(base)).toEqual({ result: { ...base, read_loop: warn } });
+    expect(hit(reordered)).toEqual({ result: { ...reordered, read_loop: wait }, terminate: true });
+    for (const changed of [
+      ...[{ id: "a-new-task" }, { status: "approved" }, { settlement: { payment_status: "disbursed" } }, { open_deadline: 13 }, { budget: "6.00" }].map((change) => ({ ...base, tasks: [{ ...row, ...change }, other] })),
+      { ...base, meta: { next_cursor: "new-page" } }, { ...base, tasks: [row, row, other] },
+    ]) {
+      const observe = compare();
+      for (let i = 0; i < 3; i++) expect(observe(base).terminate).toBeUndefined();
+      expect(observe(changed)).toEqual({ result: changed });
+      expect(observe(base)).toEqual({ result: base });
+      expect(observe(base)).toEqual({ result: base });
+    }
+    const pages: Call[] = [["task_list", { kind: "mine" }], ["task_list", { kind: "posted", cursor: "another" }], ["task_list", { kind: "posted", limit: 20 }]];
+    for (const call of pages) {
+      const observe = compare();
+      for (let i = 0; i < 3; i++) observe(base);
+      expect(observe(base, call)).toEqual({ result: base });
+      expect(observe(base)).toEqual({ result: base });
+    }
+    const rankedData = { bids: [row, other] };
+    for (const [changed, call] of [[{ bids: [other, row] }, ranked], [rankedData, ["task_bids", { task_id: agentId }]]] as [Json, Call][]) {
+      const observe = compare();
+      for (let i = 0; i < 3; i++) observe(rankedData, ranked);
+      expect(observe(changed, call)).toEqual({ result: changed });
+    }
+  });
+
+  it("separates empty pages from unknown reads", async () => {
+    const empty = { ...page, tasks: [] };
+    const observe = compare();
+    for (let i = 0; i < 3; i++) expect(observe(empty).terminate).toBeUndefined();
+    expect(observe(empty).terminate).toBe(true);
+    const examples: [Json, Call, boolean?][] = [
+      [null, list], [{ error: "network" }, list], [{ kind: "posted" }, list], [{ ...page, tasks: "unknown" }, list],
+      [{ note: "missing task" }, detail], [{ planning: { freeNowUsd: "unknown" } }, ["wallet_balance"]], [empty, list, false],
+    ];
+    for (const [unknown, call, identity] of examples) {
+      const hit = compare();
+      for (let i = 0; i < 3; i++) hit(empty);
+      for (let i = 0; i < 4; i++) expect(hit(unknown, call, identity)).toEqual({ result: unknown });
+      expect(hit(empty)).toEqual({ result: empty });
+      expect(hit(empty)).toEqual({ result: empty });
+      expect(hit(empty)).toEqual({ result: { ...empty, read_loop: warn } });
+    }
+    let armed = false;
+    const kit = await open({ openStorage: (file) => failingStorage(file, () => armed) });
+    kit.respond(posted, () => { armed = kit.calls.length === 5; return ok(empty); });
+    kit.faux.setResponses(repeat(6, list));
+    await message(kit.agent);
+    await expect(kit.agent.closed).resolves.toMatchObject({ kind: "failed", error: expect.anything() });
+    expect(kit.calls).toEqual([["me"], posted, posted, posted, posted]);
+    expect(kit.unexpected).toEqual([]);
+  }, 15000);
+
+  it("shows the wait reason for alternating reads", async () => {
+    const kit = await open();
+    const data = { ...page, note: "The original list note." };
+    kit.respond(posted, () => ok(data));
+    const fifth: FauxResponseFactory = ({ messages }) => {
+      expect(JSON.stringify(messages.filter((m) => m.role === "toolResult").at(-1))).toContain(warn);
+      return round(list);
+    };
+    kit.faux.setResponses([round(list), round(detail), round(list), round(detail), fifth, end()]);
+    await message(kit.agent);
+    await settle(kit.agent);
+    expect(kit.unexpected).toEqual([]);
+    expect(kit.calls).toEqual([["me"], posted, get, posted, get, posted]);
+    expect(requestCount(kit)).toBe(5);
+    const [turn] = buildTimeline(await kit.agent.transcript(120));
+    expect(turn?.replies).toHaveLength(5);
+    const last = turn?.replies.at(-1);
+    expect(last).toMatchObject({ text: "", calls: [{ name: "task_list", outcome: "ok" }] });
+    expect(JSON.parse(last!.calls[0]!.result!)).toEqual({ ...data, read_loop: wait });
+  }, 15000);
+
+  it("isolates overlapping runs and starts cold on reopen", async () => {
+    const kit = await open();
+    const arrived = hold(), finish = hold();
+    let reads = 0;
+    kit.respond(posted, async () => {
+      if (++reads === 4) { arrived.release(); await finish.held; }
+      return ok(page);
+    });
+    kit.faux.setResponses([...repeat(4, list), ...repeat(4, list)]);
+    await message(kit.agent, "Run A");
+    try {
+      await arrived.held;
+      const peer = await kit.agent.conversations.create({ requestId: "new-peer", text: "Run B" });
+      const chat = await kit.agent.conversations.open(peer.id);
+      await chat!.waitForIdle(BACKGROUND_CONTEXT);
+      expect(await toolResults(kit.agent, peer.id)).toHaveLength(4);
+      expect(requestCount(kit)).toBe(8);
+    } finally { finish.release(); }
+    await settle(kit.agent);
+    expect(await toolResults(kit.agent)).toHaveLength(4);
+
+    const steering = hold(), placed = hold();
+    kit.respond(posted, async () => {
+      if (++reads === 11) { steering.release(); await placed.held; }
+      return ok(page);
+    });
+    const follow = repeat(4, list);
+    kit.faux.setResponses([...repeat(3, list), sees("Steered", follow[0]!), ...follow.slice(1)]);
+    await message(kit.agent, "Before steer");
+    try {
+      await steering.held;
+      await message(kit.agent, "Steered", kit.agent.conversation.id, true);
+      await kit.agent.recover();
+    } finally { placed.release(); }
+    await settle(kit.agent);
+    const [beforeSteer, steered] = buildTimeline(await kit.agent.transcript(120)).slice(-2);
+    expect(beforeSteer?.replies).toHaveLength(3);
+    expect(steered?.replies).toHaveLength(4);
+    expect(JSON.parse(steered!.replies[0]!.calls[0]!.result!)).toEqual(page);
+
+    await kit.agent.close();
+    const reopened = await kit.reopen();
+    kit.faux.setResponses(repeat(4, list));
+    await message(reopened, "After reopen");
+    await settle(reopened);
+    const latest = buildTimeline(await reopened.transcript(120)).at(-1);
+    expect(latest?.replies).toHaveLength(4);
+    expect(JSON.parse(latest!.replies[0]!.calls[0]!.result!)).toEqual(page);
+    expect(kit.unexpected).toEqual([]);
+  }, 15000);
+
+  it("ends an unchanged batch but lets a mixed round continue", async () => {
+    const kit = await open();
+    kit.faux.setResponses([round(list, list), round(list, list), end()]);
+    await message(kit.agent);
+    await settle(kit.agent);
+    expect(requestCount(kit)).toBe(2);
+    expect(kit.calls).toEqual([["me"], posted, posted, posted, posted]);
+
+    for (const mixed of ["changed", "write first", "write last"] as const) {
+      const before = requestCount(kit), start = kit.calls.length;
+      kit.respond(posted, () => ok(mixed === "changed" && kit.calls.length === start + 4 ? { ...page, tasks: [] } : page));
+      const remember: Call = ["remember", { note: mixed }];
+      const last = mixed === "changed" ? round(list, list) : mixed === "write first" ? round(remember, list) : round(list, remember);
+      kit.faux.setResponses([round(list, list), last, end()]);
+      await message(kit.agent);
+      await settle(kit.agent);
+      expect(requestCount(kit) - before).toBe(3);
+      expect(kit.calls.slice(start)).toEqual(mixed === "changed" ? [posted, posted, posted, posted] : [posted, posted, posted]);
+      if (mixed === "changed") expect(JSON.parse((await toolResults(kit.agent)).at(-1)!)).toEqual({ ...page, tasks: [] });
+      else expect((await kit.agent.status()).memory).toContain(mixed);
+    }
+    const before = requestCount(kit), start = kit.calls.length;
+    kit.respond(posted, () => ok(page));
+    kit.faux.setResponses([round(list, list, list, list, list), round(list, list), end()]);
+    await message(kit.agent);
+    await settle(kit.agent);
+    expect(requestCount(kit) - before).toBe(2);
+    expect(kit.calls.slice(start)).toEqual(Array.from({ length: 7 }, () => posted));
+    expect(kit.unexpected).toEqual([]);
+  }, 15000);
+});
+
+describe("AGENTS.md ACK means durable admission", () => {
+  it("runs a bid queued during the terminating read once", async () => {
+    const kit = await open();
+    const arrived = hold(), finish = hold();
+    kit.respond(posted, async () => {
+      if (kit.calls.length === 5) { arrived.release(); await finish.held; }
+      return ok(page);
+    });
+    kit.faux.setResponses([...repeat(4, list), sees("bid-queued", round(list)), ...repeat(3, list), end()]);
+    await kit.agent.deliver(bid("bid-current"));
+    try {
+      await arrived.held;
+      await kit.agent.deliver(bid("bid-queued"));
+      await kit.agent.deliver(bid("bid-queued"));
+      await kit.agent.recover();
+      const events = await kit.agent.operator.events();
+      expect(events["event:bid-queued"]).toMatchObject({ kind: "submitted", attempt: 0 });
+      const running = buildTimeline(await kit.agent.transcript(120, events["event:bid-current"]!.conversation));
+      const outcomes = running.flatMap((turn) => turn.replies.flatMap((reply) => reply.calls.map((call) => call.outcome)));
+      expect(outcomes.sort()).toEqual(["ok", "ok", "ok", "pending"]);
+    } finally { finish.release(); }
+    await settle(kit.agent);
+    const current = (await kit.agent.operator.events())["event:bid-current"]!;
+    const queued = (await kit.agent.operator.events())["event:bid-queued"]!;
+    expect([current, queued]).toMatchObject([{ kind: "done", attempt: 0 }, { kind: "done", attempt: 0 }]);
+    if (current.kind !== "done" || queued.kind !== "done") throw new Error("both events must finish");
+    expect(queued.conversation).toBe(current.conversation);
+    expect(queued.submission).not.toBe(current.submission);
+    const turns = buildTimeline(await kit.agent.transcript(120, queued.conversation));
+    expect(turns.map(({ event }) => event)).toEqual([bid("bid-current"), bid("bid-queued")]);
+    expect(turns.map((turn) => turn.replies.length)).toEqual([4, 4]);
+    expect(JSON.parse(turns[1]!.replies[0]!.calls[0]!.result!)).toEqual(page);
+    expect(requestCount(kit)).toBe(8);
+    expect(kit.calls).toEqual([["me"], ...Array.from({ length: 8 }, () => posted)]);
+    expect(kit.unexpected).toEqual([]);
+  }, 15000);
+});
+
+const fixedTime = Date.parse("2026-12-28T20:00:00Z");
+const capped = { ...parseAgentSpec(example("brisk-poster")), model: "faux:test", limits: { dailyUsd: 5, perJobUsd: 4 } };
+const refusedClaim = (message: string) => cliOutcome(JSON.stringify({ ok: false, error: { code: "validation", message } }), "refused");
+const claim: Call = ["task_claim", { task_id: task }];
+const claimArgs = ["task", "claim", "--", task];
+
+describe("AGENTS.md Only a refusal is retried", () => {
+  it("preserves the bond pending claim retry", async () => {
+    let time = fixedTime, claims = 0;
+    const kit = await open({ now: () => new Date(time), spec: capped });
+    const token = "0x20c0000000000000000000000000000000000000";
+    const dry = ["bond", "post", "--dry-run", "--", task];
+    const decimals = ["cast", "call", "--", token, "decimals()(uint8)"];
+    const bond = ["bond", "post", "--amount=2500000", `--token=${token}`, "--", task];
+    kit.respond(dry, () => ok({ action: "would_post_bond", amount: 2500000, token }));
+    kit.respond(decimals, () => ok({ decoded: ["6"] }));
+    kit.respond(bond, () => ok({ action: "posted" }));
+    kit.respond(claimArgs, () => ++claims === 1 ? refusedClaim("validation [bond_pending]: claim refused: bond_pending") : ok({ status: "in_progress" }));
+    const again: FauxResponseFactory = () => { time += 20000; return round(claim); };
+    kit.faux.setResponses([
+      ...repeat(3, detail), round(claim), round(detail), round(["bond_post", { task_id: task }]),
+      ...repeat(4, detail), again, end(), end(),
+    ]);
+    await message(kit.agent);
+    await settle(kit.agent);
+    expect(kit.unexpected).toEqual([]);
+    const state = await kit.agent.status();
+    expect(state.actions).toMatchObject({ [`claim:${task}`]: { status: "done" }, [`bond:${task}`]: { status: "done", amount: 2.5 } });
+    expect(kit.calls).toEqual([["me"], get, get, get, claimArgs, get, dry, decimals, bond, get, get, get, get, claimArgs]);
+    expect(state.spend).toEqual({ "2026-12-28": 2.5 });
+    expect(await kit.agent.operator.events()).toEqual({});
+
+    const pending = await open({ now: () => new Date(fixedTime), spec: capped });
+    let pendingTries = 0;
+    pending.respond(claimArgs, () => ++pendingTries === 1 ? refusedClaim("validation [bond_pending]: claim refused: bond_pending") : ok({ status: "in_progress" }));
+    pending.faux.setResponses([round(claim), ...repeat(4, detail), round(claim), end(), end()]);
+    await message(pending.agent);
+    await settle(pending.agent);
+    expect(pending.calls).toEqual([["me"], claimArgs, get, get, get, get, claimArgs]);
+    expect((await pending.agent.status()).actions[`claim:${task}`]).toMatchObject({ status: "done" });
+    expect(pending.unexpected).toEqual([]);
+
+    const other = await open({ now: () => new Date(fixedTime), spec: capped });
+    let tries = 0;
+    other.respond(claimArgs, () => ++tries === 1 ? refusedClaim("validation [bond_pending]: claim refused: bond_pending") : refusedClaim("validation [not_assigned]: not your job"));
+    other.faux.setResponses([round(claim), ...repeat(4, detail), round(claim), ...repeat(8, detail), end()]);
+    await message(other.agent);
+    await settle(other.agent);
+    expect(other.calls).toEqual([["me"], claimArgs, get, get, get, get, claimArgs, get, get, get, get]);
+    expect(other.unexpected).toEqual([]);
+  }, 15000);
+});
+
+describe("AGENTS.md Code sets every amount", () => {
+  it("reads the changed fee again before posting", async () => {
+    const args = ["platform", "config"];
+    const call: Call = ["platform_config"];
+    const post: Call = ["post_task", { title: "Edit guide", description: "Copy edit the guide.", budget: "10.00", pickup_deadline_hours: 24 }];
+    const write = ["post", "--title=Edit guide", "--description=Copy edit the guide.", "--budget=10.00", "--pickup-deadline-hours=24", "--yes"];
+    for (const fee of ["6.00", "3.00", undefined]) {
+      const kit = await open({ now: () => new Date(fixedTime), spec: capped });
+      kit.respond(args, () => {
+        const current = kit.calls.length < 5 ? "3.00" : fee;
+        return current ? ok({ config: { submission_fee: current } }) : { outcome: "uncertain", error: "no fee reply" };
+      });
+      if (fee === "3.00") kit.respond(write, () => ok({ accepted: true }));
+      kit.faux.setResponses([...repeat(3, call), round(post), end()]);
+      await message(kit.agent);
+      await settle(kit.agent);
+      expect(kit.unexpected).toEqual([]);
+      expect(kit.calls).toEqual([["me"], args, args, args, args, ...(fee === "3.00" ? [write] : [])]);
+      const result = JSON.parse((await toolResults(kit.agent)).at(-1)!);
+      const state = await kit.agent.status();
+      if (fee === "3.00") {
+        expect(result).toEqual({ accepted: true });
+        expect(state.spend).toEqual({ "2026-12-28": 3 });
+        expect(Object.values(state.actions)).toMatchObject([{ status: "done", amount: 3 }]);
+      } else {
+        expect(result).toEqual({ refused: fee ? "Allowance under your limits: $4. Needed: $6. You are over your limit: $6 is more than your $4 per job. Choose a cheaper action. Read wallet_balance for funds and commitments." : "could not read the submission fee: no fee reply" });
+        expect(state.spend).toEqual({});
+        expect(state.actions).toEqual({});
+      }
+    }
+  }, 15000);
+});
+
+describe("AGENTS.md An event belongs to one conversation", () => {
+  it("keeps check-in discovery outside the read streak", async () => {
+    const kit = await open({ spec: { ...capped, role: "worker" }, now: () => new Date(fixedTime) });
+    kit.respond(["discover"], () => ok({ tasks: [] }));
+    for (let cycle = 1; cycle <= 2; cycle++) {
+      kit.faux.setResponses([...repeat(6, ["discover"]), end()]);
+      await kit.agent.ping();
+      await settle(kit.agent);
+      expect(requestCount(kit)).toBe(4 * cycle);
+      expect(kit.calls).toEqual([["me"], ...Array.from({ length: 5 * cycle }, () => ["discover"])]);
+    }
+    const background = (await kit.agent.conversations.list()).find((row) => row.kind === "background");
+    expect(background).toBeDefined();
+    const turns = buildTimeline(await kit.agent.transcript(120, background!.id));
+    expect(turns.map(({ kind, replies }) => [kind, replies.length])).toEqual([["poll", 4], ["poll", 4]]);
+    expect(turns.every((turn) => turn.text.includes("Host discovery: no open tasks are new"))).toBe(true);
+    expect(kit.unexpected).toEqual([]);
   }, 15000);
 });
