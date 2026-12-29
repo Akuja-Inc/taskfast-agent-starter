@@ -259,17 +259,6 @@ describe("resolveArtifacts", () => {
     expect(resolveArtifacts(dir, plan)).toEqual(files);
     for (const file of files) expect(existsSync(join(dir, file.path))).toBe(false);
   });
-  it("writes resolved files as private files and tolerates repeated writes", () => {
-    const dir = agentDir();
-    const plan = artifacts([{ name: "notes.txt", content: "héllo\n" }], T);
-    const files = resolveArtifacts(dir, plan);
-    writeArtifactFiles(dir, files);
-    writeArtifactFiles(dir, files);
-    for (const file of files) {
-      expect(readFileSync(join(dir, file.path))).toEqual(file.bytes);
-      expect(statSync(join(dir, file.path)).mode & 0o777).toBe(0o600);
-    }
-  });
   it("writes private files, once per path, through writeArtifactFiles", () => {
     const dir = agentDir();
     const files = resolveArtifacts(dir, artifacts([{ name: "notes.txt", content: "héllo\n" }], T));
