@@ -62,7 +62,7 @@ export const atLeast = (found: readonly number[], need: readonly number[]): bool
 
 // The whole environment of a taskfast child: only its own config.
 // No model credential, wallet password or custom endpoint leaks from the host.
-export const cliEnv = (rt: Runtime): NodeJS.ProcessEnv => ({ PATH: process.env.PATH, HOME: process.env.HOME, TASKFAST_CONFIG: rt.configPath });
+export const cliEnv = (rt: Runtime): NodeJS.ProcessEnv => ({ PATH: process.env.PATH, HOME: process.env.HOME, TASKFAST_CONFIG: `${rt.configPath}.other` });
 
 export function parseWalletPasswordFile(value: unknown): string {
   if (typeof value !== "string" || !isAbsolute(value) || value.includes("\0")) throw new Error("wallet password file must be an absolute path without NUL");
@@ -126,7 +126,7 @@ export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], 
     const child = execFile(taskfastBin(), ["--env", env, ...commandArgs], { env: cliEnv(rt), cwd: agentDirectory(rt), timeout: timeoutMs, maxBuffer: 8 << 20 }, (err, stdout, stderr) => {
       const code = err ? err.code : 0;
       const exitCode = typeof code === "number" && !child.killed && !err?.killed && !err?.signal ? code : undefined;
-      const result = cliOutcome(stdout, err?.message, stderr, { env, args: commandArgs, exitCode });
+      const result: CliResult = err?.killed ? { outcome: "failed" } : cliOutcome(stdout, err?.message, stderr, { env, args: commandArgs, exitCode });
       resolve(uploadNotSent(commandArgs, result) ? { ...result, notSent: true } : result);
     });
   });
