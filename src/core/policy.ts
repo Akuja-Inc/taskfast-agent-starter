@@ -421,7 +421,8 @@ export function marketplacePolicy(o: PolicyOptions) {
         const state = await tx.doc(Policy);
         settle(state, key, outcome, at, samples);
         if (reviewee && (outcome === "ok" || (outcome === "failed" && sent.error?.startsWith(REVIEW_COOLDOWN)))) {
-          (state.reviewedUntil ??= {})[reviewee] = new Date(Date.parse(at) + REVIEW_COOLDOWN_MS).toISOString();
+          state.reviewedUntil ??= {};
+          state.reviewedUntil[reviewee] = new Date(Date.parse(at) + REVIEW_COOLDOWN_MS).toISOString();
         }
         const action = state.actions[key]!;
         if (sent.done) delete action.unresolved;
