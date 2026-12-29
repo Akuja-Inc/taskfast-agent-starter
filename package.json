@@ -24,7 +24,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "prepare": "tsc -p tsconfig.build.json",
-    "test": "node scripts/handbreaks.mjs",
+    "test": "vitest run",
     "check": "bun run typecheck && bun run test && bash scripts/check-agent-skills.sh && python3 scripts/check-prose-wraps.py && python3 scripts/check-lessons-ledger.py",
     "typecheck": "tsc --noEmit",
     "agents": "tsc -p tsconfig.build.json && node dist/src/run.js",
