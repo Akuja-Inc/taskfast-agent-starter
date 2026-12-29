@@ -17,13 +17,11 @@ import { FUNDING_UNCERTAIN, MAX_TRIES, escrowText, fundingNote, fundingState, he
 
 const SAMPLE_LIFE_MS = 23 * 3600_000;
 const REVIEW_COOLDOWN_MS = 24 * 3600_000;
-// The CLI prints the server's 409 code only inside its message.
-const REVIEW_COOLDOWN = "validation: validation [review_cooldown]:";
 type PolicyState = Ledger & {
   identity: { env: Runtime["env"]; agentId: string } | null;
   memory: string[];
   memoryRevision?: number;
-  // Reviewee ID to the time TaskFast takes another review of them.
+  // Account ID to the time TaskFast takes another review of it.
   reviewedUntil?: Record<string, string>;
 };
 
@@ -77,6 +75,16 @@ function agentIdentity(data: unknown): string {
     throw new Error("me must return a TaskFast agent profile UUID");
   }
   return profile.id.toLowerCase();
+}
+
+// The server takes a worker's account ID or agent ID, so the limit is kept under the account ID.
+function reviewedAccount(data: unknown, reviewee: string): string | undefined {
+  if (typeof data !== "object" || data === null || !("task" in data)) return undefined;
+  const task = data.task;
+  if (typeof task !== "object" || task === null) return undefined;
+  const id = reviewee.toLowerCase();
+  if (!("worker_agent_id" in task) || typeof task.worker_agent_id !== "string" || task.worker_agent_id.toLowerCase() !== id) return id;
+  return "assigned_account_id" in task && typeof task.assigned_account_id === "string" ? task.assigned_account_id.toLowerCase() : undefined;
 }
 
 function skipped(prior: Action) {
@@ -330,11 +338,17 @@ export function marketplacePolicy(o: PolicyOptions) {
       }
       const refunded = spec.refunds ? (input.task_id as string).toLowerCase() : undefined;
       const attempt = spec.refunds === "step" ? input.attempt as number : 1;
-      const reviewee = spec.command === "review create" ? (input.reviewee_id as string).toLowerCase() : undefined;
       if (prior && prior.status !== "failed" && !prior.reusable) {
         if (payoutTask) return skippedPayout(prior, payoutTask);
         const reply = skipped(prior);
         return refunded ? { ...reply, note: skippedNote(refundTool(spec), refunded, attempt, nextAttempt(state.actions, refunded)) } : reply;
+      }
+      let reviewee: string | undefined;
+      if (spec.command === "review create") {
+        const id = (input.task_id as string).toLowerCase();
+        const result = await walletRead(["task", "get", "--", id]);
+        reviewee = result.outcome === "ok" ? reviewedAccount(result.data, input.reviewee_id as string) : undefined;
+        if (!reviewee) return { refused: `Could not read task ${id} to find the account this review is for. Nothing was sent. Try again.` };
       }
       const kept = Object.fromEntries(Object.entries(prior?.samples ?? {}).filter(([, sample]) => sample.until > now().toISOString()));
       const fresh = files.filter((file) => !Object.hasOwn(kept, file.path));
@@ -416,11 +430,11 @@ export function marketplacePolicy(o: PolicyOptions) {
       if (refusal !== null) return refusal;
       // From here the amount is counted. Any exit before dispatch, such as an abort or a
       // commit Pi revoked, leaves the action uncertain and spent, never `reserved`.
-      const settleWith = (outcome: Outcome, samples?: Record<string, Sample>, sent: { done?: boolean; noSend?: boolean; notSent?: boolean; tx?: string; step?: "request" | "execute"; waited?: boolean; confirmed?: boolean; error?: string; note?: string; reverted?: CliResult["reverted"] } = {}) => o.conversation.commit(async (tx) => {
+      const settleWith = (outcome: Outcome, samples?: Record<string, Sample>, sent: { done?: boolean; noSend?: boolean; notSent?: boolean; reviewCooldown?: boolean; tx?: string; step?: "request" | "execute"; waited?: boolean; confirmed?: boolean; error?: string; note?: string; reverted?: CliResult["reverted"] } = {}) => o.conversation.commit(async (tx) => {
         const at = now().toISOString();
         const state = await tx.doc(Policy);
         settle(state, key, outcome, at, samples);
-        if (reviewee && (outcome === "ok" || (outcome === "failed" && sent.error?.startsWith(REVIEW_COOLDOWN)))) {
+        if (reviewee && (outcome === "ok" || sent.reviewCooldown)) {
           state.reviewedUntil ??= {};
           state.reviewedUntil[reviewee] = new Date(Date.parse(at) + REVIEW_COOLDOWN_MS).toISOString();
         }
@@ -489,7 +503,7 @@ export function marketplacePolicy(o: PolicyOptions) {
         ? { tx: result.sentTx, step: result.sentStep }
         : { done: result.outcome !== "uncertain" || result.noSend === true || result.reverted !== undefined, waited: spec.refunds === "step" && result.outcome === "ok" && (result.data as { action?: unknown } | null)?.action === "waiting" };
       const confirmed = spec.refunds === "step" && result.outcome === "ok" && REFUND_CONFIRMED.has((result.data as { action?: unknown } | null)?.action);
-      await settleWith(outcome, { ...kept, ...Object.fromEntries(fresh.slice(0, ids.length).map((file, n) => [file.path, { id: ids[n]!, until }])) }, { ...sent, confirmed, error: result.error, reverted: result.reverted, noSend: result.noSend, notSent: result.notSent });
+      await settleWith(outcome, { ...kept, ...Object.fromEntries(fresh.slice(0, ids.length).map((file, n) => [file.path, { id: ids[n]!, until }])) }, { ...sent, confirmed, error: result.error, reverted: result.reverted, noSend: result.noSend, notSent: result.notSent, reviewCooldown: result.reviewCooldown });
       if (refunded) {
         const { actions } = await snapshot();
         const open = actions[key]!.unresolved;

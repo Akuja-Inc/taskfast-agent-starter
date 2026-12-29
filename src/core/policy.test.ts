@@ -2448,9 +2448,9 @@ describe("one review of a participant in 24 hours, on any task", () => {
   });
 
   it.each([
-    ["account ID", account, "worker agent ID", agent],
-    ["worker agent ID", agent, "account ID", account],
-  ])("counts a worker reviewed by %s when named by %s after a success", async (_first, firstId, _then, thenId) => {
+    ["account ID", "worker agent ID", account, agent],
+    ["worker agent ID", "account ID", agent, account],
+  ])("counts a worker reviewed by %s when named by %s after a success", async (_first, _then, firstId, thenId) => {
     const kit = await openWallet([reads(task), sends(task, firstId), reads(second)]);
     await kit.run("review_create", review(task, firstId));
     expect(await kit.run("review_create", review(second, thenId))).toEqual(blocked);
@@ -2458,9 +2458,9 @@ describe("one review of a participant in 24 hours, on any task", () => {
   });
 
   it.each([
-    ["account ID", account, "worker agent ID", agent],
-    ["worker agent ID", agent, "account ID", account],
-  ])("remembers a review_cooldown for a %s when retried by %s, for 24 hours and after a restart", async (_first, firstId, _then, thenId) => {
+    ["account ID", "worker agent ID", account, agent],
+    ["worker agent ID", "account ID", agent, account],
+  ])("remembers a review_cooldown given for the %s when retried by the %s, for 24 hours and after a restart", async (_first, _then, firstId, thenId) => {
     const clock = { at: DAY1 };
     const first = await openWallet([reads(task), refuses(task, firstId, "review_cooldown")], { clock });
     expect(await first.run("review_create", review(task, firstId))).toEqual({ failed: expect.stringContaining("review_cooldown") });

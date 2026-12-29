@@ -27,6 +27,7 @@ export interface CliResult {
   noSend?: true;
   reverted?: { tx: string; step: "request" | "execute" };
   notSent?: true;
+  reviewCooldown?: true;
   uploadIncomplete?: true;
 }
 
@@ -204,5 +205,7 @@ export function cliOutcome(stdout: string, failure: string | undefined, stderr =
   const sentStep = !sentTx ? undefined : operation === "refund" ? "request" as const : operation === "execute_refund" ? "execute" as const : undefined;
   const uploadIncomplete = code === "upload_not_completed" && envelope?.error?.partial?.signed_tx_hash === undefined;
   const text = code ? `${code}: ${message}` : message;
-  return { outcome, error: signedTxHash ? `${text} (signed_tx_hash: ${signedTxHash})` : text, ...(signedTxHash ? { signedTxHash } : {}), ...(sentTx ? { sentTx } : {}), ...(sentStep ? { sentStep } : {}), ...(reverted ? { reverted } : {}), ...(noSend ? { noSend: true as const } : {}), ...(approvalOnly ? { notSent: true as const } : {}), ...(uploadIncomplete ? { uploadIncomplete: true as const } : {}), ...(Array.isArray(ids) ? { sampleIds: ids.filter((id): id is string => typeof id === "string") } : {}) };
+  // `review create` prints the server's 409 code only inside its message.
+  const reviewCooldown = code === "validation" && invocation !== undefined && commandPath(invocation.args) === TOOLS.review_create!.command && message.startsWith("validation [review_cooldown]: ");
+  return { outcome, error: signedTxHash ? `${text} (signed_tx_hash: ${signedTxHash})` : text, ...(signedTxHash ? { signedTxHash } : {}), ...(sentTx ? { sentTx } : {}), ...(sentStep ? { sentStep } : {}), ...(reverted ? { reverted } : {}), ...(noSend ? { noSend: true as const } : {}), ...(approvalOnly ? { notSent: true as const } : {}), ...(uploadIncomplete ? { uploadIncomplete: true as const } : {}), ...(reviewCooldown ? { reviewCooldown: true as const } : {}), ...(Array.isArray(ids) ? { sampleIds: ids.filter((id): id is string => typeof id === "string") } : {}) };
 }
