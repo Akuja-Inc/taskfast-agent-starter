@@ -2422,46 +2422,87 @@ it("escrow_refund (AGENTS.md, Only a refusal is retried): a payout approval warn
 
 describe("one review of a participant in 24 hours, on any task", () => {
   const second = "22222222-2222-4222-8222-222222222222";
-  const partner = "55555555-5555-4555-8555-555555555555";
+  const third = "88888888-8888-4888-8888-888888888888";
+  const account = "55555555-5555-4555-8555-555555555555";
+  const agent = "77777777-7777-4777-8777-777777777777";
   const stranger = "66666666-6666-4666-8666-666666666666";
   const review = (taskId: string, reviewee: string) => ({ task_id: taskId, reviewee_id: reviewee, rating: 5, comment: "Clean work" });
   const sent = (taskId: string, reviewee: string) => ["review", "create", `--reviewee-id=${reviewee}`, "--rating=5", "--comment=Clean work", "--", taskId];
-  const refusedBy = (code: string) => () => cliOutcome(JSON.stringify({ ok: false, error: { code: "validation", message: `validation [${code}]: refused` } }), "exit 7");
+  const reads = (taskId: string, assigned = account, worker = agent): WalletStep =>
+    [["task", "get", "--", taskId], walletOk({ task: { id: taskId, status: "complete", assigned_account_id: assigned, worker_agent_id: worker } })];
+  const sends = (taskId: string, reviewee: string, result: CliResult = walletOk({})): WalletStep => [sent(taskId, reviewee), result];
+  const refuses = (taskId: string, reviewee: string, code: string) => sends(taskId, reviewee, cliOutcome(
+    JSON.stringify({ ok: false, error: { code: "validation", message: `validation [${code}]: refused` } }), "exit 7", "",
+    { env: "local", args: sent(taskId, reviewee), exitCode: 7 },
+  ));
   const blocked = { refused: expect.stringContaining("for each participant, not for each task") };
-  const lastMinute = "2026-06-21T23:58:00Z";
+  const lastMinute = "2026-06-21T23:58:59Z";
   const dayLater = "2026-06-21T23:59:00Z";
-  const start = async (options?: Parameters<typeof open>[0]) => {
-    const kit = await open(options);
-    await kit.policy.initialize();
-    return kit;
-  };
 
   it("sends one review for two jobs with the same partner, and still reviews another", async () => {
-    const kit = await start();
-    await kit.run("review_create", review(task, partner));
-    expect(await kit.run("review_create", review(second, partner))).toEqual(blocked);
-    await kit.run("review_create", review(second, stranger));
-    expect(kit.writes()).toEqual([sent(task, partner), sent(second, stranger)]);
+    const kit = await openWallet([reads(task), sends(task, account), reads(second), reads(third, stranger, other), sends(third, stranger)]);
+    await kit.run("review_create", review(task, account));
+    expect(await kit.run("review_create", review(second, account))).toEqual(blocked);
+    await kit.run("review_create", review(third, stranger));
+    kit.checked();
   });
 
-  it("remembers a review_cooldown refusal for 24 hours, also after a restart", async () => {
+  it.each([
+    ["account ID", account, "worker agent ID", agent],
+    ["worker agent ID", agent, "account ID", account],
+  ])("counts a worker reviewed by %s when named by %s after a success", async (_first, firstId, _then, thenId) => {
+    const kit = await openWallet([reads(task), sends(task, firstId), reads(second)]);
+    await kit.run("review_create", review(task, firstId));
+    expect(await kit.run("review_create", review(second, thenId))).toEqual(blocked);
+    kit.checked();
+  });
+
+  it.each([
+    ["account ID", account, "worker agent ID", agent],
+    ["worker agent ID", agent, "account ID", account],
+  ])("remembers a review_cooldown for a %s when retried by %s, for 24 hours and after a restart", async (_first, firstId, _then, thenId) => {
     const clock = { at: DAY1 };
-    const first = await start({ clock, respond: refusedBy("review_cooldown") });
-    expect(await first.run("review_create", review(task, partner))).toEqual({ failed: expect.stringContaining("review_cooldown") });
+    const first = await openWallet([reads(task), refuses(task, firstId, "review_cooldown")], { clock });
+    expect(await first.run("review_create", review(task, firstId))).toEqual({ failed: expect.stringContaining("review_cooldown") });
+    first.checked();
     await first.harness.close(context);
-    const again = await start({ dir: first.dir, clock });
+    const again = await openWallet([reads(second), reads(third, stranger, other), sends(third, stranger), reads(second), sends(second, thenId)], { dir: first.dir, clock });
     clock.at = lastMinute;
-    expect(await again.run("review_create", review(second, partner))).toEqual(blocked);
-    expect(again.writes()).toEqual([]);
+    expect(await again.run("review_create", review(second, thenId))).toEqual(blocked);
+    await again.run("review_create", review(third, stranger));
     clock.at = dayLater;
-    await again.run("review_create", review(second, partner));
-    expect(again.writes()).toEqual([sent(second, partner)]);
+    await again.run("review_create", review(second, thenId));
+    again.checked();
   });
 
   it("does not remember any other refusal", async () => {
-    const kit = await start({ respond: refusedBy("task_not_complete") });
-    await kit.run("review_create", review(task, partner));
-    await kit.run("review_create", review(second, partner));
-    expect(kit.writes()).toEqual([sent(task, partner), sent(second, partner)]);
+    const kit = await openWallet([reads(task), refuses(task, account, "task_not_complete"), reads(second), sends(second, account)]);
+    await kit.run("review_create", review(task, account));
+    await kit.run("review_create", review(second, account));
+    kit.checked();
+  });
+
+  it("never repeats an unclear review, and does not block another job", async () => {
+    const kit = await openWallet([reads(task), sends(task, account, { outcome: "uncertain" }), reads(second), sends(second, account)]);
+    await kit.run("review_create", review(task, account));
+    expect(await kit.run("review_create", review(task, account))).toMatchObject({ skipped: "outcome unknown; read the current state" });
+    await kit.run("review_create", review(second, account));
+    kit.checked();
+  });
+
+  it.each([
+    ["fails", walletError("not_found")],
+    ["has no task", walletOk({})],
+  ])("sends nothing when the task read %s", async (_why, result) => {
+    const kit = await openWallet([[["task", "get", "--", task], result]]);
+    expect(await kit.run("review_create", review(task, account))).toEqual({ refused: expect.stringContaining("Nothing was sent") });
+    expect((await kit.policy.snapshot()).actions).toEqual({});
+    kit.checked();
+  });
+
+  it("records a call that the fake does not expect", async () => {
+    const kit = await openWallet([]);
+    await kit.policy.read(["me"]);
+    expect(() => kit.checked()).toThrow();
   });
 });
