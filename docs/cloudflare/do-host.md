@@ -36,7 +36,7 @@ Binary `media:` files currently come only from approved MCP tools, and this host
 | Reserved | Health passed, then the request fails, answers non-2xx or is unreadable | `uncertain`, spent, never replayed | `container.test.ts` "is uncertain when" |
 | Reserved | The CLI cannot reach TaskFast (`network`, exit 6) | `uncertain`, spent, never replayed | `container.test.ts`; [`cli/parity.mjs` spike](https://github.com/Akuja-Inc/taskfast-agent-starter/blob/480876d/spikes/cloudflare/cli/parity.mjs) |
 | Reserved | The CLI refuses before a send (`validation`, exit 7) | `failed`; policy releases it | `container.test.ts`, `host.test.ts` |
-| Reserved | The refusal reports money already sent (`partial.operation` is `fee_transfer` or `escrow_open`) | `uncertain`, spent | `test/fee-retry.test.ts`, `src/core/policy.test.ts` |
+| Reserved | The refusal says money was sent or may have been sent (`partial.operation` is `fee_transfer` or `escrow_open`) | `uncertain`; the amount stays counted against the spending limit, which is not proof of payment | `test/fee-retry.test.ts`, `src/core/policy.test.ts` |
 | Open | Session fails | Stopped with the reason; the next request reopens | `host.ts` (`closed` handler) |
 | Evicted between reservation and dispatch | Next instance opens | `policy.initialize` turns `reserved` into `uncertain`, counted as spent, never re-sent | core policy tests; a deployed eviction has not run |
 | Evicted mid-turn | Next instance opens | The conversation resumes from Pi's store; the alarm runs the next check | [`restart-proof.mjs` spike](https://github.com/Akuja-Inc/taskfast-agent-starter/blob/480876d/spikes/cloudflare/restart-proof.mjs) |
