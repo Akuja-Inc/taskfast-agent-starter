@@ -389,7 +389,6 @@ Core modules:
 - `money.ts`: server-derived amounts (`moneyPreflight`), UTC-day accounting and the guarded ledger transitions `reserve`, `recheck` and `settle`, which throw on an action in the wrong status; limits stay inside the module.
 - `cli.ts`: one TaskFast child per command, agent config, `--env` first and only `PATH`, `HOME`, `TASKFAST_CONFIG` in its environment. Writes explicitly supplied artifact bytes through the shared safe writer before spawning. Classifies outcomes as `ok`, `failed` or `uncertain`.
 - `event.ts`, `listener.ts`: event validation, and the host-owned stream lifecycle: version check, acknowledgement, restart with backoff, typed stream status, and the durable `.taskfast/dead-letter.jsonl` writer and cached reader. Repeatedly failing events are recorded there before acknowledgement; failed admission is not acknowledged.
-- `rng.ts`: seeded PRNG.
 
 ## Choosing a model
 
