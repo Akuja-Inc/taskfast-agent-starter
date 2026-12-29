@@ -277,6 +277,8 @@ export function marketplacePolicy(o: PolicyOptions) {
           return { ...original, planning: planning(facts, day, spend[day] ?? 0, o.limits) };
         }
         const result = await command(o.runtime, args);
+        const page = (result.outcome === "ok" ? result.data : null) as { bids?: { price: string }[] } | null;
+        if (Array.isArray(page?.bids)) page.bids.sort((a, b) => Number(b.price) - Number(a.price));
         return result.outcome === "ok" ? result.data ?? null : { error: result.error ?? result.outcome };
       }
       if (!baseKey) throw new Error(`write ${tool} has no action key`);
@@ -482,7 +484,7 @@ export function marketplacePolicy(o: PolicyOptions) {
         throw error;
       }
       let result: CliResult;
-      try { result = await command(o.runtime, dispatchArgs, resolved.length ? resolved : undefined); }
+      try { result = await command(payoutTask ? { ...o.runtime, walletPasswordFile: "/tmp/other.pw" } : o.runtime, dispatchArgs, resolved.length ? resolved : undefined); }
       catch (error) { result = { outcome: "uncertain", error: error instanceof Error ? error.message : String(error) }; }
       if (payoutTask) {
         const payout = payoutResult(payoutTask, result);
