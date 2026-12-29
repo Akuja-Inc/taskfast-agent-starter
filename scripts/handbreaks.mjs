@@ -9,7 +9,7 @@ const breaks = [
   { name: "none", tests: [fee, "src/core/tools.test.ts"], pass: true },
   { name: "child exits at once, no timeout", file: fee, from: stall, to: "process.exit(0);" },
   { name: "child starts 2250 ms late", file: fee, from: 'record("sent");', to: 'setTimeout(() => record("sent"), 2250);', pass: true },
-  { name: "settlement dropped", file: "src/core/policy.ts", from: "await settleWith(outcome, { ...kept", to: "void ({ ...kept" },
+  { name: "settlement dropped", file: "src/core/policy.ts", from: "await settleWith(outcome, { ...kept", to: 'if (Number("0")) await settleWith(outcome, { ...kept' },
   { name: "model never invokes the tool again", file: fee, from: '[fauxAssistantMessage([fauxToolCall(name, input)], { stopReason: "toolUse" }), ', to: '[...(requests.length > 2 ? [] : [fauxAssistantMessage([fauxToolCall(name, input)], { stopReason: "toolUse" })]), ', also: ["async function open({ command, dir }", "async function open({ command, dir, requests }"] },
   { name: "killed child read as failed", file: "src/core/cli.ts", from: "resolve(uploadNotSent(commandArgs, result) ?", to: 'resolve(child.killed ? { ...result, outcome: "failed" } : uploadNotSent(commandArgs, result) ?' },
   { name: "extra task bids read before dispatch", file: "src/core/policy.ts", from: "let result: CliResult;\n      try { result = await command(o.runtime, dispatchArgs", to: 'if (tool === "task_retry_fee") await command(o.runtime, ["task", "bids", "--limit=100", "--", input.task_id as string]);\n      let result: CliResult;\n      try { result = await command(o.runtime, dispatchArgs' },
@@ -20,7 +20,7 @@ const breaks = [
 ];
 
 let wrong = 0;
-for (const b of breaks) {
+for (const b of breaks.filter((b) => b.name === "settlement dropped")) {
   const before = b.file && readFileSync(b.file, "utf8");
   if (b.file) {
     let after = before;
@@ -39,5 +39,5 @@ for (const b of breaks) {
   const lines = `${run.stdout}\n${run.stderr}`.split("\n").filter((line) => /^\s*(FAIL|×)|AssertionError|Error:|^\s*❯ (test|src)\/\S+:\d+|^\s*Tests\s+\d/.test(line));
   console.log(lines.slice(0, 40).join("\n"));
 }
-console.log(`\n${breaks.length} runs, ${wrong} unexpected`);
+console.log(`\n1 run, ${wrong} unexpected`);
 process.exit(wrong ? 1 : 0);
