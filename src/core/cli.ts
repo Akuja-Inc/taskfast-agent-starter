@@ -123,10 +123,10 @@ export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], 
   catch (error) { return Promise.resolve({ outcome: "failed", error: `could not write the artifact files: ${error instanceof Error ? error.message : String(error)}` }); }
   const env = rt.env;
   return new Promise((resolve) => {
-    const child = execFile(taskfastBin(), ["--env", env, ...commandArgs], { env: cliEnv(rt), cwd: process.cwd(), timeout: timeoutMs, maxBuffer: 8 << 20 }, (err, stdout, stderr) => {
+    const child = execFile(taskfastBin(), ["--env", env, ...commandArgs], { env: cliEnv(rt), cwd: agentDirectory(rt), timeout: timeoutMs, maxBuffer: 8 << 20 }, (err, stdout, stderr) => {
       const code = err ? err.code : 0;
       const exitCode = typeof code === "number" && !child.killed && !err?.killed && !err?.signal ? code : undefined;
-      const result: CliResult = err?.killed ? { outcome: "failed" } : cliOutcome(stdout, err?.message, stderr, { env, args: commandArgs, exitCode });
+      const result = cliOutcome(stdout, err?.message, stderr, { env, args: commandArgs, exitCode });
       resolve(uploadNotSent(commandArgs, result) ? { ...result, notSent: true } : result);
     });
   });
