@@ -216,6 +216,67 @@ describe("AGENTS.md Pi owns conversation", () => {
     expect(broken(present, call)).toEqual({ result: present });
   });
 
+  it.each([
+    ["task_list", "tasks"], ["discover", "tasks"], ["task_bids", "bids"], ["bid_list", "bids"],
+    ["artifact_list", "artifacts"], ["task_files", "files"], ["message_list", "messages"],
+    ["message_conversations", "conversations", "conversations"], ["agent_list", "agents"],
+    ["payment_list", "payments"], ["review_list", "reviews"],
+  ])("only counts usable pages from %s", (name, collection, inner?: string) => {
+    const call: Call = [name];
+    const body = (values: Record<string, Json>): Json => ({
+      task_id: task, ...(inner ? { [collection]: values } : values),
+    });
+    const key = inner ?? collection;
+    const empty = body({ [key]: [] });
+    const row = body({ [key]: [{ id: task, title: "A row" }] });
+    for (const valid of [empty, row]) {
+      const same = compare();
+      for (let i = 0; i < 3; i++) expect(same(valid, call).terminate).toBeUndefined();
+      expect(same(valid, call).terminate).toBe(true);
+    }
+    const invalidRows: Json[] = [{ title: "A row" }, { id: 20, title: "A row" }, { id: "", title: "A row" }];
+    for (const missing of [body({}), ...invalidRows.map((row) => body({ [key]: [row] }))]) {
+      const observe = compare();
+      for (let i = 0; i < 3; i++) observe(row, call);
+      for (let i = 0; i < 4; i++) expect(observe(missing, call)).toEqual({ result: missing });
+      expect(observe(row, call)).toEqual({ result: row });
+    }
+  });
+
+  it("does not count an unsupported read even when its response is stable", () => {
+    const config = { config: { submission_fee: "3.00" } };
+    const observe = compare();
+    for (let i = 0; i < 5; i++) expect(observe(config, ["platform_config"])).toEqual({ result: config });
+  });
+
+  it.each(["stable", "cash changed", "wallet changed"] as const)("ignores only the wallet check timestamp (%s)", async (change) => {
+    const kit = await open({ now: () => new Date(fixedTime), spec: capped });
+    const postedPage = [...posted, "--limit=100"], walletArgs = ["wallet", "balance"];
+    kit.respond(postedPage, () => ok({ kind: "posted", tasks: [], meta: { has_more: false, total_count: 0 } }));
+    const balances: Json[] = [];
+    kit.respond(walletArgs, () => {
+      const balance = {
+        chain: "tempo", currency: "USDC", available_balance: change === "cash changed" && balances.length >= 3 ? "0xb71b00" : "0x989680",
+        wallet_address: `0x${(change === "wallet changed" && balances.length >= 3 ? "2" : "1").repeat(40)}`,
+        checked_at: new Date(fixedTime + balances.length * 1000).toISOString(),
+      };
+      balances.push(balance);
+      return ok({ balance });
+    });
+    kit.faux.setResponses([...repeat(8, ["wallet_balance"]), end()]);
+    await message(kit.agent);
+    await settle(kit.agent);
+    const reads = change === "stable" ? 4 : 7;
+    expect(kit.unexpected).toEqual([]);
+    expect(kit.calls).toEqual([["me"], ...Array.from({ length: reads }, () => [postedPage, walletArgs]).flat()]);
+    expect(requestCount(kit)).toBe(reads);
+    const results = (await toolResults(kit.agent)).map((text) => JSON.parse(text));
+    expect(results.map((reply) => reply.balance)).toEqual(balances);
+    expect(results.map((reply) => reply.planning.freeNowUsd)).toEqual(Array(reads).fill("4"));
+    if (change !== "stable") expect(results[3].read_loop).toBeUndefined();
+    expect(results.at(-1).read_loop).toBe(wait);
+  }, 15000);
+
   it("stops when 17 different requests start returning the same results again", async () => {
     const kit = await open();
     const calls = Array.from({ length: 17 }, (_, i): Call => ["task_list", { kind: "posted", limit: i + 1 }]);
@@ -250,6 +311,37 @@ describe("AGENTS.md Pi owns conversation", () => {
     expect(JSON.parse(last!.calls[0]!.result!)).toEqual({ ...data, read_loop: wait });
   }, 15000);
 
+  it.each(["single", "batch", "mixed"] as const)("shows the reason after Pi truncates a large %s reply", async (mode) => {
+    const kit = await open();
+    const bids: Call = ["task_bids", { task_id: task }];
+    const args = ["task", "bids", "--", task];
+    const data = { task_id: task, bids: Array.from({ length: 25 }, (_, i) => ({ id: `bid-${i}`, pitch: "abc".repeat(1000) })) };
+    expect(Buffer.byteLength(JSON.stringify(data))).toBeGreaterThan(50 * 1024);
+    kit.respond(args, () => ok(data));
+    const rounds = mode === "batch" ? [round(bids, bids), round(bids, bids)] : [
+      ...repeat(3, bids), mode === "mixed" ? round(bids, ["remember", { note: "One more action" }]) : round(bids),
+    ];
+    kit.faux.setResponses([...rounds, end()]);
+    await message(kit.agent);
+    await settle(kit.agent);
+    expect(kit.unexpected).toEqual([]);
+    expect(kit.calls).toEqual([["me"], args, args, args, args]);
+    expect(requestCount(kit)).toBe(rounds.length + Number(mode === "mixed"));
+    const reason = mode === "single" ? wait : "No change. If every call in this round is unchanged, wait for an event or check-in.";
+    const stored = (await toolResults(kit.agent)).filter((part) => part.startsWith("{") && part.includes('"bids"')).at(-1)!;
+    expect(Buffer.byteLength(stored)).toBeLessThanOrEqual(50 * 1024);
+    expect(stored).toContain(`{"read_loop":${JSON.stringify(reason)},`);
+    const last = buildTimeline(await kit.agent.transcript(120))[0]!.replies[rounds.length - 1]!;
+    const shown = last.calls.filter((call) => call.name === "task_bids");
+    expect(shown).toHaveLength(mode === "batch" ? 2 : 1);
+    for (const call of shown) {
+      expect(call).toMatchObject({ outcome: "ok", comparable: false });
+      expect(call.result).toContain(reason);
+      if (mode === "mixed") expect(call.result).not.toContain(wait);
+    }
+    if (mode === "mixed") expect((await kit.agent.status()).memory).toEqual(["One more action"]);
+  }, 15000);
+
   it("isolates overlapping runs and starts cold on reopen", async () => {
     const kit = await open();
     const arrived = hold(), finish = hold();
@@ -258,7 +350,7 @@ describe("AGENTS.md Pi owns conversation", () => {
       if (++reads === 4) { arrived.release(); await finish.held; }
       return ok(page);
     });
-    kit.faux.setResponses([...repeat(4, list), ...repeat(4, list)]);
+    kit.faux.setResponses([...repeat(4, list), ...repeat(4, list), end()]);
     await message(kit.agent, "Run A");
     try {
       await arrived.held;
@@ -270,6 +362,7 @@ describe("AGENTS.md Pi owns conversation", () => {
     } finally { finish.release(); }
     await settle(kit.agent);
     expect(await toolResults(kit.agent)).toHaveLength(4);
+    expect(requestCount(kit)).toBe(8);
 
     const steering = hold(), placed = hold();
     kit.respond(posted, async () => {
@@ -443,14 +536,16 @@ describe("AGENTS.md Only a refusal is retried", () => {
     expect(other.unexpected).toEqual([]);
   }, 15000);
 
-  it.each(["unrelated", "declined", "same task"] as const)("does not bypass the stop for %s polling after bond_pending", async (mode) => {
+  it.each(["unrelated", "another task", "declined", "same task"] as const)("does not bypass the stop for %s polling after bond_pending", async (mode) => {
     const kit = await open({ now: () => new Date(fixedTime), spec: capped });
     const decline: Call = ["task_refuse", { task_id: task }];
     const declineArgs = ["task", "refuse", "--", task];
     kit.respond(claimArgs, () => refusedClaim("validation [bond_pending]: claim refused: bond_pending"));
     kit.respond(declineArgs, () => ok({ status: "refused" }));
-    const polling = mode === "unrelated" ? list : detail;
-    const args = polling === list ? posted : get;
+    const getB = ["task", "get", "--", agentId];
+    kit.respond(getB, () => ok({ task: { ...knownTask, id: agentId } }));
+    const polling: Call = mode === "unrelated" ? list : mode === "another task" ? ["task_get", { task_id: agentId }] : detail;
+    const args = mode === "unrelated" ? posted : mode === "another task" ? getB : get;
     const calls = mode === "same task" ? 9 : 4;
     kit.faux.setResponses([round(claim), ...(mode === "declined" ? [round(decline)] : []), ...repeat(10, polling), end()]);
     await message(kit.agent);
@@ -458,6 +553,30 @@ describe("AGENTS.md Only a refusal is retried", () => {
     expect(kit.unexpected).toEqual([]);
     expect(kit.calls).toEqual([["me"], claimArgs, ...(mode === "declined" ? [declineArgs] : []), ...Array.from({ length: calls }, () => args)]);
     if (mode === "declined") expect((await kit.agent.status()).actions[`refuse:${task}`]).toMatchObject({ status: "done" });
+  }, 15000);
+
+  it.each(["refused claim", "pending claim", "successful decline"] as const)("preserves the first task's grace after a second task's %s", async (mode) => {
+    const kit = await open({ now: () => new Date(fixedTime), spec: capped });
+    const secondClaim: Call = ["task_claim", { task_id: agentId }];
+    const decline: Call = ["task_refuse", { task_id: agentId }];
+    const claimB = ["task", "claim", "--", agentId], declineB = ["task", "refuse", "--", agentId];
+    const pending = refusedClaim("validation [bond_pending]: claim refused: bond_pending");
+    let claims = 0;
+    kit.respond(claimArgs, () => ++claims === 1 ? pending : ok({ status: "in_progress" }));
+    kit.respond(claimB, () => mode === "refused claim" ? refusedClaim("validation [not_assigned]: not your job") : pending);
+    kit.respond(declineB, () => ok({ status: "refused" }));
+    kit.faux.setResponses([
+      round(claim), round(detail), round(secondClaim), ...(mode === "successful decline" ? [round(decline)] : []),
+      ...repeat(4, detail), round(claim), end(), end(),
+    ]);
+    await message(kit.agent);
+    await settle(kit.agent);
+    expect(kit.unexpected).toEqual([]);
+    expect(kit.calls).toEqual([["me"], claimArgs, get, claimB, ...(mode === "successful decline" ? [declineB] : []), get, get, get, get, claimArgs]);
+    const actions = (await kit.agent.status()).actions;
+    expect(actions[`claim:${task}`]).toMatchObject({ status: "done" });
+    expect(actions[`claim:${agentId}`]).toMatchObject({ status: "failed" });
+    if (mode === "successful decline") expect(actions[`refuse:${agentId}`]).toMatchObject({ status: "done" });
   }, 15000);
 
   it("keeps the claim grace when turning down the task had an unknown outcome", async () => {

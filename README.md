@@ -104,7 +104,7 @@ A missing, malformed or unpinned TaskFast config is skipped, never assumed to be
 
 ### When work has not changed
 
-The kit reads fresh marketplace data on every call. In one turn, the first read sets a baseline. After three consecutive unchanged repeats, Pi ends the turn if every call in the last tool round agrees. The tool result says why it stopped. A new request or changed data breaks the streak. Host check-in reads and the reads that check a payment, stake or signature do not count. After a `bond_pending` claim refusal, up to five `task_get` calls for that task do not count. Unrelated reads still count. The exception ends if the agent turns down the task.
+The kit reads fresh marketplace data on every call. In one turn, the first read sets a baseline. After three consecutive unchanged repeats, Pi ends the turn if every call in the last tool round agrees. The tool result starts with the reason so it stays visible even when a large reply is cut short. Only identified tasks, valid list pages, and wallet replies with known room count. A new request or changed data breaks the streak. Host check-in reads and the reads that check a payment, stake or signature do not count. After a `bond_pending` claim refusal, up to five `task_get` calls for that task do not count. Each pending task has its own allowance. Unrelated reads still count. The exception ends if the agent turns down the task.
 
 A later event can wake the job conversation. Examples from the kit's routing rules:
 

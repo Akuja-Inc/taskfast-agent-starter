@@ -8,6 +8,13 @@ const CLAIM_READS = 5;
 const WARN = "No change. Act on what you know or wait for an event or check-in.";
 const WAIT = "No change. Waiting for an event or check-in.";
 const BATCH = "No change. If every call in this round is unchanged, wait for an event or check-in.";
+const COLLECTIONS = new Map<string, readonly string[]>([
+  ["task_list", ["tasks"]], ["discover", ["tasks"]],
+  ["task_bids", ["bids"]], ["bid_list", ["bids"]],
+  ["artifact_list", ["artifacts"]], ["task_files", ["files"]],
+  ["message_list", ["messages"]], ["message_conversations", ["conversations", "conversations"]],
+  ["agent_list", ["agents"]], ["payment_list", ["payments"]], ["review_list", ["reviews"]],
+]);
 
 type Body = Record<string, Json>;
 type Loop = {
@@ -16,7 +23,7 @@ type Loop = {
   recent: Map<string, string>;
   streak: number;
   round: { number: number; size: number; seen: number; start: number };
-  pending?: { task: string; left: number };
+  pending: Map<string, number>;
 };
 
 const object = (value: Json | undefined): Body | undefined =>
@@ -30,20 +37,31 @@ function canonical(value: Json): string {
 }
 
 const hasError = (body: Body) => "error" in body || "failed" in body || "refused" in body || "uncertain" in body;
-const rows = (value: Json | undefined): boolean => Array.isArray(value) && value.every((row) => object(row) !== undefined);
+const hasId = (value: Json | undefined): boolean => {
+  const id = object(value)?.id;
+  return typeof id === "string" && id.trim() !== "";
+};
 
 function fingerprint(name: string, body: Body): string | undefined {
-  if (Object.keys(body).length === 0 || hasError(body)) return;
-  if ((name === "task_list" || name === "discover") && !rows(body.tasks)) return;
-  if ((name === "task_bids" || name === "bid_list") && !rows(body.bids)) return;
-  if (name === "task_get" && typeof object(body.task)?.id !== "string") return;
-  if (name === "wallet_balance") {
+  if (hasError(body)) return;
+  const path = COLLECTIONS.get(name);
+  if (path) {
+    let rows: Json | undefined = body;
+    for (const key of path) rows = object(rows)?.[key];
+    if (!Array.isArray(rows) || !rows.every(hasId)) return;
+    if (name === "task_list") body = { ...body, tasks: rows.map(canonical).sort() };
+  } else if (name === "task_get") {
+    if (!hasId(body.task)) return;
+  } else if (name === "wallet_balance") {
     const free = object(body.planning)?.freeNowUsd;
     if (typeof free !== "string" || free === "unknown") return;
-  }
-  const comparable = name === "task_list" && Array.isArray(body.tasks)
-    ? { ...body, tasks: body.tasks.map(canonical).sort() } : body;
-  return createHash("sha256").update(canonical(comparable)).digest("hex");
+    const balance = object(body.balance);
+    if (balance) {
+      const { checked_at, ...facts } = balance;
+      body = { ...body, balance: facts };
+    }
+  } else return;
+  return createHash("sha256").update(canonical(body)).digest("hex");
 }
 
 export function openReadLoop() {
@@ -63,7 +81,7 @@ export function openReadLoop() {
       let loop = runs.get(id);
       runs.delete(id);
       if (!loop || loop.first !== first || loop.input !== input) {
-        loop = { first, input, recent: new Map(), streak: 0, round: { number: run.turns, size, seen: 0, start: 0 } };
+        loop = { first, input, recent: new Map(), pending: new Map(), streak: 0, round: { number: run.turns, size, seen: 0, start: 0 } };
       }
       runs.set(id, loop);
       if (runs.size > RUNNING.max) runs.delete(runs.keys().next().value!);
@@ -75,14 +93,15 @@ export function openReadLoop() {
       const body = object(result);
       if (name === "task_claim" && task) {
         if (typeof body?.failed === "string" && body.failed.startsWith("validation: validation [bond_pending]: ")) {
-          if (loop.pending?.task !== task) loop.pending = { task, left: CLAIM_READS };
-        } else delete loop.pending;
-      } else if (name === "task_refuse" && loop.pending?.task === task && (!body || (!hasError(body) && !("skipped" in body)))) {
-        delete loop.pending;
+          if (!loop.pending.has(task)) loop.pending.set(task, CLAIM_READS);
+        } else loop.pending.delete(task);
+      } else if (name === "task_refuse" && task && (!body || (!hasError(body) && !("skipped" in body)))) {
+        loop.pending.delete(task);
       }
-      const pending = loop.pending;
-      if (name === "task_get" && pending && pending.left > 0 && request?.at(-1) === pending.task) {
-        pending.left--;
+      const target = name === "task_get" ? request?.at(-1) : undefined;
+      const remaining = target ? loop.pending.get(target) : undefined;
+      if (target && remaining) {
+        loop.pending.set(target, remaining - 1);
         clear(id);
         return { result };
       }
@@ -95,10 +114,11 @@ export function openReadLoop() {
       const unchanged = loop.recent.get(key) === digest;
       loop.recent.set(key, digest);
       loop.streak = unchanged ? loop.streak + 1 : 0;
-      if (unchanged && loop.round.start + size >= REPEATS) {
-        return { result: { ...body, read_loop: size === 1 ? WAIT : BATCH }, terminate: true };
-      }
-      return { result: loop.streak >= REPEATS - 1 ? { ...body, read_loop: WARN } : result };
+      const terminate = unchanged && loop.round.start + size >= REPEATS;
+      if (!terminate && loop.streak < REPEATS - 1) return { result };
+      const read_loop = terminate ? (size === 1 ? WAIT : BATCH) : WARN;
+      const { read_loop: _, ...fresh } = body;
+      return { result: { read_loop, ...fresh }, ...(terminate ? { terminate: true as const } : {}) };
     },
   };
 }
