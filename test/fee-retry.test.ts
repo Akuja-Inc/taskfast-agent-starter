@@ -1,6 +1,8 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, expect, it, vi } from "vitest";
@@ -48,29 +50,34 @@ const accepted: CliResult = { outcome: "ok", data: { accepted: true } };
 const ok = (data: NonNullable<CliResult["data"]>): CliResult => ({ outcome: "ok", data });
 const retryFee = ["fee", "retry", "--", task];
 const signEscrow = ["escrow", "sign", "--", bid];
+const me = ["me"];
+const config = ["platform", "config"];
+const bids = ["task", "bids", "--limit=100", "--", task];
+// The tool reply for a write whose earlier outcome is unknown.
+const held = { skipped: "outcome unknown; read the current state", at: expect.any(String) };
 const posting = (title: string) => ["post", `--title=${title}`, `--description=${post.description}`, `--budget=${post.budget}`, `--pickup-deadline-hours=${post.pickup_deadline_hours}`, "--yes"];
 
-// Answers only the whole requests the kit may send: runtime, argv and no files.
+// Answers only the whole requests the kit may send: runtime, argv and no files. Each case compares
+// `requests` with its own list, so an answered read that the case does not expect fails it too.
 function marketplace(writable: string[][], answer: (args: string[]) => CliResult | Promise<CliResult> = () => accepted, dir = folder()) {
   const reads: [string[], CliResult][] = [
-    [["me"], ok({ profile: { id: "33333333-3333-4333-8333-333333333333" } })],
-    [["platform", "config"], ok({ config: { submission_fee: "3.00" } })],
-    [["task", "bids", "--limit=100", "--", task], ok({ bids: [{ id: bid, price: "2.00" }] })],
+    [me, ok({ profile: { id: "33333333-3333-4333-8333-333333333333" } })],
+    [config, ok({ config: { submission_fee: "3.00" } })],
+    [bids, ok({ bids: [{ id: bid, price: "2.00" }] })],
   ];
-  const writes: string[][] = [];
+  const requests: string[][] = [];
   const command: Command = async (runtime, args, files): Promise<CliResult> => {
     const request = JSON.stringify([runtime, args, files ?? null]);
     const is = (argv: string[]) => request === JSON.stringify([{ env: "staging", configPath: join(dir, "config.json") }, argv, null]);
     const read = reads.find(([argv]) => is(argv));
-    if (read) return read[1];
-    if (!writable.some(is)) {
+    if (!read && !writable.some(is)) {
       unexpected.push({ runtime, args, files });
       return { outcome: "failed", error: "validation: unexpected request" };
     }
-    writes.push(args);
-    return answer(args);
+    requests.push(args);
+    return read ? read[1] : answer(args);
   };
-  return { dir, writes, command };
+  return { dir, requests, command };
 }
 async function open({ command, dir }: ReturnType<typeof marketplace>) {
   const faux = fauxProvider({ models: [{ id: "test" }] });
@@ -79,10 +86,14 @@ async function open({ command, dir }: ReturnType<typeof marketplace>) {
   const spec = { ...parseAgentSpec(example("brisk-poster")), model: "faux:test", limits: { dailyUsd: 20, perJobUsd: 4 } };
   const agent = await openMarketplaceAgent({ storePath: join(dir, "state.sqlite"), spec, runtime: { env: "staging", configPath: join(dir, "config.json") }, models, command });
   opened.push(agent);
+  const replies = async () => (await agent.transcript(100)).flatMap((message) => message.role === "toolResult" ? message.content.flatMap((part) => part.type === "text" ? [JSON.parse(part.text) as unknown] : []) : []);
+  // Submits the call itself: a check-in does not open while an earlier one waits on its owner.
   const call = async (name: string, input: Record<string, string | number>) => {
+    const before = (await replies()).length;
     faux.setResponses([fauxAssistantMessage([fauxToolCall(name, input)], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
-    await agent.ping();
+    await agent.conversation.submit({ type: "input", content: `Call ${name}.` }, BACKGROUND_CONTEXT);
     await agent.waitForIdle();
+    return (await replies()).slice(before);
   };
   const action = async (key: string) => (await agent.status()).actions[key];
   const spent = async () => Object.values((await agent.status()).spend).reduce((sum, amount) => sum + amount, 0);
@@ -119,7 +130,7 @@ it("ledger (AGENTS.md, Only a refusal is retried): releases the fee and allows a
   expect(await kit.action(`retry-fee:${task}`)).toMatchObject({ status: "failed" });
   expect(await kit.spent()).toBe(0);
   await kit.call("task_retry_fee", { task_id: task });
-  expect(market.writes).toHaveLength(2);
+  expect(market.requests).toEqual([me, config, retryFee, config, retryFee]);
   expect(await kit.action(`retry-fee:${task}`)).toMatchObject({ status: "done" });
   expect(await kit.spent()).toBe(3);
 });
@@ -129,10 +140,12 @@ it("ledger (AGENTS.md, Only a refusal is retried): keeps a fee retry uncertain, 
     const market = marketplace([retryFee], () => refusal(code, sentFee));
     const kit = await open(market);
     await kit.call("task_retry_fee", { task_id: task });
+    expect(await kit.action(`retry-fee:${task}`), code).toMatchObject({ status: "uncertain", amount: 3 });
+    expect(await kit.spent(), code).toBe(3);
     await kit.agent.close();
     const reopened = await open(market);
-    await reopened.call("task_retry_fee", { task_id: task });
-    expect(market.writes, code).toHaveLength(1);
+    expect(await reopened.call("task_retry_fee", { task_id: task }), code).toEqual([held]);
+    expect(market.requests, code).toEqual([me, config, retryFee, me]);
     expect(await reopened.action(`retry-fee:${task}`), code).toMatchObject({ status: "uncertain", amount: 3 });
     expect(await reopened.spent(), code).toBe(3);
   }
@@ -148,7 +161,8 @@ it("ledger (AGENTS.md, Only a refusal is retried): retries a task whose stored r
   const reopened = await open(after);
   await reopened.call("task_retry_fee", { task_id: task });
   await reopened.call("task_retry_fee", { task_id: task });
-  expect(after.writes).toEqual([retryFee]);
+  expect(before.requests).toEqual([me, config, retryFee]);
+  expect(after.requests).toEqual([me, config, retryFee]);
   expect(await reopened.action(`retry-fee:${task}`)).toMatchObject({ status: "done" });
   expect(await reopened.spent()).toBe(3);
 });
@@ -159,27 +173,36 @@ it("ledger (AGENTS.md, Only a refusal is retried): keeps a post uncertain and sp
   const kit = await open(market);
   await kit.call("post_task", post);
   await kit.call("post_task", post);
-  expect(market.writes).toHaveLength(1);
+  expect(market.requests).toEqual([me, config, posting(post.title)]);
   expect(Object.values((await kit.agent.status()).actions)).toMatchObject([{ status: "uncertain", amount: 3 }]);
   expect(await kit.spent()).toBe(3);
   await kit.call("post_task", other);
   expect(await kit.spent()).toBe(3);
   await kit.call("post_task", other);
-  expect(market.writes).toHaveLength(3);
+  expect(market.requests).toEqual([me, config, posting(post.title), config, posting(other.title), config, posting(other.title)]);
 });
 
 it("Container (AGENTS.md, Only the commands signs() names get the wallet): sends fee retry with the wallet, and refuses it before sending when no wallet is set", async () => {
   const wallet = { keystore: "{\"version\":3}", password: "correct horse battery" };
   const sent: ContainerCall[] = [];
+  const request: ContainerCall = { args: ["--env", "staging", "fee", "retry", "--", task], config: "{}", ...wallet };
   const container = (withWallet: boolean) => containerCommand({
     secrets: () => ({ config: "{}", ...(withWallet ? { wallet } : {}) }),
     ready: async () => true,
-    call: async (body) => { sent.push(body); return Response.json({ stdout: JSON.stringify({ ok: true, data: {} }), stderr: "" }); },
+    call: async (body) => {
+      sent.push(body);
+      // The whole body: another config or any file is refused.
+      if (!isDeepStrictEqual(body, request)) {
+        unexpected.push(body);
+        return new Response(null, { status: 400 });
+      }
+      return Response.json({ stdout: JSON.stringify({ ok: true, data: {} }), stderr: "" });
+    },
   });
   const runtime = { env: "staging" as const, configPath: "/bundle/agent/.taskfast/config.json" };
   const args = TOOLS.task_retry_fee!.args({ task_id: task });
   expect((await container(true)(runtime, args)).outcome).toBe("ok");
-  expect(sent).toMatchObject([{ args: ["--env", "staging", "fee", "retry", "--", task], ...wallet }]);
+  expect(sent).toEqual([request]);
   expect(valid(sent[0])).toBe(true);
   const refused = await container(false)(runtime, args);
   expect(refused).toMatchObject({ outcome: "failed", error: expect.stringMatching(/^keystore:/) });
@@ -198,17 +221,24 @@ it("skills (AGENTS.md, One table says what a tool runs): maps taskfast fee retry
 
 it("ledger (AGENTS.md, Only a refusal is retried): keeps a fee retry stopped by the command timeout spent and never sends it again, across a reopen", async () => {
   const sends = join(folder(), "sends");
-  // Records that it reached the send, then stays silent for a minute: only the command timeout ends it sooner.
-  const runtime = stubCli(`require("node:fs").appendFileSync(${JSON.stringify(sends)}, "sent\\n"); setTimeout(() => process.stdout.write('{"ok":true,"data":{}}'), 60000);`);
-  const market = marketplace([retryFee], (args) => runCli(runtime, args, [], 2000));
+  // Records the send, then stays silent for a minute. The command timeout stops it with SIGTERM,
+  // which the child records before it dies of it.
+  const runtime = stubCli(`const record = (line) => require("node:fs").appendFileSync(${JSON.stringify(sends)}, line + "\\n");
+process.once("SIGTERM", () => { record("timed out"); process.kill(process.pid, "SIGTERM"); });
+record("sent");
+setTimeout(() => process.stdout.write('{"ok":true,"data":{}}'), 60000);`);
+  // Long enough for a slow Node start to reach the send.
+  const market = marketplace([retryFee], (args) => runCli(runtime, args, [], 5000));
   const kit = await open(market);
   await kit.call("task_retry_fee", { task_id: task });
-  expect(readFileSync(sends, "utf8")).toBe("sent\n");
+  expect(readFileSync(sends, "utf8")).toBe("sent\ntimed out\n");
+  expect(await kit.action(`retry-fee:${task}`)).toMatchObject({ status: "uncertain", amount: 3 });
+  expect(await kit.spent()).toBe(3);
   await kit.agent.close();
   const reopened = await open(market);
-  await reopened.call("task_retry_fee", { task_id: task });
-  expect(market.writes).toEqual([retryFee]);
-  expect(readFileSync(sends, "utf8")).toBe("sent\n");
+  expect(await reopened.call("task_retry_fee", { task_id: task })).toEqual([held]);
+  expect(market.requests).toEqual([me, config, retryFee, me]);
+  expect(readFileSync(sends, "utf8")).toBe("sent\ntimed out\n");
   expect(await reopened.action(`retry-fee:${task}`)).toMatchObject({ status: "uncertain", amount: 3 });
   expect(await reopened.spent()).toBe(3);
 }, 30_000);
@@ -222,7 +252,7 @@ it("ledger (AGENTS.md, Only a refusal is retried): still retries an escrow_sign 
   expect(await kit.action(`escrow:${bid}`)).toMatchObject({ status: "failed" });
   expect(await kit.spent()).toBe(0);
   await kit.call("escrow_sign", input);
-  expect(market.writes.map((args) => args.slice(0, 2))).toEqual([["escrow", "sign"], ["escrow", "sign"]]);
+  expect(market.requests).toEqual([me, bids, signEscrow, bids, signEscrow]);
   expect(await kit.action(`escrow:${bid}`)).toMatchObject({ status: "done" });
   expect(await kit.spent()).toBe(2);
 });
