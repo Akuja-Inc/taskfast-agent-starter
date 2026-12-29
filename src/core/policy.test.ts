@@ -697,7 +697,9 @@ it("AGENTS.md reserve before dispatch separates payout renewals by Pi task", asy
   await kit.policy.initialize();
   const peer = await kit.peer();
   const first = runPayout(kit, 81);
-  await dispatch.promise;
+  // A request the fake refuses never dispatches, so also stop on the reply and name the request.
+  await Promise.race([dispatch.promise, first]);
+  expect(unexpected).toEqual([]);
   const dup = runPayout(kit, 81, peer.conversation, payoutTask.toUpperCase());
   expect((await kit.policy.snapshot()).actions[`payout-approval:${payoutTask}:81`]).toMatchObject({ status: "reserved", amount: 0 });
   pending.resolve();
@@ -741,7 +743,8 @@ it("AGENTS.md interrupted payout approval stays uncertain on reopen", async () =
     (await tx.doc(Conversations)).open[String(peer.conversation.id)] = row;
   });
   const interrupted = runPayout(first, 91, peer.conversation).catch(() => undefined);
-  await dispatch.promise;
+  await Promise.race([dispatch.promise, interrupted]);
+  expect(unexpected).toEqual([]);
   expect((await first.policy.snapshot()).actions[payoutKey]).toMatchObject({ status: "reserved", amount: 0 });
   await expect(openAgentStorage(join(first.dir, "state.sqlite"))).rejects.toThrow(/already owned/);
   await first.harness.close(context);
