@@ -664,6 +664,16 @@ const runPayout = (kit: Awaited<ReturnType<typeof open>>, taskId?: number, from 
   tool: "escrow_payout_approval", input: { task_id: taskIdInput }, conversation: from.id, taskId: taskId as TaskId | undefined,
   commit: (change) => from.commit(change, context),
 });
+// The two requests these cases allow, whole: runtime, argv and no files. Anything else is recorded.
+function payoutCli(dir: string, unexpected: unknown[], send: () => CliResult | Promise<CliResult>): Command {
+  return async (runtime, args, files) => {
+    const is = (argv: string[]) => JSON.stringify([runtime, args, files ?? null]) === JSON.stringify([{ env: "staging", configPath: join(dir, "config.json") }, argv, null]);
+    if (is(["me"])) return { outcome: "ok", data: { profile: { id: mine } } };
+    if (is(payoutArgs)) return send();
+    unexpected.push({ runtime, args, files });
+    return { outcome: "failed" };
+  };
+}
 const payoutBarrier = () => {
   let resolve!: () => void;
   const promise = new Promise<void>((done) => { resolve = done; });
@@ -671,19 +681,19 @@ const payoutBarrier = () => {
 };
 
 it("AGENTS.md reserve before dispatch separates payout renewals by Pi task", async () => {
-  const unexpected: string[][] = [];
+  const unexpected: unknown[] = [];
+  const dir = mkdtempSync(join(tmpdir(), "marketplace-policy-"));
   const pending = payoutBarrier();
   const dispatch = payoutBarrier();
   let live = 0, most = 0;
   const clock = { at: DAY1 };
-  const kit = await open({ clock, respond: async (args) => {
-    if (JSON.stringify(args) !== JSON.stringify(payoutArgs)) { unexpected.push(args); return { outcome: "failed" }; }
+  const kit = await open({ dir, clock, command: payoutCli(dir, unexpected, async () => {
     most = Math.max(most, ++live);
     dispatch.resolve();
     await pending.promise;
     live--;
     return savedPayout;
-  } });
+  }) });
   await kit.policy.initialize();
   const peer = await kit.peer();
   const first = runPayout(kit, 81);
@@ -709,16 +719,16 @@ it("AGENTS.md reserve before dispatch separates payout renewals by Pi task", asy
 it("AGENTS.md interrupted payout approval stays uncertain on reopen", async () => {
   const dispatch = payoutBarrier();
   const held = payoutBarrier();
-  const unexpected: string[][] = [];
+  const unexpected: unknown[] = [];
+  const dir = mkdtempSync(join(tmpdir(), "marketplace-policy-"));
   const approveKey = `approve:${payoutTask}`, settleKey = `settle:${payoutTask}`, payoutKey = `payout-approval:${payoutTask}:91`;
   const day = DAY1.slice(0, 10);
   const clock = { at: DAY1 };
-  const first = await open({ clock, respond: async (args) => {
-    if (JSON.stringify(args) !== JSON.stringify(payoutArgs)) unexpected.push(args);
+  const first = await open({ dir, clock, command: payoutCli(dir, unexpected, async () => {
     dispatch.resolve();
     await held.promise;
     return savedPayout;
-  } });
+  }) });
   await first.policy.initialize();
   const peer = await first.peer();
   const row = { kind: "operator" as const, title: "Payout repair", createdAt: DAY1, activityAt: DAY1 };
@@ -737,10 +747,7 @@ it("AGENTS.md interrupted payout approval stays uncertain on reopen", async () =
   await first.harness.close(context);
   held.resolve();
   await interrupted;
-  const again = await open({ dir: first.dir, clock, respond: (args) => {
-    if (JSON.stringify(args) !== JSON.stringify(payoutArgs)) unexpected.push(args);
-    return savedPayout;
-  } });
+  const again = await open({ dir, clock, command: payoutCli(dir, unexpected, () => savedPayout) });
   await again.policy.initialize();
   expect((await again.policy.snapshot()).actions).toEqual({
     [approveKey]: old, [settleKey]: old, [payoutKey]: { ...old, at: new Date(DAY1).toISOString(), status: "uncertain" },

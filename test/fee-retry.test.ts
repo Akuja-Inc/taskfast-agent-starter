@@ -19,11 +19,14 @@ const bid = "22222222-2222-4222-8222-222222222222";
 const hash = `0x${"ab".repeat(32)}`;
 const post = { title: "Edit the guide", description: "Copy edit the short guide.", budget: "10.00", pickup_deadline_hours: 24 };
 const dirs: string[] = [];
+const unexpected: unknown[] = [];
 const opened: MarketplaceAgent[] = [];
 afterEach(async () => {
   vi.unstubAllEnvs();
   await Promise.all(opened.splice(0).map((agent) => agent.close()));
   dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
+  // The code under test catches a thrown error, so a fake records instead and every case checks here.
+  expect(unexpected.splice(0)).toEqual([]);
 });
 
 function folder() {
@@ -42,18 +45,34 @@ const refusal = (code: string, extra: object = {}) => cliOutcome(JSON.stringify(
 const sentFee = { partial: { operation: "fee_transfer", state: "voucher_submit_failed", signed_tx_hash: hash } };
 const accepted: CliResult = { outcome: "ok", data: { accepted: true } };
 
-function marketplace(answer: (args: string[]) => CliResult = () => accepted) {
+const ok = (data: NonNullable<CliResult["data"]>): CliResult => ({ outcome: "ok", data });
+const retryFee = ["fee", "retry", "--", task];
+const signEscrow = ["escrow", "sign", "--", bid];
+const posting = (title: string) => ["post", `--title=${title}`, `--description=${post.description}`, `--budget=${post.budget}`, `--pickup-deadline-hours=${post.pickup_deadline_hours}`, "--yes"];
+
+// Answers only the whole requests the kit may send: runtime, argv and no files.
+function marketplace(writable: string[][], answer: (args: string[]) => CliResult | Promise<CliResult> = () => accepted, dir = folder()) {
+  const reads: [string[], CliResult][] = [
+    [["me"], ok({ profile: { id: "33333333-3333-4333-8333-333333333333" } })],
+    [["platform", "config"], ok({ config: { submission_fee: "3.00" } })],
+    [["task", "bids", "--limit=100", "--", task], ok({ bids: [{ id: bid, price: "2.00" }] })],
+  ];
   const writes: string[][] = [];
-  const command: Command = async (_runtime, args): Promise<CliResult> => {
-    if (args[0] === "me") return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
-    if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
-    if (args[0] === "task" && args[1] === "bids") return { outcome: "ok", data: { bids: [{ id: bid, price: "2.00" }] } };
+  const command: Command = async (runtime, args, files): Promise<CliResult> => {
+    const request = JSON.stringify([runtime, args, files ?? null]);
+    const is = (argv: string[]) => request === JSON.stringify([{ env: "staging", configPath: join(dir, "config.json") }, argv, null]);
+    const read = reads.find(([argv]) => is(argv));
+    if (read) return read[1];
+    if (!writable.some(is)) {
+      unexpected.push({ runtime, args, files });
+      return { outcome: "failed", error: "validation: unexpected request" };
+    }
     writes.push(args);
     return answer(args);
   };
-  return { writes, command };
+  return { dir, writes, command };
 }
-async function open(command: Command, dir = folder()) {
+async function open({ command, dir }: ReturnType<typeof marketplace>) {
   const faux = fauxProvider({ models: [{ id: "test" }] });
   const models = createModels();
   models.setProvider(faux.provider);
@@ -94,8 +113,8 @@ it("wallet (AGENTS.md, One table says what a tool runs and whether it signs): pa
 
 it("ledger (AGENTS.md, Only a refusal is retried): releases the fee and allows a later retry when the server refuses before anything is signed", async () => {
   const answers = [refusal("validation", { message: "validation [retry_not_needed]" }), accepted];
-  const market = marketplace(() => answers.shift()!);
-  const kit = await open(market.command);
+  const market = marketplace([retryFee], () => answers.shift()!);
+  const kit = await open(market);
   await kit.call("task_retry_fee", { task_id: task });
   expect(await kit.action(`retry-fee:${task}`)).toMatchObject({ status: "failed" });
   expect(await kit.spent()).toBe(0);
@@ -107,11 +126,11 @@ it("ledger (AGENTS.md, Only a refusal is retried): releases the fee and allows a
 
 it("ledger (AGENTS.md, Only a refusal is retried): keeps a fee retry uncertain, spent and never repeated when the refusal reports a sent fee transfer, across a reopen", async () => {
   for (const code of ["validation", "rate_limited"]) {
-    const market = marketplace(() => refusal(code, sentFee));
-    const kit = await open(market.command);
+    const market = marketplace([retryFee], () => refusal(code, sentFee));
+    const kit = await open(market);
     await kit.call("task_retry_fee", { task_id: task });
     await kit.agent.close();
-    const reopened = await open(market.command, kit.dir);
+    const reopened = await open(market);
     await reopened.call("task_retry_fee", { task_id: task });
     expect(market.writes, code).toHaveLength(1);
     expect(await reopened.action(`retry-fee:${task}`), code).toMatchObject({ status: "uncertain", amount: 3 });
@@ -120,29 +139,29 @@ it("ledger (AGENTS.md, Only a refusal is retried): keeps a fee retry uncertain, 
 });
 
 it("ledger (AGENTS.md, Only a refusal is retried): retries a task whose stored retry-fee action failed with usage, once, after a reopen", async () => {
-  const before = marketplace(() => refusal("usage"));
-  const kit = await open(before.command);
+  const before = marketplace([retryFee], () => refusal("usage"));
+  const kit = await open(before);
   await kit.call("task_retry_fee", { task_id: task });
   expect(await kit.action(`retry-fee:${task}`)).toMatchObject({ status: "failed" });
   await kit.agent.close();
-  const after = marketplace();
-  const reopened = await open(after.command, kit.dir);
+  const after = marketplace([retryFee], () => accepted, before.dir);
+  const reopened = await open(after);
   await reopened.call("task_retry_fee", { task_id: task });
   await reopened.call("task_retry_fee", { task_id: task });
-  expect(after.writes).toEqual([["fee", "retry", "--", task]]);
+  expect(after.writes).toEqual([retryFee]);
   expect(await reopened.action(`retry-fee:${task}`)).toMatchObject({ status: "done" });
   expect(await reopened.spent()).toBe(3);
 });
 
 it("ledger (AGENTS.md, Only a refusal is retried): keeps a post uncertain and spent when its refusal reports a sent fee transfer, and still retries one that reports none", async () => {
-  const market = marketplace((args) => args.includes(`--title=${post.title}`) ? refusal("validation", sentFee) : refusal("validation"));
-  const kit = await open(market.command);
+  const other = { ...post, title: "Edit the other guide" };
+  const market = marketplace([posting(post.title), posting(other.title)], (args) => args.includes(`--title=${post.title}`) ? refusal("validation", sentFee) : refusal("validation"));
+  const kit = await open(market);
   await kit.call("post_task", post);
   await kit.call("post_task", post);
   expect(market.writes).toHaveLength(1);
   expect(Object.values((await kit.agent.status()).actions)).toMatchObject([{ status: "uncertain", amount: 3 }]);
   expect(await kit.spent()).toBe(3);
-  const other = { ...post, title: "Edit the other guide" };
   await kit.call("post_task", other);
   expect(await kit.spent()).toBe(3);
   await kit.call("post_task", other);
@@ -177,16 +196,27 @@ it("skills (AGENTS.md, One table says what a tool runs): maps taskfast fee retry
   expect(parityProblems(TOOLS, parseSurface(capture.help))).toEqual([]);
 });
 
-it("ledger (AGENTS.md, Only a refusal is retried): records a fee retry stopped by the command timeout as uncertain", async () => {
-  const runtime = stubCli("let left = 50; const tick = () => { if (left--) setTimeout(tick, 100); }; tick();");
-  const result = await runCli(runtime, TOOLS.task_retry_fee!.args({ task_id: task }), [], 200);
-  expect(result.outcome).toBe("uncertain");
-});
+it("ledger (AGENTS.md, Only a refusal is retried): keeps a fee retry stopped by the command timeout spent and never sends it again, across a reopen", async () => {
+  const sends = join(folder(), "sends");
+  // Records that it reached the send, then stays silent for a minute: only the command timeout ends it sooner.
+  const runtime = stubCli(`require("node:fs").appendFileSync(${JSON.stringify(sends)}, "sent\\n"); setTimeout(() => process.stdout.write('{"ok":true,"data":{}}'), 60000);`);
+  const market = marketplace([retryFee], (args) => runCli(runtime, args, [], 2000));
+  const kit = await open(market);
+  await kit.call("task_retry_fee", { task_id: task });
+  expect(readFileSync(sends, "utf8")).toBe("sent\n");
+  await kit.agent.close();
+  const reopened = await open(market);
+  await reopened.call("task_retry_fee", { task_id: task });
+  expect(market.writes).toEqual([retryFee]);
+  expect(readFileSync(sends, "utf8")).toBe("sent\n");
+  expect(await reopened.action(`retry-fee:${task}`)).toMatchObject({ status: "uncertain", amount: 3 });
+  expect(await reopened.spent()).toBe(3);
+}, 30_000);
 
 it("ledger (AGENTS.md, Only a refusal is retried): still retries an escrow_sign whose refusal reports only a token approval", async () => {
   const answers = [refusal("validation", { partial: { operation: "token_approval", state: "open_not_sent", signed_tx_hash: hash } }), accepted];
-  const market = marketplace(() => answers.shift()!);
-  const kit = await open(market.command);
+  const market = marketplace([signEscrow], () => answers.shift()!);
+  const kit = await open(market);
   const input = { task_id: task, bid_id: bid };
   await kit.call("escrow_sign", input);
   expect(await kit.action(`escrow:${bid}`)).toMatchObject({ status: "failed" });

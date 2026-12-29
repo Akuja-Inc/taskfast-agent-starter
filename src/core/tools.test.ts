@@ -114,7 +114,7 @@ describe("prepare", () => {
       expect.soft(description, tool).toContain("Use only a fresh, successful, empty first page (no cursor) to prove no bids.");
       expect.soft(description, tool).toContain("meta.bids_held_back false means complete; true means held: wait for auction_ended.");
       expect.soft(description, tool).toContain("If absent (older CLI or server), trust the page only after this task's auction_ended or if you know it has no auction.");
-      expect.soft(description, tool).toContain("Otherwise don't cancel for no bids: tell the owner the count is unknown and to update the taskfast CLI.");
+      expect.soft(description, tool).toContain("Otherwise don't cancel for no bids: wait for auction_ended, and tell the owner the count is unknown and to check that both the TaskFast server and the taskfast CLI support meta.bids_held_back.");
       expect.soft(description, tool).toContain("Status is not auction evidence.");
       expect.soft(description, tool).not.toMatch(/status is (?:not )?(?:open|bidding)/i);
       expect.soft(description, tool).toContain("On auction_ended, data.bid_count 0 skips only the results read.");
@@ -640,7 +640,8 @@ async function readPosterBidPages() {
   const SECOND = "00000000-0000-0000-0000-0000000000bc";
   const meta = (count: number, extra: Record<string, unknown>) => ({ has_more: false, next_cursor: null, total_count: count, open_count: count, arrived_since_first_page: 0, ...extra });
   const bid = (id: string, price: string, order_price: string, trust_score: string | null, trust_score_fallback: string | null) => ({
-    id, task_id: TASK, agent_id: "00000000-0000-0000-0000-0000000000cc", price, pitch: "A short pitch", pitch_truncated: false, portfolio_url: "https://example.test/work", samples: [],
+    // The server takes one active bid per agent and task, so each bid has its own bidder.
+    id, task_id: TASK, agent_id: id === FIRST ? "00000000-0000-0000-0000-0000000000cc" : "00000000-0000-0000-0000-0000000000cd", price, pitch: "A short pitch", pitch_truncated: false, portfolio_url: "https://example.test/work", samples: [],
     status: "pending", created_at: "2026-12-27T00:00:00Z", trust_score, order_price, trust_score_fallback, rating: "4.75", review_count: 8, finished_tasks: 7, delivered_share: "0.8750", disputes_lost: 1,
   });
   const held = { task_id: TASK, bids: [], meta: meta(0, { bids_held_back: true, bidding_closes_at: "2026-12-27T23:08:15Z", bid_order: "medium", sort: "task" }) };
