@@ -1,6 +1,6 @@
 # Cloudflare spikes for #144
 
-These are the two spikes that #144 asks for before any Durable Object (DO) host code. The code is in `spikes/cloudflare/`, a throwaway package with its own lockfile. It sits outside the kit's build, typecheck and tests. The Pi pins stay exactly 1.2.0.
+These are the two spikes that #144 asks for before any Durable Object (DO) host code. The code was a throwaway package in `spikes/cloudflare/`, outside the kit's build, typecheck and tests. It has been removed. Read it [at commit 480876d](https://github.com/Akuja-Inc/taskfast-agent-starter/blob/480876d/spikes/cloudflare). Paths and repro commands below refer to that commit. The Pi pins stay exactly 1.2.0.
 
 Result: both spikes pass. The CLI pick is **option A, the pinned CLI image in a Container**.
 

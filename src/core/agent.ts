@@ -307,6 +307,17 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       } catch (error) { await release(); throw error; }
       finally { signal.removeEventListener("abort", onAbort); }
     };
+    const editOrder = (index: number, expect: string, o: { revision: number; ready?: () => boolean }, edit: (orders: string[]) => void) => {
+      orderTarget(index, expect, o?.revision);
+      return conversation.commit(async (tx) => {
+        const state = await tx.doc(Operator);
+        if (o.ready && !o.ready()) return "not ready" as const;
+        if (state.orders[index] !== expect || !revisionHolds(state.orderRevision, o.revision)) return "changed" as const;
+        edit(state.orders);
+        state.orderRevision = (state.orderRevision ?? 0) + 1;
+        return "done" as const;
+      }, context);
+    };
     const operator: OperatorControls = {
       state: async () => { const state = (await owner.snapshot(Operator, context)) ?? initialOperator(); return { ...state, orderRevision: state.orderRevision ?? 0 }; },
       setFrozen: async (frozen) => { await conversation.commit(async (tx) => { (await tx.doc(Operator)).frozen = frozen; }, context); },
@@ -332,29 +343,9 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         // breaks keeps a multi-line order from forging extra prompt lines.
         await conversation.commit(async (tx) => { const state = await tx.doc(Operator); state.orders.push(oneLine(order)); state.orderRevision = (state.orderRevision ?? 0) + 1; }, context);
       },
-      removeOrder: async (index, expect, o) => {
-        orderTarget(index, expect, o?.revision);
-        return conversation.commit(async (tx) => {
-          const state = await tx.doc(Operator);
-          if (o.ready && !o.ready()) return "not ready" as const;
-          if (state.orders[index] !== expect || !revisionHolds(state.orderRevision, o.revision)) return "changed" as const;
-          state.orders.splice(index, 1);
-          state.orderRevision = (state.orderRevision ?? 0) + 1;
-          return "done" as const;
-        }, context);
-      },
-      replaceOrder: async (index, expect, order, o) => {
-        orderTarget(index, expect, o?.revision);
-        return conversation.commit(async (tx) => {
-          const state = await tx.doc(Operator);
-          if (o.ready && !o.ready()) return "not ready" as const;
-          if (state.orders[index] !== expect || !revisionHolds(state.orderRevision, o.revision)) return "changed" as const;
-          // One prompt line per order, as addOrder keeps it.
-          state.orders[index] = oneLine(order);
-          state.orderRevision = (state.orderRevision ?? 0) + 1;
-          return "done" as const;
-        }, context);
-      },
+      removeOrder: async (index, expect, o) => editOrder(index, expect, o, (orders) => { orders.splice(index, 1); }),
+      // One prompt line per order, as addOrder keeps it.
+      replaceOrder: async (index, expect, order, o) => editOrder(index, expect, o, (orders) => { orders[index] = oneLine(order); }),
       changeNote: async (at, text, o = {}) => {
         if (at === null ? typeof text !== "string" : text !== null && typeof text !== "string") throw new Error("text must be a string, or null to remove a note");
         if (at) {

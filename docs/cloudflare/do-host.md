@@ -34,11 +34,11 @@ Binary `media:` files currently come only from approved MCP tools, and this host
 | Open | A signing command with no wallet secrets, other than `task cancel`, `approve`, `submit` and `remedy` | `failed` (`keystore`) before anything leaves the DO | `container.test.ts` "refuses a signing command" |
 | Reserved | The Container is cold or fails its health check | `failed` before the command leaves the DO; policy releases the reservation | `container.test.ts` "is a known refusal" |
 | Reserved | Health passed, then the request fails, answers non-2xx or is unreadable | `uncertain`, spent, never replayed | `container.test.ts` "is uncertain when" |
-| Reserved | The CLI cannot reach TaskFast (`network`, exit 6) | `uncertain`, spent, never replayed | `container.test.ts`; `spikes/cloudflare/cli/parity.mjs` |
+| Reserved | The CLI cannot reach TaskFast (`network`, exit 6) | `uncertain`, spent, never replayed | `container.test.ts`; [`cli/parity.mjs` spike](https://github.com/Akuja-Inc/taskfast-agent-starter/blob/480876d/spikes/cloudflare/cli/parity.mjs) |
 | Reserved | The CLI refuses (`validation`, exit 7) | `failed`; policy releases it | `container.test.ts`, `host.test.ts` |
 | Open | Session fails | Stopped with the reason; the next request reopens | `host.ts` (`closed` handler) |
 | Evicted between reservation and dispatch | Next instance opens | `policy.initialize` turns `reserved` into `uncertain`, counted as spent, never re-sent | core policy tests; a deployed eviction has not run |
-| Evicted mid-turn | Next instance opens | The conversation resumes from Pi's store; the alarm runs the next check | `spikes/cloudflare/restart-proof.mjs` |
+| Evicted mid-turn | Next instance opens | The conversation resumes from Pi's store; the alarm runs the next check | [`restart-proof.mjs` spike](https://github.com/Akuja-Inc/taskfast-agent-starter/blob/480876d/spikes/cloudflare/restart-proof.mjs) |
 | Open | Alarm cut off by a deploy or its 15-minute wall-time limit | The alarm set a retry in 60 s before the turn started, so the next check still runs | not run; needs a deploy |
 | Restarted | Owner reads | The same ledger and transcript | `smoke.mjs` restart rows |
 
