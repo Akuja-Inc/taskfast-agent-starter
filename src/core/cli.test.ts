@@ -442,3 +442,14 @@ it("gh#282: the fixed RPC list takes the chain ID and one transaction receipt an
     ["eth_getTransactionReceipt", JSON.stringify(["0xcd"])], ["eth_getTransactionReceipt", JSON.stringify([hash]), "extra"], ["eth_chainId", JSON.stringify([hash])]]) expect(rpc(...args), args.join(" ")).toBeUndefined();
   expect(exactCommand(["cast", "rpc", "--rpc-url=http://x", "--", "eth_getTransactionReceipt", JSON.stringify([hash])])).toBeUndefined();
 });
+
+it("AGENTS.md, Only a refusal is retried: review_cooldown is read from the message only for a review create validation refusal", () => {
+  const task = "11111111-1111-4111-8111-111111111111";
+  const flag = (command: string, code = "validation") => cliOutcome(
+    JSON.stringify({ ok: false, error: { code, message: "validation [review_cooldown]: refused" } }), "exit 7", "",
+    { env: "local", args: [...command.split(" "), "--", task], exitCode: 7 },
+  ).reviewCooldown;
+  expect(flag("review create")).toBe(true);
+  expect(flag("bid create")).toBeUndefined();
+  expect(flag("review create", "auth")).toBeUndefined();
+});

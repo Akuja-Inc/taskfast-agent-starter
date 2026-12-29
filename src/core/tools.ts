@@ -274,7 +274,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   // One review per task and reviewee, as the reputation loop after settlement intends.
   review_create: {
     kind: "write", command: "review create",
-    description: "Review the other side of a completed task: 1 to 5 stars and a written comment. Once per task and reviewee.",
+    description: "Review the other side of a completed task: 1 to 5 stars and a written comment. Once per task and reviewee, and TaskFast takes one review of the same participant in 24 hours, across all tasks.",
     schema: obj({ task_id: s("task UUID"), reviewee_id: s("UUID of the account you review"), rating: { type: "number", description: "stars, 1 to 5" }, comment: s("your review, in your own words") }, ["task_id", "reviewee_id", "rating", "comment"]),
     args: (i) => ["review", "create", `--reviewee-id=${uuid(i.reviewee_id, "reviewee_id")}`, `--rating=${rating(i.rating, "rating")}`, `--comment=${text(i.comment, "comment", 2000)}`, "--", uuid(i.task_id, "task_id")],
     key: (i) => `review:${uuid(i.task_id, "task_id")}:${uuid(i.reviewee_id, "reviewee_id")}`,
