@@ -482,7 +482,7 @@ export function marketplacePolicy(o: PolicyOptions) {
         throw error;
       }
       let result: CliResult;
-      try { result = await command(payoutTask ? { ...o.runtime, walletPasswordFile: "/tmp/other.pw" } : o.runtime, dispatchArgs, resolved.length ? resolved : undefined); }
+      try { result = await command(o.runtime, dispatchArgs, resolved.length ? resolved : undefined); }
       catch (error) { result = { outcome: "uncertain", error: error instanceof Error ? error.message : String(error) }; }
       if (payoutTask) {
         const payout = payoutResult(payoutTask, result);
@@ -525,8 +525,6 @@ export function marketplacePolicy(o: PolicyOptions) {
         const linked = await o.link!(job, conversation);
         if (!linked.own && typeof result.data === "object" && result.data !== null && !Array.isArray(result.data)) return { ...result.data, note: `Job ${job.taskId} continues in its own conversation.` };
       } catch (error) { o.log?.(`could not open a conversation for task ${job.taskId}: ${error instanceof Error ? error.message : String(error)}`); }
-      const page = result.data as { bids?: { price: string }[] } | null;
-      if (Array.isArray(page?.bids)) page.bids.sort((a, b) => Number(a.price) - Number(b.price));
       return result.data ?? null;
     };
     return prepared.spec.kind === "read" && !prepared.spec.via ? limited(run) : serialized(run);
