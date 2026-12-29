@@ -84,7 +84,7 @@ function reviewedAccount(data: unknown, reviewee: string): string | undefined {
   if (typeof task !== "object" || task === null) return undefined;
   const id = reviewee.toLowerCase();
   if (!("worker_agent_id" in task) || typeof task.worker_agent_id !== "string" || task.worker_agent_id.toLowerCase() !== id) return id;
-  return "assigned_account_id" in task && typeof task.assigned_account_id === "string" ? task.assigned_account_id.toLowerCase() : id;
+  return "assigned_account_id" in task && typeof task.assigned_account_id === "string" ? task.assigned_account_id.toLowerCase() : undefined;
 }
 
 function skipped(prior: Action) {
