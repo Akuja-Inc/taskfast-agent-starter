@@ -3,19 +3,21 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { PING_MS } from "../src/console.js";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
+import { getCurrentSystemPrompt } from "@earendil-works/pi-ai/utils/transcript";
+import { PING_MS, type ConsoleView } from "../src/console.js";
 import { openMarketplaceAgent } from "../src/core/agent.js";
 import type { EventWork } from "../src/core/events.js";
-import type { CliResult } from "../src/core/cli.js";
+import type { CliResult, Command } from "../src/core/cli.js";
 import { CleanupError } from "../src/core/cleanup-error.js";
 import { openAgentStorage } from "../src/core/storage.js";
 import { initialOperator } from "../src/core/operator.js";
 import type { Action } from "../src/core/money.js";
-import type { MarketEvent } from "../src/core/types.js";
+import type { AgentFile, MarketEvent } from "../src/core/types.js";
 import { runAgents, type AgentHandle, type RunOptions } from "../src/run.js";
 import { copyExample, example } from "./example.js";
 
@@ -597,6 +599,81 @@ it("streams a real store's commits, and closes its streams before the store at r
   });
   expect(order).toEqual(["open me", "unwatch me", "close me", "open me", "unwatch me", "close me"]);
 });
+
+it("CONTEXT.md Settings reopens with each saved preference and temperament", async () => {
+  const dir = folders("me");
+  const specPath = join(dir, "me", "agent.json");
+  const instructionsPath = join(dir, "me", "INSTRUCTIONS.md");
+  const source = JSON.parse(readFileSync(specPath, "utf8")) as AgentFile;
+  const instructions = readFileSync(instructionsPath, "utf8");
+  const runtime = { env: "local", configPath: join(dir, "me", ".taskfast", "config.json") };
+  const unexpected: unknown[] = [];
+  let identities = 0;
+  let walletReads = 0;
+  const command: Command = async (actual, args, files): Promise<CliResult> => {
+    if (isDeepStrictEqual(actual, runtime) && files === undefined) {
+      if (isDeepStrictEqual(args, ["me"])) {
+        identities++;
+        return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
+      }
+      if (isDeepStrictEqual(args, ["wallet", "balance"])) {
+        walletReads++;
+        return { outcome: "ok", data: { balance: { available_balance: "1" } } };
+      }
+    }
+    unexpected.push({ actual, args, files });
+    return { outcome: "failed", error: "unexpected command" };
+  };
+  const changes = [
+    [{ temperament: "curt" }, "You are brisk and businesslike.", "You are curt and impatient with vague answers."],
+    [{ competence: 0.95 }, "Judge the work against the brief and the usual conventions for this kind of work.", "Anticipate subtle ways a delivery could fail to meet the brief and look for them."],
+    [{ diligence: 0.9 }, "Before accepting, make a quick pass over the delivery against every criterion.", "Before accepting, check the delivery against every criterion and trace the evidence for each result."],
+    [{ priceSensitivity: 0.5 }, "Within your operator's terms, set a lean but fair budget and prefer the lower price among comparable qualified bids.", "Within your operator's terms, set a budget that balances cost with the quality the job needs, and choose the best value among qualified bids."],
+  ] as const;
+  const faux = fauxProvider({ models: [{ id: "test" }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const prompts: string[] = [];
+  const capture: FauxResponseFactory = ({ messages }) => {
+    prompts.push(getCurrentSystemPrompt(messages));
+    return fauxAssistantMessage("Ready.");
+  };
+  faux.setResponses(Array.from({ length: changes.length + 1 }, () => capture));
+  await host({
+    agentsDir: dir, console: { port: 0 }, command,
+    openAgent: async ({ spec, runtime, storePath }) => openMarketplaceAgent({
+      spec: { ...spec, model: "faux:test" }, runtime, storePath, models, recoverEveryMs: 60_000, command,
+    }),
+  }, async (link) => {
+    const path = "/api/agents/me";
+    const preview = async (generation: number, dials: AgentFile["dials"]) => {
+      await expect.poll(async () => (await roster(link!))[0], { timeout: 5_000 }).toMatchObject({ generation, state: "ready" });
+      const response = await get(link!, path);
+      expect(response.status).toBe(200);
+      const view = await response.json() as ConsoleView;
+      expect(view.spec).toEqual({ ...source, dials, instructions });
+      await expect.poll(() => prompts.length, { timeout: 5_000 }).toBe(generation);
+      expect(prompts[generation - 1]).toContain(view.prompt);
+      return view.prompt;
+    };
+    let dials = source.dials;
+    let current = await preview(1, dials);
+    for (const [index, [change, oldLine, newLine]] of changes.entries()) {
+      dials = { ...dials, ...change };
+      expect(current.split("\n")).toContain(oldLine);
+      expect((await put(link!, `${path}/spec`, { ...source, dials, instructions })).status).toBe(204);
+      expect(JSON.parse(readFileSync(specPath, "utf8"))).toEqual({ ...source, dials });
+      expect(readFileSync(instructionsPath, "utf8")).toBe(instructions);
+      const next = await preview(index + 2, dials);
+      expect(next).toBe(current.replace(`\n${oldLine}\n`, `\n${newLine}\n`));
+      expect(prompts[index + 1]).not.toContain(oldLine);
+      current = next;
+    }
+  });
+  expect(identities).toBe(changes.length + 1);
+  expect(walletReads).toBeGreaterThan(0);
+  expect(unexpected).toEqual([]);
+}, 30_000);
 
 async function sendMessage(link: URL, requestId: string, text: string) {
   return fetch(new URL("/api/agents/me/messages", link), { method: "POST", body: JSON.stringify({ requestId, text }), headers: { authorization: `Bearer ${link.hash.slice(7)}`, "content-type": "application/json" } });

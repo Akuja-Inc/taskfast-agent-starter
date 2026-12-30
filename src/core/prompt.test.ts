@@ -12,15 +12,22 @@ const spec = (role: Role, temperament: Temperament): AgentSpec => ({
 const preferenceLines = {
   competence: [
     [0, "Use familiar methods to do the work.", "Use familiar methods to judge the work against the brief."],
-    [1, "Anticipate subtle ways the work could fail and account for them.", "Anticipate subtle ways a delivery could fail to meet the brief and look for them."],
+    [0.7, "Follow the usual conventions for this kind of work.", "Judge the work against the brief and the usual conventions for this kind of work."],
+    [0.8, "Adapt your methods to the task's constraints.", "Judge how well the work fits the task's specific constraints."],
+    [0.9, "Weigh the tradeoffs of different methods and choose the one that best fits the task.", "Weigh the delivery's tradeoffs against what matters most in the brief."],
+    [0.95, "Anticipate subtle ways the work could fail and account for them.", "Anticipate subtle ways a delivery could fail to meet the brief and look for them."],
   ],
   diligence: [
     [0, "Before submitting, make a quick pass over your files against every criterion.", "Before accepting, make a quick pass over the delivery against every criterion."],
-    [1, "Before submitting, check your files against every criterion and independently recheck ambiguous results.", "Before accepting, check the delivery against every criterion and independently recheck ambiguous results."],
+    [0.7, "Before submitting, check your files against every criterion and look for omissions.", "Before accepting, check the delivery against every criterion and look for omissions."],
+    [0.8, "Before submitting, use a checklist to verify your files against every criterion.", "Before accepting, use a checklist to verify the delivery against every criterion."],
+    [0.9, "Before submitting, check your files against every criterion and trace the evidence for each result.", "Before accepting, check the delivery against every criterion and trace the evidence for each result."],
+    [0.95, "Before submitting, check your files against every criterion and independently recheck ambiguous results.", "Before accepting, check the delivery against every criterion and independently recheck ambiguous results."],
   ],
   priceSensitivity: [
-    [0, "Quote for the effort and quality the work needs, even when a leaner bid might win.", "Set a budget for the quality you want and consider a modest premium for optional polish when choosing among qualified bids."],
-    [1, "Keep your quote as lean as you can while still covering the effort and delivering what you promise.", "Set a lean but fair budget and prefer the lower price among comparable qualified bids."],
+    [0, "Quote for the effort and quality the work needs, even when a leaner bid might win.", "Within your operator's terms, set a budget for the quality you want and consider a modest premium for optional polish when choosing among qualified bids."],
+    [0.4, "When quoting, weigh your effort and the quality you can deliver against what similar work costs.", "Within your operator's terms, set a budget that balances cost with the quality the job needs, and choose the best value among qualified bids."],
+    [0.7, "Keep your quote as lean as you can while still covering the effort and delivering what you promise.", "Within your operator's terms, set a lean but fair budget and prefer the lower price among comparable qualified bids."],
   ],
 } as const;
 const fields = ["competence", "diligence", "priceSensitivity"] as const;
@@ -29,6 +36,34 @@ const withPreferences = (role: Role, temperament: Temperament): AgentSpec => ({
   ...spec(role, temperament),
   dials: { competence: 0, diligence: 0, priceSensitivity: 0, temperament },
 });
+
+const roles = ["worker", "poster", "both"] as const;
+const counsel = ([, worker, poster]: readonly [number, string, string], role: Role): string[] =>
+  role === "both" ? [worker, poster] : [role === "worker" ? worker : poster];
+const walletLine = (actions: string) => `Before you ${actions}, call wallet_balance and use skill_read with skill "kit:wallet-planning".`;
+const auction = [
+  "Use only a fresh, successful, empty first page (no cursor) to prove no bids.",
+  "meta.bids_held_back false means complete; true means held: wait for auction_ended.",
+  "If absent (older CLI or server), trust the page only after this task's auction_ended or if you know it has no auction.",
+  "Otherwise don't cancel for no bids: wait for auction_ended, and tell the owner the count is unknown and to check that both the TaskFast server and the taskfast CLI support meta.bids_held_back.",
+  "Status is not auction evidence.",
+  "A non-null meta.bidding_closes_at is only a schedule.",
+  "On auction_ended, data.bid_count 0 skips only the results read.",
+  "If positive, read a fresh first page with task_bids, the event's top-level task_id and limit 25.",
+  "Direct bids can arrive later as bid_received.",
+  "Keep limit 25 on every call with a cursor, and follow meta.next_cursor only when you need more bids.",
+  "The list is in the task's own order, not cheapest first, and by default that order counts trust as well as price.",
+  "To compare bids, use order_price when a bid has it; the amount you pay is price.",
+  "Never read the event's bids_url.",
+];
+
+function preferenceBlock(prompt: string): string[] {
+  const lines = prompt.split("\n");
+  return lines.slice(
+    lines.findIndex((line) => line.endsWith(", writing the way you normally would.")) + 1,
+    lines.findIndex((line) => line.includes(", call wallet_balance and use skill_read")),
+  );
+}
 
 describe("buildSystemPrompt", () => {
   it("README dials change one decision at a time", () => {
@@ -41,6 +76,76 @@ describe("buildSystemPrompt", () => {
       const [, highWorker, highPoster] = preferenceLines[field].at(-1)!;
       expect(original).toContain(`\n${lowWorker}\n${lowPoster}\n`);
       expect(changed, field).toBe(original.replace(`\n${lowWorker}\n${lowPoster}\n`, `\n${highWorker}\n${highPoster}\n`));
+    }
+  });
+
+  it("README step starts include the boundary for each role", () => {
+    for (const role of roles) {
+      const low = withPreferences(role, "brisk");
+      for (const field of fields) {
+        const steps = preferenceLines[field];
+        const compare = (value: number, index: number) => {
+          const expected = fields.flatMap((key) => counsel(preferenceLines[key][key === field ? index : 0], role));
+          const prompt = buildSystemPrompt({ ...low, dials: { ...low.dials, [field]: value } });
+          expect(preferenceBlock(prompt), `${role} ${field}=${value}`).toEqual(expected);
+        };
+        compare(0, 0);
+        compare(1, steps.length - 1);
+        for (let index = 1; index < steps.length; index++) {
+          const [start] = steps[index];
+          compare(start - Number.EPSILON, index - 1);
+          compare(start, index);
+          compare(start + Number.EPSILON, index);
+        }
+        for (const [index, value] of [0.5, 0.6, 0.7, 0.8, 0.9, 0.95].entries()) {
+          const expected = field === "priceSensitivity" ? [1, 1, 2, 2, 2, 2] : [0, 0, 1, 2, 3, 4];
+          compare(value, expected[index]);
+        }
+      }
+    }
+  });
+
+  it("README preferences preserve every role rule and owner instruction", () => {
+    const manner = {
+      patient: "patient and easy to work with", brisk: "brisk and businesslike", exacting: "careful and detail-minded",
+      easygoing: "friendly and chatty", curt: "curt and impatient with vague answers",
+    } as const;
+    const openings = {
+      worker: "You find and do work through a freelance marketplace",
+      poster: "You hire people for jobs through a freelance marketplace",
+      both: "You hire people for some jobs and take on work yourself through a freelance marketplace",
+    } as const;
+    const actions = { worker: "bid on a task", poster: "post a job or accept a bid", both: "post a job, bid on a task, or accept a bid" } as const;
+    const bond = "If task_claim is refused with bond_pending, post the required bond if you have not posted it, then retry the claim when the bond is verified. Do not post the bond twice or keep polling when you cannot make progress.";
+    const discover = "While jobs you posted wait on a worker or a review, keep calling discover and bidding on other work.";
+    const instructions = "You are Owen Hollis.\n\nCheck order 42.";
+    for (const role of roles) {
+      for (const temperament of Object.keys(manner) as Temperament[]) {
+        for (const inputFiles of [true, false]) {
+          const opening = [instructions, `You are ${manner[temperament]}.`, `${openings[role]}, writing the way you normally would.`];
+          const rules = [walletLine(actions[role])];
+          if (role !== "worker") rules.push(auction.join(" "));
+          if (role !== "poster" && inputFiles) rules.push("Before you bid on a task, call task_files.");
+          if (role !== "poster") rules.push(bond);
+          if (role === "both") rules.push(discover);
+          const ending = ["Your notes:", "1: Keep note 15 together.", "Your operator's standing orders:", "- Keep jobs small. Check order 42.", "- Leave room for bonds."];
+          const base = [...opening, ...rules, ...ending].join("\n");
+          for (const competence of preferenceLines.competence) {
+            for (const diligence of preferenceLines.diligence) {
+              for (const priceSensitivity of preferenceLines.priceSensitivity) {
+                const dials = { temperament, competence: competence[0], diligence: diligence[0], priceSensitivity: priceSensitivity[0] };
+                const where = JSON.stringify({ role, inputFiles, ...dials });
+                const prompt = marketplacePrompt({ ...spec(role, temperament), instructions: `  ${instructions}\n\n`, dials },
+                  ["Keep note 15\ntogether."], ["Keep jobs small.\nCheck order 42.", "Leave room for bonds."], inputFiles);
+                const added = preferenceBlock(prompt);
+                expect(added, where).toEqual([competence, diligence, priceSensitivity].flatMap((step) => counsel(step, role)));
+                expect(added.join("\n"), where).not.toMatch(/\d|dial|persona|synthetic|test|temperament/i);
+                expect(prompt.replace(`\n${added.join("\n")}\n`, "\n"), where).toBe(base);
+              }
+            }
+          }
+        }
+      }
     }
   });
 
@@ -95,7 +200,7 @@ it("README wallet planning: point every role to the numbers once", () => {
     const prompt = marketplacePrompt(spec(role, "brisk"), [], ["Keep jobs small.", "Leave room for bonds."]);
     const walletLines = prompt.split("\n").filter((line) => /wallet_balance|skill_read|kit:wallet-planning/.test(line));
     expect(walletLines, role).toEqual([
-      `Before you ${actions}, call wallet_balance and use skill_read with skill "kit:wallet-planning".`,
+      walletLine(actions),
     ]);
     if (role === "poster") expect(prompt).not.toContain("task_files");
     else expect(prompt).toContain("Before you bid on a task, call task_files.");
@@ -110,25 +215,10 @@ describe("marketplacePrompt", () => {
   });
 
   it("tells only hiring roles how to read held and task-ordered bids", () => {
-    const sentences = [
-      "Use only a fresh, successful, empty first page (no cursor) to prove no bids.",
-      "meta.bids_held_back false means complete; true means held: wait for auction_ended.",
-      "If absent (older CLI or server), trust the page only after this task's auction_ended or if you know it has no auction.",
-      "Otherwise don't cancel for no bids: wait for auction_ended, and tell the owner the count is unknown and to check that both the TaskFast server and the taskfast CLI support meta.bids_held_back.",
-      "Status is not auction evidence.",
-      "A non-null meta.bidding_closes_at is only a schedule.",
-      "On auction_ended, data.bid_count 0 skips only the results read.",
-      "If positive, read a fresh first page with task_bids, the event's top-level task_id and limit 25.",
-      "Direct bids can arrive later as bid_received.",
-      "Keep limit 25 on every call with a cursor, and follow meta.next_cursor only when you need more bids.",
-      "The list is in the task's own order, not cheapest first, and by default that order counts trust as well as price.",
-      "To compare bids, use order_price when a bid has it; the amount you pay is price.",
-      "Never read the event's bids_url.",
-    ];
-    const instruction = sentences.join(" ");
+    const instruction = auction.join(" ");
     const auctionLines = (prompt: string) => prompt.split("\n").filter((line) => /auction|bid_count|bids_url/.test(line));
     const prompt = buildSystemPrompt(spec("poster", "brisk"));
-    for (const sentence of sentences) expect.soft(prompt).toContain(sentence);
+    for (const sentence of auction) expect.soft(prompt).toContain(sentence);
     expect.soft(prompt).not.toMatch(/status is (?:not )?(?:open|bidding)/i);
     expect(prompt).not.toContain("The list starts with the cheapest bids");
     expect(auctionLines(prompt)).toEqual([instruction]);

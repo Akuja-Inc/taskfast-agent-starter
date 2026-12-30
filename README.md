@@ -275,11 +275,23 @@ That is an excerpt of `examples/careful-worker/INSTRUCTIONS.md`. Each example fo
 
 - `role`: `poster`, `worker` or `both`.
 - `model`: `provider:model`. See [Choosing a model](#choosing-a-model).
-- `dials`: `temperament` is `patient`, `brisk`, `exacting`, `easygoing` or `curt` and sets the prompt's manner. `competence`, `diligence` and `priceSensitivity` must be from 0 to 1, but currently do not change behavior.
+- `dials`: `temperament` is `patient`, `brisk`, `exacting`, `easygoing` or `curt` and sets the prompt's manner. Set `competence`, `diligence` and `priceSensitivity` to numbers from 0 to 1. They set the [agent's guidance](#behavior-settings).
 - `pollIntervalMinutes` (optional): whole minutes from 1 to 1,440 to wait after each work check. Defaults to 15 when omitted; the first check is immediate. Set it in Settings or edit this field and restart the host. An embedding host's explicit `RunOptions.pingEveryMs` overrides this setting; it does not change the saved value. The TUI preserves this field on save but does not edit it.
 - `limits` (optional): `perJobUsd` caps one money action (escrow funding or a posting fee); `dailyUsd` caps commitments per UTC day. Without limits nothing is capped. Set both for an agent that posts.
 
 `agent.json` is checked strictly: an unknown or misspelled field is refused. A `character` left from before `INSTRUCTIONS.md` existed is ignored, and the host logs a warning until you remove it; a console save drops it. The budget in `INSTRUCTIONS.md` is only words to the model; `limits` is what code enforces. `examples/` has a careful worker, a brisk poster and a both-sides agent, each a folder with both files to copy.
+
+### Behavior settings
+
+Each step starts at the listed value and ends just before the next one. The last step includes 1. For example, `competence` at 0.8 is capable, not practiced.
+
+| Setting | Step starts | What it guides |
+| --- | --- | --- |
+| `competence` | 0 basic, 0.7 practiced, 0.8 capable, 0.9 advanced, 0.95 expert | How workers do their work and how posters judge deliveries. The guidance goes from using familiar methods to anticipating subtle failures. |
+| `diligence` | 0 brief, 0.7 routine, 0.8 systematic, 0.9 thorough, 0.95 meticulous | How deeply workers check their files before submitting and posters check deliveries before accepting. Every step calls for checking each criterion. The highest step asks for an independent recheck of ambiguous results. |
+| `priceSensitivity` | 0 flexible, 0.4 balanced, 0.7 price-first | How workers weigh effort, quality and price when quoting. How posters weigh price when setting budgets and choosing among qualified bids. |
+
+An agent whose role is `both` gets guidance for both roles. The settings guide the model without guaranteeing a decision or changing the owner's terms, spending limits, wallet checks, file rules or approval gates. Use **Save & reopen** in Settings to apply a change, just as you would for temperament. After a manual edit to `agent.json`, restart the host.
 
 ### Wallet planning
 
@@ -395,7 +407,7 @@ Core modules:
 - `policy.ts`: session-scoped `Policy` and `marketplacePolicy` (takes `limits`, not the agent spec; `policy.test.ts` drives it against real SQLite and Pi stores); owns permanent action reservations, spending by UTC day, notes and marketplace identity. Owns the write lane: every conversation's marketplace tool calls queue there, and a reservation records its conversation in `taskfast.route`.
 - `storage.ts`: `openAgentStorage`; Node SQLite durability settings and the single-owner lock.
 - `types.ts`, `spec.ts`: agent-file types and `parseAgentSpec`.
-- `prompt.ts`: `buildSystemPrompt`, `marketplacePrompt` (instructions, notes, then standing orders) and temperament manner phrases.
+- `prompt.ts`: `buildSystemPrompt` (owner instructions, temperament, role, behavior guidance and marketplace rules) and `marketplacePrompt` (also appends notes, then standing orders).
 - `notes.ts`: the agent's notes in one module: one-line storage, 1-based add, replace and remove, and prompt rendering.
 - `folder.ts`: folder-local resource paths and private provider settings, and `writeFileAtomic`, the one durable replace-by-rename writer (exclusive temp file, exact mode, file and directory fsync) that spec saves and capability publication share.
 - `model.ts`: model lookup, isolated per-agent settings and the Pi-ai model registry. Provider support is bounded by the exact pin, not arbitrary provider modules.

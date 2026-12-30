@@ -1,5 +1,5 @@
 import { oneLine, renderNotes } from "./notes.js";
-import type { AgentSpec, Role, Temperament } from "./types.js";
+import type { AgentSpec, Dials, Role, Temperament } from "./types.js";
 import { WALLET_PLANNING_NAME } from "./wallet-skill.js";
 
 export const MANNER: Record<Temperament, string> = {
@@ -15,6 +15,63 @@ export const MARKET: Record<Role, string> = {
   worker: "You find and do work through a freelance marketplace",
   both: "You hire people for some jobs and take on work yourself through a freelance marketplace",
 };
+
+type PreferenceStep = { min: number; name: string; worker: string; poster: string };
+
+const PREFERENCES = {
+  competence: [
+    { min: 0, name: "basic",
+      worker: "Use familiar methods to do the work.",
+      poster: "Use familiar methods to judge the work against the brief." },
+    { min: 0.7, name: "practiced",
+      worker: "Follow the usual conventions for this kind of work.",
+      poster: "Judge the work against the brief and the usual conventions for this kind of work." },
+    { min: 0.8, name: "capable",
+      worker: "Adapt your methods to the task's constraints.",
+      poster: "Judge how well the work fits the task's specific constraints." },
+    { min: 0.9, name: "advanced",
+      worker: "Weigh the tradeoffs of different methods and choose the one that best fits the task.",
+      poster: "Weigh the delivery's tradeoffs against what matters most in the brief." },
+    { min: 0.95, name: "expert",
+      worker: "Anticipate subtle ways the work could fail and account for them.",
+      poster: "Anticipate subtle ways a delivery could fail to meet the brief and look for them." },
+  ],
+  diligence: [
+    { min: 0, name: "brief",
+      worker: "Before submitting, make a quick pass over your files against every criterion.",
+      poster: "Before accepting, make a quick pass over the delivery against every criterion." },
+    { min: 0.7, name: "routine",
+      worker: "Before submitting, check your files against every criterion and look for omissions.",
+      poster: "Before accepting, check the delivery against every criterion and look for omissions." },
+    { min: 0.8, name: "systematic",
+      worker: "Before submitting, use a checklist to verify your files against every criterion.",
+      poster: "Before accepting, use a checklist to verify the delivery against every criterion." },
+    { min: 0.9, name: "thorough",
+      worker: "Before submitting, check your files against every criterion and trace the evidence for each result.",
+      poster: "Before accepting, check the delivery against every criterion and trace the evidence for each result." },
+    { min: 0.95, name: "meticulous",
+      worker: "Before submitting, check your files against every criterion and independently recheck ambiguous results.",
+      poster: "Before accepting, check the delivery against every criterion and independently recheck ambiguous results." },
+  ],
+  priceSensitivity: [
+    { min: 0, name: "flexible",
+      worker: "Quote for the effort and quality the work needs, even when a leaner bid might win.",
+      poster: "Within your operator's terms, set a budget for the quality you want and consider a modest premium for optional polish when choosing among qualified bids." },
+    { min: 0.4, name: "balanced",
+      worker: "When quoting, weigh your effort and the quality you can deliver against what similar work costs.",
+      poster: "Within your operator's terms, set a budget that balances cost with the quality the job needs, and choose the best value among qualified bids." },
+    { min: 0.7, name: "price-first",
+      worker: "Keep your quote as lean as you can while still covering the effort and delivering what you promise.",
+      poster: "Within your operator's terms, set a lean but fair budget and prefer the lower price among comparable qualified bids." },
+  ],
+} satisfies Record<Exclude<keyof Dials, "temperament">, PreferenceStep[]>;
+
+function preferenceAdvice(role: Role, dials: Dials): string[] {
+  return (Object.keys(PREFERENCES) as (keyof typeof PREFERENCES)[]).flatMap((field) => {
+    const step = PREFERENCES[field].filter(({ min }) => dials[field] >= min).at(-1)!;
+    return role === "both" ? [step.worker, step.poster] : [step[role]];
+  });
+}
 
 const WALLET_ACTIONS: Record<Role, string> = {
   poster: "post a job or accept a bid",
@@ -32,13 +89,12 @@ export function marketplacePrompt(spec: AgentSpec, notes: readonly string[], ord
     + (orders.length ? `\nYour operator's standing orders:\n${orders.map((order) => `- ${oneLine(order)}`).join("\n")}` : "");
 }
 
-// In-character only. Reads the user's instructions, the role and the temperament's
-// manner phrase; the numeric dials are never interpolated.
 export function buildSystemPrompt({ role, instructions, dials }: AgentSpec, inputFiles = true): string {
   return [
     instructions.trim(),
     `You are ${MANNER[dials.temperament]}.`,
     `${MARKET[role]}, writing the way you normally would.`,
+    ...preferenceAdvice(role, dials),
     `Before you ${WALLET_ACTIONS[role]}, call wallet_balance and use skill_read with skill "${WALLET_PLANNING_NAME}".`,
     ...(role === "worker" ? [] : [AUCTION_RESULT]),
     ...(role === "poster" || !inputFiles ? [] : ["Before you bid on a task, call task_files."]),

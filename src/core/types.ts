@@ -4,8 +4,8 @@ export type Role = "poster" | "worker" | "both";
 // Every temperament is honest. The prompt uses its manner phrase (prompt.ts MANNER).
 export type Temperament = "patient" | "brisk" | "exacting" | "easygoing" | "curt";
 
-// competence, diligence and priceSensitivity are 0..1. Seeded decisions read them;
-// prompts never interpolate them.
+// Each number (0..1) selects a prompt step for skill, checking depth or price weight by role.
+// Steps guide the model without changing safety rules. The prompt does not include the numbers.
 export interface Dials {
   competence: number;
   diligence: number;
