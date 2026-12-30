@@ -11,7 +11,7 @@ const spec = (role: Role, temperament: Temperament): AgentSpec => ({
 
 const preferenceLines = {
   competence: [
-    [0, "You are a beginner at this work. Do it the simplest way you know, and do not go into special cases that the job does not name.", "Use familiar methods to judge the work against the brief."],
+    [0, "You are a beginner at this work. Do it the simplest way you know. Do everything that the job, your instructions and your standing orders ask for, but do not go into special cases that none of them names.", "Use familiar methods to judge the work against the brief."],
     [0.7, "Follow the usual conventions for this kind of work.", "Judge the work against the brief and the usual conventions for this kind of work."],
     [0.8, "Adapt your methods to the task's constraints.", "Judge how well the work fits the task's specific constraints."],
     [0.9, "Weigh the tradeoffs of different methods and choose the one that best fits the task.", "Weigh the delivery's tradeoffs against what matters most in the brief."],
@@ -210,6 +210,15 @@ it("README wallet planning: point every role to the numbers once", () => {
 });
 
 describe("marketplacePrompt", () => {
+  it("README basic competence keeps an owner-required CSV case that the brief does not name", () => {
+    const instructions = "For CSV conversions, preserve leading zeros in identifiers.\n\nJob brief: Convert the attached CSV into a Markdown table.";
+    const order = "Keep the original row order.";
+    const prompt = marketplacePrompt({ ...withPreferences("worker", "brisk"), instructions }, [], [order]);
+    expect(prompt.startsWith(`${instructions}\n`)).toBe(true);
+    expect(prompt.endsWith(`\nYour operator's standing orders:\n- ${order}`)).toBe(true);
+    expect(prompt.split("\n")).toContain("You are a beginner at this work. Do it the simplest way you know. Do everything that the job, your instructions and your standing orders ask for, but do not go into special cases that none of them names.");
+  });
+
   const invoiceBrief = "Review invoices with clear dates and totals in GBP.";
   const recalculate = "Before you accept invoice work, recalculate each total from the source lines.";
   it.each([

@@ -8,7 +8,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
-import { getCurrentSystemPrompt } from "@earendil-works/pi-ai/utils/transcript";
+import { getCurrentSystemMessage } from "@earendil-works/pi-ai/utils/transcript";
 import { PING_MS, type ConsoleView } from "../src/console.js";
 import { openMarketplaceAgent } from "../src/core/agent.js";
 import type { EventWork } from "../src/core/events.js";
@@ -635,9 +635,9 @@ it("CONTEXT.md Settings reopens with each saved preference and temperament", asy
   const faux = fauxProvider({ models: [{ id: "test" }] });
   const models = createModels();
   models.setProvider(faux.provider);
-  const prompts: string[] = [];
+  const prompts: (string | null | undefined)[] = [];
   const capture: FauxResponseFactory = ({ messages }) => {
-    prompts.push(getCurrentSystemPrompt(messages));
+    prompts.push(getCurrentSystemMessage(messages)?.sections?.marketplace);
     return fauxAssistantMessage("Ready.");
   };
   faux.setResponses(Array.from({ length: changes.length + 1 }, () => capture));
@@ -655,7 +655,8 @@ it("CONTEXT.md Settings reopens with each saved preference and temperament", asy
       const view = await response.json() as ConsoleView;
       expect(view.spec).toEqual({ ...source, dials, instructions });
       await expect.poll(() => prompts.length, { timeout: 5_000 }).toBe(generation);
-      expect(prompts[generation - 1]).toContain(view.prompt);
+      expect(view.prompt).toMatch(/\S/);
+      expect(view.prompt).toBe(prompts[generation - 1]);
       return view.prompt;
     };
     let dials = source.dials;
@@ -695,9 +696,9 @@ it.each([true, false])("CONTEXT.md Settings preview matches the worker model pro
   const faux = fauxProvider({ models: [{ id: "test" }] });
   const models = createModels();
   models.setProvider(faux.provider);
-  const prompts: string[] = [];
+  const prompts: (string | null | undefined)[] = [];
   faux.setResponses([({ messages }) => {
-    prompts.push(getCurrentSystemPrompt(messages));
+    prompts.push(getCurrentSystemMessage(messages)?.sections?.marketplace);
     return fauxAssistantMessage("Ready.");
   }]);
   await host({
@@ -712,10 +713,9 @@ it.each([true, false])("CONTEXT.md Settings preview matches the worker model pro
     const { spec, prompt } = await response.json() as ConsoleView;
     expect(spec.role).toBe("worker");
     await expect.poll(() => prompts.length, { timeout: 5_000 }).toBe(1);
-    expect(prompts[0]).toContain(prompt);
-    for (const text of [prompt, prompts[0]]) {
-      expect(text.includes("Before you bid on a task, call task_files.")).toBe(inputFiles);
-    }
+    expect(prompt).toMatch(/\S/);
+    expect(prompt).toBe(prompts[0]);
+    expect(prompt.includes("Before you bid on a task, call task_files.")).toBe(inputFiles);
   });
   expect(unexpected).toEqual([]);
 }, 30_000);
