@@ -629,7 +629,7 @@ it("CONTEXT.md Settings reopens with each saved preference and temperament", asy
   const changes = [
     [{ temperament: "curt" }, "You are brisk and businesslike.", "You are curt and impatient with vague answers."],
     [{ competence: 0.95 }, "Judge the work against the brief and the usual conventions for this kind of work.", "Anticipate subtle ways a delivery could fail to meet the brief and look for them."],
-    [{ diligence: 0.9 }, "Review quickly. Make every check that the job, its criteria or your standing orders ask for. Beyond those, read the delivery once and judge only from what it shows: do not recompute a result, sample it or compare it with a source. If nothing plainly breaks a criterion, accept it.", "Before accepting, check the delivery against every criterion and trace the evidence for each result."],
+    [{ diligence: 0.9 }, "Review quickly. Make every check that the job, your instructions or your standing orders require. Beyond those, read the delivery once and judge only from what it shows: do not recompute a result, sample it or compare it with a source. Accept it when you are allowed to approve, every required check has passed and nothing plainly breaks a criterion.", "Before accepting, check the delivery against every criterion and trace the evidence for each result."],
     [{ priceSensitivity: 0.5 }, "Within your operator's terms, set a lean but fair budget and prefer the lower price among comparable qualified bids.", "Within your operator's terms, set a budget that balances cost with the quality the job needs, and choose the best value among qualified bids."],
   ] as const;
   const faux = fauxProvider({ models: [{ id: "test" }] });

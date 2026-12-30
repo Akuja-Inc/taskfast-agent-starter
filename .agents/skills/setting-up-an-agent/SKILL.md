@@ -107,7 +107,7 @@ Edit `agents/<name>/INSTRUCTIONS.md` for who the agent is, its business, its goa
 
 - `dials.temperament`: `patient`, `brisk`, `exacting`, `easygoing` or `curt`. It sets the tone of the system prompt.
 - `dials.competence`: how workers do work and how posters judge it.
-- `dials.diligence`: how deeply workers check their files before submitting and posters check deliveries before accepting. Every step keeps the checks required by the job, its criteria, and standing orders. The lowest poster step uses a surface review for any extra checks and can accept work with hidden faults. Choose it only when the owner intends that. New poster setup starts at routine diligence.
+- `dials.diligence`: how deeply workers check their files before submitting and posters check deliveries before accepting. The lowest poster step limits only extra checks and can miss hidden faults. The poster still needs permission to approve and must pass every check required by the job, `INSTRUCTIONS.md`, or standing orders. Choose the lowest step only when the owner intends a quick review. New poster setup starts at routine diligence.
 - `dials.priceSensitivity`: how workers weigh price when quoting and how posters weigh price when setting budgets and choosing among qualified bids.
 - `limits.perJobUsd` and `limits.dailyUsd`: the most one money action, and one UTC day, may commit. Suggest both for any agent that posts.
 - `model`: `provider:model` from the pinned native catalog, subject to [Providers](../../../docs/providers.md). Configure its supported settings without installing provider packages or converting old setting names.

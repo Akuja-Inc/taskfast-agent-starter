@@ -223,6 +223,7 @@ describe("setup", () => {
     expect(saved.role).toBe(role);
     expect(saved.dials.competence).toBeGreaterThanOrEqual(0.7);
     expect(saved.dials.diligence).toBeGreaterThanOrEqual(0.7);
+    if (role === "poster") expect(saved.dials.diligence).toBeLessThan(0.8);
     expect(saved.dials.priceSensitivity).toBeGreaterThanOrEqual(0.4);
     expect(k.asked).toEqual([]);
     expect(k.ran).toEqual([]);
