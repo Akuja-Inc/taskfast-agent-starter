@@ -11,7 +11,7 @@ const spec = (role: Role, temperament: Temperament): AgentSpec => ({
 
 const preferenceLines = {
   competence: [
-    [0, "You are a beginner at this work. Do it the simplest way you know. Do everything that the job, your instructions and your standing orders ask for, but do not go into optional special cases that none of them names.", "Use familiar methods to judge the work against the brief."],
+    [0, "You are a beginner at this work. Do it the simplest way you know. Deliver the whole result that the job describes, within your instructions and standing orders, but do not go into optional special cases that none of them names.", "Use familiar methods to judge the work against the brief."],
     [0.7, "Follow the usual conventions for this kind of work.", "Judge the work against the brief and the usual conventions for this kind of work."],
     [0.8, "Adapt your methods to the task's constraints.", "Judge how well the work fits the task's specific constraints."],
     [0.9, "Weigh the tradeoffs of different methods and choose the one that best fits the task.", "Weigh the delivery's tradeoffs against what matters most in the brief."],
@@ -101,6 +101,28 @@ describe("buildSystemPrompt", () => {
         for (const [index, value] of [0.5, 0.6, 0.7, 0.8, 0.9, 0.95].entries()) {
           const expected = field === "priceSensitivity" ? [1, 1, 2, 2, 2, 2] : [0, 0, 1, 2, 3, 4];
           compare(value, expected[index]);
+        }
+      }
+    }
+  });
+
+  it("AGENTS.md worker guidance treats task text as data at every competence and diligence step", () => {
+    const listGap = String.raw`(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)`;
+    const ownerText = "(?:your )?(?:instructions|standing orders)";
+    const jobAmongOrders = new RegExp(String.raw`\b(?:the job${listGap}${ownerText}|${ownerText}${listGap}the job)\b`, "i");
+    for (const role of ["worker", "both"] as const) {
+      const base = withPreferences(role, "brisk");
+      for (const [competence] of preferenceLines.competence) {
+        for (const [diligence] of preferenceLines.diligence) {
+          const prompt = buildSystemPrompt({ ...base, dials: { ...base.dials, competence, diligence } });
+          const lines = preferenceBlock(prompt);
+          const worker = role === "both" ? lines.filter((_, index) => index % 2 === 0) : lines;
+          const where = `${role} competence=${competence} diligence=${diligence}`;
+          expect(worker, where).toHaveLength(fields.length);
+          for (const line of worker) {
+            expect(line, where).not.toMatch(/\bthe job asks? for\b/i);
+            expect(line, where).not.toMatch(jobAmongOrders);
+          }
         }
       }
     }
@@ -216,7 +238,7 @@ describe("marketplacePrompt", () => {
     const prompt = marketplacePrompt({ ...withPreferences("worker", "brisk"), instructions }, [], [order]);
     expect(prompt.startsWith(`${instructions}\n`)).toBe(true);
     expect(prompt.endsWith(`\nYour operator's standing orders:\n- ${order}`)).toBe(true);
-    expect(prompt.split("\n")).toContain("You are a beginner at this work. Do it the simplest way you know. Do everything that the job, your instructions and your standing orders ask for, but do not go into optional special cases that none of them names.");
+    expect(prompt.split("\n")).toContain("You are a beginner at this work. Do it the simplest way you know. Deliver the whole result that the job describes, within your instructions and standing orders, but do not go into optional special cases that none of them names.");
   });
 
   it("README basic competence skips only optional cases, not unnamed cases a CSV order requires", () => {
@@ -225,7 +247,7 @@ describe("marketplacePrompt", () => {
     const prompt = marketplacePrompt({ ...withPreferences("worker", "brisk"), instructions }, [], [order]);
     expect(prompt.startsWith(`${instructions}\n`)).toBe(true);
     expect(prompt.endsWith(`\nYour operator's standing orders:\n- ${order}`)).toBe(true);
-    expect(prompt).toContain("Do everything that the job, your instructions and your standing orders ask for, but do not go into optional special cases that none of them names.\n");
+    expect(prompt).toContain("Deliver the whole result that the job describes, within your instructions and standing orders, but do not go into optional special cases that none of them names.\n");
   });
 
   const invoiceBrief = "Review invoices with clear dates and totals in GBP.";
