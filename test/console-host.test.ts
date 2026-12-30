@@ -605,6 +605,8 @@ it("CONTEXT.md Settings reopens with each saved preference and temperament", asy
   const specPath = join(dir, "me", "agent.json");
   const instructionsPath = join(dir, "me", "INSTRUCTIONS.md");
   const source = JSON.parse(readFileSync(specPath, "utf8")) as AgentFile;
+  source.dials.diligence = 0.6;
+  writeFileSync(specPath, JSON.stringify(source));
   const instructions = readFileSync(instructionsPath, "utf8");
   const runtime = { env: "local", configPath: join(dir, "me", ".taskfast", "config.json") };
   const unexpected: unknown[] = [];
@@ -627,7 +629,7 @@ it("CONTEXT.md Settings reopens with each saved preference and temperament", asy
   const changes = [
     [{ temperament: "curt" }, "You are brisk and businesslike.", "You are curt and impatient with vague answers."],
     [{ competence: 0.95 }, "Judge the work against the brief and the usual conventions for this kind of work.", "Anticipate subtle ways a delivery could fail to meet the brief and look for them."],
-    [{ diligence: 0.9 }, "Review quickly. Before accepting, read the delivery once against every criterion and judge only from what it shows. Do not recompute a result, sample it or compare it with a source. If nothing in it plainly breaks a criterion, accept it.", "Before accepting, check the delivery against every criterion and trace the evidence for each result."],
+    [{ diligence: 0.9 }, "Review quickly. Make every check that the job, its criteria or your standing orders ask for. Beyond those, read the delivery once and judge only from what it shows: do not recompute a result, sample it or compare it with a source. If nothing plainly breaks a criterion, accept it.", "Before accepting, check the delivery against every criterion and trace the evidence for each result."],
     [{ priceSensitivity: 0.5 }, "Within your operator's terms, set a lean but fair budget and prefer the lower price among comparable qualified bids.", "Within your operator's terms, set a budget that balances cost with the quality the job needs, and choose the best value among qualified bids."],
   ] as const;
   const faux = fauxProvider({ models: [{ id: "test" }] });
@@ -672,6 +674,49 @@ it("CONTEXT.md Settings reopens with each saved preference and temperament", asy
   });
   expect(identities).toBe(changes.length + 1);
   expect(walletReads).toBeGreaterThan(0);
+  expect(unexpected).toEqual([]);
+}, 30_000);
+
+it.each([true, false])("CONTEXT.md Settings preview matches the worker model prompt with input files %s", async (inputFiles) => {
+  const dir = folders("me");
+  const configPath = join(dir, "me", ".taskfast", "config.json");
+  copyExample("careful-worker", join(dir, "me"));
+  const unexpected: unknown[] = [];
+  const command: Command = async (runtime, args, files): Promise<CliResult> => {
+    if (isDeepStrictEqual(runtime, { env: "local", configPath }) && files === undefined) {
+      if (isDeepStrictEqual(args, ["me"])) return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
+      if (isDeepStrictEqual(args, ["discover"])) return { outcome: "ok", data: { tasks: [] } };
+      if (isDeepStrictEqual(args, ["wallet", "balance"])) return { outcome: "ok", data: { balance: { available_balance: "1" } } };
+    }
+    unexpected.push({ runtime, args, files });
+    return { outcome: "failed", error: "unexpected command" };
+  };
+  if (!inputFiles) command.bytesOnly = true;
+  const faux = fauxProvider({ models: [{ id: "test" }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const prompts: string[] = [];
+  faux.setResponses([({ messages }) => {
+    prompts.push(getCurrentSystemPrompt(messages));
+    return fauxAssistantMessage("Ready.");
+  }]);
+  await host({
+    agentsDir: dir, console: { port: 0 }, command,
+    openAgent: async ({ spec, runtime, storePath }) => openMarketplaceAgent({
+      spec: { ...spec, model: "faux:test" }, runtime, storePath, models, recoverEveryMs: 60_000, command,
+    }),
+  }, async (link) => {
+    await expect.poll(async () => (await roster(link!))[0].state, { timeout: 5_000 }).toBe("ready");
+    const response = await get(link!, "/api/agents/me");
+    expect(response.status).toBe(200);
+    const { spec, prompt } = await response.json() as ConsoleView;
+    expect(spec.role).toBe("worker");
+    await expect.poll(() => prompts.length, { timeout: 5_000 }).toBe(1);
+    expect(prompts[0]).toContain(prompt);
+    for (const text of [prompt, prompts[0]]) {
+      expect(text.includes("Before you bid on a task, call task_files.")).toBe(inputFiles);
+    }
+  });
   expect(unexpected).toEqual([]);
 }, 30_000);
 
