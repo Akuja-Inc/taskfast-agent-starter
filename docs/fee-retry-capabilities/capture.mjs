@@ -27,6 +27,13 @@ await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const profile = mkdtempSync(join(tmpdir(), "capture-"));
 const child = spawn(chromium, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const LIMIT = 15_000;
+// Every wait on Chromium is bounded, so a hung or dead browser fails the run.
+function bounded(promise, what) {
+  let timer;
+  const limit = new Promise((_, fail) => { timer = setTimeout(() => fail(new Error(what + ": no reply within " + LIMIT + " ms")), LIMIT); });
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+}
 
 try {
   const endpoint = await new Promise((done, fail) => {
@@ -41,18 +48,31 @@ try {
   });
 
   for (const [device, width, height, mobile] of [["desktop", 1440, 1000, false], ["phone", 390, 844, true]]) {
-    const target = await (await fetch(endpoint + "/json/new?about:blank", { method: "PUT" })).json();
+    const target = await (await fetch(endpoint + "/json/new?about:blank", { method: "PUT", signal: AbortSignal.timeout(LIMIT) })).json();
     const socket = new WebSocket(target.webSocketDebuggerUrl);
-    await new Promise((done, fail) => { socket.onopen = done; socket.onerror = fail; });
     const waiting = new Map();
     let nextId = 0;
+    const lost = () => new Error("Chromium DevTools disconnected");
+    await bounded(new Promise((done, fail) => {
+      socket.onopen = done;
+      socket.onerror = () => fail(lost());
+      socket.onclose = () => {
+        fail(lost());
+        for (const pending of waiting.values()) pending.fail(lost());
+        waiting.clear();
+      };
+    }), "DevTools socket open");
     socket.onmessage = (event) => {
       const packet = JSON.parse(event.data);
-      waiting.get(packet.id)?.(packet);
+      waiting.get(packet.id)?.done(packet);
+      waiting.delete(packet.id);
     };
     const protocol = async (method, params = {}) => {
+      if (socket.readyState !== WebSocket.OPEN) throw new Error(method + ": " + lost().message);
       const id = ++nextId;
-      const packet = await new Promise((done) => { waiting.set(id, done); socket.send(JSON.stringify({ id, method, params })); });
+      const reply = new Promise((done, fail) => { waiting.set(id, { done, fail }); });
+      socket.send(JSON.stringify({ id, method, params }));
+      const packet = await bounded(reply, method);
       if (packet.error) throw new Error(method + ": " + JSON.stringify(packet.error));
       return packet.result;
     };
