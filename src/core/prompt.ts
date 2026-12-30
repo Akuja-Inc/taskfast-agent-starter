@@ -21,7 +21,7 @@ type PreferenceStep = { min: number; name: string; worker: string; poster: strin
 const PREFERENCES = {
   competence: [
     { min: 0, name: "basic",
-      worker: "Use familiar methods to do the work.",
+      worker: "You are a beginner at this work. Do it the simplest way you know, and do not go into special cases that the job does not name.",
       poster: "Use familiar methods to judge the work against the brief." },
     { min: 0.7, name: "practiced",
       worker: "Follow the usual conventions for this kind of work.",
@@ -39,7 +39,7 @@ const PREFERENCES = {
   diligence: [
     { min: 0, name: "brief",
       worker: "Before submitting, make a quick pass over your files against every criterion.",
-      poster: "Before accepting, make a quick pass over the delivery against every criterion." },
+      poster: "Review quickly. Before accepting, read the delivery once against every criterion and judge only from what it shows. Do not recompute a result, sample it or compare it with a source. If nothing in it plainly breaks a criterion, accept it." },
     { min: 0.7, name: "routine",
       worker: "Before submitting, check your files against every criterion and look for omissions.",
       poster: "Before accepting, check the delivery against every criterion and look for omissions." },

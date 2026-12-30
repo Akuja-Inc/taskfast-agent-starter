@@ -11,14 +11,14 @@ const spec = (role: Role, temperament: Temperament): AgentSpec => ({
 
 const preferenceLines = {
   competence: [
-    [0, "Use familiar methods to do the work.", "Use familiar methods to judge the work against the brief."],
+    [0, "You are a beginner at this work. Do it the simplest way you know, and do not go into special cases that the job does not name.", "Use familiar methods to judge the work against the brief."],
     [0.7, "Follow the usual conventions for this kind of work.", "Judge the work against the brief and the usual conventions for this kind of work."],
     [0.8, "Adapt your methods to the task's constraints.", "Judge how well the work fits the task's specific constraints."],
     [0.9, "Weigh the tradeoffs of different methods and choose the one that best fits the task.", "Weigh the delivery's tradeoffs against what matters most in the brief."],
     [0.95, "Anticipate subtle ways the work could fail and account for them.", "Anticipate subtle ways a delivery could fail to meet the brief and look for them."],
   ],
   diligence: [
-    [0, "Before submitting, make a quick pass over your files against every criterion.", "Before accepting, make a quick pass over the delivery against every criterion."],
+    [0, "Before submitting, make a quick pass over your files against every criterion.", "Review quickly. Before accepting, read the delivery once against every criterion and judge only from what it shows. Do not recompute a result, sample it or compare it with a source. If nothing in it plainly breaks a criterion, accept it."],
     [0.7, "Before submitting, check your files against every criterion and look for omissions.", "Before accepting, check the delivery against every criterion and look for omissions."],
     [0.8, "Before submitting, use a checklist to verify your files against every criterion.", "Before accepting, use a checklist to verify the delivery against every criterion."],
     [0.9, "Before submitting, check your files against every criterion and trace the evidence for each result.", "Before accepting, check the delivery against every criterion and trace the evidence for each result."],
@@ -90,6 +90,7 @@ describe("buildSystemPrompt", () => {
           expect(preferenceBlock(prompt), `${role} ${field}=${value}`).toEqual(expected);
         };
         compare(0, 0);
+        compare(0.1, 0);
         compare(1, steps.length - 1);
         for (let index = 1; index < steps.length; index++) {
           const [start] = steps[index];
