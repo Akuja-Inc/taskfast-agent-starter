@@ -1,0 +1,74 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "Before: Scheduler",
+  "locale": "en",
+  "output": "11-scheduler-before.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "security": {
+     "label": "Friction"
+    },
+    "backend": {
+     "label": "Module"
+    }
+   }
+  }
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "a",
+   "type": "security",
+   "label": "agent.ts closure",
+   "sublabel": "pass order",
+   "row": 0,
+   "col": 1
+  },
+  {
+   "id": "o",
+   "type": "backend",
+   "label": "Operator queue",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "e",
+   "type": "backend",
+   "label": "Event work",
+   "row": 1,
+   "col": 0
+  },
+  {
+   "id": "c",
+   "type": "backend",
+   "label": "New chats",
+   "row": 2,
+   "col": 0
+  }
+ ],
+ "connections": [
+  {
+   "from": "a",
+   "to": "o",
+   "label": "wanting",
+   "variant": "security"
+  },
+  {
+   "from": "a",
+   "to": "e",
+   "label": "due",
+   "variant": "security"
+  },
+  {
+   "from": "a",
+   "to": "c",
+   "label": "wanting",
+   "variant": "security"
+  }
+ ]
+}

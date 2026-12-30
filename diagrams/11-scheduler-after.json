@@ -1,0 +1,77 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "After: Scheduler",
+  "locale": "en",
+  "output": "11-scheduler-after.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "frontend": {
+     "label": "Caller"
+    },
+    "cloud": {
+     "label": "Deepened module"
+    }
+   }
+  }
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "o",
+   "type": "frontend",
+   "label": "Operator queue",
+   "sublabel": "work source",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "e",
+   "type": "frontend",
+   "label": "Event work",
+   "sublabel": "work source",
+   "row": 1,
+   "col": 0
+  },
+  {
+   "id": "c",
+   "type": "frontend",
+   "label": "New chats",
+   "sublabel": "work source",
+   "row": 2,
+   "col": 0
+  },
+  {
+   "id": "s",
+   "type": "cloud",
+   "label": "Scheduler",
+   "sublabel": "order, holds, busy",
+   "row": 1,
+   "col": 1
+  }
+ ],
+ "connections": [
+  {
+   "from": "o",
+   "to": "s",
+   "label": "one shape",
+   "variant": "emphasis"
+  },
+  {
+   "from": "e",
+   "to": "s",
+   "label": "one shape",
+   "variant": "emphasis"
+  },
+  {
+   "from": "c",
+   "to": "s",
+   "label": "one shape",
+   "variant": "emphasis"
+  }
+ ]
+}

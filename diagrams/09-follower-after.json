@@ -1,0 +1,78 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "After: Shared follower",
+  "locale": "en",
+  "output": "09-follower-after.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "frontend": {
+     "label": "Caller"
+    },
+    "cloud": {
+     "label": "Deepened module"
+    },
+    "backend": {
+     "label": "Module"
+    }
+   }
+  }
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "p",
+   "type": "frontend",
+   "label": "Web page",
+   "sublabel": "draws",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "t",
+   "type": "frontend",
+   "label": "Terminal UI",
+   "sublabel": "draws",
+   "row": 1,
+   "col": 0
+  },
+  {
+   "id": "f",
+   "type": "cloud",
+   "label": "Follower",
+   "sublabel": "follow, drafts, retry",
+   "row": 0,
+   "col": 1
+  },
+  {
+   "id": "h",
+   "type": "backend",
+   "label": "Console host",
+   "row": 0,
+   "col": 2
+  }
+ ],
+ "connections": [
+  {
+   "from": "p",
+   "to": "f",
+   "label": "intent",
+   "variant": "emphasis"
+  },
+  {
+   "from": "t",
+   "to": "f",
+   "label": "intent",
+   "variant": "emphasis"
+  },
+  {
+   "from": "f",
+   "to": "h",
+   "label": "request"
+  }
+ ]
+}

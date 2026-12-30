@@ -1,0 +1,69 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "Before: Exact money",
+  "locale": "en",
+  "output": "05-money-before.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "security": {
+     "label": "Friction"
+    },
+    "database": {
+     "label": "Stored data"
+    }
+   }
+  }
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "l",
+   "type": "security",
+   "label": "limits.ts",
+   "sublabel": "float compare",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "w",
+   "type": "security",
+   "label": "wallet.ts",
+   "sublabel": "BigInt plus fixes",
+   "row": 1,
+   "col": 0
+  },
+  {
+   "id": "g",
+   "type": "database",
+   "label": "Stored ledger",
+   "sublabel": "numbers",
+   "row": 0,
+   "col": 1
+  }
+ ],
+ "connections": [
+  {
+   "from": "l",
+   "to": "g",
+   "label": "sum floats",
+   "variant": "security"
+  },
+  {
+   "from": "w",
+   "to": "g",
+   "label": "convert back",
+   "variant": "security"
+  },
+  {
+   "from": "w",
+   "to": "l",
+   "label": "check twice",
+   "variant": "security"
+  }
+ ]
+}

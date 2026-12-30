@@ -1,0 +1,64 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "After: Typed page",
+  "locale": "en",
+  "output": "12-typedpage-after.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "cloud": {
+     "label": "Deepened module"
+    },
+    "frontend": {
+     "label": "Caller"
+    },
+    "backend": {
+     "label": "Module"
+    }
+   }
+  }
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "s",
+   "type": "cloud",
+   "label": "Typed page module",
+   "sublabel": "checked code",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "t",
+   "type": "frontend",
+   "label": "Page tests",
+   "sublabel": "import it",
+   "row": 1,
+   "col": 0
+  },
+  {
+   "id": "h",
+   "type": "backend",
+   "label": "HTML page",
+   "row": 0,
+   "col": 1
+  }
+ ],
+ "connections": [
+  {
+   "from": "s",
+   "to": "h",
+   "label": "embed",
+   "variant": "emphasis"
+  },
+  {
+   "from": "t",
+   "to": "s",
+   "label": "call"
+  }
+ ]
+}

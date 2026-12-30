@@ -1,0 +1,65 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "Before: Typed page",
+  "locale": "en",
+  "output": "12-typedpage-before.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "security": {
+     "label": "Friction"
+    },
+    "frontend": {
+     "label": "Caller"
+    },
+    "backend": {
+     "label": "Module"
+    }
+   }
+  }
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "s",
+   "type": "security",
+   "label": "Template string",
+   "sublabel": "untyped browser code",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "t",
+   "type": "frontend",
+   "label": "Page tests",
+   "sublabel": "extract script",
+   "row": 1,
+   "col": 0
+  },
+  {
+   "id": "h",
+   "type": "backend",
+   "label": "HTML page",
+   "row": 0,
+   "col": 1
+  }
+ ],
+ "connections": [
+  {
+   "from": "s",
+   "to": "h",
+   "label": "paste",
+   "variant": "security"
+  },
+  {
+   "from": "t",
+   "to": "s",
+   "label": "reach inside",
+   "variant": "security"
+  }
+ ]
+}

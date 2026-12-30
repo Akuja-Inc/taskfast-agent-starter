@@ -1,0 +1,78 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "After: One list view",
+  "locale": "en",
+  "output": "03-list-after.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "database": {
+     "label": "Stored data"
+    },
+    "cloud": {
+     "label": "Deepened module"
+    },
+    "frontend": {
+     "label": "Caller"
+    }
+   }
+  }
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "v",
+   "type": "database",
+   "label": "Console view",
+   "sublabel": "rows and pages",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "s",
+   "type": "cloud",
+   "label": "Shared projection",
+   "sublabel": "order, state, age",
+   "row": 0,
+   "col": 1
+  },
+  {
+   "id": "p",
+   "type": "frontend",
+   "label": "Web page",
+   "sublabel": "draws",
+   "row": 0,
+   "col": 2
+  },
+  {
+   "id": "t",
+   "type": "frontend",
+   "label": "Terminal UI",
+   "sublabel": "draws",
+   "row": 1,
+   "col": 2
+  }
+ ],
+ "connections": [
+  {
+   "from": "v",
+   "to": "s",
+   "label": "raw rows",
+   "variant": "emphasis"
+  },
+  {
+   "from": "s",
+   "to": "p",
+   "label": "sorted list"
+  },
+  {
+   "from": "s",
+   "to": "t",
+   "label": "sorted list"
+  }
+ ]
+}

@@ -1,0 +1,65 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "After: Exact money",
+  "locale": "en",
+  "output": "05-money-after.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "frontend": {
+     "label": "Caller"
+    },
+    "cloud": {
+     "label": "Deepened module"
+    },
+    "database": {
+     "label": "Stored data"
+    }
+   }
+  }
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "c",
+   "type": "frontend",
+   "label": "Callers",
+   "sublabel": "policy, wallet",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "m",
+   "type": "cloud",
+   "label": "Money module",
+   "sublabel": "exact amounts",
+   "row": 0,
+   "col": 1
+  },
+  {
+   "id": "g",
+   "type": "database",
+   "label": "Stored ledger",
+   "sublabel": "numbers",
+   "row": 0,
+   "col": 2
+  }
+ ],
+ "connections": [
+  {
+   "from": "c",
+   "to": "m",
+   "label": "may I spend",
+   "variant": "emphasis"
+  },
+  {
+   "from": "m",
+   "to": "g",
+   "label": "convert at edge"
+  }
+ ]
+}

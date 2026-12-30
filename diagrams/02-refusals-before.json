@@ -1,0 +1,63 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "Before: Named refusals",
+  "locale": "en",
+  "output": "02-refusals-before.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "backend": {
+     "label": "Module"
+    },
+    "security": {
+     "label": "Friction"
+    }
+   }
+  }
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "h",
+   "type": "backend",
+   "label": "Console host",
+   "sublabel": "English refusals",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "p",
+   "type": "security",
+   "label": "Web page",
+   "sublabel": "matches words",
+   "row": 0,
+   "col": 1
+  },
+  {
+   "id": "t",
+   "type": "security",
+   "label": "Terminal UI",
+   "sublabel": "matches words",
+   "row": 1,
+   "col": 1
+  }
+ ],
+ "connections": [
+  {
+   "from": "h",
+   "to": "p",
+   "label": "sentence",
+   "variant": "security"
+  },
+  {
+   "from": "h",
+   "to": "t",
+   "label": "sentence",
+   "variant": "security"
+  }
+ ]
+}

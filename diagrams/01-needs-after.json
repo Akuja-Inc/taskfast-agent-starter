@@ -1,0 +1,65 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "After: Needs you note",
+  "locale": "en",
+  "output": "01-needs-after.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "frontend": {
+     "label": "Caller"
+    },
+    "cloud": {
+     "label": "Deepened module"
+    },
+    "database": {
+     "label": "Stored data"
+    }
+   }
+  }
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "p",
+   "type": "frontend",
+   "label": "Callers",
+   "sublabel": "policy, events, chats",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "n",
+   "type": "cloud",
+   "label": "Needs you module",
+   "sublabel": "one slot, one text rule",
+   "row": 0,
+   "col": 1
+  },
+  {
+   "id": "d",
+   "type": "database",
+   "label": "Ledger and events",
+   "sublabel": "held keys",
+   "row": 0,
+   "col": 2
+  }
+ ],
+ "connections": [
+  {
+   "from": "p",
+   "to": "n",
+   "label": "key held or resolved",
+   "variant": "emphasis"
+  },
+  {
+   "from": "n",
+   "to": "d",
+   "label": "read facts"
+  }
+ ]
+}

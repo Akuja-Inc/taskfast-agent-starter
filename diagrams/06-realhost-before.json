@@ -1,0 +1,69 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "Before: Real handler tests",
+  "locale": "en",
+  "output": "06-realhost-before.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "frontend": {
+     "label": "Caller"
+    },
+    "security": {
+     "label": "Friction"
+    }
+   }
+  }
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "a",
+   "type": "frontend",
+   "label": "Page tests",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "b",
+   "type": "frontend",
+   "label": "TUI tests",
+   "row": 1,
+   "col": 0
+  },
+  {
+   "id": "x",
+   "type": "security",
+   "label": "Invented hosts",
+   "sublabel": "partial views",
+   "row": 0,
+   "col": 1
+  },
+  {
+   "id": "y",
+   "type": "security",
+   "label": "More fake hosts",
+   "sublabel": "accept any POST",
+   "row": 1,
+   "col": 1
+  }
+ ],
+ "connections": [
+  {
+   "from": "a",
+   "to": "x",
+   "label": "request",
+   "variant": "security"
+  },
+  {
+   "from": "b",
+   "to": "y",
+   "label": "request",
+   "variant": "security"
+  }
+ ]
+}

@@ -1,0 +1,62 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "Before: Shared follower",
+  "locale": "en",
+  "output": "09-follower-before.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "security": {
+     "label": "Friction"
+    },
+    "backend": {
+     "label": "Module"
+    }
+   }
+  }
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "p",
+   "type": "security",
+   "label": "Web page",
+   "sublabel": "own race rules",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "t",
+   "type": "security",
+   "label": "Terminal UI",
+   "sublabel": "own race rules",
+   "row": 1,
+   "col": 0
+  },
+  {
+   "id": "h",
+   "type": "backend",
+   "label": "Console host",
+   "row": 0,
+   "col": 1
+  }
+ ],
+ "connections": [
+  {
+   "from": "p",
+   "to": "h",
+   "label": "request",
+   "variant": "security"
+  },
+  {
+   "from": "t",
+   "to": "h",
+   "label": "request",
+   "variant": "security"
+  }
+ ]
+}

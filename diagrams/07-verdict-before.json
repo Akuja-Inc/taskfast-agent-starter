@@ -1,0 +1,60 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "Before: CLI verdict",
+  "locale": "en",
+  "output": "07-verdict-before.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "security": {
+     "label": "Friction"
+    }
+   }
+  }
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "c",
+   "type": "security",
+   "label": "cli.ts",
+   "sublabel": "sets 11 facts",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "p",
+   "type": "security",
+   "label": "policy.ts",
+   "sublabel": "overrides outcome",
+   "row": 0,
+   "col": 1
+  },
+  {
+   "id": "r",
+   "type": "security",
+   "label": "refund, payout",
+   "sublabel": "parse error text",
+   "row": 1,
+   "col": 1
+  }
+ ],
+ "connections": [
+  {
+   "from": "c",
+   "to": "p",
+   "label": "flags",
+   "variant": "security"
+  },
+  {
+   "from": "c",
+   "to": "r",
+   "label": "error string",
+   "variant": "security"
+  }
+ ]
+}

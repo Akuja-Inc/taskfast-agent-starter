@@ -1,0 +1,63 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "Before: Write lane",
+  "locale": "en",
+  "output": "10-lane-before.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "frontend": {
+     "label": "Caller"
+    },
+    "security": {
+     "label": "Friction"
+    },
+    "database": {
+     "label": "Stored data"
+    }
+   }
+  }
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "t",
+   "type": "frontend",
+   "label": "Tool call",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "x",
+   "type": "security",
+   "label": "execute()",
+   "sublabel": "lane plus 6 protocols",
+   "row": 0,
+   "col": 1
+  },
+  {
+   "id": "g",
+   "type": "database",
+   "label": "Ledger",
+   "row": 0,
+   "col": 2
+  }
+ ],
+ "connections": [
+  {
+   "from": "t",
+   "to": "x",
+   "label": "write"
+  },
+  {
+   "from": "x",
+   "to": "g",
+   "label": "reserve, settle",
+   "variant": "security"
+  }
+ ]
+}

@@ -1,0 +1,78 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "After: Named refusals",
+  "locale": "en",
+  "output": "02-refusals-after.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "backend": {
+     "label": "Module"
+    },
+    "cloud": {
+     "label": "Deepened module"
+    },
+    "frontend": {
+     "label": "Caller"
+    }
+   }
+  }
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "h",
+   "type": "backend",
+   "label": "Console host",
+   "sublabel": "refuses by name",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "m",
+   "type": "cloud",
+   "label": "Request module",
+   "sublabel": "names and shapes",
+   "row": 0,
+   "col": 1
+  },
+  {
+   "id": "p",
+   "type": "frontend",
+   "label": "Web page",
+   "sublabel": "branches on name",
+   "row": 0,
+   "col": 2
+  },
+  {
+   "id": "t",
+   "type": "frontend",
+   "label": "Terminal UI",
+   "sublabel": "branches on name",
+   "row": 1,
+   "col": 2
+  }
+ ],
+ "connections": [
+  {
+   "from": "h",
+   "to": "m",
+   "label": "name, sentence",
+   "variant": "emphasis"
+  },
+  {
+   "from": "m",
+   "to": "p",
+   "label": "typed reply"
+  },
+  {
+   "from": "m",
+   "to": "t",
+   "label": "typed reply"
+  }
+ ]
+}

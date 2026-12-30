@@ -1,0 +1,63 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "Before: One list view",
+  "locale": "en",
+  "output": "03-list-before.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "database": {
+     "label": "Stored data"
+    },
+    "security": {
+     "label": "Friction"
+    }
+   }
+  }
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "v",
+   "type": "database",
+   "label": "Console view",
+   "sublabel": "rows and pages",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "p",
+   "type": "security",
+   "label": "Web page",
+   "sublabel": "own order and age",
+   "row": 0,
+   "col": 1
+  },
+  {
+   "id": "t",
+   "type": "security",
+   "label": "Terminal UI",
+   "sublabel": "copied order",
+   "row": 1,
+   "col": 1
+  }
+ ],
+ "connections": [
+  {
+   "from": "v",
+   "to": "p",
+   "label": "raw rows",
+   "variant": "security"
+  },
+  {
+   "from": "v",
+   "to": "t",
+   "label": "raw rows",
+   "variant": "security"
+  }
+ ]
+}

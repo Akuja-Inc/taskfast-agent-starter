@@ -1,0 +1,77 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "After: Real handler tests",
+  "locale": "en",
+  "output": "06-realhost-after.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "frontend": {
+     "label": "Caller"
+    },
+    "cloud": {
+     "label": "Deepened module"
+    },
+    "backend": {
+     "label": "Module"
+    }
+   }
+  }
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "a",
+   "type": "frontend",
+   "label": "Page tests",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "b",
+   "type": "frontend",
+   "label": "TUI tests",
+   "row": 1,
+   "col": 0
+  },
+  {
+   "id": "h",
+   "type": "cloud",
+   "label": "Real handleConsole",
+   "sublabel": "in memory",
+   "row": 0,
+   "col": 1
+  },
+  {
+   "id": "s",
+   "type": "backend",
+   "label": "Stub agents",
+   "sublabel": "existing",
+   "row": 0,
+   "col": 2
+  }
+ ],
+ "connections": [
+  {
+   "from": "a",
+   "to": "h",
+   "label": "request",
+   "variant": "emphasis"
+  },
+  {
+   "from": "b",
+   "to": "h",
+   "label": "request",
+   "variant": "emphasis"
+  },
+  {
+   "from": "h",
+   "to": "s",
+   "label": "act"
+  }
+ ]
+}

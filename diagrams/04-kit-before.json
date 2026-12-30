@@ -1,0 +1,77 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "Before: Agent test kit",
+  "locale": "en",
+  "output": "04-kit-before.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "security": {
+     "label": "Friction"
+    },
+    "backend": {
+     "label": "Module"
+    }
+   }
+  }
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "a",
+   "type": "security",
+   "label": "agent tests",
+   "sublabel": "own setup and fake",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "b",
+   "type": "security",
+   "label": "host tests",
+   "sublabel": "own setup and fake",
+   "row": 1,
+   "col": 0
+  },
+  {
+   "id": "c",
+   "type": "security",
+   "label": "fixtures",
+   "sublabel": "own setup and fake",
+   "row": 2,
+   "col": 0
+  },
+  {
+   "id": "o",
+   "type": "backend",
+   "label": "Marketplace agent",
+   "sublabel": "open",
+   "row": 1,
+   "col": 1
+  }
+ ],
+ "connections": [
+  {
+   "from": "a",
+   "to": "o",
+   "label": "wire by hand",
+   "variant": "security"
+  },
+  {
+   "from": "b",
+   "to": "o",
+   "label": "wire by hand",
+   "variant": "security"
+  },
+  {
+   "from": "c",
+   "to": "o",
+   "label": "wire by hand",
+   "variant": "security"
+  }
+ ]
+}

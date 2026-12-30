@@ -1,0 +1,65 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "After: Agent test kit",
+  "locale": "en",
+  "output": "04-kit-after.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "frontend": {
+     "label": "Caller"
+    },
+    "cloud": {
+     "label": "Deepened module"
+    },
+    "backend": {
+     "label": "Module"
+    }
+   }
+  }
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "a",
+   "type": "frontend",
+   "label": "Tests",
+   "sublabel": "say what differs",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "k",
+   "type": "cloud",
+   "label": "Test kit",
+   "sublabel": "folder, model, fake CLI",
+   "row": 0,
+   "col": 1
+  },
+  {
+   "id": "o",
+   "type": "backend",
+   "label": "Marketplace agent",
+   "sublabel": "open",
+   "row": 0,
+   "col": 2
+  }
+ ],
+ "connections": [
+  {
+   "from": "a",
+   "to": "k",
+   "label": "scenario",
+   "variant": "emphasis"
+  },
+  {
+   "from": "k",
+   "to": "o",
+   "label": "open and check"
+  }
+ ]
+}

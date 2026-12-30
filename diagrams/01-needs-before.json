@@ -1,0 +1,77 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "Before: Needs you note",
+  "locale": "en",
+  "output": "01-needs-before.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "frontend": {
+     "label": "Caller"
+    },
+    "security": {
+     "label": "Friction"
+    }
+   }
+  }
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "p",
+   "type": "frontend",
+   "label": "policy.ts",
+   "sublabel": "matches note prose",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "e",
+   "type": "frontend",
+   "label": "events.ts",
+   "sublabel": "matches note prose",
+   "row": 1,
+   "col": 0
+  },
+  {
+   "id": "c",
+   "type": "frontend",
+   "label": "conversations.ts",
+   "sublabel": "own removal rule",
+   "row": 2,
+   "col": 0
+  },
+  {
+   "id": "n",
+   "type": "security",
+   "label": "Stored note",
+   "sublabel": "prose plus keys",
+   "row": 1,
+   "col": 1
+  }
+ ],
+ "connections": [
+  {
+   "from": "p",
+   "to": "n",
+   "label": "read, rewrite",
+   "variant": "security"
+  },
+  {
+   "from": "e",
+   "to": "n",
+   "label": "read, rewrite",
+   "variant": "security"
+  },
+  {
+   "from": "c",
+   "to": "n",
+   "label": "delete or replace",
+   "variant": "security"
+  }
+ ]
+}
