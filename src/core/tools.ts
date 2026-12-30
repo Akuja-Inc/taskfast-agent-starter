@@ -331,7 +331,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   },
   task_concede: {
     kind: "write", command: "task concede",
-    description: "Accept the poster's dispute on your work, with no appeal. The task is cancelled and its escrow refunded to the poster, so you are not paid.",
+    description: "Compare the complaint and your delivery with the original requirements. Concede only if you agree your work is wrong, not merely because the poster objects. Concession is final. You forfeit payment and can lose a posted deposit (performance bond). The task is cancelled. Any refundable escrow is marked for return to the poster.",
     schema: obj({ task_id: s("task UUID") }, ["task_id"]),
     args: (i) => ["task", "concede", "--", uuid(i.task_id, "task_id")],
     key: (i) => `concede:${uuid(i.task_id, "task_id")}`,
