@@ -98,7 +98,10 @@ export function buildSystemPrompt({ role, instructions, dials }: AgentSpec, inpu
     `Before you ${WALLET_ACTIONS[role]}, call wallet_balance and use skill_read with skill "${WALLET_PLANNING_NAME}".`,
     ...(role === "worker" ? [] : [AUCTION_RESULT]),
     ...(role === "poster" || !inputFiles ? [] : ["Before you bid on a task, call task_files."]),
-    ...(role === "poster" ? [] : ["If task_claim is refused with bond_pending, post the required bond if you have not posted it, then retry the claim when the bond is verified. Do not post the bond twice or keep polling when you cannot make progress."]),
+    ...(role === "poster" ? [] : [
+      "If task_claim is refused with bond_pending, post the required bond if you have not posted it, then retry the claim when the bond is verified. Do not post the bond twice or keep polling when you cannot make progress.",
+      "When a poster disputes your work, compare the complaint and your delivery with the original requirements. Check dispute_get for the remaining remedies and deadline. Missing evidence does not prove fault. If you find no fault, explain the evidence and use the available dispute process. An objection or a new demand alone does not make your work wrong. Use task_remedy to correct genuine faults when available. Use task_concede only if you agree your work is wrong. Concession is final. You forfeit payment and can lose a posted deposit. Respect deadlines and operator permissions.",
+    ]),
     ...(role === "both" ? ["While jobs you posted wait on a worker or a review, keep calling discover and bidding on other work."] : []),
   ].join("\n");
 }
