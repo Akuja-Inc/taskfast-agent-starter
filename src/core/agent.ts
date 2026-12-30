@@ -3,7 +3,7 @@ import { StringEnum, type Message, type Models } from "@earendil-works/pi-ai";
 import { arr, num, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import * as piDurable from "@earendil-works/pi-durable";
 import { parseWalletPasswordFile, taskfastBin } from "./cli.js";
-import { createRegistry, defineExtension, defineTool, section, type Conversation, type ConversationId, type SessionEnd, type Storage, type SubmissionId, type ToolRegistration, type Tx } from "@earendil-works/pi-durable";
+import { createRegistry, defineExtension, defineTool, LiveDoc, section, type Conversation, type ConversationId, type SessionEnd, type Storage, type SubmissionId, type ToolRegistration, type Tx } from "@earendil-works/pi-durable";
 import { Conversations, openConversations, type ConversationControls, type RunClass } from "./conversations.js";
 import { openEventWork, type EventWork } from "./events.js";
 import { openSchedulingGate } from "./gate.js";
@@ -20,11 +20,12 @@ import { CleanupError } from "./cleanup-error.js";
 import { loadMcpConfig } from "./mcp-config.js";
 import { installCapability } from "./capability.js";
 import { loadSkills, skillCapability } from "./skills.js";
+import { openReadLoop } from "./read-loop.js";
 import { CLASS_RANK, openRunCap } from "./run-cap.js";
 import { parseAgentSpec, RUNNING, splitModel } from "./spec.js";
 import { openAgentStorage } from "./storage.js";
 import { checkArtifactDownload, checkCli, type CheckedCli } from "./listener.js";
-import { ARTIFACT_READ_NOTE, INPUT_FILE_TOOLS, TOOLS } from "./tools.js";
+import { ARTIFACT_READ_NOTE, INPUT_FILE_TOOLS, prepare, TOOLS } from "./tools.js";
 import { ENVS, type AgentSpec, type MarketEvent, type Runtime } from "./types.js";
 
 // The pinned package exports exactly one runtime factory with this public contract.
@@ -141,6 +142,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
   const skills = loadSkills(agentDir);
   if (skills.length) log(`skills: ${skills.map((skill) => skill.name).join(", ")}`);
   const registry = createRegistry();
+  const readLoop = openReadLoop();
   let policy: MarketplacePolicy | undefined;
   const inputFiles = !o.command?.bytesOnly;
   // artifact_read also needs a CLI that has `artifact download`; an older one keeps every other tool.
@@ -151,8 +153,19 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
     replay: tool.kind === "read" ? "safe" : "unsafe", executionMode: "sequential",
     execute: async (args, api, ctx) => {
       if (!policy) throw new Error("marketplace policy is unavailable");
-      const result = await policy.execute({ tool: name, input: args, conversation: api.conversationId, taskId: api.taskId, commit: (change) => api.commit(change, ctx), signal: ctx.abortSignal });
-      return { output: [{ type: "text", text: JSON.stringify(result) }] };
+      const conversation = api.conversationId;
+      try {
+        const result = await policy.execute({ tool: name, input: args, conversation, taskId: api.taskId, commit: (change) => api.commit(change, ctx), signal: ctx.abortSignal });
+        const state = await api.snapshot(LiveDoc, conversation, ctx);
+        ctx.abortSignal?.throwIfAborted();
+        const request = tool.kind === "read" && !tool.via ? prepare(name, args).args : undefined;
+        const task = name === "task_claim" || name === "task_refuse" ? prepare(name, args).args.at(-1) : undefined;
+        const observed = readLoop.observe(conversation, state, name, request, result, task);
+        return { output: [{ type: "text", text: JSON.stringify(observed.result) }], ...(observed.terminate ? { control: { terminate: true as const } } : {}) };
+      } catch (error) {
+        readLoop.clear(conversation);
+        throw error;
+      }
     },
   }));
   registry.install(defineExtension({
