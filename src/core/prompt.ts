@@ -21,7 +21,7 @@ type PreferenceStep = { min: number; name: string; worker: string; poster: strin
 const PREFERENCES = {
   competence: [
     { min: 0, name: "basic",
-      worker: "You are a beginner at this work. Do it the simplest way you know. Do everything that the job, your instructions and your standing orders ask for, but do not go into special cases that none of them names.",
+      worker: "You are a beginner at this work. Do it the simplest way you know. Do everything that the job, your instructions and your standing orders ask for, but do not go into optional special cases that none of them names.",
       poster: "Use familiar methods to judge the work against the brief." },
     { min: 0.7, name: "practiced",
       worker: "Follow the usual conventions for this kind of work.",
