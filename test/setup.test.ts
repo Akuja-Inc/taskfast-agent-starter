@@ -216,6 +216,20 @@ describe("setup", () => {
     expect(k.logs.join("\n")).not.toContain("pass from env");
   });
 
+  it.each(["poster", "worker", "both"] as const)("README ordinary %s setup generates settings above the lowest bands", async (role) => {
+    const k = kit([]);
+    await k.run({ ...ALL, role, ...(role === "worker" ? { budget: undefined } : {}), env: "staging", init: false });
+    const saved = k.agent("flagged");
+    expect(saved.role).toBe(role);
+    expect(saved.dials.competence).toBeGreaterThanOrEqual(0.7);
+    expect(saved.dials.diligence).toBeGreaterThanOrEqual(0.7);
+    if (role === "poster") expect(saved.dials.diligence).toBeLessThan(0.8);
+    expect(saved.dials.priceSensitivity).toBeGreaterThanOrEqual(0.4);
+    expect(k.asked).toEqual([]);
+    expect(k.ran).toEqual([]);
+    expect(k.captured).toEqual([]);
+  });
+
   it("asks only what flags leave out, with no provider install command", async () => {
     const k = kit([ME[2] ?? "description", ""], { env: { MOONSHOT_API_KEY: "mk-from-env" } });
     await k.run({ provider: "moonshotai", set: ["MOONSHOT_API_KEY"], model: "kimi-k3", agent: "half", role: "worker", name: ME[0], business: ME[1], init: false });
