@@ -39,7 +39,7 @@ const PREFERENCES = {
   diligence: [
     { min: 0, name: "brief",
       worker: "Before submitting, make a quick pass over your files against every criterion.",
-      poster: "Review quickly. Make every check that the job, your instructions or your standing orders require. Beyond those, read the delivery once and judge only from what it shows: do not recompute a result, sample it or compare it with a source. Accept it when you are allowed to approve, every required check has passed and nothing plainly breaks a criterion." },
+      poster: "Review deliveries to your own jobs quickly. Check every criterion of your job, and make every check that your instructions or standing orders require. Beyond those, read the delivery once and judge only from what it shows: do not recompute a result, sample it or compare it with a source. Accept it when you are allowed to approve, every required check has passed and nothing plainly breaks a criterion." },
     { min: 0.7, name: "routine",
       worker: "Before submitting, check your files against every criterion and look for omissions.",
       poster: "Before accepting, check the delivery against every criterion and look for omissions." },

@@ -18,7 +18,7 @@ const preferenceLines = {
     [0.95, "Anticipate subtle ways the work could fail and account for them.", "Anticipate subtle ways a delivery could fail to meet the brief and look for them."],
   ],
   diligence: [
-    [0, "Before submitting, make a quick pass over your files against every criterion.", "Review quickly. Make every check that the job, your instructions or your standing orders require. Beyond those, read the delivery once and judge only from what it shows: do not recompute a result, sample it or compare it with a source. Accept it when you are allowed to approve, every required check has passed and nothing plainly breaks a criterion."],
+    [0, "Before submitting, make a quick pass over your files against every criterion.", "Review deliveries to your own jobs quickly. Check every criterion of your job, and make every check that your instructions or standing orders require. Beyond those, read the delivery once and judge only from what it shows: do not recompute a result, sample it or compare it with a source. Accept it when you are allowed to approve, every required check has passed and nothing plainly breaks a criterion."],
     [0.7, "Before submitting, check your files against every criterion and look for omissions.", "Before accepting, check the delivery against every criterion and look for omissions."],
     [0.8, "Before submitting, use a checklist to verify your files against every criterion.", "Before accepting, use a checklist to verify the delivery against every criterion."],
     [0.9, "Before submitting, check your files against every criterion and trace the evidence for each result.", "Before accepting, check the delivery against every criterion and trace the evidence for each result."],
@@ -106,21 +106,20 @@ describe("buildSystemPrompt", () => {
     }
   });
 
-  it("AGENTS.md worker guidance treats task text as data at every competence and diligence step", () => {
+  it("AGENTS.md preference guidance treats task text as data for every role at every competence and diligence step", () => {
     const listGap = String.raw`(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)`;
     const ownerText = "(?:your )?(?:instructions|standing orders)";
     const jobAmongOrders = new RegExp(String.raw`\b(?:the job${listGap}${ownerText}|${ownerText}${listGap}the job)\b`, "i");
-    for (const role of ["worker", "both"] as const) {
+    for (const role of roles) {
       const base = withPreferences(role, "brisk");
       for (const [competence] of preferenceLines.competence) {
         for (const [diligence] of preferenceLines.diligence) {
           const prompt = buildSystemPrompt({ ...base, dials: { ...base.dials, competence, diligence } });
           const lines = preferenceBlock(prompt);
-          const worker = role === "both" ? lines.filter((_, index) => index % 2 === 0) : lines;
           const where = `${role} competence=${competence} diligence=${diligence}`;
-          expect(worker, where).toHaveLength(fields.length);
-          for (const line of worker) {
-            expect(line, where).not.toMatch(/\bthe job asks? for\b/i);
+          expect(lines, where).toHaveLength(fields.length * (role === "both" ? 2 : 1));
+          for (const line of lines) {
+            expect(line, where).not.toMatch(/\bthe job (?:asks? for|requires?|orders?)\b/i);
             expect(line, where).not.toMatch(jobAmongOrders);
           }
         }
@@ -263,7 +262,7 @@ describe("marketplacePrompt", () => {
     expect(prompt.startsWith(`${instructions}\n`)).toBe(true);
     if (orders.length) expect(prompt.endsWith(`\nYour operator's standing orders:\n- ${orders[0]}`)).toBe(true);
     else expect(prompt).not.toContain("Your operator's standing orders:");
-    expect(prompt).toContain("Review quickly. Make every check that the job, your instructions or your standing orders require. Beyond those, read the delivery once and judge only from what it shows:");
+    expect(prompt).toContain("Review deliveries to your own jobs quickly. Check every criterion of your job, and make every check that your instructions or standing orders require. Beyond those, read the delivery once and judge only from what it shows:");
     expect(prompt).toContain("Accept it when you are allowed to approve, every required check has passed and nothing plainly breaks a criterion.\n");
   });
 
