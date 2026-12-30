@@ -9,7 +9,41 @@ const spec = (role: Role, temperament: Temperament): AgentSpec => ({
   dials: { competence: 0.123456, diligence: 0.654321, priceSensitivity: 0.987654, temperament },
 });
 
+const preferenceLines = {
+  competence: [
+    [0, "Use familiar methods to do the work.", "Use familiar methods to judge the work against the brief."],
+    [1, "Anticipate subtle ways the work could fail and account for them.", "Anticipate subtle ways a delivery could fail to meet the brief and look for them."],
+  ],
+  diligence: [
+    [0, "Before submitting, make a quick pass over your files against every criterion.", "Before accepting, make a quick pass over the delivery against every criterion."],
+    [1, "Before submitting, check your files against every criterion and independently recheck ambiguous results.", "Before accepting, check the delivery against every criterion and independently recheck ambiguous results."],
+  ],
+  priceSensitivity: [
+    [0, "Quote for the effort and quality the work needs, even when a leaner bid might win.", "Set a budget for the quality you want and consider a modest premium for optional polish when choosing among qualified bids."],
+    [1, "Keep your quote as lean as you can while still covering the effort and delivering what you promise.", "Set a lean but fair budget and prefer the lower price among comparable qualified bids."],
+  ],
+} as const;
+const fields = ["competence", "diligence", "priceSensitivity"] as const;
+
+const withPreferences = (role: Role, temperament: Temperament): AgentSpec => ({
+  ...spec(role, temperament),
+  dials: { competence: 0, diligence: 0, priceSensitivity: 0, temperament },
+});
+
 describe("buildSystemPrompt", () => {
+  it("README dials change one decision at a time", () => {
+    const low = withPreferences("both", "brisk");
+    const original = buildSystemPrompt(low);
+    for (const field of fields) {
+      const changed = buildSystemPrompt({ ...low, dials: { ...low.dials, [field]: 1 } });
+      expect(changed, field).not.toBe(original);
+      const [, lowWorker, lowPoster] = preferenceLines[field][0];
+      const [, highWorker, highPoster] = preferenceLines[field].at(-1)!;
+      expect(original).toContain(`\n${lowWorker}\n${lowPoster}\n`);
+      expect(changed, field).toBe(original.replace(`\n${lowWorker}\n${lowPoster}\n`, `\n${highWorker}\n${highPoster}\n`));
+    }
+  });
+
   it("never interpolates the numeric dials, the seed or the model", () => {
     for (const role of ["poster", "worker", "both"] as const) {
       for (const t of Object.keys(MANNER) as Temperament[]) {
