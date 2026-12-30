@@ -38,6 +38,7 @@ const withPreferences = (role: Role, temperament: Temperament): AgentSpec => ({
 });
 
 const roles = ["worker", "poster", "both"] as const;
+const dispute = "When a poster disputes your work, compare the complaint and your delivery with the original requirements. Check dispute_get for the remaining remedies and deadline. Missing evidence does not prove fault. If you find no fault, explain the evidence and use the available dispute process. An objection or a new demand alone does not make your work wrong. Use task_remedy to correct genuine faults when available. Use task_concede only if you agree your work is wrong. Concession is final. You forfeit payment and can lose a posted deposit. Respect deadlines and operator permissions.";
 const counsel = ([, worker, poster]: readonly [number, string, string], role: Role): string[] =>
   role === "both" ? [worker, poster] : [role === "worker" ? worker : poster];
 const walletLine = (actions: string) => `Before you ${actions}, call wallet_balance and use skill_read with skill "kit:wallet-planning".`;
@@ -148,7 +149,7 @@ describe("buildSystemPrompt", () => {
           const rules = [walletLine(actions[role])];
           if (role !== "worker") rules.push(auction.join(" "));
           if (role !== "poster" && inputFiles) rules.push("Before you bid on a task, call task_files.");
-          if (role !== "poster") rules.push(bond);
+          if (role !== "poster") rules.push(bond, dispute);
           if (role === "both") rules.push(discover);
           const ending = ["Your notes:", "1: Keep note 15 together.", "Your operator's standing orders:", "- Keep jobs small. Check order 42.", "- Leave room for bonds."];
           const base = [...opening, ...rules, ...ending].join("\n");
@@ -231,6 +232,16 @@ it("README wallet planning: point every role to the numbers once", () => {
 });
 
 describe("marketplacePrompt", () => {
+  it("#349 checks the complaint before concession and keeps a remedy available", () => {
+    for (const role of roles) {
+      for (const inputFiles of [true, false]) {
+        const prompt = marketplacePrompt(spec(role, "brisk"), [], [], inputFiles);
+        const lines = prompt.split("\n").filter((line) => /dispute_get|task_remedy|task_concede/.test(line));
+        expect.soft(lines, `${role}, inputFiles=${inputFiles}`).toEqual(role === "poster" ? [] : [dispute]);
+      }
+    }
+  });
+
   it("README basic competence keeps an owner-required CSV case that the brief does not name", () => {
     const instructions = "For CSV conversions, preserve leading zeros in identifiers.\n\nJob brief: Convert the attached CSV into a Markdown table.";
     const order = "Keep the original row order.";

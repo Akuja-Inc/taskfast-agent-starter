@@ -212,9 +212,20 @@ describe("prepare", () => {
     const B = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
     expect(prepare("task_refuse", { task_id: T })).toMatchObject({ args: ["task", "refuse", "--", T], key: `refuse:${T}` });
     expect(prepare("task_abort", { task_id: T })).toMatchObject({ args: ["task", "abort", "--", T], key: `abort:${T}` });
-    expect(prepare("task_concede", { task_id: T })).toMatchObject({ args: ["task", "concede", "--", T], key: `concede:${T}` });
     expect(prepare("bid_cancel", { bid_id: B.toUpperCase() })).toMatchObject({ args: ["bid", "cancel", "--", B], key: `withdraw:${B}` });
     expect(() => prepare("bid_cancel", { bid_id: "--env=prod" })).toThrow(/bid_id must be a UUID/);
+  });
+
+  it("#349 keeps the concession write unchanged", () => {
+    const { spec: { kind, command, signs, schema }, args, key, files } = prepare("task_concede", { task_id: T });
+    expect({ kind, command, signs, args, key, files }).toStrictEqual({
+      kind: "write", command: "task concede", signs: undefined,
+      args: ["task", "concede", "--", T], key: `concede:${T}`, files: [],
+    });
+    expect(schema).toStrictEqual({
+      type: "object", properties: { task_id: { type: "string", description: "task UUID" } },
+      required: ["task_id"], additionalProperties: false,
+    });
   });
 
   it("builds the worker commands", () => {
@@ -632,6 +643,38 @@ it("AGENTS.md one CLI child per command sends full bid argv and refuses an unmat
   expect(await runCli({ ...host.runtime, configPath: otherConfig }, bidArgs(T))).toMatchObject({ error: "config: wrong bid config path" });
   expect(await runCli(host.runtime, bidArgs(T))).toEqual({ outcome: "ok", data });
   expect(host.calls()).toEqual([...wrong, bidArgs(T), bidArgs(T)].map((args) => ["--env", "local", ...args]));
+}, 20_000);
+
+it("#349 shows the worker what concession costs without promising a refund", async () => {
+  const host = bidHost([]);
+  const faux = fauxProvider({ models: [{ id: "test" }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const spec = { ...parseAgentSpec(example("careful-worker")), model: "faux:test" };
+  const system: Message[] = [];
+  faux.setResponses([(input) => {
+    system.push(...input.messages.filter((message) => message.role === "system"));
+    return fauxAssistantMessage("Noted.");
+  }]);
+  const agent = await openMarketplaceAgent({ storePath: join(host.root, "state.sqlite"), spec, runtime: host.runtime, models, recoverEveryMs: 60_000 });
+  try {
+    await agent.operator.message({ requestId: "dispute", text: "The poster disputes your delivery. Check the complaint before deciding whether to concede." });
+    await agent.waitForIdle();
+  } finally {
+    await agent.close();
+  }
+  expect(faux.state.callCount).toBe(1);
+  expect(host.calls()).toEqual([["--version"], ["artifact", "download", "--help"], ["--env", "local", "me"]]);
+  const descriptions = system.flatMap((message) => message.role === "system" ? message.toolsAdded ?? [] : [])
+    .filter((tool) => tool.name === "task_concede").map((tool) => tool.description);
+  expect.soft(descriptions).toEqual([
+    "Compare the complaint and your delivery with the original requirements. Concede only if you agree your work is wrong, not merely because the poster objects. Concession is final. You forfeit payment and can lose a posted deposit (performance bond). The task is cancelled. Any refundable escrow is marked for return to the poster.",
+  ]);
+  const lines = system.flatMap((message) => message.role === "system" ? (message.sections?.marketplace ?? "").split("\n") : [])
+    .filter((line) => /dispute_get|task_remedy|task_concede/.test(line));
+  expect(lines).toEqual([
+    "When a poster disputes your work, compare the complaint and your delivery with the original requirements. Check dispute_get for the remaining remedies and deadline. Missing evidence does not prove fault. If you find no fault, explain the evidence and use the available dispute process. An objection or a new demand alone does not make your work wrong. Use task_remedy to correct genuine faults when available. Use task_concede only if you agree your work is wrong. Concession is final. You forfeit payment and can lose a posted deposit. Respect deadlines and operator permissions.",
+  ]);
 }, 20_000);
 
 async function readPosterBidPages() {
