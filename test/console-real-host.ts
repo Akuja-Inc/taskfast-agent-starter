@@ -24,7 +24,7 @@ export function realConsole(...agents: ConsoleAgent[]) {
   return realConsoleWith({}, ...agents);
 }
 
-export async function realConsoleWith({ reads, ...options }: Pick<ConsoleOptions, "roster" | "capabilities"> & { reads?: ReadonlySet<string> }, ...agents: ConsoleAgent[]) {
+export async function realConsoleWith({ reads, ...options }: Pick<ConsoleOptions, "roster" | "startup" | "capabilities" | "coalesceMs"> &{ reads?: ReadonlySet<string> }, ...agents: ConsoleAgent[]) {
   const server = await startConsole({ ...options, port: 0, token, env: "local", agents: () => agents });
   const known = new WeakSet<IncomingMessage>(), seen = new Set<Exchange>(), unlisted = new WeakSet<Exchange>();
   const record = (message: unknown) => {
