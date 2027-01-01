@@ -103,6 +103,16 @@ describe("AGENTS.md: a fake matches the whole request and records each unexpecte
     expect(cli.unexpected).toEqual([{ runtime, args: ["task", "submit"], files: ["a.txt", "b.txt (bytes differ)"] }]);
   });
 
+  it.each([
+    ["marks bytes that only another command lists at the path", delivery, "b", "a.txt (bytes differ)"],
+    ["shows the plain path that only another command lists", [["task", "submit"], () => ({ outcome: "ok" })] as Reply, "a", "a.txt"],
+  ])("compares only with replies for the same request: %s", async (_name, own, theirs, recorded) => {
+    const other: Reply = [["task", "remedy"], () => ({ outcome: "ok" }), [{ ...report, bytes: Buffer.from(theirs) }]];
+    const cli = strictCli(runtime, [own, other]);
+    expect(await cli.command(runtime, ["task", "submit"], [{ ...report, bytes: Buffer.from("b") }])).toEqual({ outcome: "failed", error: "unexpected CLI request" });
+    expect(cli.unexpected).toEqual([{ runtime, args: ["task", "submit"], files: [recorded] }]);
+  });
+
   // A passing body that forgets the check still goes red. `it.fails` passes for any failure, so the next case pins which.
   it.fails("a test that forgets the check", async (context) => {
     const kit = await readTask(context);
