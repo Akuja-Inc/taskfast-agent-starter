@@ -89,6 +89,10 @@ async function openRoot(d: { until: (seen: (frame: string) => boolean) => Promis
 const STUB_SPEC: AgentSpec = { role: "poster", model: "faux:test", instructions: "You are Demo.", dials: { competence: 0.9, diligence: 0.9, priceSensitivity: 0.5, temperament: "patient" } };
 const SHOP_SPEC = parseAgentSpec(example("brisk-poster"));
 const SAVE = { method: "PUT", url: "/api/agents/shop/spec" };
+function recordPuts() {
+  const spy = spyOn(globalThis, "fetch");
+  return { restore: () => spy.mockRestore(), bodies: () => spy.mock.calls.filter(([, init]) => init?.method === "PUT").map(([, init]) => JSON.parse(String(init!.body))) };
+}
 const READY: AgentRosterEntry = { id: "shop", role: "poster", generation: 1, state: "ready" };
 const INVALID = { id: "shop", role: "poster", state: "ready" } as AgentRosterEntry;
 const MESSAGES = { method: "POST", url: "/api/agents/shop/messages", status: 204 };
@@ -1617,6 +1621,7 @@ test("names every money tool in the freeze confirm and the frozen bar", async ()
 
 test("keeps a settings draft and says so when its save is refused because the limits changed", async () => {
   const host = await messageHost(SHOP_SPEC);
+  const puts = recordPuts();
   const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline"));
@@ -1637,15 +1642,17 @@ test("keeps a settings draft and says so when its save is refused because the li
     await until((frame) => frame.includes("Limits changed elsewhere"));
     await Bun.sleep(300);
     expect(host.saved).toEqual([]);
+    expect(puts.bodies()).toEqual([{ ...SHOP_SPEC, dials: { ...SHOP_SPEC.dials, temperament: "curt" }, expectLimits: SHOP_SPEC.limits }]);
     expect(setup.captureCharFrame()).toContain("Unsaved changes");
     await host.expectRequests({ ...SAVE, status: 409 });
-  } finally { setup.renderer.destroy(); }
+  } finally { puts.restore(); setup.renderer.destroy(); }
   await host.close();
 }, 30_000);
 
 test("clears the sent settings draft when the reopen arrives before the save is acknowledged", async () => {
   const host = await messageHost(SHOP_SPEC);
   const release = host.hold();
+  const puts = recordPuts();
   const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline"));
@@ -1671,8 +1678,9 @@ test("clears the sent settings draft when the reopen arrives before the save is 
     await until((frame) => frame.includes("Saved. Only this agent reopened."));
     expect(setup.captureCharFrame()).not.toContain("Unsaved changes");
     expect(host.saved).toEqual([{ ...SHOP_SPEC, limits: { ...SHOP_SPEC.limits, perJobUsd: 25 } }]);
+    expect(puts.bodies()).toEqual([{ ...SHOP_SPEC, limits: { ...SHOP_SPEC.limits, perJobUsd: 25 }, expectLimits: SHOP_SPEC.limits }]);
     await host.expectRequests({ ...SAVE, status: 204 });
-  } finally { release(); setup.renderer.destroy(); }
+  } finally { release(); puts.restore(); setup.renderer.destroy(); }
   await host.close();
 }, 60_000);
 
