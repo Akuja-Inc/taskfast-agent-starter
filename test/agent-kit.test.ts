@@ -123,12 +123,15 @@ it("closes an agent that finishes opening after its test body ended, so the stor
   await expect(agent.closed).resolves.toEqual({ kind: "closed" });
 });
 
-it("removes the folder and reports the error when close fails", async (context) => {
+it("keeps the folder and reports the error when close fails and leaves the store live", async (context) => {
   const kit = await openAgentKit(context);
   const { close } = kit.agent;
-  kit.agent.close = async () => { await close(); throw new Error("close failed"); };
+  kit.agent.close = async () => { throw new Error("close failed"); };
   await expect(endKit(context)).rejects.toThrow("close failed");
-  expect(existsSync(kit.dir)).toBe(false);
+  expect(existsSync(kit.dir)).toBe(true);
+  // The store is still live: release it, then remove the folder the kit left.
+  await close();
+  rmSync(kit.dir, { recursive: true, force: true });
 });
 
 it("rejects a second open of a live store, and leaves the folder to the kit that made it", async (context) => {

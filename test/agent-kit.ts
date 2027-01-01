@@ -43,9 +43,11 @@ export async function openAgentKit(context: TestContext, options: {
   let opening: Promise<MarketplaceAgent> | undefined;
   context.onTestFinished(async () => {
     // A failed open closes itself and reaches the caller, so only an agent is left to close here.
-    try { await opening?.then((agent) => agent.close(), () => {}); }
-    finally {
+    try {
+      await opening?.then((agent) => agent.close(), () => {});
+      // After a failed close the store can still be live, so its folder stays.
       if (!options.dir) rmSync(dir, { recursive: true, force: true });
+    } finally {
       if (cli.unexpected.length) throw new Error(`unexpected CLI requests: ${JSON.stringify(cli.unexpected)}`);
     }
   });
