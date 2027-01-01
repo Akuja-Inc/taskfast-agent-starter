@@ -801,3 +801,19 @@ it("plan 7.12 TUI: m opens no editor while no conversation is on screen, and a d
   // Enter trims what the line holds.
   expect(press(line("  go ahead  "), "enter", open, 1, undefined, false, ctx).effect).toEqual({ kind: "answer", id: 3, text: "go ahead", revision: 9 });
 });
+
+it("starter#356: the list and heading strip control sequences from titles and reasons", () => {
+  // A colour, a window title and a hyperlink: each would act on the operator's terminal if it arrived whole.
+  const evil = (word: string) => `\x1b[31m\x1b]0;owned\x07\x1b]8;;https://evil.test\x1b\\${word}\x1b]8;;\x1b\\\x1b[0m`;
+  const view = listView();
+  const asked = { ...needs(3, "question", evil("which one")), title: evil("Asked title") };
+  const done = row(20, { title: evil("Done title"), state: "done", jobState: undefined, done: { at: at(1), reason: evil("paid") } });
+  view.conversations = { ...view.conversations, needs: [asked] };
+  const items = listing(view, { pages: { done: { ...PAGES.done!, rows: [done] } }, q: "", state: "", folds: { today: true, earlier: false }, focused: false, now: NOW, width: 80 });
+  const shown = text(items).join("\n");
+  const head = heading({ ...asked, archivable: false }, 100, NOW), ended = heading({ ...done, archivable: false }, 100, NOW);
+  const all = [shown, head.title, head.note, ended.title, ...ended.facts].join("\n");
+  for (const word of ["Asked title", "which one", "Done title", "paid"]) expect(all).toContain(word);
+  expect(shown).toContain("paid");
+  expect(all).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f]|owned|evil\.test/);
+});

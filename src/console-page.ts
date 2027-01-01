@@ -732,7 +732,9 @@ const composerHolds = (agent, key, draft) => ui.agent === agent && draftKey() ==
 // The conversation list's pages live here, apart from view: a stream push or a conversation switch keeps them.
 // Each section's answer is dropped when a newer request for it was sent or the agent changed.
 const convList = { key: null, revision: null, q: "", state: "", seq: { needs: 0, active: 0, done: 0 }, needs: null, active: null, done: null, error: "", open: { today: false, earlier: false } };
-function resetList() { Object.assign(convList, { key: null, revision: null, q: "", state: "", needs: null, active: null, done: null, error: "", open: { today: false, earlier: false } }); }
+// Drops list replies still on their way: they answer a search, chip or agent that is gone. Not every section is asked again.
+function dropPending() { for (const section in convList.seq) convList.seq[section]++; }
+function resetList() { dropPending(); Object.assign(convList, { key: null, revision: null, q: "", state: "", needs: null, active: null, done: null, error: "", open: { today: false, earlier: false } }); }
 const filtered = () => !!(convList.q || convList.state);
 function syncList() {
   const key = listKey(), c = view && view.conversations;
@@ -772,6 +774,7 @@ function searchFor(text) {
   searchTimer = setTimeout(() => { if (convList.q === text.trim()) return; convList.q = text.trim(); filterChanged(); }, 250);
 }
 function filterChanged() {
+  dropPending();
   convList.needs = convList.active = convList.done = null;
   reloadList();
   patchList();
@@ -969,9 +972,6 @@ const shortTask = (id) => id.length > 8 ? id.slice(0, 8) + "…" : id;
 const age = (at) => rel(Date.parse(at)).replace(" ago", "");
 // A job state reads as words: "bid placed" shows as Bid placed.
 const stateLabel = (key) => key.charAt(0).toUpperCase() + key.slice(1);
-// Chips keep the job's life order whatever order the counts arrive in; a state the page does not know goes last.
-const STATE_ORDER = ["bid placed", "bid accepted", "assigned", "working", "delivered", "in review", "settling", "disputed", "paid", "posted", "closed", "chats"];
-const stateRank = (key) => STATE_ORDER.includes(key) ? STATE_ORDER.indexOf(key) : STATE_ORDER.length;
 const convHref = (id) => destinations.href(destinationAt({ tab: "timeline", conversation: id, open: [], raw: [] }));
 function openConversation(id) {
   const focused = document.activeElement && document.activeElement.getAttribute && document.activeElement.getAttribute("data-focus");
@@ -983,58 +983,52 @@ function followConversation(event, id) {
   event.preventDefault(); openConversation(id);
 }
 const convLink = (id) => id === undefined ? null : el("a", { href: convHref(id), onclick: (e) => followConversation(e, id) }, "Open its conversation");
-// One list row: a link to its conversation. The live slots and waiting line win over a page fetched earlier.
-function convRow(row, band) {
-  const c = view.conversations, [cls, glyph, kind] = kindOf(row);
-  const running = c.slots.running.some((r) => r.id === row.id) || (band === "slots");
-  const waiting = c.line.rows.find((r) => r.id === row.id);
-  const place = waiting ? waiting.place : !running && row.state === "waiting" ? row.place : undefined;
-  const label = row.needs ? needsOf(row.needs)[0] : row.state === "done" ? "Done" : row.jobState ? stateLabel(row.jobState) : kind;
+// One list row: a link to its conversation.
+function convRow({ row, running, place, at, status }, band) {
+  const [cls, glyph, kind] = kindOf(row), from = status && status.from;
+  const label = from === "needs" ? needsOf(row.needs)[0] : from === "done" ? "Done" : from === "state" ? stateLabel(row.jobState) : kind;
   return el("a", { class: "row" + (row.needs ? " attn" : ""), href: convHref(row.id), "aria-current": row.id === shownId() ? "true" : null, "data-focus": "conv:" + band + ":" + row.id, onclick: (e) => followConversation(e, row.id) },
     el("span", { class: "sq " + cls }, pict(glyph, 16)),
     el("span", { class: "title", text: row.title }),
     running ? el("span", { class: "run" }, el("span", { class: "dot" }), "Running")
       : place ? el("span", { class: "wait num", text: "Waiting #" + place })
-      : el("span", { class: "when num", title: new Date(Date.parse(row.activityAt)).toLocaleString(), text: age(row.activityAt) }),
+      : el("span", { class: "when num", title: new Date(Date.parse(at)).toLocaleString(), text: age(at) }),
     el("span", { class: "meta" }, el("span", { class: "jstate", text: label }), row.taskId ? el("span", { class: "mono", text: "task " + shortTask(row.taskId) }) : null,
       row.done && row.done.reason ? el("span", { text: row.done.reason }) : null),
     row.needs ? el("span", { class: "why", text: row.needs.text }) : null);
 }
-const rowsOf = (rows, band, empty) => el("div", { class: "rows" }, rows.length ? rows.map((row) => convRow(row, band)) : el("div", { class: "empty", text: empty }));
+const rowsOf = (rows, band, empty) => el("div", { class: "rows" }, rows.length ? rows.map((entry) => convRow(entry, band)) : el("div", { class: "empty", text: empty }));
 const listBand = (title, msg, n) => el("div", { class: "band" }, el("span", { class: "band-title" }, el("span", { text: title }), el("span", { class: "msg", text: msg })), n === undefined ? null : el("span", { class: "band-plate num", text: n.toLocaleString() }));
 const moreButton = (section, label) => el("button", { type: "button", "data-focus": "more:" + label, onclick: () => loadList(section, true), text: "Show 50 more" });
 function listBody() {
   const c = view.conversations, counts = c.counts, picked = filtered();
-  const chips = [["", "All", counts.needs + counts.active], ...Object.entries(c.byState).filter(([, n]) => n > 0).sort(([a], [b]) => stateRank(a) - stateRank(b) || (a < b ? -1 : 1)).map(([key, n]) => [key, key === "chats" ? "Chats" : stateLabel(key), n])];
-  const needs = picked ? convList.needs : { rows: c.needs };
-  const active = convList.active, done = convList.done;
-  // Any loaded section carries the same overview counts, so the fold shows its number without opening.
-  const earlierCounts = [done, active, needs].map((s) => s && s.counts).find((n) => n && n.doneEarlier !== undefined);
-  const since = Date.now() - 86400000;
-  const doneRows = (today) => done ? done.rows.filter((row) => (Date.parse(row.done ? row.done.at : row.activityAt) >= since) === today) : [];
-  const fold = (which, title, msg, n) => el("details", { class: "fold", open: convList.open[which], ontoggle: (e) => {
-    if (e.target.open === convList.open[which]) return;
-    convList.open[which] = e.target.open;
+  const decided = projection.conversationList(c, { pages: convList, filtered: picked, now: Date.now() });
+  const loading = () => el("div", { class: "small", text: "Loading…" });
+  const fold = ({ key, count, rows, more }, title, msg) => el("details", { class: "fold", open: convList.open[key], ontoggle: (e) => {
+    if (e.target.open === convList.open[key]) return;
+    convList.open[key] = e.target.open;
     if (e.target.open && !convList.done) void loadList("done");
   } },
-    el("summary", { "data-focus": "fold:" + which }, el("span", { text: title }), el("span", { class: "msg", text: msg }), n === undefined ? null : el("span", { class: "num", text: n.toLocaleString() })),
-    !done ? el("div", { class: "rows" }, el("div", { class: "empty", text: "Loading…" }))
-      : [rowsOf(doneRows(which === "today"), "done-" + which, picked ? "No match here." : "None."),
-        done.next ? el("div", { class: "rows" }, el("div", { class: "more" }, el("span", { text: "Newest first" }), moreButton("done", which))) : null]);
+    el("summary", { "data-focus": "fold:" + key }, el("span", { text: title }), el("span", { class: "msg", text: msg }), count === undefined ? null : el("span", { class: "num", text: count.toLocaleString() })),
+    !rows ? el("div", { class: "rows" }, el("div", { class: "empty", text: "Loading…" }))
+      : [rowsOf(rows, "done-" + key, picked ? "No match here." : "None."),
+        more ? el("div", { class: "rows" }, el("div", { class: "more" }, el("span", { text: "Newest first" }), moreButton("done", key))) : null]);
+  const SECTIONS = {
+    needs: ({ count, rows }) => [listBand("Needs you", "holds until you answer", count),
+      rows ? rowsOf(rows, "needs", picked ? "No match needs you." : "Nothing waits on you.") : loading()],
+    slots: ({ rows }) => [listBand("Model slots", c.slots.running.length + " of " + c.slots.limit + " running"), rowsOf(rows, "slots", "No conversation is running.")],
+    line: ({ count, rows }) => [listBand("Waiting line", "starts as a slot frees", count), rowsOf(rows, "line", "Nobody waits.")],
+    active: ({ count, rows, more }) => [listBand("Active", picked ? "matching rows" : counts.running + " running · " + counts.waiting + " waiting", count),
+      rows ? el("div", { class: "rows" }, rows.length ? rows.map((entry) => convRow(entry, "active")) : el("div", { class: "empty", text: picked ? "No match." : "No active conversations." }),
+        el("div", { class: "more" }, el("span", { class: "num", text: "Showing " + rows.length.toLocaleString() + (count === undefined ? "" : " of " + count.toLocaleString()) + " · newest activity first" }), more ? moreButton("active", "active") : null))
+        : loading()],
+    today: (section) => fold(section, "Done today", "paid, rejected or closed · last 24 hours"),
+    earlier: (section) => fold(section, "Done earlier", "search to find"),
+  };
   return [
-    el("div", { class: "chips", role: "group", "aria-label": "Job state" }, chips.map(([key, label, n]) => el("button", { type: "button", class: "chip", "aria-pressed": String(convList.state === key), "data-focus": "chip:" + (key || "all"), onclick: () => { if (convList.state === key) return; convList.state = key; filterChanged(); } }, label, el("span", { class: "num", text: n.toLocaleString() })))),
+    el("div", { class: "chips", role: "group", "aria-label": "Job state" }, decided.chips.map(({ key, n }) => el("button", { type: "button", class: "chip", "aria-pressed": String(convList.state === key), "data-focus": "chip:" + (key || "all"), onclick: () => { if (convList.state === key) return; convList.state = key; filterChanged(); } }, key ? stateLabel(key) : "All", el("span", { class: "num", text: n.toLocaleString() })))),
     convList.error ? el("div", { class: "error", role: "status", text: convList.error }) : null,
-    listBand("Needs you", "holds until you answer", picked ? undefined : counts.needs),
-    needs ? rowsOf(needs.rows, "needs", picked ? "No match needs you." : "Nothing waits on you.") : el("div", { class: "small", text: "Loading…" }),
-    !picked && c.line.total >= c.slots.limit ? [
-      listBand("Model slots", c.slots.running.length + " of " + c.slots.limit + " running"), rowsOf(c.slots.running, "slots", "No conversation is running."),
-      listBand("Waiting line", "starts as a slot frees", c.line.total), rowsOf(c.line.rows, "line", "Nobody waits.")] : null,
-    listBand("Active", picked ? "matching rows" : counts.running + " running · " + counts.waiting + " waiting", picked ? undefined : counts.active),
-    active ? el("div", { class: "rows" }, active.rows.length ? active.rows.map((row) => convRow(row, "active")) : el("div", { class: "empty", text: picked ? "No match." : "No active conversations." }),
-      el("div", { class: "more" }, el("span", { class: "num", text: "Showing " + active.rows.length.toLocaleString() + (picked ? "" : " of " + counts.active.toLocaleString()) + " · newest activity first" }), active.next ? moreButton("active", "active") : null))
-      : el("div", { class: "small", text: "Loading…" }),
-    fold("today", "Done today", "paid, rejected or closed · last 24 hours", picked ? undefined : counts.doneToday),
-    fold("earlier", "Done earlier", "search to find", !picked && earlierCounts ? earlierCounts.doneEarlier : undefined),
+    decided.sections.map((section) => SECTIONS[section.key](section)),
   ];
 }
 function convsColumn() {
@@ -1045,11 +1039,12 @@ function convsColumn() {
       el("button", { type: "button", class: "primary", "data-focus": "conv-new", "aria-pressed": String(!!newChat()), onclick: () => { const [chat] = drafts.get(newChatKey()) || [{ title: "", text: "" }]; chat.open = true; drafts.set(newChatKey(), [chat]); render(true); document.querySelector("#new-chat-text")?.focus(); } }, icon(GLYPH.plus, 16), "New conversation")),
     el("div", { class: "convs-list" }, listBody()));
 }
-// The one status pill: a job's last seen state, else what waits on you, else Done.
+// The one status pill, from the selected conversation's heading status.
 function pillOf(s) {
-  const text = s.jobState ? stateLabel(s.jobState) : s.needs ? needsOf(s.needs)[0] : s.state === "done" ? "Done" : null;
-  if (!text) return null;
-  const cls = s.jobState === "paid" ? "tag ok" : !s.jobState && s.needs ? "tag " + needsOf(s.needs)[1] : "tag";
+  const status = projection.headingStatus(s);
+  if (!status) return null;
+  const text = status.from === "state" ? stateLabel(s.jobState) : status.from === "needs" ? needsOf(s.needs)[0] : "Done";
+  const cls = status.from === "needs" ? "tag " + needsOf(s.needs)[1] : s.jobState === "paid" ? "tag ok" : "tag";
   return el("span", { class: cls, title: "Last seen " + rel(Date.parse(s.jobStateAt || s.activityAt)) + ", from events and tool results; not a live server read", text });
 }
 function convHeader() {
