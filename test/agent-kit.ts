@@ -37,7 +37,7 @@ export function strictCli(runtime: Runtime, replies: Reply[] = []) {
 // the folder under examples/ that `spec` changes.
 export async function openAgentKit(context: TestContext, options: {
   dir?: string; faux?: ReturnType<typeof fauxProvider>; base?: string; spec?: Partial<AgentSpec>; replies?: Reply[];
-} & Pick<AgentOptions, "log" | "now" | "recoverEveryMs" | "startHeld" | "openStorage"> = {}) {
+} & Pick<AgentOptions, "log" | "now" | "recoverEveryMs" | "startHeld" | "openStorage" | "unattended"> = {}) {
   for (const setting of ["repeats", "retry"] as const) {
     if (context.task[setting]) throw new Error(`openAgentKit refuses a test that sets \`${setting}\`.`);
   }
