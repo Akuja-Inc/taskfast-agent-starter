@@ -217,9 +217,10 @@ describe("containerCommand", () => {
     ]));
   }, 60_000);
   it("AGENTS.md, Only a refusal is retried: a sample bid is released for an upload error with a CLI code, also beside a warning line, on both hosts", async () => {
-    await bothHosts(() => ["network", "server", "decode", "upload_not_completed"].map((code): Row => [
+    const placed = ["network", "server", "decode", "cancelled_refund_not_requested"];
+    await bothHosts(() => [...placed, "handed_in_clock_not_started", "approved_payout_not_signed", "upload_not_completed"].map((code): Row => [
       sample, envelope(code, "sample upload did not finish"),
-      { outcome: "failed", error: `${code}: sample upload did not finish`, notSent: true, ...(code === "upload_not_completed" ? {} : { noSend: true }) },
+      { outcome: "failed", error: `${code}: sample upload did not finish`, notSent: true, ...(placed.includes(code) ? { noSend: true } : {}) },
       "process.exitCode = 6", "warning: odd",
     ]));
   }, 60_000);

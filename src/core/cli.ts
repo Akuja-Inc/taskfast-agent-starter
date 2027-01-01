@@ -34,6 +34,7 @@ export interface CliResult {
 const REFUSED = new Set(["usage", "auth", "missing_api_key", "rate_limited", "validation", "keystore", "signing", "config", "unimplemented", "custom_api_base"]);
 
 const PLACED = new Set([...REFUSED, "server", "network", "decode", "cancelled_refund_not_requested"]);
+const CLI_CODES = new Set([...PLACED, "handed_in_clock_not_started", "approved_payout_not_signed", "upload_not_completed"]);
 const MINED_REVERT = /(?:^server: |NOT requested: server: )(refund|execute-refund) tx (0x[0-9a-fA-F]{64}) reverted on-chain/;
 
 export const resolveTaskfastBin = (named: string | undefined, base: string): string => {
@@ -207,7 +208,7 @@ export function cliOutcome(stdout: string, failure: string | undefined, stderr =
   const sentStep = !sentTx ? undefined : operation === "refund" ? "request" as const : operation === "execute_refund" ? "execute" as const : undefined;
   const text = code ? `${code}: ${message}` : message;
   const handInNotSent = code === "upload_not_completed" && hash === undefined && command !== undefined && HAND_IN.has(command);
-  const sampleNotSent = !refused && command === "bid create" && invocation?.args.some((arg) => arg.startsWith("--sample=")) && /^[a-z_]+: /.test(text) && !text.includes("the bid may already exist");
+  const sampleNotSent = !refused && command === "bid create" && invocation?.args.some((arg) => arg.startsWith("--sample=")) && code !== null && CLI_CODES.has(code) && !text.includes("the bid may already exist");
   const notSent = approvalOnly || handInNotSent || sampleNotSent;
   const outcome: Outcome = notSent ? "failed" : refused ? refusalOutcome(invocation?.args ?? []) : "uncertain";
   // `review create` prints the server's 409 code only inside its message.
