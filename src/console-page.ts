@@ -442,9 +442,12 @@ function showError() {
 }
 function revealRefusal(action) {
   const alert = document.querySelector(".action-error"), box = alert?.getBoundingClientRect();
-  if (!box || document.elementFromPoint(box.left + box.width / 2, box.top + 1) === alert) return;
-  ui.refused = action; render();
-  document.querySelector(".convhead .refused")?.scrollIntoView({ block: "center" });
+  const head = document.querySelector("[data-focus=archive]")?.closest(".convhead");
+  if (!box || !head || action !== "conversations/" + view?.selected?.id || document.elementFromPoint(box.left + box.width / 2, box.top + 1) === alert) return;
+  ui.refused = action;
+  const note = head.querySelector(".refused") || head.appendChild(el("p", { class: "error refused" }));
+  note.textContent = ui.error;
+  note.scrollIntoView({ block: "center" });
 }
 async function act(method, action, body) {
   try { ui.error = ""; await api(method, "/api/agents/" + encodeURIComponent(ui.agent) + "/" + action, body); await refresh(); return true; }
