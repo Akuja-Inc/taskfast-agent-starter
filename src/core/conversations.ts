@@ -84,6 +84,7 @@ export interface ConversationsHost {
 export type { JobStart } from "./conversation-list.js";
 export type EventTarget = { cls: RunClass; submit: Conversation["submit"]; opening(): Promise<string> };
 export const BACKGROUND = "Background";
+export { DAY_RESET, NO_REPLY } from "./conversation-close.js";
 export const STALE_READS = 5;
 export const STALE_BID_MS = 7 * 24 * 3600_000;
 type LinkedState = string | ((current: string | undefined) => string | undefined);

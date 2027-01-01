@@ -282,8 +282,7 @@ header .row { max-width: 1600px; }
 .convhead .titleline .tag.ok { background: var(--ok); }
 .convhead .facts { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--soft); }
 .convhead .acts { display: flex; gap: 8px; align-items: center; }
-.convhead .refused { display: none; }
-@media (max-width: 640px) { .convhead .refused { display: block; grid-column: 1 / -1; margin: 0; } }
+.convhead .refused { grid-column: 1 / -1; margin: 0; }
 .card.seed { background: var(--ground); }
 .seed summary { cursor: pointer; display: flex; gap: 10px; align-items: center; font-weight: 600; min-height: 32px; }
 .card.ask { border: 2px solid var(--ink); }
@@ -441,6 +440,12 @@ function showError() {
   if (!ui.error || !anchor || !anchor.parentElement || anchor.parentElement.querySelector(".action-error")) return;
   anchor.parentElement.insertBefore(el("div", { class: "page" }, el("div", { class: "error action-error", role: "alert", text: ui.error })), anchor);
 }
+function revealRefusal(action) {
+  const alert = document.querySelector(".action-error"), box = alert?.getBoundingClientRect();
+  if (!box || document.elementFromPoint(box.left + box.width / 2, box.top + 1) === alert) return;
+  ui.refused = action; render();
+  document.querySelector(".convhead .refused")?.scrollIntoView({ block: "center" });
+}
 async function act(method, action, body) {
   try { ui.error = ""; await api(method, "/api/agents/" + encodeURIComponent(ui.agent) + "/" + action, body); await refresh(); return true; }
   // A 409 says the operator acted on stale state (the orders changed): show the reason over fresh data.
@@ -448,8 +453,9 @@ async function act(method, action, body) {
     ui.error = error.refusal === "limits_changed" ? "Limits changed in another tab or the terminal UI. The form keeps your edits; review them and save again."
       : error.refusal === "conversations_changed" ? "The conversation list changed first, in this page's stream, another tab or the terminal UI. Nothing was changed. Check the current list and try again."
       : error.message;
-    ui.refused = error.refusal === "not_archivable" ? action : null;
-    render(); showError(); document.querySelector(".convhead .refused")?.scrollIntoView({ block: "center" });
+    ui.refused = null;
+    render(); showError();
+    if (error.refusal === "not_archivable") revealRefusal(action);
     if (error.status === 409) await refresh();
     return false;
   }
