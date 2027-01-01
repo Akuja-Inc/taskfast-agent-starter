@@ -128,6 +128,33 @@ describe("AGENTS.md whole-request fake: real console host", () => {
     await one.host.close();
   }, 15_000);
 
+  it("passes listed reads that repeat, and fails on an accepted read the test did not list, by path and query", async () => {
+    const host = await realConsoleWith({ reads: new Set(["/api/agents", "/api/agents/alpha"]) }, { id: "alpha", spec, agent: stubAgent() });
+    cleanup.push(host.close);
+    for (const url of ["/api/agents", "/api/agents", "/api/agents/alpha", "/api/agents/alpha?c=1"]) expect((await fetch(host.url + url, { headers: auth })).status).toBe(200);
+    await expect(host.close()).rejects.toMatchObject({ actual: [{ method: "GET", url: "/api/agents/alpha?c=1", status: 200 }] });
+  }, 15_000);
+
+  it("judges a read against the list as it stands when the read arrives", async () => {
+    const reads = new Set(["/api/agents"]);
+    const host = await realConsoleWith({ reads }, { id: "alpha", spec, agent: stubAgent() });
+    cleanup.push(host.close);
+    const get = async (url: string) => expect((await fetch(host.url + url, { headers: auth })).status).toBe(200);
+    await get("/api/agents/alpha");
+    reads.add("/api/agents/alpha");
+    await get("/api/agents/alpha");
+    reads.delete("/api/agents");
+    await get("/api/agents");
+    await expect(host.close()).rejects.toMatchObject({ actual: [{ method: "GET", url: "/api/agents/alpha", status: 200 }, { method: "GET", url: "/api/agents", status: 200 }] });
+  }, 15_000);
+
+  it("reports a listed read that is refused", async () => {
+    const host = await realConsoleWith({ reads: new Set(["/api/agents"]) });
+    cleanup.push(host.close);
+    expect((await fetch(host.url + "/api/agents")).status).toBe(401);
+    await expect(host.close()).rejects.toMatchObject({ actual: [{ method: "GET", url: "/api/agents", status: 401 }] });
+  }, 15_000);
+
   it("serves the attention view of a stub agent by read and by stream, and close ends the stream", async () => {
     const { host } = await fixture();
     const attention = [{ kind: "uncertain", id: "key-1", at: "2026-10-13T00:00:00Z", amount: 0 }];

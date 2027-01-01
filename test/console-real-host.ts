@@ -12,12 +12,14 @@ export function realConsole(...agents: ConsoleAgent[]) {
   return realConsoleWith({}, ...agents);
 }
 
-export async function realConsoleWith(options: Pick<ConsoleOptions, "roster" | "capabilities">, ...agents: ConsoleAgent[]) {
+export async function realConsoleWith({ reads, ...options }: Pick<ConsoleOptions, "roster" | "capabilities"> & { reads?: ReadonlySet<string> }, ...agents: ConsoleAgent[]) {
   const server = await startConsole({ ...options, port: 0, token, env: "local", agents: () => agents });
-  const seen = new Set<Exchange>();
+  const seen = new Set<Exchange>(), unlisted = new WeakSet<Exchange>();
   const record = (message: unknown) => {
     const exchange = message as Exchange;
-    if (exchange.request.socket.localPort === server.port) seen.add(exchange);
+    if (exchange.request.socket.localPort !== server.port) return;
+    seen.add(exchange);
+    if (reads && !reads.has(exchange.request.url!)) unlisted.add(exchange);
   };
   subscribe("http.server.request.start", record);
   const sockets: Socket[] = [];
@@ -30,7 +32,7 @@ export async function realConsoleWith(options: Pick<ConsoleOptions, "roster" | "
     const code = (socket.errored as NodeJS.ErrnoException | null)?.code;
     return code?.startsWith("HPE_") && code !== "HPE_INVALID_EOF_STATE" ? [{ method: "unknown", url: "unknown", parserRefused: code }] : [];
   });
-  const unnamed = () => [...seen].filter(({ request, response }) => request.method !== "GET" || response.statusCode >= 400);
+  const unnamed = () => [...seen].filter((exchange) => exchange.request.method !== "GET" || exchange.response.statusCode >= 400 || unlisted.has(exchange));
   const report = (exchanges: Exchange[]) => exchanges.map(({ request, response }) => ({ method: request.method, url: request.url, status: response.headersSent ? response.statusCode : undefined }));
   return {
     url: `http://127.0.0.1:${server.port}`,

@@ -3,7 +3,7 @@ import { CapabilityError } from "../src/capabilities.js";
 import { readCapabilityFolder } from "../src/console-capabilities-page.js";
 import type { CapabilityPreset, CapabilityServer, CapabilityView } from "../src/capability-types.js";
 import type { AgentRosterEntry } from "../src/console-lifecycle.js";
-import { stubAgent, stubCapabilities } from "./agent-stub.js";
+import { stubAgent, stubCapabilities, type CapabilityCall } from "./agent-stub.js";
 import { browser as openBrowser, browserPath } from "./browser.js";
 import { realConsoleWith, token } from "./console-real-host.js";
 
@@ -56,16 +56,20 @@ async function browser(url: string, ready = "document.querySelector('nav') !== n
 const stopped = (id: string): AgentRosterEntry => ({ id, state: "stopped", reason: "held", generation: 1 });
 const commands = (...sent: [agent: string, action: string, status?: number][]) => sent.map(([agent, action, status = 200]) => ({ method: "POST", url: "/api/agents/" + agent + "/capabilities/" + action, status }));
 
+const capabilityRead = (agent: string) => "/api/agents/" + agent + "/capabilities";
+const sent = (calls: CapabilityCall[]) => calls.map(({ agent, action, body }) => [agent, action, body]);
+
 async function capabilityConsole(views: Record<string, CapabilityView>, act?: Parameters<typeof stubCapabilities>[1], path = "/") {
   const { calls, capabilities } = stubCapabilities(views, act);
-  const host = await realConsoleWith({ roster: () => Object.keys(views).map(stopped), capabilities });
+  const reads = new Set([path, "/api/agents", capabilityRead(Object.keys(views)[0]!)]);
+  const host = await realConsoleWith({ roster: () => Object.keys(views).map(stopped), capabilities, reads });
   cleanup.push(host.close);
-  return { host, calls, page: await browser(host.url + path + "#token=" + token) };
+  return { host, calls, reads, page: await browser(host.url + path + "#token=" + token) };
 }
 
 it.skipIf(!browserPath)("authenticates a token link opened in an already-open Chromium tab", async () => {
   let reads = 0;
-  const host = await realConsoleWith({ roster: () => { reads++; return []; } });
+  const host = await realConsoleWith({ roster: () => { reads++; return []; }, reads: new Set(["/", "/api/agents"]) });
   cleanup.push(host.close);
   const page = await browser(host.url + "/", "document.querySelector('input[type=password]') !== null");
   expect(reads).toBe(0);
@@ -80,7 +84,7 @@ it.skipIf(!browserPath)("exercises real browser consent, read approvals, apply s
   const views: Record<string, CapabilityView> = { alpha: initial("alpha"), beta: initial("beta") };
   let rejectSave = false, holdTest = false;
   let releaseTest: (() => void) | undefined;
-  const { host, page, calls: requests } = await capabilityConsole(views, async ({ action, body }, view) => {
+  const { host, page, reads, calls: requests } = await capabilityConsole(views, async ({ action, body }, view) => {
     if (action === "server" && rejectSave) throw new CapabilityError("Configuration changed; review the current revision", 409);
     if (action === "test") view.test = { testId: "test-alpha", name: String(body.name), tools: [
       { name: "search", description: "<img src=x> Read source records.", inputSchema: { type: "object", properties: { q: { type: "string" } } }, hash: "read-hash", blocked: false, annotations: { readOnlyHint: true } },
@@ -126,11 +130,13 @@ it.skipIf(!browserPath)("exercises real browser consent, read approvals, apply s
   await page.until("document.body.innerText.includes('Apply failed.')");
   expect(await page.evaluate("document.activeElement===focused && focused.selectionStart===1 && focused.selectionEnd===4")).toBe(true);
   // Switching agents discards credentials and tests only after explicit navigation confirmation.
+  reads.add(capabilityRead("beta"));
   await page.evaluate("window.confirm=()=>true; const selector=document.querySelector('select[aria-label=Agent]'); selector.value='beta'; selector.dispatchEvent(new Event('change',{bubbles:true}));");
   await page.until("document.body.innerText.includes('Capabilities · beta')");
   expect(await page.evaluate("document.body.innerText.includes('unsaved')")).toBe(false);
   await page.evaluate("click('Add MCP server'); input('Server name','beta-server'); input('Remote URL','https://beta.invalid'); click('Continue to test and review tools'); click('Continue to review and save');");
   expect(await page.evaluate("[...document.querySelectorAll('button')].find(n=>n.textContent==='Save and enable after apply').disabled")).toBe(true);
+  reads.delete(capabilityRead("alpha"));
   // A stale rejection must keep nonsecret fields, never claim that the save worked.
   rejectSave = true;
   await page.evaluate("click('Save disabled');");
@@ -142,11 +148,13 @@ it.skipIf(!browserPath)("exercises real browser consent, read approvals, apply s
   await page.evaluate("{ const send = window.fetch; window.fetch = async (...args) => { const response = await send(...args); if (String(args[0]).endsWith('/beta/capabilities/test')) { const read = response.json.bind(response); response.json = async () => { const data = await read(); window.lateReplyRead = true; return data; }; } return response; }; }");
   await page.evaluate("click('Back to capabilities'); click('Add MCP server'); input('Server name','beta-late'); input('Remote URL','https://beta.invalid/mcp'); click('Continue to test and review tools'); document.querySelector('.cap-check input').click(); click('Test connection');");
   await page.until("document.body.innerText.includes('Testing connection and discovering tools')");
+  reads.add(capabilityRead("alpha"));
   await page.evaluate("{ const selector=document.querySelector('select[aria-label=Agent]'); selector.value='alpha'; selector.dispatchEvent(new Event('change',{bubbles:true})); }");
   await page.until("document.body.innerText.includes('Capabilities · alpha')");
   expect(requests.filter((entry) => entry.action === "test").at(-1)?.agent).toBe("beta");
   releaseTest!();
   await page.until("window.lateReplyRead === true");
+  reads.delete(capabilityRead("beta"));
   expect(await page.evaluate("document.body.innerText.includes('Test passed; not active')")).toBe(false);
   await page.evaluate("click('Import folder'); const transfer=new DataTransfer(); const file=new File([" + JSON.stringify(text) + "],'SKILL.md',{type:'text/plain'}); Object.defineProperty(file,'webkitRelativePath',{value:'research/SKILL.md'}); transfer.items.add(file); const picker=document.querySelector('input[type=file]'); picker.files=transfer.files; picker.dispatchEvent(new Event('change',{bubbles:true}));");
   await page.until("document.body.innerText.includes('Folder validated locally.')");
@@ -172,6 +180,16 @@ it.skipIf(!browserPath)("exercises real browser consent, read approvals, apply s
   views.alpha!.activeRevision = "a".repeat(64); views.alpha!.revision = "b".repeat(64);
   await page.until("document.querySelector('.cap-pending').textContent.includes('a'.repeat(64))");
   expect(await page.evaluate("document.documentElement.scrollWidth<=window.innerWidth")).toBe(true);
+  const sources = { name: "sources", config: { url: "https://sources.invalid/mcp", headers: { Authorization: "SOURCE_TOKEN" } }, secrets: { SOURCE_TOKEN: "synthetic-private-value" } };
+  expect(sent(requests)).toEqual([
+    ["alpha", "test", { revision: "rev-1", ...sources, consent: true }],
+    ["alpha", "server", { revision: "rev-1", ...sources, enabled: true, testId: "test-alpha", approved: [{ name: "search", hash: "read-hash", read: true }] }],
+    ["alpha", "apply", { revision: "rev-2", requestId: expect.stringMatching(/^[0-9a-f-]{36}$/) }],
+    ["alpha", "cancel", { revision: "rev-2", requestId: requests[2]!.body.requestId }],
+    ["beta", "server", { revision: "rev-1", name: "beta-server", config: { url: "https://beta.invalid", headers: {} }, secrets: {}, enabled: false, approved: [] }],
+    ["beta", "test", { revision: "rev-1", name: "beta-late", config: { url: "https://beta.invalid/mcp", headers: {} }, secrets: {}, consent: true }],
+    ["alpha", "stage-skill", { revision: "rev-2", files: [{ path: "research/SKILL.md", text }], replace: false, enabled: true }],
+  ]);
   expect(requests.filter((entry) => entry.body.revision !== entry.shown)).toEqual([]);
   await host.expectRequests(...commands(["alpha", "test"], ["alpha", "server"], ["alpha", "apply"], ["alpha", "cancel"], ["beta", "server", 409], ["beta", "test"], ["alpha", "stage-skill"]));
 }, 60_000);
@@ -184,7 +202,7 @@ it.skipIf(!browserPath)("previews exact CLI bundles, reviews item and credential
   const nextServer = { ...structuredClone(oldServer), config: { url: "https://catalog.invalid/mcp", headers: { Authorization: "ROTATE_TOKEN" } }, credentials: ["ROTATE_TOKEN"], approved: [{ name: "read", hash: "new-read-hash" }, { name: "new", hash: "added-tool-hash" }] };
   const views: Record<string, CapabilityView> = { alpha: initial("alpha"), beta: { ...initial("beta"), pending: true, activeSkills: [ownerCopy, removedSkill], skills: [structuredClone(ownerCopy)], activeServers: [oldServer], servers: [nextServer], credentials: ["NEW_TOKEN", "ROTATE_TOKEN"], credentialChanges: [{ name: "NEW_TOKEN", change: "added" }, { name: "ROTATE_TOKEN", change: "replaced" }, { name: "OLD_TOKEN", change: "removed" }], connections: [{ name: "catalog", state: "connected" }] } };
   let serial = 0, rejectImport = false;
-  const { host, page, calls: requests } = await capabilityConsole(views, ({ agent: id, action, body }, view) => {
+  const { host, page, reads, calls: requests } = await capabilityConsole(views, ({ agent: id, action, body }, view) => {
     if (action === "preview-taskfast") view.skillPreview = { previewId: "preview-" + id + "-" + serial, skill: structuredClone(taskfast) };
     else if (action === "taskfast-skill") {
       view.skills = [...view.skills.filter((skill) => skill.name !== "taskfast-agent"), { ...structuredClone(view.skillPreview!.skill), enabled: body.enabled === true }];
@@ -222,8 +240,10 @@ it.skipIf(!browserPath)("previews exact CLI bundles, reviews item and credential
   await page.evaluate("click('Add disabled');");
   await page.until("document.querySelector('[data-cap-name=taskfast-agent]')!==null");
   expect(requests.filter((entry) => entry.action === "taskfast-skill").at(-1)!.body).toEqual({ revision: "discarded-2", previewId: "preview-alpha-2", replace: false, enabled: false });
+  reads.add(capabilityRead("beta"));
   await page.evaluate("switchAgent('beta');");
   await page.until("document.body.innerText.includes('Capabilities · beta') && document.querySelector('[data-cap-name=catalog]')!==null");
+  reads.delete(capabilityRead("alpha"));
   expect(await page.evaluate("document.querySelector('.cap-health').textContent")).toBe("Connection: Connected");
   views.beta!.connections = [{ name: "catalog", state: "disconnected" }];
   await page.until("document.querySelector('.cap-health').textContent==='Connection: Disconnected'");
@@ -264,6 +284,22 @@ it.skipIf(!browserPath)("previews exact CLI bundles, reviews item and credential
   await page.evaluate("document.querySelector('.cap-check input').click(); click('Stage explicit replacement');");
   await page.until("document.body.innerText.includes('research/reference/notes.txt: destination path is unsafe')");
   expect(await page.evaluate("document.querySelector('input[type=file]').getAttribute('aria-invalid')==='true' && document.querySelector('input[type=file]').getAttribute('aria-describedby')==='capability-field-error'")).toBe(true);
+  const research = { files: [{ path: "research/SKILL.md", text }], replace: true, enabled: true };
+  expect(sent(requests)).toEqual([
+    ["alpha", "preview-taskfast", { revision: "rev-1" }],
+    ["alpha", "taskfast-skill", { revision: "rev-1", previewId: "preview-alpha-0", replace: false, enabled: true }],
+    ["alpha", "discard-item", { revision: "staged-1", kind: "skill", name: "taskfast-agent" }],
+    ["alpha", "preview-taskfast", { revision: "discarded-2" }],
+    ["alpha", "taskfast-skill", { revision: "discarded-2", previewId: "preview-alpha-2", replace: false, enabled: false }],
+    ["beta", "preview-taskfast", { revision: "rev-1" }],
+    ["beta", "taskfast-skill", { revision: "rev-1", previewId: "preview-beta-3", replace: true, enabled: false }],
+    ["beta", "discard-item", { revision: "staged-4", kind: "server", name: "catalog" }],
+    ["beta", "discard-item", { revision: "staged-4", kind: "credential", name: "OLD_TOKEN" }],
+    ["beta", "discard-item", { revision: "discarded-5", kind: "server", name: "catalog" }],
+    ["beta", "discard-item", { revision: "discarded-6", kind: "skill", name: "research" }],
+    ["beta", "server", { revision: "discarded-7", name: "catalog", config: oldServer.config, secrets: {}, enabled: false, approved: [] }],
+    ["beta", "stage-skill", { revision: "disabled-8", ...research }],
+  ]);
   expect(requests.filter((entry) => entry.body.revision !== entry.shown)).toEqual([]);
   await host.expectRequests(...commands(
     ["alpha", "preview-taskfast"], ["alpha", "taskfast-skill"], ["alpha", "discard-item"], ["alpha", "preview-taskfast"], ["alpha", "taskfast-skill"],
@@ -276,7 +312,8 @@ it.skipIf(!browserPath)("keeps an open Capabilities tab from offering changes wh
   let valid = true;
   const { calls: writes, capabilities } = stubCapabilities({ alpha: view });
   const spec = { role: "poster" as const, model: "faux:test", instructions: "You are Demo.", dials: { competence: 0.9, diligence: 0.9, priceSensitivity: 0.5, temperament: "patient" as const } };
-  const host = await realConsoleWith({ roster: () => [valid ? { id: "alpha", state: "ready", generation: 1 } : { id: "alpha", state: "ready" } as AgentRosterEntry], capabilities }, { id: "alpha", spec, agent: stubAgent() });
+  const reads = new Set(["/", "/api/agents", "/api/agents/alpha", "/api/agents/alpha/stream", "/api/agents/alpha/conversations?section=active", capabilityRead("alpha")]);
+  const host = await realConsoleWith({ roster: () => [valid ? { id: "alpha", state: "ready", generation: 1 } : { id: "alpha", state: "ready" } as AgentRosterEntry], capabilities, reads }, { id: "alpha", spec, agent: stubAgent() });
   cleanup.push(host.close);
   const page = await browser(host.url + "/#token=" + token);
   const click = "window.click=text=>{const node=[...document.querySelectorAll('button,a')].find(node=>node.textContent===text);if(!node)throw Error('Missing: '+text);node.click();};";
@@ -301,7 +338,7 @@ it.skipIf(!browserPath)("keeps stopped-agent removals reviewable after reload an
   const savedServer = { name: "archive", config: { url: "https://archive.invalid/mcp" }, enabled: true, credentials: [], approved: [{ name: "lookup", hash: "saved-lookup-hash" }] };
   const view: CapabilityView = { ...initial("stopped"), activeRevision: null, savedSkills: [savedSkill], savedServers: [savedServer], skills: [structuredClone(savedSkill)], servers: [structuredClone(savedServer)] };
   let revision = 1;
-  const { host, page, calls: requests } = await capabilityConsole({ stopped: view }, ({ action, body }) => {
+  const { host, page, reads, calls: requests } = await capabilityConsole({ stopped: view }, ({ action, body }) => {
     if (action === "skill" && body.operation === "remove") view.skills = [];
     else if (action === "remove-server") view.servers = [];
     else if (action === "discard-item" && body.kind === "skill") view.skills = structuredClone(view.savedSkills!);
@@ -321,6 +358,7 @@ it.skipIf(!browserPath)("keeps stopped-agent removals reviewable after reload an
   expect(view.activeSkills).toEqual([]); expect(view.activeServers).toEqual([]); expect(view.activeRevision).toBeNull();
   // Wait for the new document, not the old nav that can survive briefly after Page.reload returns.
   await page.evaluate("window.capabilityReloadMarker=true");
+  reads.add("/agents/stopped?tab=capabilities");
   await page.protocol("Page.reload", {});
   await page.until("window.capabilityReloadMarker!==true && document.querySelector('nav')!==null");
   await page.evaluate(helpers + "click('Capabilities');");
@@ -340,6 +378,12 @@ it.skipIf(!browserPath)("keeps stopped-agent removals reviewable after reload an
   expect(requests.filter((entry) => entry.action === "discard-item").map((entry) => entry.body)).toEqual([{ revision: "rev-3", kind: "skill", name: "research" }, { revision: "rev-4", kind: "server", name: "archive" }]);
   expect(await page.evaluate("document.querySelector('[data-review-name=archive]').innerText.includes('Active now: Not loaded') && document.querySelector('[data-review-name=archive]').innerText.includes('Saved hash: saved-lookup-hash') && document.querySelector('[data-review-name=archive]').innerText.includes('After apply hash: saved-lookup-hash')")).toBe(true);
   expect(view.activeRevision).toBeNull();
+  expect(sent(requests)).toEqual([
+    ["stopped", "skill", { revision: "rev-1", name: "research", operation: "remove" }],
+    ["stopped", "remove-server", { revision: "rev-2", name: "archive" }],
+    ["stopped", "discard-item", { revision: "rev-3", kind: "skill", name: "research" }],
+    ["stopped", "discard-item", { revision: "rev-4", kind: "server", name: "archive" }],
+  ]);
   expect(requests.filter((entry) => entry.body.revision !== entry.shown)).toEqual([]);
   await host.expectRequests(...commands(["stopped", "skill"], ["stopped", "remove-server"], ["stopped", "discard-item"], ["stopped", "discard-item"]));
 }, 60_000);
@@ -365,11 +409,12 @@ it.skipIf(!browserPath)("keeps the old address of a removed server named images 
 
 it.skipIf(!browserPath)("opens the image preset prefilled with empty masked values and the name note", async () => {
   const view: CapabilityView = initial("alpha");
-  const page = await presetConsole(view);
+  const { page, reads } = await capabilityConsole({ alpha: view });
   await openCapabilities(page);
   await page.until("document.body.innerText.includes('No skills installed')");
   await page.screenshot("overview-before");
   view.presets = [imagePreset];
+  reads.add("/agents/alpha?tab=capabilities");
   await page.reload();
   await page.evaluate("[...document.querySelectorAll('button,a')].find(n=>n.textContent==='Capabilities')?.click()");
   await page.until("[...document.querySelectorAll('button')].some(n=>n.textContent==='Add image generation (Cloudflare Workers AI)')");
@@ -465,6 +510,9 @@ it.skipIf(!browserPath)("AGENTS.md owner approves an MCP tool: the Generate test
   expect(posts.map((post) => post.action)).toEqual(["test", "generate-test", "generate-test"]);
   expect(posts[2]!.body).toMatchObject({ consent: true, testId: "test-image", approved: { name: "generate_image", hash: "image-hash", read: true } });
   expect(await page.evaluate("document.body.innerText.includes('sentinel-value')")).toBe(false);
+  const images = { revision: "rev-1", name: "images", config: imagePreset.config, secrets: { CLOUDFLARE_ACCOUNT_ID: "sentinel-value-0", CLOUDFLARE_API_TOKEN: "sentinel-value-1" }, consent: true };
+  const generated = { ...images, testId: "test-image", approved: { name: "generate_image", hash: "image-hash", read: true } };
+  expect(sent(posts)).toEqual([["alpha", "test", images], ["alpha", "generate-test", generated], ["alpha", "generate-test", generated]]);
   expect(posts.filter((entry) => entry.body.revision !== entry.shown)).toEqual([]);
   await host.expectRequests(...commands(["alpha", "test"], ["alpha", "generate-test", 400], ["alpha", "generate-test"]));
 }, 60_000);
