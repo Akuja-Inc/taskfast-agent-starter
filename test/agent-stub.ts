@@ -1,5 +1,7 @@
 import { initialOperator } from "../src/core/operator.js";
 import type { AgentHandle } from "../src/agent-slot.js";
+import type { CapabilityView } from "../src/capability-types.js";
+import type { ConsoleOptions } from "../src/console.js";
 import type { ConversationControls, ListRow } from "../src/core/conversations.js";
 
 // Conversation controls for an agent that has only its earlier conversation (ID 1) and changes nothing.
@@ -36,4 +38,26 @@ export function stubAgent(over: Partial<AgentHandle> = {}): AgentHandle {
     },
     ...over,
   };
+}
+
+export interface CapabilityCall { agent: string; action: string; body: Record<string, unknown>; shown: string }
+
+export function stubCapabilities(
+  views: Record<string, CapabilityView>,
+  act: (call: CapabilityCall, view: CapabilityView) => void | Promise<void> = ({ action }) => { throw new Error("unexpected capability command " + action); },
+) {
+  const calls: CapabilityCall[] = [];
+  const capabilities: NonNullable<ConsoleOptions["capabilities"]> = (agent) => {
+    const view = views[agent];
+    return view && {
+      view: async () => view,
+      command: async (action, body) => {
+        const call = { agent, action, body: body as Record<string, unknown>, shown: view.revision };
+        calls.push(call);
+        await act(call, view);
+        return view;
+      },
+    };
+  };
+  return { calls, capabilities };
 }
