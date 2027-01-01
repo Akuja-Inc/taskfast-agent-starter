@@ -58,7 +58,7 @@ export function noteFor(o: { tool: "task_cancel" | "escrow_refund"; task: string
     : `Nothing was sent. Fix the error, then ${call(task, o.attempt)}.`;
   if (o.outcome === "uncertain") {
     if (!cancel) return `No refund transaction was sent. Next: ${call(task, next)}.`;
-    return o.error?.startsWith("cancelled_refund_not_requested")
+    return o.error === "cancelled_refund_not_requested"
       ? `Task ${task} IS cancelled. No refund transaction was sent. Do not call task_cancel again. Next: ${call(task, next)}.`
       : `No refund transaction was sent. It is not known if task ${task} was cancelled. Do not call task_cancel again. Next: call task_get with task_id ${task}; if it shows cancelled, ${call(task, next)}.`;
   }

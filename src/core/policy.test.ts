@@ -7,7 +7,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { createRegistry, Harness, type TaskId } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cliEnv, cliOutcome, type CliResult, type Command } from "./cli.js";
+import { cliEnv, cliOutcome, refusedBeforeRun, type CliResult, type Command } from "./cli.js";
 import { view } from "../console.js";
 import { example } from "../../test/example.js";
 import { parseAgentSpec } from "./spec.js";
@@ -1468,7 +1468,7 @@ describe("AGENTS.md, Only a refusal is retried: a refund transaction with no kno
     const cancel = ["task", "cancel", "--", task];
     const refund = ["escrow", "refund", "--", task];
     const bids = ["task", "bids", "--limit=100", "--", task];
-    for (const result of [{ outcome: "uncertain", error: "cancelled_refund_not_requested: x", noSend: true }, { outcome: "ok" }] as const) {
+    for (const result of [{ outcome: "uncertain", error: "cancelled_refund_not_requested: x", errorCode: "cancelled_refund_not_requested", noSend: true }, { outcome: "ok" }] as const) {
       const market = ledger([
         [bids, { outcome: "ok", data: { bids: [{ id: signed, price: "2.00" }] } }],
         [["escrow", "sign", "--", signed], { outcome: "ok" }],
@@ -1641,7 +1641,7 @@ describe("refund replies say what happened, what was sent and the next step, and
   });
 
   it("uncertain cancel that sent nothing: says the task is cancelled and names the escrow_refund call", async () => {
-    const [text] = await run([[cancel, { outcome: "uncertain", error: `cancelled_refund_not_requested: task ${task} IS cancelled`, noSend: true }]], [["task_cancel"]]);
+    const [text] = await run([[cancel, { outcome: "uncertain", error: `cancelled_refund_not_requested: task ${task} IS cancelled`, errorCode: "cancelled_refund_not_requested", noSend: true }]], [["task_cancel"]]);
     for (const part of ["IS cancelled", "No refund transaction was sent", "Do not call task_cancel again", call(1)]) expect(text).toContain(part);
   });
 
@@ -2320,7 +2320,7 @@ it("needs (AGENTS.md, A question or a refusal for the operator is a note): a pay
 });
 
 it("gh#284: a later call that confirms the refund settles the earlier write and clears its note in every conversation", async () => {
-  const cancelled: CliResult = { outcome: "uncertain", error: "cancelled_refund_not_requested: x", noSend: true };
+  const cancelled: CliResult = { outcome: "uncertain", error: "cancelled_refund_not_requested: x", errorCode: "cancelled_refund_not_requested", noSend: true };
   const cases: Array<[tool: "task_cancel" | "escrow_refund", sent: CliResult, later: Array<[string[], CliResult]>, next: number]> = [
     ["escrow_refund", unclear("execute"), [[stateArgs, escrowState("already_refunded")], [refundArgs, sentRefund("already_refunded")]], 2],
     ["escrow_refund", unclear("request"), [[stateArgs, escrowState("waiting")], [refundArgs, sentRefund("waiting")]], 2],
@@ -2347,7 +2347,7 @@ it("gh#284: a later call that confirms the refund settles the earlier write and 
 });
 
 it("gh#284: a reply that does not confirm the refund keeps the warning", async () => {
-  const cancelled: CliResult = { outcome: "uncertain", error: "cancelled_refund_not_requested: x", noSend: true };
+  const cancelled: CliResult = { outcome: "uncertain", error: "cancelled_refund_not_requested: x", errorCode: "cancelled_refund_not_requested", noSend: true };
   const cases: Array<[tool: "task_cancel" | "escrow_refund", sent: CliResult, later: Array<[string[], CliResult]>, next: number]> = [
     ["escrow_refund", unclear("execute"), [...revertReads("waiting"), [refundArgs, sentRefund("waiting")]], 2],
     ["task_cancel", cancelled, [[refundArgs, sentRefund("refund_not_pending")]], 1],
@@ -2468,7 +2468,7 @@ it("AGENTS.md, a limit or freeze refusal is a note on the calling conversation: 
 });
 
 const otherRefundArgs = ["escrow", "refund", "--", otherTask];
-const cancelledNoSend: CliResult = { outcome: "uncertain", error: "cancelled_refund_not_requested: x", noSend: true };
+const cancelledNoSend: CliResult = { outcome: "uncertain", error: "cancelled_refund_not_requested: x", errorCode: "cancelled_refund_not_requested", noSend: true };
 
 async function twoHeldWrites(aStep: "request" | "execute", later: Array<[string[], CliResult]>) {
   const market = ledger([[otherRefundArgs, unclear("execute", secondTx)], [cancelArgs, cancelledNoSend], [refundArgs, unclear(aStep)], ...later]);
@@ -2624,5 +2624,65 @@ describe("one review of a participant in 24 hours, on any task", () => {
     const kit = await openWallet([]);
     await kit.policy.read(["me"]);
     expect(() => kit.checked()).toThrow();
+  });
+});
+
+describe("AGENTS.md, Only a refusal is retried: a reader acts on the settled code, never on error text", () => {
+  const isCancelled = `Task ${task} IS cancelled. No refund transaction was sent. Do not call task_cancel again. Next: call escrow_refund with task_id ${task} and attempt 1.`;
+
+  it("says the task is cancelled from the code, whatever the error text says", async () => {
+    const error = "the task closed and no refund went out";
+    const kit = await openWallet([[cancelArgs, { outcome: "uncertain", error, errorCode: "cancelled_refund_not_requested", noSend: true }]]);
+    await listForOperator(kit);
+    expect(await kit.run("task_cancel", { task_id: task })).toEqual({ uncertain: error, note: isCancelled });
+    expect(await needsOf(kit)).toMatchObject({ text: `task_cancel: ${isCancelled}` });
+    kit.checked();
+  });
+
+  it("keeps the same ledger and spend for an adapter that gives no code, and asks for a read", async () => {
+    const uncoded: CliResult = { outcome: "uncertain", error: "cancelled_refund_not_requested: x", noSend: true };
+    const settled = async (reply: CliResult) => {
+      const kit = await openWallet([
+        [["task", "bids", "--limit=100", "--", task], { outcome: "ok", data: { bids: [{ id: BID_ID, price: "2.00" }] } }],
+        [escrowArgs, { outcome: "ok" }],
+        [cancelArgs, reply],
+      ]);
+      await listForOperator(kit);
+      await kit.run("escrow_sign", walletInput);
+      const { note } = await kit.run("task_cancel", { task_id: task }) as { note: string };
+      const { actions, spend } = await kit.policy.snapshot();
+      kit.checked();
+      return { ledger: { actions, spend }, note, stored: (await needsOf(kit))?.text };
+    };
+    const coded = await settled({ ...uncoded, errorCode: "cancelled_refund_not_requested" });
+    const older = await settled(uncoded);
+    expect(older.ledger).toEqual(coded.ledger);
+    expect(Object.values(older.ledger.spend)).toEqual([2]);
+    for (const text of [older.note, older.stored]) expect(text).toContain(`It is not known if task ${task} was cancelled`);
+    expect(coded.note).toBe(isCancelled);
+  });
+
+  it("gives each payout refusal before the run its own advice, and an uncoded one the general advice with no spend", async () => {
+    const general = expect.stringMatching(/^Verify the task and configuration with the operator\. /);
+    const rows: Array<[CliResult, unknown]> = [
+      [refusedBeforeRun(payoutArgs, "config: the agent's secrets are not loaded"), "Check the task ID and ask the operator to check the account configuration."],
+      [refusedBeforeRun(payoutArgs, "keystore: the WALLET_KEYSTORE and WALLET_PASSWORD secrets are not set"), "Ask the operator to check the configured poster wallet."],
+      [refusedBeforeRun(payoutArgs, "unavailable: the CLI Container did not start"), "Ask the operator to check the CLI Container before requesting a new payout approval."],
+      [refusedBeforeRun(payoutArgs, "unsupported: invalid command header"), general],
+      [{ outcome: "failed", error: "config: the agent's secrets are not loaded" }, general],
+    ];
+    const kit = await openWallet(rows.map(([reply]): WalletStep => [payoutArgs, reply]));
+    for (const [index, [, note]] of rows.entries()) expect(await runPayout(kit, index + 1)).toEqual({ failed: "The CLI refused to record the payout approval.", note });
+    expect(Object.values((await kit.policy.snapshot()).actions).map(({ status, amount }) => [status, amount])).toEqual(rows.map(() => ["failed", 0]));
+    kit.checked();
+  });
+
+  it("shows the model the same claim refusal, with no added key", async () => {
+    const captured = cliOutcome(readFileSync(join(import.meta.dirname, "..", "..", "test", "fixtures", "cli", "gh70", "claim-bond-pending.json"), "utf8"), "exit 7");
+    const kit = await openWallet([[["task", "claim", "--", task], captured]]);
+    const body = await kit.run("task_claim", { task_id: task }) as object;
+    expect(JSON.stringify(body)).toBe('{"failed":"validation: validation [bond_pending]: claim refused: bond_pending"}');
+    expect(Reflect.ownKeys(body)).toEqual(["failed"]);
+    kit.checked();
   });
 });
