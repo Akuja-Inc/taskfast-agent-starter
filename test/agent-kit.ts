@@ -25,7 +25,7 @@ export function strictCli(runtime: Runtime, replies: Reply[] = []) {
     const answers = replies.some(([argv]) => isDeepStrictEqual(argv, ["me"])) ? replies : [...replies, me];
     const reply = answers.find(([argv, , sent]) => isDeepStrictEqual([rt, args, files], [runtime, argv, sent]));
     if (reply) return reply[1]();
-    const listed = replies.flatMap(([, , sent]) => sent ?? []);
+    const listed = replies.flatMap(([argv, , sent]) => isDeepStrictEqual([rt, args], [runtime, argv]) ? sent ?? [] : []);
     unexpected.push({ runtime: rt, args, files: files?.map(({ path, bytes }) => {
       const same = listed.filter((file) => file.path === path);
       return same.length && !same.some((file) => isDeepStrictEqual(file.bytes, bytes)) ? `${path} (bytes differ)` : path;
