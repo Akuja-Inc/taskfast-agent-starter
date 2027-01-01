@@ -124,6 +124,23 @@ describe("AGENTS.md: a fake matches the whole request and records each unexpecte
     await expect(endKit(context)).rejects.toHaveProperty("message", `unexpected CLI requests: ${JSON.stringify([{ runtime: { env: "staging", configPath: `${kit.dir}/config.json` }, args: taskGet }])}`);
   });
 
+  it("opens the agent with the `runtime` a case passes, and expects that whole runtime from the CLI", async (context) => {
+    const runtime = { env: "local", walletPasswordFile: "/kit/wallet.pw" } as const;
+    const kit = await openAgentKit(context, { runtime });
+    kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_get", { task_id: task })], { stopReason: "toolUse" }), fauxAssistantMessage("Read.")]);
+    await kit.agent.operator.message({ requestId: "read", text: "Read the task." });
+    await kit.agent.waitForIdle();
+    await expect(endKit(context)).rejects.toHaveProperty("message", `unexpected CLI requests: ${JSON.stringify([{ runtime: { env: "local", configPath: `${kit.dir}/config.json`, walletPasswordFile: "/kit/wallet.pw" }, args: taskGet }])}`);
+  });
+
+  it("treats a `runtime` field set to `undefined` as not given", async (context) => {
+    const kit = await openAgentKit(context, { runtime: { env: undefined, configPath: undefined, walletPasswordFile: undefined } });
+    kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_get", { task_id: task })], { stopReason: "toolUse" }), fauxAssistantMessage("Read.")]);
+    await kit.agent.operator.message({ requestId: "read", text: "Read the task." });
+    await kit.agent.waitForIdle();
+    await expect(endKit(context)).rejects.toHaveProperty("message", `unexpected CLI requests: ${JSON.stringify([{ runtime: { env: "staging", configPath: `${kit.dir}/config.json` }, args: taskGet }])}`);
+  });
+
   it("passes a run that sends only listed requests", async (context) => {
     const kit = await readTask(context, [found]);
     expect(kit.transcript).toContain('\\"status\\":\\"open\\"');

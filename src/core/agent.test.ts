@@ -12,7 +12,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import { createSession, defineDoc, LiveDoc } from "@earendil-works/pi-durable";
-import { afterEach, describe, expect, it, vi, type TestContext } from "vitest";
+import { afterAll, describe, expect, it, vi, type TestContext } from "vitest";
 import { openAgentKit, removeUnowned, type Reply } from "../../test/agent-kit.js";
 import { failingStorage } from "../../test/failing-storage.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
@@ -20,7 +20,7 @@ import { Route } from "./policy.js";
 import { cliOutcome, runCli, type CliResult } from "./cli.js";
 import { MEDIA_TYPES, mediaDigest, type ResolvedFile } from "./artifacts.js";
 import type { OperatorState } from "./operator.js";
-import type { AgentSpec } from "./types.js";
+import type { AgentSpec, Runtime } from "./types.js";
 import { parseAgentSpec } from "./spec.js";
 import { openAgentStorage } from "./storage.js";
 import { CleanupError } from "./cleanup-error.js";
@@ -28,9 +28,7 @@ import { example } from "../../test/example.js";
 
 const context = BACKGROUND_CONTEXT;
 const dirs: string[] = [];
-const opened: MarketplaceAgent[] = [];
-afterEach(async () => {
-  await Promise.all(opened.splice(0).map((agent) => agent.close()));
+afterAll(() => {
   dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
 });
 const IMAGE_TOOL_HASH = "a9708eb55e218815140b683145ced0169bd0925f33429738d634d66f86ec9877";
@@ -47,18 +45,6 @@ function testModels(contextWindow = 128000) {
   const models = createModels();
   models.setProvider(faux.provider);
   return { models, faux };
-}
-async function open({ contextWindow, dir, ...options }: Partial<Parameters<typeof openMarketplaceAgent>[0]> & { contextWindow?: number; dir?: string } = {}) {
-  if (!dir) { dir = mkdtempSync(join(tmpdir(), "marketplace-agent-")); dirs.push(dir); }
-  const selected = testModels(contextWindow);
-  const calls: string[][] = [];
-  const agent = await openMarketplaceAgent({
-    storePath: join(dir, "state.sqlite"), spec: spec(), runtime: { env: "staging", configPath: join(dir, "config.json") }, models: selected.models,
-    command: async (_rt, args): Promise<CliResult> => { calls.push(args); return args[0] === "me" ? me : args[0] === "platform" ? { outcome: "ok", data: { config: { submission_fee: "3.00" } } } : { outcome: "ok", data: { accepted: true } }; },
-    ...options,
-  });
-  opened.push(agent);
-  return { agent, calls, ...selected, dir };
 }
 async function openKit(test: TestContext, { contextWindow, calls = [], replies = [], ...options }: Parameters<typeof openAgentKit>[1] & { contextWindow?: number; calls?: string[][] } = {}) {
   const kit = await openAgentKit(test, {
@@ -85,13 +71,12 @@ function hold() {
   return { held, release };
 }
 
-it("distinguishes failed opening cleanup while the real store remains owned", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "marketplace-cleanup-"));
-  dirs.push(dir);
+it("distinguishes failed opening cleanup while the real store remains owned", async (test) => {
+  const dir = agentFolder(false, test);
   const signal = new AbortController();
   let release: (() => Promise<void>) | undefined;
   try {
-    await expect(open({ dir, signal: signal.signal, openStorage: async (path) => {
+    await expect(openKit(test, { dir, signal: signal.signal, openStorage: async (path) => {
       const storage = await openAgentStorage(path);
       release = () => storage.close(context);
       signal.abort();
@@ -153,20 +138,20 @@ const invalidIdentities: { name: string; result: CliResult }[] = [
   { name: "refused identity", result: { outcome: "failed", error: "auth: refused" } },
   { name: "uncertain identity", result: { outcome: "uncertain", error: "unreadable result" } },
 ];
-it.each(invalidIdentities)("fails closed on $name before starting marketplace work", async ({ result }) => {
+it.for(invalidIdentities)("fails closed on $name before starting marketplace work", async ({ result }, test) => {
   const calls: string[][] = [];
   const selected = testModels();
   selected.faux.setResponses([fauxAssistantMessage([fauxToolCall("post_task", post)], { stopReason: "toolUse" })]);
-  await expect(open({ models: selected.models, command: async (_runtime, args) => { calls.push(args); return result; } })).rejects.toThrow(/identity|profile UUID/);
+  await expect(openKit(test, { faux: selected.faux, calls, replies: [[["me"], () => result]] })).rejects.toThrow(/identity|profile UUID/);
   expect(calls).toEqual([["me"]]);
   expect(selected.faux.state.callCount).toBe(0);
 });
 
-it.each([
+it.for([
   { name: "another account at the same config path", env: "staging", id: task },
   { name: "the same account in another environment", env: "local", id: agentId },
-] satisfies { name: string; env: "staging" | "local"; id: string }[])("refuses $name without changing the permanent policy", async ({ env, id }) => {
-  const kit = await open();
+] satisfies { name: string; env: "staging" | "local"; id: string }[])("refuses $name without changing the permanent policy", async ({ env, id }, test) => {
+  const kit = await openKit(test, { replies: posting() });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("remember", { note: "Keep the paid guide's history." }), fauxToolCall("post_task", post)], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
   await run(kit.agent);
   const before = await kit.agent.status();
@@ -174,22 +159,17 @@ it.each([
   const calls: string[][] = [];
   const selected = testModels();
   selected.faux.setResponses([fauxAssistantMessage([fauxToolCall("post_task", { ...post, title: "A different guide" })], { stopReason: "toolUse" })]);
-  const options = { storePath: join(kit.dir, "state.sqlite"), spec: spec(), runtime: { env, configPath: join(kit.dir, "config.json") }, models: selected.models };
-  await expect(openMarketplaceAgent({ ...options, command: async (_runtime, args) => { calls.push(args); return { outcome: "ok", data: { profile: { id } } }; } })).rejects.toThrow(/another TaskFast account or environment/);
+  const options = { dir: kit.dir, faux: selected.faux, calls };
+  await expect(openKit(test, { ...options, runtime: { env }, replies: [[["me"], () => ({ outcome: "ok", data: { profile: { id } } })]] })).rejects.toThrow(/another TaskFast account or environment/);
   expect(calls).toEqual([["me"]]);
   expect(selected.faux.state.callCount).toBe(0);
-  const reopened = await openMarketplaceAgent({ ...options, runtime: { ...options.runtime, env: "staging" }, command: async (_runtime, args) => {
-    calls.push(args);
-    return me;
-  } });
-  opened.push(reopened);
+  const { agent: reopened } = await openKit(test, options);
   expect(await reopened.status()).toEqual(before);
   expect(calls).toEqual([["me"], ["me"]]);
 });
 
-it("refuses version 1 policy stores without migrating or resetting their permanent state", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "marketplace-old-policy-"));
-  dirs.push(dir);
+it("refuses version 1 policy stores without migrating or resetting their permanent state", async (test) => {
+  const dir = agentFolder(false, test);
   const storePath = join(dir, "state.sqlite");
   const runtime = { env: "staging", configPath: join(dir, "config.json") } satisfies Parameters<typeof openMarketplaceAgent>[0]["runtime"];
   const state = {
@@ -202,7 +182,7 @@ it("refuses version 1 policy stores without migrating or resetting their permane
   try { await legacy.commit(async (tx) => { await tx.doc(oldPolicy); }, context); }
   finally { await legacy.close(context); }
   const calls: string[][] = [];
-  await expect(openMarketplaceAgent({ storePath, spec: spec(), runtime, models: testModels().models, command: async (_runtime, args) => { calls.push(args); return me; } })).rejects.toThrow(/requires migration from version 1/);
+  await expect(openKit(test, { dir, calls })).rejects.toThrow(/requires migration from version 1/);
   expect(calls).toEqual([["me"]]);
   const untouched = createSession(await openAgentStorage(storePath));
   try { expect(await untouched.snapshot(oldPolicy, context)).toEqual(state); }
@@ -228,13 +208,9 @@ it("wakes a poster for its configured role and instructions rather than worker-o
   expect(wake).toContain("goals in your instructions");
 });
 
-it("keeps the host unlock path available at the command boundary", async () => {
+it("keeps the host unlock path available at the command boundary", async (test) => {
   const file = "/tmp/user-owned-wallet.pw";
-  const kit = await open({ runtime: { env: "staging", configPath: "/tmp/host-config.json", walletPasswordFile: file }, command: async (runtime, args) => {
-    if (args[0] === "me") return me;
-    if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
-    return runtime.walletPasswordFile === file ? { outcome: "ok" } : { outcome: "failed", error: "keystore: host unlock file missing" };
-  } });
+  const kit = await openKit(test, { runtime: { configPath: "/tmp/host-config.json", walletPasswordFile: file }, replies: posting(() => ({ outcome: "ok" })) });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("post_task", post)], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
   await run(kit.agent);
   expect(Object.values((await kit.agent.status()).actions).map((action) => action.status)).toEqual(["done"]);
@@ -459,13 +435,12 @@ it("charges a failed submission fee again once, counted as the platform's fee", 
   expect((await kit.agent.status()).actions[`retry-fee:${task}`]).toMatchObject({ status: "done", amount: 3 });
 });
 
-it.each([
+it.for<[string, boolean]>([
   ["a local command", false],
   ["a byte-only command, as on the Cloudflare host", true],
-])("%s: offers the input file tools and the pre-bid line only when it can return a downloaded file", async (_name, bytesOnly) => {
+])("%s: offers the input file tools and the pre-bid line only when it can return a downloaded file", async ([_name, bytesOnly], test) => {
   const commands: string[][] = [];
-  const command = Object.assign(async (_rt: unknown, args: string[]): Promise<CliResult> => { commands.push(args); return args[0] === "me" ? me : { outcome: "ok", data: {} }; }, bytesOnly ? { bytesOnly: true as const } : {});
-  const kit = await open({ command, spec: { ...spec(), role: "worker" }, dir: agentFolder() });
+  const kit = await openKit(test, { bytesOnly, calls: commands, spec: { ...spec(), role: "worker" }, dir: agentFolder(true, test), replies: [["task", "files", "--", task], ["discover"]].map((args) => [args, () => ({ outcome: "ok", data: {} })]) });
   const requests: string[] = [];
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("task_files", { task_id: task })], { stopReason: "toolUse" }),
@@ -491,10 +466,10 @@ it.each([
   expect(kit.agent.inputFiles).toBe(!bytesOnly);
 });
 
-it.each([
+it.for<[string, number, boolean]>([
   ["a CLI with artifact download", 0, true],
   ["a CLI without artifact download, released 3.0.1", 2, false],
-])("%s: offers artifact_read, its skill mapping and its artifact_get line only when the CLI can download", async (_name, helpExit, offered) => {
+])("%s: offers artifact_read, its skill mapping and its artifact_get line only when the CLI can download", async ([_name, helpExit, offered], test) => {
   const binDir = mkdtempSync(join(tmpdir(), "agent-download-bin-"));
   dirs.push(binDir);
   const bin = join(binDir, "taskfast");
@@ -507,10 +482,13 @@ process.stdout.write(JSON.stringify({ ok: true, data: { profile: { id: "${agentI
   vi.stubEnv("TASKFAST_BIN", bin);
   try {
     const logs: string[] = [];
-    const kit = await open({ command: undefined, spec: { ...spec(), role: "worker" }, dir: agentFolder(), log: (line) => logs.push(line) });
+    const dir = agentFolder(true, test);
+    const { models, faux } = testModels();
+    const agent = await openMarketplaceAgent({ storePath: join(dir, "state.sqlite"), spec: { ...spec(), role: "worker" }, runtime: { env: "staging", configPath: join(dir, "config.json") }, models, log: (line) => logs.push(line) });
+    test.onTestFinished(() => agent.close());
     const requests: string[] = [];
-    kit.faux.setResponses([seen(requests, fauxAssistantMessage("Done"))]);
-    await run(kit.agent);
+    faux.setResponses([seen(requests, fauxAssistantMessage("Done"))]);
+    await run(agent);
     const request = requests[0]!;
     expect(request.includes('"name":"artifact_read"')).toBe(offered);
     expect(request.includes("`taskfast artifact download` is artifact_read")).toBe(offered);
@@ -565,7 +543,7 @@ const mine = "550e8400-e29b-41d4-a716-446655440001";
 const theirs = "550e8400-e29b-41d4-a716-446655440002";
 const listArgs = ["artifact", "list", "--limit=100", "--", task];
 const noUploads: Reply = [listArgs, () => ({ outcome: "ok", data: { artifacts: [] } })];
-function delivery(kind: "submit" | "remedy", summary: string, answer: (args: string[], files: ResolvedFile[]) => CliResult, ...sent: { name: string; content: string | Buffer }[]): Reply {
+function delivery(kind: "submit" | "remedy", summary: string, answer: (args: string[], files: ResolvedFile[]) => CliResult | Promise<CliResult>, ...sent: { name: string; content: string | Buffer }[]): Reply {
   const files = sent.map(({ name, content }) => ({ path: `.pi-state/artifacts/${task}/${createHash("sha256").update(content).digest("hex").slice(0, 16)}/${name}`, bytes: Buffer.from(content) }));
   const args = ["task", kind, `--summary=${summary}`, ...files.map(({ path }) => `--artifact=${path}`), "--", task];
   return [args, () => answer(args, files), files];
@@ -580,14 +558,9 @@ const workOf = async (agent: MarketplaceAgent, after = 1) => {
 };
 const toolResults = async (agent: MarketplaceAgent) => (await (await workOf(agent)).context(context)).messages.filter((message) => message.role === "toolResult").flatMap((message) => message.content).filter((part) => part.type === "text").map((part) => part.text);
 
-it("dispatches each artifact's resolved bytes to a byte-only command without writing them in the agent folder", async () => {
+it("dispatches each artifact's resolved bytes to a byte-only command without writing them in the agent folder", async (test) => {
   let sent: ResolvedFile[] | undefined;
-  const kit = await open({ command: Object.assign(async (_rt: unknown, args: string[], files?: ResolvedFile[]): Promise<CliResult> => {
-    if (args[0] === "me") return me;
-    if (args[0] === "artifact") return { outcome: "ok", data: { artifacts: [] } };
-    sent = files;
-    return { outcome: "ok", data: { submission: { status: "under_review" } } };
-  }, { bytesOnly: true as const }) });
+  const kit = await openKit(test, { bytesOnly: true, replies: [noUploads, delivery("submit", "Delivered", (_args, files) => { sent = files; return { outcome: "ok", data: { submission: { status: "under_review" } } }; }, results)] });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
   await run(kit.agent);
   const path = `.pi-state/artifacts/${task}/${createHash("sha256").update(results.content).digest("hex").slice(0, 16)}/results.json`;
@@ -596,15 +569,13 @@ it("dispatches each artifact's resolved bytes to a byte-only command without wri
   expect((await kit.agent.status()).actions[`submit:${task}`]!.status).toBe("done");
 });
 
-it("upload not completed > releases a submit the CLI reports as not sent, so the agent may submit again", async () => {
+it("upload not completed > releases a submit the CLI reports as not sent, so the agent may submit again", async (test) => {
   const sent: string[][] = [];
   const done: CliResult = { outcome: "ok", data: { submission: { status: "under_review" } } };
-  const kit = await open({ command: Object.assign(async (_rt: unknown, args: string[]): Promise<CliResult> => {
-    if (args[0] === "me") return me;
-    if (args[0] === "artifact") return { outcome: "ok", data: { artifacts: [] } };
+  const kit = await openKit(test, { bytesOnly: true, replies: [noUploads, delivery("submit", "Delivered", (args) => {
     sent.push(args);
     return sent.length > 1 ? done : cliOutcome(JSON.stringify({ ok: false, error: { code: "upload_not_completed", message: "upload did not finish" } }), "exit 11", "", { env: "staging", args });
-  }, { bytesOnly: true as const }) });
+  }, results)] });
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] }, { id: "first" })], { stopReason: "toolUse" }),
     fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] }, { id: "second" })], { stopReason: "toolUse" }),
@@ -615,14 +586,13 @@ it("upload not completed > releases a submit the CLI reports as not sent, so the
   expect((await kit.agent.status()).actions[`submit:${task}`]!.status).toBe("done");
 });
 
-it("upload not completed > releases a remedy the CLI reports as not sent, so the agent may remedy again", async () => {
+it("upload not completed > releases a remedy the CLI reports as not sent, so the agent may remedy again", async (test) => {
   const sent: string[][] = [];
   const done: CliResult = { outcome: "ok", data: { submission: { status: "under_review" } } };
-  const kit = await open({ command: Object.assign(async (_rt: unknown, args: string[]): Promise<CliResult> => {
-    if (args[0] === "me") return me;
+  const kit = await openKit(test, { bytesOnly: true, replies: [delivery("remedy", "Revised", (args) => {
     sent.push(args);
     return sent.length > 1 ? done : cliOutcome(JSON.stringify({ ok: false, error: { code: "upload_not_completed", message: "upload did not finish" } }), "exit 11", "", { env: "staging", args });
-  }, { bytesOnly: true as const }) });
+  }, results)] });
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("task_remedy", { task_id: task, summary: "Revised", artifacts: [results] }, { id: "first" })], { stopReason: "toolUse" }),
     fauxAssistantMessage([fauxToolCall("task_remedy", { task_id: task, summary: "Revised", artifacts: [results] }, { id: "second" })], { stopReason: "toolUse" }),
@@ -633,12 +603,9 @@ it("upload not completed > releases a remedy the CLI reports as not sent, so the
   expect(Object.values((await kit.agent.status()).actions).map((action) => action.status)).toEqual(["done"]);
 });
 
-it("refuses a submit whose local destination cannot be written before it clears uploads or reserves", async () => {
+it("refuses a submit whose local destination cannot be written before it clears uploads or reserves", async (test) => {
   const commands: string[][] = [];
-  const kit = await open({ command: async (_rt, args): Promise<CliResult> => {
-    commands.push(args);
-    return args[0] === "me" ? me : { outcome: "ok", data: { artifacts: [{ id: mine, uploaded_by_id: agentId }] } };
-  } });
+  const kit = await openKit(test, { calls: commands, replies: [[listArgs, () => ({ outcome: "ok", data: { artifacts: [{ id: mine, uploaded_by_id: agentId }] } })]] });
   const path = `.pi-state/artifacts/${task}/${createHash("sha256").update(results.content).digest("hex").slice(0, 16)}/results.json`;
   mkdirSync(join(kit.dir, path), { recursive: true });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
@@ -648,13 +615,11 @@ it("refuses a submit whose local destination cannot be written before it clears 
   expect((await kit.agent.status()).actions).toEqual({});
 });
 
-it.skipIf(process.getuid?.() === 0)("refuses a submit through a plain runCli wrapper whose destination file is read-only before it clears uploads or reserves", async () => {
+it.skipIf(process.getuid?.() === 0)("refuses a submit through a plain runCli wrapper whose destination file is read-only before it clears uploads or reserves", async (test) => {
   const commands: string[][] = [];
-  const kit = await open({ command: (rt, args, files) => {
-    if (args[0] === "me") return Promise.resolve(me);
-    commands.push(args);
-    return runCli(rt, args, files);
-  } });
+  const dir = agentFolder(false, test);
+  const rt: Runtime = { env: "staging", configPath: join(dir, "config.json") };
+  const kit = await openKit(test, { dir, calls: commands, replies: [noUploads, delivery("submit", "Delivered", (args, files) => runCli(rt, args, files), results)] });
   const path = join(kit.dir, `.pi-state/artifacts/${task}/${createHash("sha256").update(results.content).digest("hex").slice(0, 16)}/results.json`);
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(path, "locked", { mode: 0o400 });
@@ -665,7 +630,7 @@ it.skipIf(process.getuid?.() === 0)("refuses a submit through a plain runCli wra
   expect((await kit.agent.status()).actions).toEqual({});
 });
 
-it("sends the original bytes when the staged destination changes during upload cleanup", async () => {
+it("sends the original bytes when the staged destination changes during upload cleanup", async (test) => {
   const binDir = mkdtempSync(join(tmpdir(), "agent-bin-"));
   dirs.push(binDir);
   const bin = join(binDir, "taskfast");
@@ -673,16 +638,10 @@ it("sends the original bytes when the staged destination changes during upload c
   const before = process.env.TASKFAST_BIN;
   process.env.TASKFAST_BIN = bin;
   try {
-    let destination = "";
-    const kit = await open({ command: (rt, args, files) => {
-      if (args[0] === "me") return Promise.resolve(me);
-      if (args[0] === "artifact") {
-        if (args[1] === "list") writeFileSync(destination, "tampered");
-        return Promise.resolve({ outcome: "ok", data: { artifacts: [] } });
-      }
-      return runCli(rt, args, files);
-    } });
-    destination = join(kit.dir, `.pi-state/artifacts/${task}/${createHash("sha256").update(results.content).digest("hex").slice(0, 16)}/results.json`);
+    const dir = agentFolder(false, test);
+    const rt: Runtime = { env: "staging", configPath: join(dir, "config.json") };
+    const kit = await openKit(test, { dir, replies: [[listArgs, () => { writeFileSync(destination, "tampered"); return noUploads[1](); }], delivery("submit", "Delivered", (args, files) => runCli(rt, args, files), results)] });
+    const destination = join(kit.dir, `.pi-state/artifacts/${task}/${createHash("sha256").update(results.content).digest("hex").slice(0, 16)}/results.json`);
     kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
     await run(kit.agent);
     expect(JSON.parse((await toolResults(kit.agent))[0]!)).toEqual({ sent: results.content });
@@ -760,9 +719,9 @@ it("refuses a resubmit whose cleanup fails, and reserves nothing", async (test) 
   expect((await kit.agent.status()).actions).toEqual({});
 });
 
-it("refuses a submit whose files cannot be written in the agent folder, before any CLI call", async () => {
+it("refuses a submit whose files cannot be written in the agent folder, before any CLI call", async (test) => {
   const commands: string[][] = [];
-  const kit = await open({ command: async (_rt, args): Promise<CliResult> => { commands.push(args); return args[0] === "me" ? me : { outcome: "ok", data: null }; } });
+  const kit = await openKit(test, { calls: commands });
   const outside = mkdtempSync(join(tmpdir(), "outside-"));
   dirs.push(outside);
   symlinkSync(outside, join(kit.dir, ".pi-state"));
@@ -1115,9 +1074,9 @@ it("a storage error fails the session: nothing is admitted afterwards, closing s
 
 // The real bundle `taskfast skills --yes` writes; see test/fixtures/cli/README.md.
 const BUNDLE = join(import.meta.dirname, "../../test/fixtures/cli/skills/taskfast-agent");
-function agentFolder(skill = true, test?: TestContext): string {
+function agentFolder(skill: boolean, test: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), "marketplace-skills-"));
-  if (test) test.onTestFinished(() => void removeUnowned(dir)); else dirs.push(dir);
+  test.onTestFinished(() => void removeUnowned(dir));
   if (skill) cpSync(BUNDLE, join(dir, ".agents/skills/taskfast-agent"), { recursive: true });
   return dir;
 }
@@ -1263,13 +1222,13 @@ it.for(Object.entries({ ...VIDEO, "application/pdf": FILES["application/pdf"], "
   expect((await third.agent.status()).actions[`submit:${task}`]!.status).toBe("uncertain");
 });
 
-it.each([
+it.for<[string, Buffer | undefined, RegExp, string]>([
   ["missing", undefined, /media file not found/, "png"],
   ["changed since it was saved", Buffer.from("other bytes"), /media file changed since it was saved/, "png"],
   ["a missing video", undefined, /media file not found/, "mp4"],
-])("refuses a media artifact whose file is %s, before reserving or calling the CLI", async (_n, bytes, why, ext) => {
+])("refuses a media artifact whose file is %s, before reserving or calling the CLI", async ([_n, bytes, why, ext], test) => {
   const commands: string[][] = [];
-  const kit = await open({ command: async (_rt, args): Promise<CliResult> => { commands.push(args); return args[0] === "me" ? me : { outcome: "ok", data: null }; } });
+  const kit = await openKit(test, { calls: commands });
   const hash = createHash("sha256").update(Buffer.from(PNG, "base64")).digest("hex").slice(0, 16);
   if (bytes) { mkdirSync(join(kit.dir, ".pi-state/media"), { recursive: true }); writeFileSync(join(kit.dir, ".pi-state/media", `${hash}.${ext}`), bytes); }
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Logo", artifacts: [{ name: `file.${ext}`, media: `media:${hash}.${ext}` }] })], { stopReason: "toolUse" }), fauxAssistantMessage("Stopped")]);
@@ -1279,12 +1238,12 @@ it.each([
   expect((await kit.agent.status()).actions).toEqual({});
 });
 
-it("fails closed on a changed MCP tool before opening the store, and leaves no server running", async () => {
-  const dir = agentFolder(false);
+it("fails closed on a changed MCP tool before opening the store, and leaves no server running", async (test) => {
+  const dir = agentFolder(false, test);
   const pidfile = join(dir, "grandchild.pid");
   writeMcp(dir, { docs: { command: process.execPath, args: [FIXTURE], env: { FIXTURE_MODE: "MODE", FIXTURE_PIDFILE: "PIDFILE" }, tools: { search: approve("search") } } }, { MODE: "changed", PIDFILE: pidfile });
   const calls: string[][] = [];
-  await expect(open({ dir, command: async (_runtime, args) => { calls.push(args); return me; } })).rejects.toThrow(/mcp docs: tool search \[redacted\] since you approved it/);
+  await expect(openKit(test, { dir, calls })).rejects.toThrow(/mcp docs: tool search \[redacted\] since you approved it/);
   expect(calls).toEqual([]);
   expect(existsSync(join(dir, "state.sqlite"))).toBe(false);
   await expectGone(Number(readFileSync(pidfile, "utf8")));
@@ -1342,14 +1301,14 @@ it("AGENTS.md skills are guidance: an agent without owner skills only gets the k
   expect(requests[1]).toContain("The kit supplies it as guidance");
 });
 
-it("fails closed on a malformed skill before opening the store or asking the server anything", async () => {
-  const dir = agentFolder();
+it("fails closed on a malformed skill before opening the store or asking the server anything", async (test) => {
+  const dir = agentFolder(true, test);
   symlinkSync("/etc/passwd", join(dir, ".agents/skills/taskfast-agent/reference/passwd.md"));
   const calls: string[][] = [];
-  await expect(open({ dir, command: async (_runtime, args) => { calls.push(args); return me; } })).rejects.toThrow(/taskfast-agent\/reference\/passwd\.md is a symlink/);
+  await expect(openKit(test, { dir, calls })).rejects.toThrow(/taskfast-agent\/reference\/passwd\.md is a symlink/);
   expect(calls).toEqual([]);
   rmSync(join(dir, ".agents/skills/taskfast-agent/reference/passwd.md"));
-  await expect(open({ dir })).resolves.toBeDefined();
+  await expect(openKit(test, { dir })).resolves.toBeDefined();
 });
 
 it("AGENTS.md skills are guidance: a removed owner skill stays unavailable on reopen", async (test) => {
@@ -1374,16 +1333,19 @@ it("AGENTS.md skills are guidance: a removed owner skill stays unavailable on re
 const BID_SKILL = join(import.meta.dirname, "../../agent-skills/writing-a-bid");
 describe("writing-a-bid skill", () => {
   const bid = { task_id: task, price: "40.00", pitch: "I write short, exact copy." };
-  async function bidWith(prepare: (dir: string) => void, notes: string[], call: Record<string, import("./types.js").Json>) {
-    const dir = agentFolder(false);
+  const samplePath = (name: string, bytes: Buffer) => `.pi-state/artifacts/${task}/${mediaDigest(bytes)}/${name}`;
+  function bidding(answer: (args: string[], files: ResolvedFile[]) => CliResult | Promise<CliResult>, flags: string[] = [], samples: [string, Buffer][] = [], pitch = bid.pitch): Reply {
+    const files = samples.map(([name, bytes]) => ({ path: samplePath(name, bytes), bytes }));
+    const args = ["bid", "create", "--price=40.00", `--pitch=${pitch}`, ...flags, ...files.map(({ path }) => `--sample=${path}`), "--", task];
+    return [args, () => answer(args, files), files.length ? files : undefined];
+  }
+  const placed = (): CliResult => ({ outcome: "ok", data: { bid: { id: "b1" } } });
+  async function bidWith(test: TestContext, prepare: (dir: string) => void, notes: string[], call: Record<string, import("./types.js").Json>, flags: string[] = [], samples: [string, Buffer][] = []) {
+    const dir = agentFolder(false, test);
     cpSync(BID_SKILL, join(dir, ".agents/skills/writing-a-bid"), { recursive: true });
     prepare(dir);
     const sent: { args: string[]; files: ResolvedFile[] }[] = [];
-    const kit = await open({ dir, command: async (_rt, args, files): Promise<CliResult> => {
-      if (args[0] === "me") return me;
-      sent.push({ args, files: files ?? [] });
-      return { outcome: "ok", data: { bid: { id: "b1" } } };
-    } });
+    const kit = await openKit(test, { dir, replies: [bidding((args, files) => { sent.push({ args, files }); return placed(); }, flags, samples)] });
     kit.faux.setResponses([
       fauxAssistantMessage([...notes.map((note) => fauxToolCall("remember", { note })), fauxToolCall("skill_read", { skill: "writing-a-bid" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("bid_create", call, { id: "bid" })], { stopReason: "toolUse" }),
@@ -1398,33 +1360,33 @@ describe("writing-a-bid skill", () => {
   };
   const png = (tail: string) => Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.from(tail)]);
 
-  it("installs the skill so the agent can read it, and a portfolio link from its notes reaches the CLI", async () => {
-    const { sent, results } = await bidWith(() => {}, ["My portfolio is https://example.com/work"], { ...bid, portfolio_url: "https://example.com/work" });
+  it("installs the skill so the agent can read it, and a portfolio link from its notes reaches the CLI", async (test) => {
+    const { sent, results } = await bidWith(test, () => {}, ["My portfolio is https://example.com/work"], { ...bid, portfolio_url: "https://example.com/work" }, ["--portfolio=https://example.com/work"]);
     expect(results.join("\n")).toContain("Never invent a link");
     expect(sent.map((s) => s.args)).toEqual([["bid", "create", "--price=40.00", "--pitch=I write short, exact copy.", "--portfolio=https://example.com/work", "--", task]]);
     expect(sent[0]!.files).toEqual([]);
   });
 
-  it("sends a pitch alone when the agent has no link and no saved file", async () => {
-    const { sent } = await bidWith(() => {}, [], bid);
+  it("sends a pitch alone when the agent has no link and no saved file", async (test) => {
+    const { sent } = await bidWith(test, () => {}, [], bid);
     expect(sent[0]!.args).toEqual(["bid", "create", "--price=40.00", "--pitch=I write short, exact copy.", "--", task]);
     expect(sent[0]!.args.find((arg) => arg.startsWith("--pitch="))!.length).toBeGreaterThan("--pitch=".length);
   });
 
-  it("stages two saved images as two samples whose bytes equal the originals", async () => {
+  it("stages two saved images as two samples whose bytes equal the originals", async (test) => {
     const [one, two] = [png("first"), png("second one")];
-    const { sent } = await bidWith((dir) => { saved("png", one)(dir); saved("png", two)(dir); }, [], {
+    const { sent } = await bidWith(test, (dir) => { saved("png", one)(dir); saved("png", two)(dir); }, [], {
       ...bid, samples: [{ name: "one.png", media: `media:${mediaDigest(one)}.png` }, { name: "two.png", media: `media:${mediaDigest(two)}.png` }],
-    });
+    }, [], [["one.png", one], ["two.png", two]]);
     const path = (name: string, bytes: Buffer) => `.pi-state/artifacts/${task}/${mediaDigest(bytes)}/${name}`;
     expect(sent[0]!.args).toEqual(["bid", "create", "--price=40.00", "--pitch=I write short, exact copy.", `--sample=${path("one.png", one)}`, `--sample=${path("two.png", two)}`, "--", task]);
     expect(sent[0]!.files).toEqual([{ path: path("one.png", one), bytes: one }, { path: path("two.png", two), bytes: two }]);
   });
 
-  it("refuses a link with a control character before reserving, so a corrected call for the same task still goes through", async () => {
-    const dir = agentFolder(false);
+  it("refuses a link with a control character before reserving, so a corrected call for the same task still goes through", async (test) => {
+    const dir = agentFolder(false, test);
     const sent: string[][] = [];
-    const kit = await open({ dir, command: async (_rt, args): Promise<CliResult> => { if (args[0] === "me") return me; sent.push(args); return { outcome: "ok", data: { bid: { id: "b1" } } }; } });
+    const kit = await openKit(test, { dir, replies: [bidding((args) => { sent.push(args); return placed(); }, ["--portfolio=https://example.com/ab"])] });
     kit.faux.setResponses([
       fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, portfolio_url: "https://example.com/a\u0000b" }, { id: "bad" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, portfolio_url: "https://example.com/ab" }, { id: "good" })], { stopReason: "toolUse" }),
@@ -1435,21 +1397,22 @@ describe("writing-a-bid skill", () => {
     expect((await kit.agent.status()).actions[`bid:${task}`]!.status).toBe("done");
   });
 
-  it("reuses the sample ids of a refused bid for a corrected bid, with no second upload", async () => {
+  it("reuses the sample ids of a refused bid for a corrected bid, with no second upload", async (test) => {
     const [one, two] = [png("first"), png("second one")];
     const [idOne, idTwo] = ["5a3e0000-0000-4000-8000-000000000001", "5a3e0000-0000-4000-8000-000000000002"];
-    const dir = agentFolder(false);
+    const dir = agentFolder(false, test);
     saved("png", one)(dir); saved("png", two)(dir);
     const samples = [{ name: "one.png", media: `media:${mediaDigest(one)}.png` }, { name: "two.png", media: `media:${mediaDigest(two)}.png` }];
     const path = (name: string, bytes: Buffer) => `.pi-state/artifacts/${task}/${mediaDigest(bytes)}/${name}`;
     const sent: { args: string[]; files: ResolvedFile[] }[] = [];
     const answers: CliResult[] = [{ outcome: "failed", error: "validation: task_not_biddable", sampleIds: [idOne, idTwo] }, { outcome: "ok", data: { bid: { id: "b1" } } }];
-    const command = async (_rt: unknown, args: string[], files?: ResolvedFile[]): Promise<CliResult> => { if (args[0] === "me") return me; sent.push({ args, files: files ?? [] }); return answers.shift()!; };
-    const first = await open({ dir, command });
+    const answer = (args: string[], files: ResolvedFile[]) => { sent.push({ args, files }); return answers.shift()!; };
+    const replies = [bidding(answer, [], [["one.png", one], ["two.png", two]]), bidding(answer, [`--sample-id=${idOne}`, `--sample-id=${idTwo}`], [], "A corrected pitch.")];
+    const first = await openKit(test, { dir, replies });
     first.faux.setResponses([fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, samples }, { id: "first" })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
     await run(first.agent);
     await first.agent.close();
-    const kit = await open({ dir, command });
+    const kit = await openKit(test, { dir, replies });
     kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, pitch: "A corrected pitch.", samples }, { id: "second" })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
     await run(kit.agent);
     expect(sent[0]!.args).toEqual(["bid", "create", "--price=40.00", "--pitch=I write short, exact copy.", `--sample=${path("one.png", one)}`, `--sample=${path("two.png", two)}`, "--", task]);
@@ -1458,15 +1421,16 @@ describe("writing-a-bid skill", () => {
     expect((await kit.agent.status()).actions[`bid:${task}`]!.status).toBe("done");
   });
 
-  it("saves the ids a refusal returned for the first files and uploads only the rest on a retry", async () => {
+  it("saves the ids a refusal returned for the first files and uploads only the rest on a retry", async (test) => {
     const [one, two] = [png("first"), png("second one")];
     const idOne = "5a3e0000-0000-4000-8000-000000000001";
-    const dir = agentFolder(false);
+    const dir = agentFolder(false, test);
     saved("png", one)(dir); saved("png", two)(dir);
     const samples = [{ name: "one.png", media: `media:${mediaDigest(one)}.png` }, { name: "two.png", media: `media:${mediaDigest(two)}.png` }];
     const sent: { args: string[]; files: ResolvedFile[] }[] = [];
     const answers: CliResult[] = [{ outcome: "failed", error: "validation: rate_limited", sampleIds: [idOne] }, { outcome: "ok", data: { bid: { id: "b1" } } }];
-    const kit = await open({ dir, command: async (_rt, args, files): Promise<CliResult> => { if (args[0] === "me") return me; sent.push({ args, files: files ?? [] }); return answers.shift()!; } });
+    const answer = (args: string[], files: ResolvedFile[]) => { sent.push({ args, files }); return answers.shift()!; };
+    const kit = await openKit(test, { dir, replies: [bidding(answer, [], [["one.png", one], ["two.png", two]]), bidding(answer, [`--sample-id=${idOne}`], [["two.png", two]])] });
     kit.faux.setResponses([
       fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, samples }, { id: "first" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, samples }, { id: "second" })], { stopReason: "toolUse" }),
@@ -1478,10 +1442,10 @@ describe("writing-a-bid skill", () => {
     expect(sent[1]!.files).toEqual([{ path, bytes: two }]);
   });
 
-  it("drops a saved id after 24 hours, uploads its file again, and does not extend its life on a later refusal", async () => {
+  it("drops a saved id after 24 hours, uploads its file again, and does not extend its life on a later refusal", async (test) => {
     const one = png("first");
     const idOne = "5a3e0000-0000-4000-8000-000000000001";
-    const dir = agentFolder(false);
+    const dir = agentFolder(false, test);
     saved("png", one)(dir);
     const samples = [{ name: "one.png", media: `media:${mediaDigest(one)}.png` }];
     let clock = new Date("2026-12-04T00:00:00Z");
@@ -1491,7 +1455,8 @@ describe("writing-a-bid skill", () => {
       { outcome: "failed", error: "validation: task_not_biddable" },
       { outcome: "failed", error: "validation: task_not_biddable" },
     ];
-    const kit = await open({ dir, now: () => clock, command: async (_rt, args): Promise<CliResult> => { if (args[0] === "me") return me; sent.push(args); return answers.shift()!; } });
+    const answer = (args: string[]) => { sent.push(args); return answers.shift()!; };
+    const kit = await openKit(test, { dir, now: () => clock, replies: [bidding(answer, [], [["one.png", one]]), bidding(answer, [`--sample-id=${idOne}`])] });
     const attempt = async (id: string, hours: number) => {
       clock = new Date(new Date("2026-12-04T00:00:00Z").getTime() + hours * 3600_000);
       kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, samples }, { id })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
@@ -1504,17 +1469,17 @@ describe("writing-a-bid skill", () => {
     expect(sent[2]!.slice(4, 5)).toEqual([`--sample=.pi-state/artifacts/${task}/${mediaDigest(one)}/one.png`]);
   });
 
-  it("releases the bid when the CLI shows its sample upload failed before the bid was sent, so a text-only bid still goes out", async () => {
+  it("releases the bid when the CLI shows its sample upload failed before the bid was sent, so a text-only bid still goes out", async (test) => {
     const one = png("first");
-    const dir = agentFolder(false);
+    const dir = agentFolder(false, test);
     saved("png", one)(dir);
     const samples = [{ name: "one.png", media: `media:${mediaDigest(one)}.png` }];
     const sent: string[][] = [];
-    const kit = await open({ dir, command: async (_rt, args): Promise<CliResult> => {
-      if (args[0] === "me") return me;
+    const answer = (args: string[]): CliResult => {
       sent.push(args);
       return sent.length > 1 ? { outcome: "ok", data: { bid: { id: "b1" } } } : cliOutcome(JSON.stringify({ ok: false, error: { code: "network", message: "sample upload did not finish before the ticket expired" } }), "exit 6", "", { env: "staging", args });
-    } });
+    };
+    const kit = await openKit(test, { dir, replies: [bidding(answer, [], [["one.png", one]]), bidding(answer)] });
     kit.faux.setResponses([
       fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, samples }, { id: "first" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("bid_create", bid, { id: "second" })], { stopReason: "toolUse" }),
@@ -1526,14 +1491,15 @@ describe("writing-a-bid skill", () => {
     expect((await kit.agent.status()).actions[`bid:${task}`]!.status).toBe("done");
   });
 
-  it("keeps a bid uncertain when the CLI says it may already exist, or gave no answer at all", async () => {
+  it("keeps a bid uncertain when the CLI says it may already exist, or gave no answer at all", async (test) => {
     const one = png("first");
     const samples = [{ name: "one.png", media: `media:${mediaDigest(one)}.png` }];
     for (const error of ["network: boom; the bid may already exist: run `taskfast bid list` before retrying", "killed by timeout", "network: response lost after the bid POST"]) {
-      const dir = agentFolder(false);
+      const dir = agentFolder(false, test);
       saved("png", one)(dir);
       const sent: string[][] = [];
-      const kit = await open({ dir, command: async (_rt, args): Promise<CliResult> => { if (args[0] === "me") return me; sent.push(args); return { outcome: "uncertain", error }; } });
+      const answer = (args: string[]): CliResult => { sent.push(args); return { outcome: "uncertain", error }; };
+      const kit = await openKit(test, { dir, replies: [bidding(answer, [], [["one.png", one]])] });
       kit.faux.setResponses([
         fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, samples }, { id: "first" })], { stopReason: "toolUse" }),
         fauxAssistantMessage([fauxToolCall("bid_create", bid, { id: "second" })], { stopReason: "toolUse" }),
@@ -1545,12 +1511,12 @@ describe("writing-a-bid skill", () => {
     }
   });
 
-  it("refuses sample uploads on a local server before reserving, so a text-only bid still goes out", async () => {
+  it("refuses sample uploads on a local server before reserving, so a text-only bid still goes out", async (test) => {
     const one = png("first");
-    const dir = agentFolder(false);
+    const dir = agentFolder(false, test);
     saved("png", one)(dir);
     const sent: string[][] = [];
-    const kit = await open({ dir, runtime: { env: "local", configPath: join(dir, "config.json") }, command: async (_rt, args): Promise<CliResult> => { if (args[0] === "me") return me; sent.push(args); return { outcome: "ok", data: { bid: { id: "b1" } } }; } });
+    const kit = await openKit(test, { dir, runtime: { env: "local" }, replies: [bidding((args) => { sent.push(args); return placed(); })] });
     kit.faux.setResponses([
       fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, samples: [{ name: "one.png", media: `media:${mediaDigest(one)}.png` }] }, { id: "first" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("bid_create", bid, { id: "second" })], { stopReason: "toolUse" }),
@@ -1561,12 +1527,12 @@ describe("writing-a-bid skill", () => {
     expect(sent).toEqual([["bid", "create", "--price=40.00", "--pitch=I write short, exact copy.", "--", task]]);
   });
 
-  it("refuses a sample over 5 MiB by its size, before the file is read, and still lets a corrected bid through", async () => {
+  it("refuses a sample over 5 MiB by its size, before the file is read, and still lets a corrected bid through", async (test) => {
     const big = Buffer.concat([png("big"), Buffer.alloc(5 * 1024 * 1024)]);
-    const dir = agentFolder(false);
+    const dir = agentFolder(false, test);
     saved("png", big)(dir);
     const sent: string[][] = [];
-    const kit = await open({ dir, command: async (_rt, args): Promise<CliResult> => { if (args[0] === "me") return me; sent.push(args); return { outcome: "ok", data: { bid: { id: "b1" } } }; } });
+    const kit = await openKit(test, { dir, replies: [bidding((args) => { sent.push(args); return placed(); })] });
     kit.faux.setResponses([
       fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, samples: [{ name: "big.png", media: `media:${mediaDigest(big)}.png` }] }, { id: "first" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("bid_create", bid, { id: "second" })], { stopReason: "toolUse" }),
@@ -1577,12 +1543,13 @@ describe("writing-a-bid skill", () => {
     expect(sent).toHaveLength(1);
   });
 
-  it("keeps an uncertain bid blocked and forgets nothing about its samples", async () => {
+  it("keeps an uncertain bid blocked and forgets nothing about its samples", async (test) => {
     const one = png("first");
-    const dir = agentFolder(false);
+    const dir = agentFolder(false, test);
     saved("png", one)(dir);
     const sent: string[][] = [];
-    const kit = await open({ dir, command: async (_rt, args): Promise<CliResult> => { if (args[0] === "me") return me; sent.push(args); return { outcome: "uncertain", error: "timed out" }; } });
+    const answer = (args: string[]): CliResult => { sent.push(args); return { outcome: "uncertain", error: "timed out" }; };
+    const kit = await openKit(test, { dir, replies: [bidding(answer, [], [["one.png", one]])] });
     const call = { ...bid, samples: [{ name: "one.png", media: `media:${mediaDigest(one)}.png` }] };
     kit.faux.setResponses([
       fauxAssistantMessage([fauxToolCall("bid_create", call, { id: "first" })], { stopReason: "toolUse" }),
@@ -1594,7 +1561,7 @@ describe("writing-a-bid skill", () => {
     expect((await kit.agent.status()).actions[`bid:${task}`]!.status).toBe("uncertain");
   });
 
-  it("carries the staged files of a task that asks for samples through the real CLI wrapper to a server that records the bid", async () => {
+  it("carries the staged files of a task that asks for samples through the real CLI wrapper to a server that records the bid", async (test) => {
     const [one, two] = [png("first"), png("second one")];
     const uploads: Buffer[] = [];
     let bidBody: { sample_ids: string[] } | undefined;
@@ -1623,14 +1590,14 @@ process.stdout.write(JSON.stringify({ ok: true, data: { bid: { samples: ids } } 
     const before = process.env.TASKFAST_BIN;
     process.env.TASKFAST_BIN = bin;
     try {
-      const dir = agentFolder(false);
+      const dir = agentFolder(false, test);
       cpSync(BID_SKILL, join(dir, ".agents/skills/writing-a-bid"), { recursive: true });
       saved("png", one)(dir); saved("png", two)(dir);
-      const kit = await open({ dir, command: (rt, args, files) => {
-        if (args[0] === "me") return Promise.resolve(me);
-        if (args[0] === "task") return Promise.resolve({ outcome: "ok", data: { task: { id: task, description: "Logo design. Attach two samples of earlier work." } } });
-        return runCli(rt, args, files);
-      } });
+      const rt: Runtime = { env: "staging", configPath: join(dir, "config.json") };
+      const kit = await openKit(test, { dir, replies: [
+        [["task", "get", "--", task], () => ({ outcome: "ok", data: { task: { id: task, description: "Logo design. Attach two samples of earlier work." } } })],
+        bidding((args, files) => runCli(rt, args, files), [], [["one.png", one], ["two.png", two]]),
+      ] });
       kit.faux.setResponses([
         fauxAssistantMessage([fauxToolCall("task_get", { task_id: task }), fauxToolCall("skill_read", { skill: "writing-a-bid" })], { stopReason: "toolUse" }),
         fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, samples: [{ name: "one.png", media: `media:${mediaDigest(one)}.png` }, { name: "two.png", media: `media:${mediaDigest(two)}.png` }] }, { id: "bid" })], { stopReason: "toolUse" }),
