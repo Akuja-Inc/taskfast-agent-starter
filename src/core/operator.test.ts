@@ -40,8 +40,8 @@ async function open(dir = mkdtempSync(join(tmpdir(), "operator-")), dispatch?: (
     storePath: join(dir, "state.sqlite"), spec: spec(), runtime: { env: "staging", configPath: join(dir, "config.json") }, models, now, recoverEveryMs: 60_000,
     command: async (_rt, args): Promise<CliResult> => {
       calls.push(args);
-      if (args[0] === "me") return { outcome: "ok", data: { profile: { id: agentId } } };
-      if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
+      if (JSON.stringify(args) === '["me"]') return { outcome: "ok", data: { profile: { id: agentId } } };
+      if (JSON.stringify(args) === '["platform","config"]') return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
       if (dispatch) return dispatch(args);
       return { outcome: "ok", data: { accepted: true } };
     },

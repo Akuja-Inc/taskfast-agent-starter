@@ -60,8 +60,8 @@ async function kit(options: { dir?: string; limits?: Limits; command?: (args: st
     command: async (runtime, args): Promise<CliResult> => {
       runtimes.push({ env: runtime.env, configPath: runtime.configPath });
       calls.push(args);
-      if (args[0] === "me") return { outcome: "ok", data: { profile: { id: agentId } } };
-      if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
+      if (JSON.stringify(args) === '["me"]') return { outcome: "ok", data: { profile: { id: agentId } } };
+      if (JSON.stringify(args) === '["platform","config"]') return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
       return options.command ? options.command(args) : { outcome: "ok" };
     },
   });
@@ -961,7 +961,7 @@ it("conversations (gh#323): a job stays open when the answer commits before the 
 }, 30_000);
 
 it("conversations (gh#323): an answer to a question is refused when the chat is archived between the check and the write", async () => {
-  const { agent, faux } = await kit();
+  const { agent, faux, calls } = await kit();
   faux.setResponses([ask("Which?"), fauxAssistantMessage("Waiting."), ...idleReplies()]);
   const id = (await agent.conversations.create({ requestId: "chat", text: "Look." })).id as number;
   await agent.waitForIdle();
@@ -978,4 +978,5 @@ it("conversations (gh#323): an answer to a question is refused when the chat is 
   await agent.waitForIdle();
   expect((await agent.operator.state()).messages).toEqual([]);
   expect(await saidTo(agent, id)).not.toContain("The first one.");
+  expect(calls).toEqual([["me"]]);
 }, 30_000);
