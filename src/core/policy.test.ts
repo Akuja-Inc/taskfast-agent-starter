@@ -2156,6 +2156,51 @@ it("escrow_sign (AGENTS.md, Only a refusal is retried): a fifth try interrupted 
   expect(await needsOf(kit)).toMatchObject({ kind: "uncertain", keys: [escrowKey], text: STUCK_TEXT });
 });
 
+it("escrow_sign (AGENTS.md, Only a refusal is retried): each outcome saves exactly the fields an older store holds", async () => {
+  const kit = await startEscrow([...sign(P03()), ...sign(P05()), check(v4(1000)), ...sign(unconfirmed()), check(v4(1000)), check(v4(1900)), ...sign(walletError("validation")), ...sign(funded)]);
+  const saved = async (seconds: number) => { kit.later(seconds); await kit.fund(); return escrowAction(kit); };
+  const base = { amount: 2, day: "2026-06-20" };
+  expect(await saved(0)).toEqual({ ...base, status: "failed", at: at(0), funding: { tries: 1, noSend: true } });
+  expect(await saved(0)).toEqual({ ...base, status: "uncertain", at: at(0), funding: { tries: 2, noSend: true } });
+  expect(await saved(60)).toEqual({ ...base, status: "uncertain", at: at(60), funding: { tries: 3 } });
+  expect(await saved(120)).toEqual({ ...base, status: "uncertain", at: at(60), funding: { tries: 3, openBy: 1000, checkedAt: at(120) } });
+  expect(await saved(180)).toEqual({ ...base, status: "failed", at: at(180) });
+  expect(await saved(180)).toEqual({ ...base, status: "done", at: at(180) });
+  kit.checked();
+}, 60_000);
+
+it("escrow_sign (AGENTS.md, Reserve before dispatch): a sign stopped between reservation and dispatch stays counted, sends nothing and repeats only after a check", async () => {
+  const kit = await startEscrow([bidRead, check(v4(1000)), ...sign(funded)]);
+  const stop = new AbortController();
+  await expect(kit.run("escrow_sign", walletInput, after(kit, 2, () => stop.abort()), stop.signal)).rejects.toThrow();
+  expect(signs(kit)).toEqual([]);
+  expect(await escrowAction(kit)).toEqual({ status: "uncertain", at: at(0), amount: 2, day: "2026-06-20", funding: { tries: 1, noSend: true } });
+  expect(await totalSpend(kit)).toBe(2);
+  kit.later(60);
+  expect(await kit.fund()).toMatchObject({ status: "accepted" });
+  expect(signs(kit)).toHaveLength(1);
+  expect(await totalSpend(kit)).toBe(2);
+  kit.checked();
+});
+
+it("escrow_sign (AGENTS.md, Only a refusal is retried): a deadline that moves back and returns is no proof, and a funded repeat clears its own note", async () => {
+  const kit = await startEscrow([...sign(unconfirmed()), check(v4(1000)), check(v4(900)), check(v4(1000)), check(v4(1900)), ...sign(funded)]);
+  await list(kit);
+  await kit.fund();
+  for (const seconds of [60, 120, 180]) {
+    kit.later(seconds);
+    expect(await kit.fund()).toMatchObject({ skipped: HELD });
+    expect((await escrowAction(kit)).funding?.openBy).toBe(1000);
+    expect(signs(kit)).toHaveLength(1);
+    expect((await needsOf(kit))?.keys).toEqual([escrowKey]);
+  }
+  kit.later(240);
+  expect(await kit.fund()).toMatchObject({ status: "accepted" });
+  expect(signs(kit)).toHaveLength(2);
+  expect(await needsOf(kit)).toBeUndefined();
+  kit.checked();
+}, 60_000);
+
 const refundArgs = ["escrow", "refund", "--", task];
 const cancelArgs = ["task", "cancel", "--", task];
 const stateArgs = ["escrow", "refund", "--dry-run", "--", task];
