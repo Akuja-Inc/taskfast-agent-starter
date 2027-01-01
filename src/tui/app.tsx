@@ -612,9 +612,10 @@ export function App(p: AppProps) {
   // Not even a row for the note and one for the hint: the note's one row says how to read on, and the timeline, which
   // has no row either, is left out so it does not draw over the reply box.
   const noteBare = () => noteMore() && talkRows() - 2 < 2;
+  // Help and Settings unmount both, and a box that is not drawn reads 0 rows: the last drawn size stands until it is back.
   const measureNote = () => {
-    if (talkBox) setTalkRows(talkBox.height);
-    if (head().note && noteText) setNoteRows(Math.max(1, noteText.height));
+    if (talkBox?.height) setTalkRows(talkBox.height);
+    if (head().note && noteText?.height) setNoteRows(noteText.height);
   };
   renderer.addPostProcessFn(measureNote);
   onCleanup(() => renderer.removePostProcessFn(measureNote));

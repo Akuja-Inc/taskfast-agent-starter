@@ -3012,7 +3012,7 @@ test("at 80x24 two held warnings leave the timeline and the reply box on screen,
   const [first, second] = [["aaaa1111-1111-4111-8111-111111111111", `0x${"ab".repeat(32)}`], ["bbbb2222-2222-4222-8222-222222222222", `0x${"cd".repeat(32)}`]] as const;
   const needs = { kind: "uncertain" as const, text: `${heldRefund(...first)}\n${heldRefund(...second)}`, at: new Date().toISOString() };
   const attention: ConsoleView["attention"] = [first, second].map(([task]) => ({ kind: "uncertain", id: `refund:${task}:1`, at: new Date().toISOString(), amount: 0, conversation: 1 }));
-  const view: ConsoleView = { ...base, attention, selected: { ...base.selected!, state: "needs-you", needs }, timeline: [{ id: "held", kind: "operator", at: Date.now(), text: "Get both deposits back.", replies: [{ text: "Latest reply stays visible.", calls: [], tasks: [] }] }] };
+  const view: ConsoleView = { ...base, operator: { ...base.operator, paused: false, frozen: false }, attention, selected: { ...base.selected!, state: "needs-you", needs }, timeline: [{ id: "held", kind: "operator", at: Date.now(), text: "Get both deposits back.", replies: [{ text: "Latest reply stays visible.", calls: [], tasks: [] }] }] };
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     const path = new URL(req.url).pathname;
     if (req.method !== "GET") return new Response(null, { status: 204 });
@@ -3075,12 +3075,14 @@ test("a short warning takes only its own rows, so the timeline starts right unde
   } finally { setup.renderer.destroy(); server.stop(true); }
 }, 30_000);
 
-test("at 80x24 with the agent panel open, two held warnings leave the latest reply and the focused reply box on screen, and both are read whole", async () => {
+// Frozen spending, paused, is what an operator may well do beside unclear refunds: its banners take rows too. The
+// operator state is set here, because earlier tests leave the shared host paused or frozen.
+for (const held of [false, true]) test(`at 80x24 with the agent panel open${held ? ", paused and frozen" : ""}, two held warnings leave the latest reply and the focused reply box on screen, and both are read whole`, async () => {
   const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
   const [first, second] = [["aaaa1111-1111-4111-8111-111111111111", `0x${"ab".repeat(32)}`], ["bbbb2222-2222-4222-8222-222222222222", `0x${"cd".repeat(32)}`]] as const;
   const needs = { kind: "uncertain" as const, text: `${heldRefund(...first)}\n${heldRefund(...second)}`, at: new Date().toISOString() };
   const attention: ConsoleView["attention"] = [first, second].map(([task]) => ({ kind: "uncertain", id: `refund:${task}:1`, at: needs.at, amount: 0, conversation: 1 }));
-  const view: ConsoleView = { ...base, attention, selected: { ...base.selected!, state: "needs-you", needs, startedWith: { bytes: 100, max: 4096 } }, timeline: [{ id: "held", kind: "operator", at: Date.now(), text: "Get both deposits back.", replies: [{ text: "Latest reply stays visible.", calls: [], tasks: [] }] }] };
+  const view: ConsoleView = { ...base, operator: { ...base.operator, paused: held, frozen: held }, attention, selected: { ...base.selected!, state: "needs-you", needs, startedWith: { bytes: 100, max: 4096 } }, timeline: [{ id: "held", kind: "operator", at: Date.now(), text: "Get both deposits back.", replies: [{ text: "Latest reply stays visible.", calls: [], tasks: [] }] }] };
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     const path = new URL(req.url).pathname;
     if (req.method !== "GET") return new Response(null, { status: 204 });
@@ -3127,6 +3129,8 @@ test("at 80x24 with the agent panel open, two held warnings leave the latest rep
     await read("j", "End of bbbb.");
     keys.pressKey("g");
     await until((frame) => shows(frame, "This call may have sent a transaction") && clean(frame) && panel(frame));
+    // With the banners there is no screen left for the alerts as well, here or before this note existed.
+    if (held) return;
     // The alerts too: the conversation has no room left. The reply box stays whole and the warning says how to read it.
     keys.pressKey("a");
     const whole = (frame: string) => frame.includes("┌─ Message · Enter follow-up · Ctrl+S steer ──");
