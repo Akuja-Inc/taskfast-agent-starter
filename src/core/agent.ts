@@ -5,6 +5,7 @@ import * as piDurable from "@earendil-works/pi-durable";
 import { parseWalletPasswordFile, taskfastBin } from "./cli.js";
 import { createRegistry, defineExtension, defineTool, LiveDoc, section, type Conversation, type ConversationId, type SessionEnd, type Storage, type SubmissionId, type ToolRegistration, type Tx } from "@earendil-works/pi-durable";
 import { Conversations, openConversations, type ConversationControls, type RunClass } from "./conversations.js";
+import { releaseKeys } from "./needs-you.js";
 import { openEventWork, type EventWork } from "./events.js";
 import { openSchedulingGate } from "./gate.js";
 import { createAgentModels } from "./model.js";
@@ -392,13 +393,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         await conversation.commit(async (tx) => {
           const at = new Date(now()).toISOString();
           (await tx.doc(Operator)).checked[id] = at;
-          const index = await tx.doc(Conversations);
-          for (const row of Object.values(index.open)) {
-            if (!row.needs?.keys?.includes(id)) continue;
-            delete row.needs;
-            row.activityAt = at;
-            index.revision++;
-          }
+          await releaseKeys(tx, await tx.doc(Policy), [id], at);
         }, context);
       },
     };

@@ -254,13 +254,13 @@ it("needs (AGENTS.md, A question or a refusal for the operator is a note): retry
   expect(await retried({ kind: "abandoned", text: `${STUCK_LINE}\n${OTHER_LINE}`, keys: ["event:stuck", "event:two"] })).toMatchObject({ kind: "abandoned", keys: ["event:two"], text: OTHER_LINE });
 });
 
-it("needs (AGENTS.md, A question or a refusal for the operator is a note): retry keeps the text of a question, a refusal and a write's own note", async () => {
+it("needs (AGENTS.md, A question or a refusal for the operator is a note): retry keeps a question and a refusal, and rewrites an older note from its keys", async () => {
   for (const kind of ["question", "refused"] as const) {
     expect(await retried({ kind, text: "Which?", keys: ["event:stuck", WRITE] })).toMatchObject({ kind, text: "Which?", keys: [WRITE] });
     const alone = await retried({ kind, text: "Which?", keys: ["event:stuck"] });
     expect(alone).toMatchObject({ kind, text: "Which?" });
     expect(alone?.keys).toBeUndefined();
   }
-  // A write that went uncertain after the event replaced the text: it names no event, so it stays.
-  expect(await retried({ kind: "uncertain", text: "submit_work: check the task.", keys: ["event:stuck", WRITE] })).toMatchObject({ kind: "uncertain", text: "submit_work: check the task.", keys: [WRITE] });
+  // A note saved without facts has only its keys to be written from.
+  expect(await retried({ kind: "uncertain", text: "submit_work: check the task.", keys: ["event:stuck", WRITE] })).toMatchObject({ kind: "uncertain", text: WRITE_LINE, keys: [WRITE] });
 });

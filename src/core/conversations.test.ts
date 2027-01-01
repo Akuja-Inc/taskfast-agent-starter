@@ -643,13 +643,13 @@ it("needs (plan 7.12: one slot): a write that goes uncertain under an open quest
   const k = await abandoned({ at: Date.parse("2026-10-13T12:00:00Z") });
   const id = k.conversation as never;
   const at = "2026-10-13T13:00:00.000Z";
-  const note = (needs: Parameters<typeof setNeeds>[2]) => k.agent.conversation.commit((tx) => setNeeds(tx, id, needs), BACKGROUND_CONTEXT);
+  const note = (what: Parameters<typeof setNeeds>[3]) => k.agent.conversation.commit(async (tx) => setNeeds(tx, await tx.doc(Policy), id, what, at), BACKGROUND_CONTEXT);
   // The question takes the slot from the abandoned note and carries its key.
-  await note({ kind: "question", text: "Which?", options: ["A", "B"], at });
+  await note({ kind: "question", text: "Which?", options: ["A", "B"] });
   expect((await rowOf(k.agent, k.conversation))?.needs).toMatchObject({ kind: "question", keys: ["event:stuck"] });
   // A write that goes uncertain while the question is open adds its key and moves the revision, so a page rendered earlier is refused.
   const before = await revisionOf(k.agent);
-  await note({ kind: "uncertain", text: "Lost.", at, keys: ["message:late"] });
+  await note({ kind: "held", key: "message:late", fact: {} });
   expect(await revisionOf(k.agent)).toBeGreaterThan(before);
   expect((await rowOf(k.agent, k.conversation))?.needs).toMatchObject({ kind: "question", text: "Which?", keys: ["event:stuck", "message:late"] });
   // The answer clears the question and leaves what was uncertain, with nothing marked checked.
@@ -691,7 +691,7 @@ async function answered(key: string, action: { amount: number; funding?: { tries
   const { id } = await agent.conversations.create({ requestId: "chat", text: "Look." });
   await agent.conversation.commit(async (tx) => {
     (await tx.doc(Policy)).actions[key] = { status: "failed", at: "2026-06-20T00:00:00.000Z", day: "2026-06-20", ...action };
-    await setNeeds(tx, id, { kind: "question", text: "Which?", at: "2026-06-20T00:00:00.000Z", keys: [...events, key] });
+    (await tx.doc(Conversations)).open[String(id)]!.needs = { kind: "question", text: "Which?", at: "2026-06-20T00:00:00.000Z", keys: [...events, key] };
   }, context);
   expect(await agent.conversations.answer(id, { requestId: "ans", text: "A" })).toBe("done");
   return (await rowOf(agent, id))?.needs;
@@ -717,9 +717,10 @@ it("needs (AGENTS.md, A question or a refusal for the operator is a note): an an
 it("needs (AGENTS.md, A question or a refusal for the operator is a note): an answer puts back an abandoned event as an event, and Mark checked clears it", async () => {
   const k = await abandoned({ at: Date.parse("2026-10-13T12:00:00Z") });
   const id = k.conversation as never;
-  await k.agent.conversation.commit((tx) => setNeeds(tx, id, { kind: "question", text: "Which?", at: "2026-10-13T13:00:00.000Z" }), BACKGROUND_CONTEXT);
+  const abandonedText = (await rowOf(k.agent, k.conversation))!.needs!.text;
+  await k.agent.conversation.commit(async (tx) => setNeeds(tx, await tx.doc(Policy), id, { kind: "question", text: "Which?" }, "2026-10-13T13:00:00.000Z"), BACKGROUND_CONTEXT);
   expect(await k.agent.conversations.answer(id, { requestId: "ans-1", text: "A" })).toBe("done");
-  expect((await rowOf(k.agent, k.conversation))?.needs).toMatchObject({ kind: "abandoned", keys: ["event:stuck"], text: "Event stuck failed its model runs and was abandoned." });
+  expect((await rowOf(k.agent, k.conversation))?.needs).toMatchObject({ kind: "abandoned", keys: ["event:stuck"], text: abandonedText });
   expect(await k.agent.conversations.clear(id, { revision: await revisionOf(k.agent) })).toBe("done");
   expect(Object.keys((await k.agent.operator.state()).checked)).toEqual(["event:stuck"]);
   expect((await rowOf(k.agent, k.conversation))?.needs).toBeUndefined();
@@ -742,7 +743,7 @@ const HELD_TOKEN = "0x20c0000000000000000000000000000000000000";
 const HELD_TX = `0x${"cd".repeat(32)}`;
 const NOTE = "needs (AGENTS.md, A question or a refusal for the operator is a note)";
 // One check-in turn that makes `uses` in order, each write answered as unclear. The note is the Background row's.
-async function held(uses: [string, Record<string, unknown>][], limits?: Limits) {
+async function held(uses: [string, Record<string, string | number>][], limits?: Limits) {
   const k = await kit({ limits, command: async (args): Promise<CliResult> => {
     if (args[0] === "bond" && args.includes("--dry-run")) return { outcome: "ok", data: { action: "would_post_bond", amount: 1500000, token: HELD_TOKEN } as never };
     if (args[0] === "cast") return { outcome: "ok", data: { decoded: ["6"] } as never };
@@ -755,9 +756,9 @@ async function held(uses: [string, Record<string, unknown>][], limits?: Limits) 
   const id = (await k.agent.conversations.list()).find((row) => row.kind === "background")!.id as number;
   return { ...k, id, needs: async () => (await rowOf(k.agent, id))?.needs };
 }
-const question: [string, Record<string, unknown>] = ["ask_operator", { question: "Which?", options: "A|B" }];
-const bondPost: [string, Record<string, unknown>] = ["bond_post", { task_id: TASK }];
-const submitWork: [string, Record<string, unknown>] = ["task_submit", { task_id: TASK, summary: "Edited." }];
+const question: [string, Record<string, string | number>] = ["ask_operator", { question: "Which?", options: "A|B" }];
+const bondPost: [string, Record<string, string | number>] = ["bond_post", { task_id: TASK }];
+const submitWork: [string, Record<string, string | number>] = ["task_submit", { task_id: TASK, summary: "Edited." }];
 const SUBMIT_LINE = "task_submit: the command may have reached the server. Counted, never retried.";
 
 it(`${NOTE}: checking a held key leaves an unanswered question with its options`, async () => {
@@ -771,7 +772,7 @@ it(`${NOTE}: checking a held key leaves an unanswered question with its options`
 }, 30_000);
 
 it(`${NOTE}: an answer keeps the hash and the next step of a held refund`, async () => {
-  const refund: [string, Record<string, unknown>] = ["escrow_refund", { task_id: TASK, attempt: 1 }];
+  const refund: [string, Record<string, string | number>] = ["escrow_refund", { task_id: TASK, attempt: 1 }];
   const fresh = (await (await held([refund])).needs())!;
   for (const part of [HELD_TX, `call escrow_refund with task_id ${TASK} and attempt 2`]) expect(fresh.text).toContain(part);
   const k = await held([question, refund]);
