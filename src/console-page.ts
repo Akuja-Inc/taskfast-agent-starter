@@ -1670,7 +1670,7 @@ function settingsTab() {
       ui.limitsNotice = "Saved. The card shows the new limits once the agent reopens.";
     } catch (error) {
       // The draft stays, so the confirm note now reads from the current values.
-      ui.limitsNotice = error.status === 409 ? "Limits changed in another tab or the terminal UI. The card shows the current values; check the change and confirm again." : error.message;
+      ui.limitsNotice = error.refusal === "limits_changed" ? "Limits changed in another tab or the terminal UI. The card shows the current values; check the change and confirm again." : error.message;
     }
     await refresh();
     render(true);

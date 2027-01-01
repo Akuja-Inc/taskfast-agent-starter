@@ -5,6 +5,7 @@ import { payoutGroupingCases, payoutGroupingLayouts, payoutPostedFixture, payout
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { view } from "../src/console.js";
@@ -2697,6 +2698,46 @@ it("draws the refused save's warning in place when the instructions field has fo
   expect(page.ui.specDraft).toMatchObject({ instructions: 'New words' });
 });
 
+// A host that answers the roster and one action, each matched whole, and records every other request.
+const oneAction = (method: string, url: string, body: unknown, reply: () => Response) => {
+  const unexpected: unknown[] = [], actions: unknown[] = [];
+  const fetch = async (path?: unknown, init?: unknown) => {
+    const request = init as RequestInit;
+    const sent = { method: request.method, url: String(path), authorization: (request.headers as Record<string, string>).authorization, body: request.body === undefined ? undefined : JSON.parse(String(request.body)) as unknown };
+    if (isDeepStrictEqual(sent, { method, url, authorization: 'Bearer test', body })) { actions.push(sent); return reply(); }
+    if (isDeepStrictEqual(sent, { method: 'GET', url: '/api/agents', authorization: 'Bearer test', body: undefined })) return new Response(JSON.stringify(rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 })));
+    unexpected.push(sent);
+    return new Response(null, { status: 500 });
+  };
+  return { fetch, actions, unexpected };
+};
+
+const LIMITS_CHANGED_ELSEWHERE = 'Limits changed in another tab or the terminal UI. The card shows the current values; check the change and confirm again.';
+it.each([
+  ['a reworded limits_changed', () => refusedBy(409, 'limits_changed'), LIMITS_CHANGED_ELSEWHERE],
+  ["an older host's nameless limits conflict", () => new Response(JSON.stringify({ error: 'limits changed; refresh' }), { status: 409 }), LIMITS_CHANGED_ELSEWHERE],
+  ['lifecycle_changed', () => refusedBy(409, 'lifecycle_changed', 'agent lifecycle changed; refresh before trying again'), 'agent lifecycle changed; refresh before trying again'],
+  ['not_ready', () => refusedBy(409, 'not_ready', 'agent is not ready'), 'agent is not ready'],
+  ['an unknown name', () => refusedBy(409, 'future_name', 'a newer host says why'), 'a newer host says why'],
+] as const)("console refusals (AGENTS.md, Every console refusal has a name): the Limits card says the limits changed only for limits_changed: %s", async (_label, reply, shown) => {
+  const view = { ...demoView(), spec: { ...demoView().spec, limits: { perJobUsd: 20, dailyUsd: 50 } } };
+  const host = oneAction('PUT', '/api/agents/shop/spec', { ...view.spec, limits: { perJobUsd: 15, dailyUsd: 50 }, expectLimits: { perJobUsd: 20, dailyUsd: 50 } }, reply);
+  const page = bootPage(host.fetch);
+  page.setView(view); page.ui.tab = 'settings'; page.render();
+  const card = () => page.app.querySelector('aside')!;
+  card().querySelectorAll('button').find((button) => button.getAttribute('aria-label') === 'Edit per job limit')!.listeners.click[0]({});
+  page.app.querySelector('#limit-perJobUsd')!.listeners.input[0]({ target: { value: '15' } });
+  nodes(page.app).find((node) => node.tagName === 'BUTTON' && node.textContent === 'Confirm, save & reopen')!.listeners.click[0]({});
+  await settle();
+  expect(card().textContent).toContain(shown);
+  expect(card().textContent.includes(LIMITS_CHANGED_ELSEWHERE)).toBe(shown === LIMITS_CHANGED_ELSEWHERE);
+  // The edit stays open with the typed value, to confirm again.
+  expect(card().querySelector('#limit-perJobUsd')!.getAttribute('value')).toBe('15');
+  expect(card().querySelector('#limit-confirm')!.textContent).toContain('Per job limit $20.00 → $15.00');
+  expect(host.actions).toHaveLength(1);
+  expect(host.unexpected).toEqual([]);
+});
+
 it("console refusals (AGENTS.md, Every console refusal has a name): the page recovers by name when every sentence is reworded", async () => {
   const orders = ordersPage(['Old'], () => refusedBy(409, "orders_changed"));
   removeSquares(orders.page)[0].listeners.click[0]({});
@@ -2708,12 +2749,16 @@ it("console refusals (AGENTS.md, Every console refusal has a name): the page rec
   await settle();
   expect(notes.notice().textContent).toBe('Notes changed. The list now shows the current notes.');
 
-  const spec = bootPage((_path, init) => (init as RequestInit).method === 'PUT' ? Promise.resolve(refusedBy(409, "limits_changed")) : new Promise<never>(() => {}));
+  const saved = { ...demoView().spec, instructions: 'New words', limits: { perJobUsd: 20, dailyUsd: 50 }, expectLimits: { perJobUsd: 20, dailyUsd: 50 } };
+  const specHost = oneAction('PUT', '/api/agents/shop/spec', saved, () => refusedBy(409, "limits_changed"));
+  const spec = bootPage(specHost.fetch);
   spec.setView({ ...demoView(), spec: { ...demoView().spec, limits: { perJobUsd: 20, dailyUsd: 50 } } }); spec.ui.tab = 'settings'; spec.render();
   spec.ui.specDraft = { ...demoView().spec, instructions: 'New words' }; spec.render();
   nodes(spec.app).find((node) => node.tagName === 'BUTTON' && node.textContent === 'Save & reopen')!.listeners.click[0]({});
   await settle();
   expect(spec.app.textContent).toContain('Limits changed in another tab or the terminal UI');
+  expect(specHost.actions).toHaveLength(1);
+  expect(specHost.unexpected).toEqual([]);
 
   const h = draftHost(); await h.ready();
   h.rows[23] = { ...(h.rows[23] as object), kind: "operator", archivable: true };
@@ -2728,10 +2773,13 @@ it("console refusals (AGENTS.md, Every console refusal has a name): the page rec
   expect(gone.page.app.textContent).toContain("Open this agent's default conversation");
 
   for (const [status, name] of [[404, "message_not_found"], [409, "message_placed"]] as const) {
-    const queue = bootPage((_path, init) => (init as RequestInit).method === 'POST' ? Promise.resolve(refusedBy(status, name)) : Promise.resolve(new Response(JSON.stringify(rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 })))));
+    const queueHost = oneAction('POST', '/api/agents/shop/steer/only', undefined, () => refusedBy(status, name));
+    const queue = bootPage(queueHost.fetch);
     queue.setView({ ...demoView(), queuedMessages: [{ requestId: 'only', text: 'Only', mode: 'followUp' }] }); queue.render();
     await queue.promoteMessage('only', 'shop');
     expect(queue.app.querySelector('.queue-notice')?.textContent).toBe('The agent already has this message.');
+    expect(queueHost.actions).toHaveLength(1);
+    expect(queueHost.unexpected).toEqual([]);
   }
 });
 
