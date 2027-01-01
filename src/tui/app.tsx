@@ -1,7 +1,7 @@
 // The terminal UI: one console client drawn with OpenTUI. It reads and acts only through
 // the host's console API; what to draw comes from screen.ts and what keys do from keys.ts.
 import type { KeyEvent } from "@opentui/core";
-import type { ScrollBoxRenderable } from "@opentui/core";
+import type { ScrollBoxRenderable, TextRenderable } from "@opentui/core";
 import { useKeyboard, useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid";
 import { createEffect, createMemo, createSignal, For, Index, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
 import type { ConsoleView } from "../console.js";
@@ -597,11 +597,15 @@ export function App(p: AppProps) {
   const selected = () => items()[Math.max(0, Math.min(ui().reply, items().length - 1))];
   let scroll: ScrollBoxRenderable | undefined;
   let sidebarScroll: ScrollBoxRenderable | undefined;
-  // What waits on the operator takes at most a third of the screen and scrolls, so the timeline and the reply box
-  // stay. Only the drawn layout knows whether some of it is below the fold.
+  // What waits on the operator takes the rows it needs, up to half the screen less six rows (less nine while the
+  // alerts a narrow screen folds away are open), and scrolls past that, so the timeline and the reply box stay. A scrollbox
+  // does not size itself to its content, and only the drawn text knows how many rows it wraps to.
   let noteScroll: ScrollBoxRenderable | undefined;
-  const [noteMore, setNoteMore] = createSignal(false);
-  const measureNote = () => { setNoteMore(Boolean(head().note && noteScroll && noteScroll.scrollHeight > noteScroll.viewport.height)); };
+  let noteText: TextRenderable | undefined;
+  const [noteRows, setNoteRows] = createSignal(1);
+  const noteCap = () => Math.max(3, Math.floor(dims().height / 2) - (narrow() && ui().alerts && drawn()?.attention.length ? 9 : 6));
+  const noteMore = () => Boolean(head().note) && noteRows() > noteCap();
+  const measureNote = () => { if (head().note && noteText) setNoteRows(Math.max(1, noteText.height)); };
   renderer.addPostProcessFn(measureNote);
   onCleanup(() => renderer.removePostProcessFn(measureNote));
   createEffect(on(() => view()?.selected?.id, () => noteScroll?.scrollTo(0)));
@@ -765,7 +769,7 @@ export function App(p: AppProps) {
                       <box flexShrink={0} flexDirection="column" paddingX={1}><For each={head().facts}>{(line) => <text wrapMode="none" truncate fg={MUTED}>{line}</text>}</For></box>
                     </Show>
                     <Show when={head().note}>
-                      <scrollbox ref={(box: ScrollBoxRenderable) => { noteScroll = box; }} flexShrink={0} maxHeight={Math.max(3, Math.floor(dims().height / (narrow() && ui().alerts && s().attention.length ? 8 : 4)))} paddingX={1}><text fg={WARN}>{head().note}</text></scrollbox>
+                      <scrollbox ref={(box: ScrollBoxRenderable) => { noteScroll = box; }} flexGrow={0} flexShrink={0} height={Math.min(noteRows(), noteCap())} paddingX={1}><text ref={(text: TextRenderable) => { noteText = text; }} fg={WARN}>{head().note}</text></scrollbox>
                       <Show when={noteMore()}><text flexShrink={0} paddingX={1} wrapMode="none" truncate fg={ui().panel === "note" ? ACCENT : MUTED}>{ui().panel === "note" ? "▶ j/k scroll · g/G ends · Tab leaves" : "▼ more · Tab, then j/k"}</text></Show>
                     </Show>
                   <scrollbox ref={(box: ScrollBoxRenderable) => { scroll = box; }} flexGrow={1} stickyScroll stickyStart="bottom">

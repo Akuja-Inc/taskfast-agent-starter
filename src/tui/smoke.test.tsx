@@ -3054,3 +3054,23 @@ test("at 80x24 two held warnings leave the timeline and the reply box on screen,
     await read("j", "End of bbbb.");
   } finally { setup.renderer.destroy(); server.stop(true); }
 }, 30_000);
+
+test("a short warning takes only its own rows, so the timeline starts right under it", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const needs = { kind: "refused" as const, text: "Over the daily limit.", at: new Date().toISOString() };
+  const view: ConsoleView = { ...base, selected: { ...base.selected!, state: "needs-you", needs }, timeline: [{ id: "short", kind: "operator", at: Date.now(), text: "Post the job.", replies: [{ text: "I could not.", calls: [], tasks: [] }] }] };
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") return new Response(null, { status: 204 });
+    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
+    if (path.endsWith("/stream")) return stream();
+    return Response.json(view);
+  } });
+  const { setup, until } = await draw(160, 40, server.url.origin);
+  try {
+    const frame = await until((shown) => shown.includes("Over the daily limit.") && shown.includes("I could not."));
+    const row = (text: string) => frame.split("\n").findIndex((line) => line.includes(text));
+    expect(row("Post the job.") - row("Over the daily limit.")).toBeLessThanOrEqual(2);
+    expect(frame).not.toContain("Tab, then j/k");
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
