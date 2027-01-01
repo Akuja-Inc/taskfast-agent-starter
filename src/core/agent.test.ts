@@ -16,7 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { failingStorage } from "../../test/failing-storage.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import { Route } from "./policy.js";
-import { runCli, type CliResult } from "./cli.js";
+import { cliOutcome, runCli, type CliResult } from "./cli.js";
 import { MEDIA_TYPES, mediaDigest, type ResolvedFile } from "./artifacts.js";
 import type { OperatorState } from "./operator.js";
 import type { AgentSpec } from "./types.js";
@@ -341,7 +341,7 @@ it("pins the reserved base-unit amount and token on the paid bond post, so a rai
     }
     paid.push(args);
     const amount = Number(args.find((arg) => arg.startsWith("--amount="))?.slice("--amount=".length) ?? freshQuote);
-    if (amount < freshQuote) return { outcome: "failed", error: "usage: --amount below quoted required_amount; smaller bond never verifies" };
+    if (amount < freshQuote) return cliOutcome(JSON.stringify({ ok: false, error: { code: "usage", message: "--amount below quoted required_amount; smaller bond never verifies" } }), "exit 2", "", { env: "staging", args });
     spentUnits = amount;
     return { outcome: "ok", data: { action: "posted" } };
   } });
@@ -393,7 +393,7 @@ it("counts a bond post that failed after its preflight as uncertain, and never r
       if (args.includes("--dry-run")) return { outcome: "ok", data: { action: "would_post_bond", amount: 2500000, token } };
       posts += 1;
       // What the CLI prints when the report is refused after the on-chain post confirmed.
-      return { outcome: "failed", error: "validation [posting_disabled]: report refused" };
+      return cliOutcome(JSON.stringify({ ok: false, error: { code: "validation", message: "posting_disabled: report refused" } }), "exit 7", "", { env: "staging", args });
     }
     if (args[0] === "cast") return { outcome: "ok", data: { decoded: ["6"] } };
     return { outcome: "ok", data: { accepted: true } };
@@ -407,7 +407,7 @@ it("counts a bond post that failed after its preflight as uncertain, and never r
   // The model reads uncertain, not refused, so it does not try a second post.
   const messages = (await (await workOf(kit.agent)).context(context)).messages;
   const results = messages.filter((message) => message.role === "toolResult").flatMap((message) => message.content).filter((part) => part.type === "text").map((part) => part.text);
-  expect(results).toEqual(['{"uncertain":"validation [posting_disabled]: report refused"}']);
+  expect(results).toEqual(['{"uncertain":"validation: posting_disabled: report refused"}']);
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("bond_post", { task_id: task }, { id: "post-again" })], { stopReason: "toolUse" }), fauxAssistantMessage("Skipped")]);
   await run(kit.agent);
   expect(posts).toBe(1);
@@ -617,12 +617,12 @@ it("dispatches each artifact's resolved bytes to a byte-only command without wri
 
 it("upload not completed > releases a submit the CLI reports as not sent, so the agent may submit again", async () => {
   const sent: string[][] = [];
-  const answers: CliResult[] = [{ outcome: "uncertain", error: "upload_not_completed: upload did not finish", notSent: true }, { outcome: "ok", data: { submission: { status: "under_review" } } }];
+  const done: CliResult = { outcome: "ok", data: { submission: { status: "under_review" } } };
   const kit = await open({ command: Object.assign(async (_rt: unknown, args: string[]): Promise<CliResult> => {
     if (args[0] === "me") return me;
     if (args[0] === "artifact") return { outcome: "ok", data: { artifacts: [] } };
     sent.push(args);
-    return answers.shift()!;
+    return sent.length > 1 ? done : cliOutcome(JSON.stringify({ ok: false, error: { code: "upload_not_completed", message: "upload did not finish" } }), "exit 11", "", { env: "staging", args });
   }, { bytesOnly: true as const }) });
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] }, { id: "first" })], { stopReason: "toolUse" }),
@@ -636,11 +636,11 @@ it("upload not completed > releases a submit the CLI reports as not sent, so the
 
 it("upload not completed > releases a remedy the CLI reports as not sent, so the agent may remedy again", async () => {
   const sent: string[][] = [];
-  const answers: CliResult[] = [{ outcome: "uncertain", error: "upload_not_completed: upload did not finish", notSent: true }, { outcome: "ok", data: { submission: { status: "under_review" } } }];
+  const done: CliResult = { outcome: "ok", data: { submission: { status: "under_review" } } };
   const kit = await open({ command: Object.assign(async (_rt: unknown, args: string[]): Promise<CliResult> => {
     if (args[0] === "me") return me;
     sent.push(args);
-    return answers.shift()!;
+    return sent.length > 1 ? done : cliOutcome(JSON.stringify({ ok: false, error: { code: "upload_not_completed", message: "upload did not finish" } }), "exit 11", "", { env: "staging", args });
   }, { bytesOnly: true as const }) });
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("task_remedy", { task_id: task, summary: "Revised", artifacts: [results] }, { id: "first" })], { stopReason: "toolUse" }),
@@ -1552,8 +1552,11 @@ describe("writing-a-bid skill", () => {
     saved("png", one)(dir);
     const samples = [{ name: "one.png", media: `media:${mediaDigest(one)}.png` }];
     const sent: string[][] = [];
-    const answers: CliResult[] = [{ outcome: "uncertain", error: "network: sample upload did not finish before the ticket expired", notSent: true }, { outcome: "ok", data: { bid: { id: "b1" } } }];
-    const kit = await open({ dir, command: async (_rt, args): Promise<CliResult> => { if (args[0] === "me") return me; sent.push(args); return answers.shift()!; } });
+    const kit = await open({ dir, command: async (_rt, args): Promise<CliResult> => {
+      if (args[0] === "me") return me;
+      sent.push(args);
+      return sent.length > 1 ? { outcome: "ok", data: { bid: { id: "b1" } } } : cliOutcome(JSON.stringify({ ok: false, error: { code: "network", message: "sample upload did not finish before the ticket expired" } }), "exit 6", "", { env: "staging", args });
+    } });
     kit.faux.setResponses([
       fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, samples }, { id: "first" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("bid_create", bid, { id: "second" })], { stopReason: "toolUse" }),

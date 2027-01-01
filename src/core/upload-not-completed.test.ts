@@ -1,20 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { cliOutcome, uploadNotSent } from "./cli.js";
+import { cliOutcome } from "./cli.js";
 
 const TASK = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
 const HASH = `0x${"ab".repeat(32)}`;
 const envelope = (code: string, extra: object = {}) => JSON.stringify({ ok: false, error: { code, message: "upload did not finish", ...extra } });
-const sent = (args: string[], stdout: string) => {
-  const result = cliOutcome(stdout, "exit 11");
-  return uploadNotSent(args, result) ? { ...result, notSent: true } : result;
-};
+const sent = (args: string[], stdout: string) => cliOutcome(stdout, "exit 11", "", { env: "local", args });
 const submit = ["task", "submit", "--summary=Done", "--artifact=a.png", "--", TASK];
 const remedy = ["task", "remedy", "--summary=Fixed", "--artifact=a.png", "--", TASK];
 
 describe("upload not completed", () => {
   it("treats a submit that ends with upload_not_completed as not sent", () => {
     for (const args of [submit, remedy]) {
-      expect(sent(args, envelope("upload_not_completed"))).toMatchObject({ outcome: "uncertain", notSent: true, error: "upload_not_completed: upload did not finish" });
+      expect(sent(args, envelope("upload_not_completed"))).toMatchObject({ outcome: "failed", notSent: true, error: "upload_not_completed: upload did not finish" });
     }
   });
 

@@ -1,12 +1,13 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { artifacts } from "../../src/core/artifacts.js";
 import { amountOf } from "../../src/core/money.js";
 import { TOOLS } from "../../src/core/tools.js";
 import { dispatched, SAMPLES } from "../../test/cli-parity.js";
 import { timeoutFor, valid } from "../cli/server.mjs";
-import { exactCommand } from "../../src/core/cli.js";
+import { exactCommand, runCli } from "../../src/core/cli.js";
 import { COMMANDS, containerCommand, type ContainerCall } from "./container.js";
 
 const runtime = { env: "staging" as const, configPath: "/bundle/agent/.taskfast/config.json" };
@@ -113,7 +114,7 @@ describe("containerCommand", () => {
   });
   it("refuses a signing command before anything leaves the DO when no wallet is set", async () => {
     const { sent, run, checks } = command(ok, { wallet: null });
-    expect(await run(runtime, ["bond", "post", "--", TASK])).toEqual({ outcome: "failed", error: "keystore: the WALLET_KEYSTORE and WALLET_PASSWORD secrets are not set" });
+    expect(await run(runtime, ["bond", "post", "--", TASK])).toEqual({ outcome: "uncertain", error: "keystore: the WALLET_KEYSTORE and WALLET_PASSWORD secrets are not set" });
     expect([sent.length, checks()]).toEqual([0, 0]);
   });
   it.each(["submit", "remedy"])("ships only explicit bytes for %s, without reading a folder or parsing argv", async (kind) => {
@@ -154,6 +155,89 @@ describe("containerCommand", () => {
     const { sent, run } = command(ok, { ready });
     expect(await run(runtime, ["bid", "create", "--price=10.00", "--", TASK])).toEqual({ outcome: "failed", error: "unavailable: the CLI Container did not start" });
     expect(sent).toEqual([]);
+  });
+  type Row = [args: string[], stdout: string, expected: object, end?: string, stderr?: string];
+  async function bothHosts(rows: (failed: (args: string[], stderr?: string) => string) => Row[]) {
+    const dir = mkdtempSync(join(tmpdir(), "agent-cli-"));
+    const bin = join(dir, "taskfast");
+    const failed = (args: string[], stderr = "") => `Command failed: ${bin} --env ${runtime.env} ${args.join(" ")}\n${stderr}`;
+    vi.stubEnv("TASKFAST_BIN", bin);
+    try {
+      for (const [args, stdout, expected, end = "process.exitCode = 11", stderr = ""] of rows(failed)) {
+        const row = `${args.join(" ")} | ${stdout} | ${stderr} | ${end}`;
+        const { run } = command(async () => Response.json({ stdout, stderr, ...(end ? { failure: failed(args, stderr) } : {}) }));
+        expect.soft(await run(runtime, args), `Cloudflare ${row}`).toEqual(expected);
+        writeFileSync(bin, `#!${process.execPath}\nconst fs = require("node:fs");fs.writeSync(2, ${JSON.stringify(stderr)});fs.writeSync(1, ${JSON.stringify(stdout)});${end}\n`, { mode: 0o700 });
+        expect.soft(await runCli({ env: runtime.env, configPath: join(dir, "config.json") }, args), `local ${row}`).toEqual(expected);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const envelope = (code: string, message: string, partial?: object) => JSON.stringify({ ok: false, error: { code, message, partial } });
+  const submit = ["task", "submit", "--summary=Done", "--", TASK];
+  const sample = ["bid", "create", "--price=1.00", "--sample=a.png", "--", TASK];
+  it("AGENTS.md, Only a refusal is retried: an unfinished upload of a submit, a remedy or a bid sample is failed and not sent on both hosts", async () => {
+    const handIn = { outcome: "failed", error: "upload_not_completed: upload did not finish", notSent: true };
+    await bothHosts(() => [
+      [submit, envelope("upload_not_completed", "upload did not finish"), handIn],
+      [["task", "remedy", "--summary=Fixed", "--", TASK], envelope("upload_not_completed", "upload did not finish"), handIn],
+      [sample, envelope("network", "sample upload did not finish"), { outcome: "failed", error: "network: sample upload did not finish", noSend: true, notSent: true }],
+    ]);
+  });
+  it("AGENTS.md, Only a refusal is retried: both hosts give one answer, with the same text, for a reply that is not an unfinished upload", async () => {
+    const hash = `0x${"ab".repeat(32)}`;
+    await bothHosts((failed) => [
+      [submit, envelope("network", "down"), { outcome: "uncertain", error: "network: down", noSend: true }],
+      [submit, envelope("upload_not_completed", "upload did not finish", { signed_tx_hash: hash }), { outcome: "uncertain", error: "upload_not_completed: upload did not finish", sentTx: hash }],
+      [sample, envelope("network", "boom; the bid may already exist"), { outcome: "uncertain", error: "network: boom; the bid may already exist", noSend: true }],
+      [sample, "", { outcome: "uncertain", error: failed(sample) }, `process.kill(process.pid, "SIGKILL")`],
+      [sample, "not json", { outcome: "uncertain", error: failed(sample) }],
+      [submit, envelope("validation", "refused"), { outcome: "failed", error: "validation: refused", noSend: true }],
+      [sample, envelope("validation", "refused"), { outcome: "failed", error: "validation: refused", noSend: true }],
+      [submit, JSON.stringify({ ok: true, data: { id: "s1" } }), { outcome: "ok", data: { id: "s1" } }, ""],
+    ]);
+  });
+  it("AGENTS.md, Only a refusal is retried: a reply with no CLI error code never releases a sample bid, a submit or a remedy on either host", async () => {
+    const line = "warning: odd";
+    const lookalike = "upload_not_completed: upload did not finish";
+    const noCode = (message: string) => JSON.stringify({ ok: false, error: { message } });
+    const held = (error: string) => ({ outcome: "uncertain", error });
+    await bothHosts((failed) => [sample, submit, ["task", "remedy", "--summary=Fixed", "--", TASK]].flatMap((args): Row[] => [
+      ...["", "not json"].flatMap((stdout) => [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 70].map((exit): Row =>
+        [args, stdout, held(exit ? failed(args, line) : line), exit ? `process.exitCode = ${exit}` : "", line])),
+      [args, "", held("taskfast gave no readable result"), ""],
+      [args, "", held(lookalike), "", lookalike],
+      [args, noCode(line), held(line), ""],
+      [args, noCode(line), held(line)],
+      [args, noCode(lookalike), held(lookalike)],
+      [args, envelope("warning", "odd"), held(line)],
+      [args, '{"ok":false,"error":{"code":"network"', held(failed(args, line)), `process.kill(process.pid, "SIGKILL")`, line],
+    ]));
+  }, 60_000);
+  it("AGENTS.md, Only a refusal is retried: a sample bid is released for an upload error with a CLI code, also beside a warning line, on both hosts", async () => {
+    const placed = ["network", "server", "decode", "cancelled_refund_not_requested"];
+    await bothHosts(() => [...placed, "handed_in_clock_not_started", "approved_payout_not_signed", "upload_not_completed"].map((code): Row => [
+      sample, envelope(code, "sample upload did not finish"),
+      { outcome: "failed", error: `${code}: sample upload did not finish`, notSent: true, ...(placed.includes(code) ? { noSend: true } : {}) },
+      "process.exitCode = 6", "warning: odd",
+    ]));
+  }, 60_000);
+  it("AGENTS.md, Only a refusal is retried: a bond post refused before the Container runs is uncertain, and a post is failed", async () => {
+    const refusals: Array<[Parameters<typeof command>[1], string, ...string[]]> = [
+      [{ secrets: null }, "config: the agent's secrets are not loaded"],
+      [{ wallet: null }, "keystore: the WALLET_KEYSTORE and WALLET_PASSWORD secrets are not set"],
+      [{ ready: async () => false }, "unavailable: the CLI Container did not start"],
+      [{}, "unsupported: invalid command header", "extra"],
+    ];
+    for (const [options, error, ...extra] of refusals) {
+      for (const [outcome, ...head] of [["uncertain", "bond", "post"], ["failed", "post"]]) {
+        const { sent, run } = command(ok, options);
+        expect(await run(runtime, [...head, ...extra, "--", TASK]), error).toEqual({ outcome, error });
+        expect(sent).toEqual([]);
+      }
+    }
   });
   it("keeps a captured refusal a known refusal", async () => {
     const { sent, run } = command(async () => Response.json({ stdout: capture("gh70/claim-bond-pending.json"), stderr: "", failure: "exit 7" }));

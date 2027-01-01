@@ -468,11 +468,7 @@ export function marketplacePolicy(o: PolicyOptions) {
         await settleWith(payout.outcome, undefined, { preview: "preview" in payout });
         return payout.body;
       }
-      // A money tool that can spend after its own preflight has no failure the kit can
-      // call known: the CLI may have signed before it refused, so a failure that would
-      // otherwise release the money stays uncertain and never repeats.
-      const provenNotSent = result.outcome === "uncertain" && result.notSent === true && ["bid create", "task submit", "task remedy", "escrow sign"].includes(spec.command ?? "");
-      const outcome: Outcome = provenNotSent ? "failed" : result.outcome === "failed" && spec.kind === "money" && spec.spendAfterPreflight === true ? "uncertain" : result.outcome;
+      const { outcome } = result;
       // settle: the ledger records the outcome even when Pi has since revoked this
       // invocation; only a refusal releases the money.
       const known = Object.values(kept).map((sample) => sample.id);
