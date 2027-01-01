@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { consoleDrafts } from "../src/console-drafts.js";
+import type { RefusalName } from "../src/console-protocol.js";
 
 const build = () => {
   let n = 0;
@@ -7,7 +8,7 @@ const build = () => {
 };
 const row = (index = 0, expectText = "Old", revision = 7) => ({ index, expect: expectText, revision });
 const edit = (drafts: ReturnType<typeof build>, text = "Old", target = row()) => drafts.open("edit", { list: "orders", kind: "edit", target, text }, () => true)!;
-const stale = { ok: false as const, status: 409, message: "orders changed; refresh" };
+const stale = { ok: false as const, status: 409, refusal: "orders_changed" as const, message: "orders changed; refresh" };
 
 describe("drafts", () => {
   it("open refuses a dirty slot when confirm declines", () => {
@@ -108,14 +109,14 @@ describe("drafts", () => {
 
   it("pins the three conflict messages and nothing else as a conflict", () => {
     const drafts = build();
-    for (const [list, message, conflicted] of [["orders", "orders changed; refresh", true], ["notes", "notes changed; refresh", true], ["orders", "agent lifecycle changed; refresh before trying again", false], ["orders", "text must be 1-4000 characters", false]] as const) {
+    for (const [list, message, conflicted, refusal] of [["orders", "orders changed; refresh", true, "orders_changed"], ["notes", "notes changed; refresh", true, "notes_changed"], ["orders", "agent lifecycle changed; refresh before trying again", false, "lifecycle_changed"], ["orders", "text must be 1-4000 characters", false, "invalid_request"]] as const) {
       const draft = drafts.open("edit", { list, kind: "edit", target: row(), text: "Old" }, () => true)!;
       drafts.type(draft.id, "New");
       drafts.submit(draft.id);
-      expect(drafts.ack(draft.id, { ok: false, status: conflicted || message.startsWith("agent") ? 409 : 400, message })!.conflicted, message).toBe(conflicted);
+      expect(drafts.ack(draft.id, { ok: false, status: conflicted || message.startsWith("agent") ? 409 : 400, refusal, message })!.conflicted, message).toBe(conflicted);
       drafts.cancel(draft.id);
     }
-    expect(drafts.conflict({ ok: false, status: 409, message: "notes changed; refresh" })).toBe(true);
+    expect(drafts.conflict({ ok: false, status: 409, refusal: "notes_changed", message: "notes changed; refresh" })).toBe(true);
     expect(drafts.conflict({ ok: false, status: 500, message: "notes changed; refresh" })).toBe(false);
     expect(drafts.conflict({ ok: true })).toBe(false);
   });
@@ -136,7 +137,7 @@ describe("drafts", () => {
     const drafts = build();
     const draft = edit(drafts);
     drafts.type(draft.id, "New");
-    for (const outcome of [{ ok: false as const, status: 409, message: "agent lifecycle changed; refresh before trying again" }, { ok: false as const, message: "offline" }]) {
+    for (const outcome of [{ ok: false as const, status: 409, refusal: "lifecycle_changed" as const, message: "agent lifecycle changed; refresh before trying again" }, { ok: false as const, message: "offline" }]) {
       drafts.submit(draft.id);
       expect(drafts.ack(draft.id, outcome)).toEqual({ closed: false, conflicted: false, unsure: false, message: outcome.message });
       expect(drafts.get("edit")!.state).toBe("open");
@@ -229,6 +230,24 @@ describe("drafts", () => {
     expect(careful.submit(add.id)).toBeNull();
     expect(careful.submit(add.id, true)).not.toBeNull();
   });
+});
+
+it("console refusals (AGENTS.md, Every console refusal has a name): only orders_changed and notes_changed conflict a draft", () => {
+  const drafts = build();
+  const ack = (list: "orders" | "notes", refusal: RefusalName) => {
+    const draft = drafts.open("edit", { list, kind: "edit", target: row(), text: "Old" }, () => true)!;
+    drafts.type(draft.id, "New");
+    drafts.submit(draft.id);
+    const { conflicted } = drafts.ack(draft.id, { ok: false, status: 409, refusal, message: "reworded" })!;
+    const state = drafts.get("edit")!.state;
+    drafts.cancel(draft.id);
+    return [conflicted, state];
+  };
+  for (const list of ["orders", "notes"] as const) {
+    for (const name of ["lifecycle_changed", "limits_changed", "conversations_changed", "message_placed", "not_ready"] as const) expect(ack(list, name), name).toEqual([false, "open"]);
+  }
+  expect(ack("orders", "orders_changed")).toEqual([true, "conflicted"]);
+  expect(ack("notes", "notes_changed")).toEqual([true, "conflicted"]);
 });
 
 describe("drafts per conversation (plan 7.8)", () => {

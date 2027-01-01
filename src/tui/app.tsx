@@ -9,6 +9,7 @@ import type { ListPage } from "../core/conversations.js";
 import { consoleDrafts, type DraftOutcome } from "../console-drafts.js";
 import { follow } from "../console-live.js";
 import { markdown, type Block, type List, type Run } from "../console-markdown.js";
+import { consoleProtocol, type ChatBody, type ConversationBody, type RefusalName, type StartupBody } from "../console-protocol.js";
 import { consoleSession, type Listing } from "../console-session.js";
 import { answerPick, FIELDS, fieldValue, initialUi, press, selectedOrder, setField, specError, type Effect, type Field, type MessageMode, type OrderRow, type Ui } from "./keys.js";
 import { clean, COLUMN, environmentBanner, filterLine, heading, listing, projection, screen, startupScreen, type Pages, type Screen } from "./screen.js";
@@ -85,8 +86,9 @@ function keyName(e: KeyEvent): string {
   if (e.sequence.length === 1 && e.sequence >= "!" && e.sequence <= "~") return e.sequence;
   return e.name;
 }
+const protocol = consoleProtocol();
 class ApiError extends Error {
-  constructor(readonly status: number, reason: string) { super(reason); }
+  constructor(readonly status: number, reason: string, readonly refusal?: RefusalName) { super(reason); }
 }
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const time = (ms: number) => (ms ? new Date(ms).toTimeString().slice(0, 5) : "");
@@ -149,9 +151,8 @@ export function App(p: AppProps) {
     const res = await fetch(p.origin + path, { method, headers: { authorization: `Bearer ${p.token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
     if (res.status === 401) throw new ApiError(401, "the console refused the token. A restarted host prints a new link.");
     if (!res.ok) {
-      let reason = res.statusText;
-      try { reason = ((await res.json()) as { error?: string }).error ?? reason; } catch {}
-      throw new ApiError(res.status, reason);
+      const refused = await protocol.read(res);
+      throw new ApiError(res.status, refused.message ?? res.statusText, refused.refusal);
     }
     return res.status === 204 ? null : res.json();
   }
@@ -220,8 +221,8 @@ export function App(p: AppProps) {
     };
     const fail = (error: unknown) => {
       if (!live()) return;
-      // A conversation this agent cannot show (the list does not name it: 404; the host has its row but no transcript: 500): drop the pick and keep the list.
-      if (error instanceof ApiError && (error.status === 404 || error.status === 500) && error.message.startsWith("no conversation") && picked !== undefined) {
+      // A conversation this agent cannot show (the list does not name it, or the host has its row but no transcript): drop the pick and keep the list.
+      if (error instanceof ApiError && error.refusal === "no_conversation" && picked !== undefined) {
         chosen.delete(entry.id);
         // The draft belongs to the conversation that is gone: keep it there, and leave the composer empty.
         if (textFor !== undefined) texts.set(textKey(entry.id, textFor), ui().messageText);
@@ -319,7 +320,7 @@ export function App(p: AppProps) {
       const key = `${intent.id}/${intent.generation}`, epoch = gen;
       setStartupBusy(new Set([...startupBusy(), key]));
       try {
-        await api("POST", `${agentPath(intent.id)}/startup/${intent.action}`, { generation: intent.generation });
+        await api("POST", `${agentPath(intent.id)}/startup/${intent.action}`, { generation: intent.generation } satisfies StartupBody);
         if (current(intent, epoch)) setNotice("Startup request accepted. Watching for the new state.");
       } catch (error) { if (current(intent, epoch)) setNotice(message(error)); }
       finally { setStartupBusy(new Set([...startupBusy()].filter((item) => item !== key))); void pollRoster(); }
@@ -371,7 +372,7 @@ export function App(p: AppProps) {
       }
       if (!current(entry, epoch)) return;
     } catch (error) {
-      if (current(entry, epoch)) setNotice(effect.action === "spec" ? specError(error instanceof ApiError ? error.status : undefined, message(error)) : message(error));
+      if (current(entry, epoch)) setNotice(effect.action === "spec" && error instanceof ApiError ? specError(error.status, error.message, error.refusal) : message(error));
     } finally { pending.delete(actionKey); }
   }
   let picks = 0, sends = 0, shown: string[] = [];
@@ -413,7 +414,7 @@ export function App(p: AppProps) {
     const requestId = startIds.get(attempt) ?? crypto.randomUUID();
     startIds.set(attempt, requestId);
     try {
-      const made = await api("POST", `${agentPath(id)}/conversations`, { requestId, text }) as { id?: unknown };
+      const made = await api("POST", `${agentPath(id)}/conversations`, { requestId, text } satisfies ChatBody) as { id?: unknown };
       if (typeof made?.id !== "number") throw new Error("The host named no conversation.");
       startIds.delete(attempt);
       const saved = drafts.get(id);
@@ -438,7 +439,7 @@ export function App(p: AppProps) {
     const requestId = answerIds.get(attempt) ?? crypto.randomUUID();
     answerIds.set(attempt, requestId);
     try {
-      await api("POST", `${agentPath(id)}/conversations/${conversation}`, { action: "answer", requestId, text, revision });
+      await api("POST", `${agentPath(id)}/conversations/${conversation}`, { action: "answer", requestId, text, revision } satisfies ConversationBody);
       answerIds.delete(attempt);
       if (closed || agentId() !== id) return;
       if (ui().answer?.id === conversation && ui().answer?.text.trim() === text) setUi({ ...ui(), editing: undefined, answer: undefined });
@@ -503,7 +504,7 @@ export function App(p: AppProps) {
     writing.set(id, draftId ?? "");
     let outcome: DraftOutcome = { ok: true };
     try { await api(method, `${agentPath(id)}/${action}`, body); }
-    catch (error) { outcome = { ok: false, status: error instanceof ApiError ? error.status : undefined, message: message(error) }; }
+    catch (error) { outcome = { ok: false, ...(error instanceof ApiError ? { status: error.status, refusal: error.refusal } : {}), message: message(error) }; }
     finally { writing.delete(id); }
     if (!current(entry, epoch)) return;
     if (writes.conflict(outcome)) writes.rejected("orders", sentAt);

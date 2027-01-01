@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
+import type { RefusalName } from "../src/console-protocol.js";
 import { consoleSession } from "../src/console-session.js";
 
-class Refused extends Error { constructor(readonly status: number, message = "refused") { super(message); } }
+class Refused extends Error { constructor(readonly status: number, message = "refused", readonly refusal?: RefusalName) { super(message); } }
 const make = (request: (method: string, path: string, body?: unknown) => Promise<unknown> = async () => null) => {
   let n = 0;
   const calls: { method: string; path: string; body?: unknown }[] = [];
@@ -59,8 +60,8 @@ it("blocks a steer while a steer or withdrawal runs or has finished, and a withd
 });
 
 it("treats a 404 or 409 as the agent already having the message, and any other failure as retryable", async () => {
-  for (const [status, said] of [[404, "Queued message not found."], [409, "The agent already has this message."]] as const) {
-    const { session } = make(async () => { throw new Refused(status, said); });
+  for (const [status, said, name] of [[404, "Queued message not found.", "message_not_found"], [409, "The agent already has this message.", "message_placed"]] as const) {
+    const { session } = make(async () => { throw new Refused(status, said, name); });
     expect((await session.steer("shop", "a")).status).toBe("late");
     expect((await session.withdraw("shop", "b")).status).toBe("late");
     expect(session.state().queue.shop).toMatchObject({ a: { done: true, error: "" }, b: { done: true, error: "" } });
@@ -120,9 +121,9 @@ it("picks the nearest visible neighbour after a withdrawal, then the ones before
 });
 
 it("keeps a row retryable when the host refuses because the agent is not ready, or the route is unknown", async () => {
-  for (const [status, said] of [[409, "agent is not ready"], [409, "agent lifecycle changed; refresh before trying again"], [404, "not found"]] as const) {
+  for (const [status, said, name] of [[409, "agent is not ready", "not_ready"], [409, "agent lifecycle changed; refresh before trying again", "lifecycle_changed"], [404, "not found", "not_found"]] as const) {
     let refuse = true;
-    const { session, calls } = make(async () => { if (refuse) throw new Refused(status, said); return null; });
+    const { session, calls } = make(async () => { if (refuse) throw new Refused(status, said, name); return null; });
     expect(await session.withdraw("shop", "a")).toEqual({ status: "failed", reason: said });
     expect(session.state().queue.shop.a).toMatchObject({ pending: false, done: false });
     refuse = false;
