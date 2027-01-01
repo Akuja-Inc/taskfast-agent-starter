@@ -30,6 +30,7 @@ const agentId = "33333333-3333-4333-8333-333333333333";
 const post = { title: "Edit the guide", description: "Copy edit the short guide.", budget: "10.00", pickup_deadline_hours: 24 };
 async function kit(options: { dir?: string; limits?: Limits; command?: (args: string[]) => Promise<CliResult>; now?: () => Date; unattended?: boolean; beforeCommit?: (batch: string) => void; log?: (line: string) => void } = {}) {
   const counts = { commits: 0, batches: [] as string[] };
+  const runtimes: { env: string; configPath: string }[] = [];
   let dir = options.dir;
   if (!dir) { dir = mkdtempSync(join(tmpdir(), "conversations-")); dirs.push(dir); }
   const faux = fauxProvider({ models: [{ id: "test" }] });
@@ -56,7 +57,8 @@ async function kit(options: { dir?: string; limits?: Limits; command?: (args: st
         };
       },
     }),
-    command: async (_runtime, args): Promise<CliResult> => {
+    command: async (runtime, args): Promise<CliResult> => {
+      runtimes.push({ env: runtime.env, configPath: runtime.configPath });
       calls.push(args);
       if (args[0] === "me") return { outcome: "ok", data: { profile: { id: agentId } } };
       if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
@@ -64,7 +66,7 @@ async function kit(options: { dir?: string; limits?: Limits; command?: (args: st
     },
   });
   agents.push(agent);
-  return { agent, faux, dir, calls, counts };
+  return { agent, faux, dir, calls, runtimes, counts };
 }
 const idle = async (agent: MarketplaceAgent, id: number) => (await agent.conversations.open(id as never))!.waitForIdle(context);
 const rowOf = async (agent: MarketplaceAgent, id: number) => (await agent.conversations.list()).find((row) => row.id === id);
@@ -769,11 +771,17 @@ async function held(uses: [string, Record<string, string | number>][], limits?: 
   k.faux.setResponses([fauxAssistantMessage(uses.map(([name, input]) => fauxToolCall(name, input)), { stopReason: "toolUse" }), fauxAssistantMessage("Done.")]);
   await k.agent.ping();
   await k.agent.waitForIdle();
-  expect(unexpected).toEqual([]);
-  expect(script).toEqual([]);
-  expect(k.calls).toEqual([["me"], ...argv]);
+  // Every call the host made from its start, each for this agent's environment and config, and nothing unmatched.
+  // A test runs it again after what the operator does, which asks the CLI nothing more.
+  const done = () => {
+    expect(unexpected).toEqual([]);
+    expect(script).toEqual([]);
+    expect(k.calls).toEqual([["me"], ...argv]);
+    expect(k.runtimes).toEqual(k.calls.map(() => ({ env: "staging", configPath: join(k.dir, "config.json") })));
+  };
+  done();
   const id = (await k.agent.conversations.list()).find((row) => row.kind === "background")!.id as number;
-  return { ...k, id, needs: async () => (await rowOf(k.agent, id))?.needs };
+  return { ...k, id, done, needs: async () => (await rowOf(k.agent, id))?.needs };
 }
 const question: [string, Record<string, string | number>] = ["ask_operator", { question: "Which?", options: "A|B" }];
 const bondPost: [string, Record<string, string | number>] = ["bond_post", { task_id: TASK }];
@@ -788,16 +796,20 @@ it(`${NOTE}: checking a held key leaves an unanswered question with its options`
   expect(needs).toMatchObject({ kind: "question", text: "Which?", options: ["A", "B"] });
   expect(needs?.keys).toBeUndefined();
   expect(Object.keys((await k.agent.operator.state()).checked)).toEqual([`bond:${TASK}`]);
+  k.done();
 }, 30_000);
 
 it(`${NOTE}: an answer keeps the hash and the next step of a held refund`, async () => {
   const refund: [string, Record<string, string | number>] = ["escrow_refund", { task_id: TASK, attempt: 1 }];
-  const fresh = (await (await held([refund])).needs())!;
+  const alone = await held([refund]);
+  const fresh = (await alone.needs())!;
   for (const part of [HELD_TX, `call escrow_refund with task_id ${TASK} and attempt 2`]) expect(fresh.text).toContain(part);
   const k = await held([question, refund]);
   await k.agent.operator.setPaused(true);
   expect(await k.agent.conversations.answer(k.id as never, { requestId: "ans", text: "A" })).toBe("done");
   expect(await k.needs()).toMatchObject({ kind: "uncertain", text: fresh.text, keys: [`refund:${TASK}:1`] });
+  alone.done();
+  k.done();
 }, 30_000);
 
 it(`${NOTE}: checking one of two held writes leaves the other with its own line`, async () => {
@@ -806,6 +818,7 @@ it(`${NOTE}: checking one of two held writes leaves the other with its own line`
   await k.agent.operator.markChecked(`bond:${TASK}`);
   expect(await k.needs()).toMatchObject({ kind: "uncertain", keys: [`submit:${TASK}`], text: SUBMIT_LINE });
   expect(Object.keys((await k.agent.operator.state()).checked)).toEqual([`bond:${TASK}`]);
+  k.done();
 }, 30_000);
 
 it(`${NOTE}: a refusal stays when a key behind it is checked`, async () => {
@@ -816,6 +829,7 @@ it(`${NOTE}: a refusal stays when a key behind it is checked`, async () => {
   const needs = await k.needs();
   expect(needs).toMatchObject({ kind: "refused", text: refused.text });
   expect(needs?.keys).toBeUndefined();
+  k.done();
 }, 30_000);
 
 // An earlier version saved a note as words and keys, with no fact for a key.

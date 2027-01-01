@@ -2251,7 +2251,9 @@ it("gh#282: the reply and the operator note name the reverted transaction and th
 });
 
 it("needs (AGENTS.md, A question or a refusal for the operator is a note): a mined revert found behind an open question shows after the answer", async () => {
-  const market = ledger([[refundArgs, unclear("execute")], ...revertReads("waiting"), [refundArgs, { outcome: "failed", error: "keystore: locked", noSend: true }]]);
+  const calls: Array<[string[], CliResult]> = [[refundArgs, unclear("execute")], ...revertReads("waiting"), [refundArgs, { outcome: "failed", error: "keystore: locked", noSend: true }]];
+  const argv = calls.map(([args]) => args);
+  const market = ledger(calls);
   const kit = await open({ respond: market.respond });
   await kit.policy.initialize();
   await listRow(kit);
@@ -2263,19 +2265,22 @@ it("needs (AGENTS.md, A question or a refusal for the operator is a note): a min
   const needs = (await needsOf(kit))!;
   for (const part of [`was sent and reverted: ${firstTx}`, `call escrow_refund with task_id ${task} and attempt 2`]) expect(needs.text).toContain(part);
   expect(needs.text).not.toContain("is not confirmed");
+  expect(kit.calls).toEqual([["me"], ...argv]);
   expect(market.unexpected).toEqual([]);
   expect(market.expected).toEqual([]);
 });
 
 it("needs (AGENTS.md, A question or a refusal for the operator is a note): a payout preview says on the note that the CLI returned a preview", async () => {
-  const market = ledger([[payoutArgs, { outcome: "ok", data: {} as never, dryRun: true }]]);
-  const kit = await open({ respond: market.respond });
+  const unexpected: unknown[] = [];
+  const dir = mkdtempSync(join(tmpdir(), "marketplace-policy-"));
+  const preview = { task_id: payoutTask, escrow_id: `0x${"ab".repeat(32)}`, from: `0x${"12".repeat(20)}`, deadline: 1800129600, action: "would_record_payout_approval" };
+  // The reply is read against the request, the environment and the exit of this one call.
+  const kit = await open({ dir, command: payoutCli(dir, unexpected, () => cliOutcome(JSON.stringify({ ok: true, environment: "staging", dry_run: true, data: preview }), undefined, "", { env: "staging", args: payoutArgs, exitCode: 0 })) });
   await kit.policy.initialize();
   await listRow(kit);
   await runPayout(kit, 7);
-  expect(kit.writes()).toEqual([payoutArgs]);
-  expect(market.unexpected).toEqual([]);
-  expect(market.expected).toEqual([]);
+  expect(unexpected).toEqual([]);
+  expect(kit.calls).toEqual([["me"], payoutArgs]);
   expect(Object.values((await kit.policy.snapshot()).spend).reduce((sum, value) => sum + value, 0)).toBe(0);
   expect((await needsOf(kit))!.text).toContain("escrow_payout_approval: Do not repeat this call. Ask the operator to check why the CLI returned a preview.");
 });
@@ -2393,7 +2398,7 @@ it("needs (CONTEXT.md, uncertain writes never repeat): a refund found not pendin
   const needs = (await needsOf(kit))!;
 
   // What runs and what the ledger records.
-  expect(kit.writes()).toEqual(argv);
+  expect(kit.calls).toEqual([["me"], ...argv]);
   expect(market.unexpected).toEqual([]);
   expect(market.expected).toEqual([]);
   const { actions, spend } = await kit.policy.snapshot();

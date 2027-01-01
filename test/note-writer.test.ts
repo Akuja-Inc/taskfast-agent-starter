@@ -6,11 +6,27 @@ const ROOT = resolve(import.meta.dirname, "..");
 const LIST = join(ROOT, "src/core/conversation-list.ts");
 const WRITER = "src/core/needs-you.ts";
 const MUTATORS = new Set(["push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill"]);
+// Compiled with the host and never written to disk: one line for each way of writing a note that must be found.
+const FIXTURE = "src/core/note-writer-fixture.ts";
+const FIXTURE_TEXT = `import type { ConversationRow, Needs } from "./conversation-list.js";
+export function writes(entry: ConversationRow, note: Needs) {
+  Object.assign(entry, { needs: note });
+  const alias = entry.needs!; alias.text = "";
+  const row: ConversationRow = { kind: "job", title: "", createdAt: "", activityAt: "", needs: note };
+  return row;
+}
+`;
 
 // The type checker names the property behind each write, so a write through another name is found too.
 it("needs (AGENTS.md, needs-you.ts is the only writer of a note): no other host module writes a note or its fields", () => {
   const config = ts.getParsedCommandLineOfConfigFile(join(ROOT, "tsconfig.build.json"), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => {} })!;
-  const program = ts.createProgram(config.fileNames, config.options);
+  const host = ts.createCompilerHost(config.options, true);
+  const fixture = join(ROOT, FIXTURE);
+  const { fileExists, readFile, getSourceFile } = host;
+  host.fileExists = (name) => name === fixture || fileExists.call(host, name);
+  host.readFile = (name) => (name === fixture ? FIXTURE_TEXT : readFile.call(host, name));
+  host.getSourceFile = (name, version, ...rest) => (name === fixture ? ts.createSourceFile(name, FIXTURE_TEXT, version, true) : getSourceFile.call(host, name, version, ...rest));
+  const program = ts.createProgram([...config.fileNames, fixture], config.options, host);
   const checker = program.getTypeChecker();
   // The declarations that are a note: a row's `needs`, and every field of Needs and HeldFact.
   const fields = new Set<ts.Node>();
@@ -47,8 +63,9 @@ it("needs (AGENTS.md, needs-you.ts is the only writer of a note): no other host 
     else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
       if (node.expression.getText() === "Object.assign") {
         const [into, ...from] = node.arguments;
-        const addsNote = declared(checker.getTypeAtLocation(into!).getNonNullableType().getProperty("needs"), rows) && from.some((source) => checker.getTypeAtLocation(source).getProperty("needs"));
-        if (addsNote || touches(into!)) target = into;
+        // Assigning a row a `needs` writes its note, though the row itself is not part of one.
+        if (declared(checker.getTypeAtLocation(into!).getNonNullableType().getProperty("needs"), rows) && from.some((source) => checker.getTypeAtLocation(source).getProperty("needs"))) writes.push(at(node));
+        else if (touches(into!)) target = into;
       } else if (MUTATORS.has(node.expression.name.text)) target = node.expression.expression;
     } else if (ts.isObjectLiteralExpression(node) && node.properties.some((entry) => entry.name?.getText() === "needs") && declared(checker.getContextualType(node)?.getNonNullableType().getProperty("needs"), rows)) {
       // A whole row built with a note.
@@ -62,7 +79,8 @@ it("needs (AGENTS.md, needs-you.ts is the only writer of a note): no other host 
     return `${relative(ROOT, source.fileName)}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1} ${node.getText().split("\n")[0]}`;
   };
   for (const source of program.getSourceFiles()) if (source.fileName.startsWith(join(ROOT, "src/")) && !source.isDeclarationFile) visit(source);
-  expect(writes.filter((write) => !write.startsWith(WRITER))).toEqual([]);
+  expect(writes.filter((write) => !write.startsWith(WRITER) && !write.startsWith(FIXTURE))).toEqual([]);
+  expect(writes.filter((write) => write.startsWith(FIXTURE)).map((write) => write.split(" ")[0])).toEqual([3, 4, 5].map((line) => `${FIXTURE}:${line}`));
   // The search does find writes: the module's own.
   expect(writes.length).toBeGreaterThan(5);
 }, 60_000);
