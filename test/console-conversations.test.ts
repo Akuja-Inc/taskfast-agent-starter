@@ -83,6 +83,11 @@ const edit = (agent: MarketplaceAgent, change: (index: Index, tx: Tx) => Promise
   agent.conversation.commit(async (tx) => { const index = await tx.doc(Conversations); await change(index, tx); index.revision++; }, context);
 const chat = async (agent: MarketplaceAgent, requestId: string, text: string, title?: string) =>
   (await agent.conversations.create({ requestId, text, ...(title ? { title } : {}) })).id as number;
+const sentChat = async (agent: MarketplaceAgent, requestId: string, text: string) => {
+  const id = await chat(agent, requestId, text);
+  await edit(agent, (index) => { delete index.open[String(id)]!.first; });
+  return id;
+};
 // Real conversations listed with the given rows: the operator queue and a reopen read every conversation the list names.
 async function seed(agent: MarketplaceAgent, rows: ConversationRow[]): Promise<number[]> {
   const ids: number[] = [];
@@ -211,7 +216,7 @@ it("console conversations (contract: New conversation): one request ID twice mak
 
 it("console conversations (contract: archive carries revision): a stale revision is refused with 409 and changes nothing; the current one archives", async () => {
   const k = await kit();
-  const id = await chat(k.agent, "archive-chat", "Archive me later.");
+  const id = await sentChat(k.agent, "archive-chat", "Archive me later.");
   const shown = await k.revision();
   await edit(k.agent, () => {});
   const stale = await k.post(`/conversations/${id}`, { action: "archive", revision: shown });
@@ -232,7 +237,7 @@ it("console conversations (contract: archive carries revision): a stale revision
 
 it("console conversations (contract: archive carries revision): the view marks only an open operator chat other than the root archivable", async () => {
   const k = await kit();
-  const id = await chat(k.agent, "archivable-chat", "Archive me later.");
+  const id = await sentChat(k.agent, "archivable-chat", "Archive me later.");
   const [work] = await seed(k.agent, [job(1, "assigned")]);
   expect((await k.view(`?c=${id}`)).selected).toMatchObject({ id, archivable: true });
   // Broken preconditions: the root, a job, and the same chat once it is done.
@@ -487,5 +492,17 @@ it("console refusals (AGENTS.md, Every console refusal has a name): an unlisted 
   expect(await seen(await k.post("/conversations/424242", { action: "checked", revision }))).toEqual(missing(404, 424242));
   expect(await seen(await k.post("/messages", { requestId: "m-1", text: "Hello", conversation: 424242 }))).toEqual(missing(400, 424242));
   expect(await seen(await k.get("?c=100000"))).toEqual(missing(500, 100000));
+  expect(k.unexpected).toEqual([]);
+});
+
+it("console conversations (gh#376): an archive of a chat whose first message is not sent answers 409 with a reason, and the chat stays", async () => {
+  const k = await kit();
+  const id = await chat(k.agent, "unsent-chat", "Not sent yet.");
+  const revision = await k.revision();
+  const refused = await k.post(`/conversations/${id}`, { action: "archive", revision });
+  expect([refused.status, refused.headers.get("x-console-refusal"), await refused.json()]).toEqual([409, "not_archivable", { error: "The first message of this chat is not sent yet. Archive the chat after the agent gets the message." }]);
+  expect(await k.revision()).toBe(revision);
+  expect((await k.view(`?c=${id}`)).selected).toMatchObject({ id, archivable: true });
+  expect((await k.page("section=done")).rows).toEqual([]);
   expect(k.unexpected).toEqual([]);
 });

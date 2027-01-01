@@ -1026,3 +1026,51 @@ it("conversations (gh#322): a note and a waiting run that do not move the bid's 
   await agent.waitForIdle();
   expect(await agent.conversations.find(id as never)).toMatchObject({ state: "done", done: { reason: "no reply" } });
 }, 30_000);
+
+it("conversations (gh#376): an archive is refused while the first message is not sent, and the message reaches the model once after the resume", async (test) => {
+  const { agent, faux } = await kit(test);
+  await agent.operator.setPaused(true);
+  const { id } = await agent.conversations.create({ requestId: "unsent", text: "Look at today's bids." });
+  const before = await indexOf(agent);
+  expect(await agent.conversations.archive(id, { revision: before.revision })).toBe("unsent");
+  expect(await indexOf(agent)).toEqual(before);
+  faux.setResponses([fauxAssistantMessage("Looked.")]);
+  await agent.operator.setPaused(false);
+  await idle(agent, id);
+  expect((await saidTo(agent, id)).split("Look at today's bids.")).toHaveLength(2);
+  expect(await agent.conversations.archive(id)).toBe("done");
+}, 30_000);
+
+it("conversations (gh#376): a chat the run cap holds is refused an archive until its first message is sent", async (test) => {
+  const { agent, faux } = await kit(test);
+  let free!: () => void;
+  const gate = new Promise<void>((resolve) => { free = resolve; });
+  const slow = async () => { await gate; return fauxAssistantMessage("Slow."); };
+  faux.setResponses([slow, slow, slow, fauxAssistantMessage("Looked.")]);
+  for (const n of [1, 2, 3]) await agent.conversations.create({ requestId: `slot-${n}`, text: `Slot ${n}.` });
+  const { id } = await agent.conversations.create({ requestId: "held", text: "Held words." });
+  expect(await rowOf(agent, id)).toMatchObject({ state: "waiting", first: { text: "Held words." } });
+  expect(await agent.conversations.archive(id)).toBe("unsent");
+  free();
+  await vi.waitFor(async () => expect(await saidTo(agent, id)).toContain("Held words."), { timeout: 10_000 });
+  await agent.waitForIdle();
+  expect(await agent.conversations.archive(id)).toBe("done");
+}, 30_000);
+
+it("conversations (gh#376): the archive reads the first message inside its own commit", async (test) => {
+  const { agent, faux } = await kit(test);
+  faux.setResponses([fauxAssistantMessage("Hi.")]);
+  const { id } = await agent.conversations.create({ requestId: "raced", text: "Hello." });
+  await agent.waitForIdle();
+  await agent.operator.setPaused(true);
+  const write = holdNextWrite(agent);
+  const archived = agent.conversations.archive(id);
+  try {
+    await write.reached();
+    await editRow(agent, id, (row) => { row.first = { requestId: "late", text: "Late words." }; });
+  } finally {
+    write.release();
+  }
+  expect(await archived).toBe("unsent");
+  expect((await rowOf(agent, id))?.first?.text).toBe("Late words.");
+}, 30_000);
