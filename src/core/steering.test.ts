@@ -1,53 +1,25 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { afterEach, expect, it } from "vitest";
-import { openMarketplaceAgent, type AgentOptions, type MarketplaceAgent } from "./agent.js";
+import { expect, it, vi, type TestContext } from "vitest";
+import type { MarketplaceAgent } from "./agent.js";
 import { openAgentStorage } from "./storage.js";
 import type { CliResult } from "./cli.js";
 import { MESSAGE_PREFIX, Operator } from "./operator.js";
-import { parseAgentSpec } from "./spec.js";
-import { example } from "../../test/example.js";
+import { openAgentKit, type Reply } from "../../test/agent-kit.js";
+
+vi.setConfig({ testTimeout: 30_000 });
 
 const context = BACKGROUND_CONTEXT;
-const dirs: string[] = [];
-const opened: MarketplaceAgent[] = [];
-afterEach(async () => {
-  await Promise.all(opened.splice(0).map((agent) => agent.close()));
-  dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
-});
 function marker() {
   let resolve = () => {};
   const promise = new Promise<void>((done) => { resolve = done; });
   return { promise, resolve };
 }
-async function open(options: {
-  dir?: string;
-  faux?: ReturnType<typeof fauxProvider>;
-  command?: (args: string[]) => Promise<CliResult>;
-  openStorage?: AgentOptions["openStorage"];
-} = {}) {
-  const dir = options.dir ?? mkdtempSync(join(tmpdir(), "steering-"));
-  if (!dirs.includes(dir)) dirs.push(dir);
-  const faux = options.faux ?? fauxProvider({ models: [{ id: "test" }] });
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const value: unknown = example("brisk-poster");
-  const agent = await openMarketplaceAgent({
-    storePath: join(dir, "state.sqlite"),
-    spec: { ...parseAgentSpec(value), model: "faux:test" },
-    runtime: { env: "staging", configPath: join(dir, "config.json") },
-    models, recoverEveryMs: 60_000, openStorage: options.openStorage,
-    command: async (_runtime, args): Promise<CliResult> => {
-      if (args[0] === "me") return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
-      return options.command ? options.command(args) : { outcome: "ok", data: {} };
-    },
-  });
-  opened.push(agent);
-  return { agent, faux, dir };
+const open = (test: TestContext, options: Parameters<typeof openAgentKit>[1] = {}) => openAgentKit(test, { recoverEveryMs: 60_000, ...options });
+function heldWallet(entered: () => void, release: Promise<void>): Reply[] {
+  const answer = async (): Promise<CliResult> => { entered(); await release; return { outcome: "ok", data: {} }; };
+  return [[["task", "list", "--kind=posted", "--limit=100"], answer], [["wallet", "balance"], answer]];
 }
 // Starts a run in the root conversation, the way a check-in once did. The root now only carries the operator's chat,
 // so the busy-run cases submit this input directly instead of waiting on a check-in conversation.
@@ -58,10 +30,10 @@ async function operatorInputs(agent: MarketplaceAgent) {
     .filter((content) => content.startsWith(MESSAGE_PREFIX));
 }
 
-it("promotes a busy follow-up once, including concurrent promotions and original-send retries", async () => {
+it("promotes a busy follow-up once, including concurrent promotions and original-send retries", async (test) => {
   const entered = marker();
   const release = marker();
-  const kit = await open({ command: async () => { entered.resolve(); await release.promise; return { outcome: "ok", data: {} }; } });
+  const kit = await open(test, { replies: heldWallet(entered.resolve, release.promise) });
   const prompts: string[] = [];
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("wallet_balance", {})], { stopReason: "toolUse" }),
@@ -85,8 +57,8 @@ it("promotes a busy follow-up once, including concurrent promotions and original
   expect(await kit.agent.operator.queued()).toEqual([]);
 });
 
-it("starts a direct steer while idle and rejects an unknown or finished promotion", async () => {
-  const kit = await open();
+it("starts a direct steer while idle and rejects an unknown or finished promotion", async (test) => {
+  const kit = await open(test);
   kit.faux.setResponses([fauxAssistantMessage("Acted on the idle steer.")]);
   expect(await kit.agent.operator.steer("unknown")).toBe("not_found");
   await kit.agent.operator.message({ requestId: "idle", text: "Check the revised guide now.", steer: true });
@@ -97,10 +69,10 @@ it("starts a direct steer while idle and rejects an unknown or finished promotio
   expect(await kit.agent.operator.queued()).toEqual([]);
 });
 
-it("reports a promotion intent that lost the placement race without duplicating its input", async () => {
+it("reports a promotion intent that lost the placement race without duplicating its input", async (test) => {
   const entered = marker();
   const release = marker();
-  const kit = await open();
+  const kit = await open(test);
   kit.faux.setResponses([
     async () => { entered.resolve(); await release.promise; return fauxAssistantMessage("Finished the busy run."); },
     fauxAssistantMessage("Already handled the follow-up."),
@@ -124,10 +96,10 @@ it("reports a promotion intent that lost the placement race without duplicating 
   expect(kit.faux.state.callCount).toBe(2);
 });
 
-it("shows only unplaced operator messages, oldest first through promotion", async () => {
+it("shows only unplaced operator messages, oldest first through promotion", async (test) => {
   const entered = marker();
   const release = marker();
-  const kit = await open({ command: async () => { entered.resolve(); await release.promise; return { outcome: "ok", data: {} }; } });
+  const kit = await open(test, { replies: heldWallet(entered.resolve, release.promise) });
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("wallet_balance", {})], { stopReason: "toolUse" }),
     fauxAssistantMessage("Finished the busy work."),
@@ -151,10 +123,10 @@ it("shows only unplaced operator messages, oldest first through promotion", asyn
   expect(await kit.agent.operator.queued()).toEqual([]);
 });
 
-it("keeps legacy Pi inbox order when an older follow-up is promoted", async () => {
+it("keeps legacy Pi inbox order when an older follow-up is promoted", async (test) => {
   const entered = marker();
   const release = marker();
-  const kit = await open({ command: async () => { entered.resolve(); await release.promise; return { outcome: "ok", data: {} }; } });
+  const kit = await open(test, { replies: heldWallet(entered.resolve, release.promise) });
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("wallet_balance", {})], { stopReason: "toolUse" }),
     fauxAssistantMessage("Applied the correction."),
@@ -180,8 +152,8 @@ it("keeps legacy Pi inbox order when an older follow-up is promoted", async () =
   expect(await operatorInputs(kit.agent)).toEqual([MESSAGE_PREFIX + "Oldest legacy input.", MESSAGE_PREFIX + "Later legacy input."]);
 });
 
-it("keeps buffered modes, legacy follow-ups and admission order across a paused reopen", async () => {
-  const kit = await open();
+it("keeps buffered modes, legacy follow-ups and admission order across a paused reopen", async (test) => {
+  const kit = await open(test);
   await kit.agent.operator.setPaused(true);
   // An unchanged v1 document can contain messages written before mode/order existed.
   await kit.agent.conversation.commit(async (tx) => {
@@ -200,7 +172,7 @@ it("keeps buffered modes, legacy follow-ups and admission order across a paused 
   expect(await kit.agent.operator.queued()).toEqual(expected);
   expect(kit.faux.state.callCount).toBe(0);
   await kit.agent.close();
-  const reopened = await open({ dir: kit.dir });
+  const reopened = await open(test, { dir: kit.dir });
   expect(await reopened.agent.operator.queued()).toEqual(expected);
   expect(reopened.faux.state.callCount).toBe(0);
   reopened.faux.setResponses(Array.from({ length: 4 }, () => fauxAssistantMessage("Handled the message.")));
@@ -216,10 +188,10 @@ it("keeps buffered modes, legacy follow-ups and admission order across a paused 
 // Build each interrupted boundary with Pi's own submissions and explicit durable
 // document commits. Every case closes and reopens one store, never a copied store.
 for (const stage of ["intent", "aborted", "admitted"] as const) {
-  it(`recovers promotion after ${stage} is committed without delivering twice`, async () => {
+  it(`recovers promotion after ${stage} is committed without delivering twice`, async (test) => {
     const entered = marker();
     const release = marker();
-    const kit = await open();
+    const kit = await open(test);
     kit.faux.setResponses([async () => {
       entered.resolve();
       await release.promise;
@@ -256,7 +228,7 @@ for (const stage of ["intent", "aborted", "admitted"] as const) {
     const faux = fauxProvider({ models: [{ id: "test" }] });
     const prompts: string[] = [];
     faux.setResponses([(ctx) => { prompts.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage("Recovered the correction."); }]);
-    const reopened = await open({ dir: kit.dir, faux });
+    const reopened = await open(test, { dir: kit.dir, faux });
     await reopened.agent.waitForIdle();
     await reopened.agent.recover();
     await reopened.agent.waitForIdle();
@@ -277,10 +249,10 @@ for (const stage of ["intent", "aborted", "admitted"] as const) {
   });
 }
 
-it("withdraws a paused promotion but defers its replacement across reopen until resume", async () => {
+it("withdraws a paused promotion but defers its replacement across reopen until resume", async (test) => {
   const entered = marker();
   const release = marker();
-  const kit = await open({ command: async () => { entered.resolve(); await release.promise; return { outcome: "ok", data: {} }; } });
+  const kit = await open(test, { replies: heldWallet(entered.resolve, release.promise) });
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("wallet_balance", {})], { stopReason: "toolUse" }),
     fauxAssistantMessage("Finished only the already running work."),
@@ -297,7 +269,7 @@ it("withdraws a paused promotion but defers its replacement across reopen until 
   await kit.agent.waitForIdle();
   expect(await operatorInputs(kit.agent)).toEqual([]);
   await kit.agent.close();
-  const reopened = await open({ dir: kit.dir });
+  const reopened = await open(test, { dir: kit.dir });
   expect(reopened.faux.state.callCount).toBe(0);
   expect(await reopened.agent.operator.queued()).toEqual([{ requestId: "paused", text: "Wait until I resume.", mode: "steer" }]);
   expect(await reopened.agent.operator.steer("paused")).toBe("steered");
@@ -310,10 +282,10 @@ it("withdraws a paused promotion but defers its replacement across reopen until 
   expect((await reopened.agent.operator.state()).pendingSteers ?? {}).toEqual({});
 });
 
-it("makes queued operator work progress after the busy model run fails", async () => {
+it("makes queued operator work progress after the busy model run fails", async (test) => {
   const entered = marker();
   const release = marker();
-  const kit = await open();
+  const kit = await open(test);
   const prompts: string[] = [];
   kit.faux.setResponses([
     async () => { entered.resolve(); await release.promise; return fauxAssistantMessage("", { stopReason: "error", errorMessage: "Busy run failed." }); },
@@ -335,8 +307,8 @@ it("makes queued operator work progress after the busy model run fails", async (
 });
 
 
-it("withdraws buffered follow-ups and steers durably, without resurrecting a retried send", async () => {
-  const kit = await open();
+it("withdraws buffered follow-ups and steers durably, without resurrecting a retried send", async (test) => {
+  const kit = await open(test);
   await kit.agent.operator.setPaused(true);
   await kit.agent.operator.message({ requestId: "remove-followup", text: "Do not deliver this follow-up." });
   await kit.agent.operator.message({ requestId: "remove-steer", text: "Do not deliver this steer.", steer: true });
@@ -345,7 +317,7 @@ it("withdraws buffered follow-ups and steers durably, without resurrecting a ret
   expect(await Promise.all([kit.agent.operator.withdraw("remove-followup"), kit.agent.operator.withdraw("remove-followup")])).toEqual(["withdrawn", "withdrawn"]);
   expect(await kit.agent.operator.withdraw("remove-steer")).toBe("withdrawn");
   await kit.agent.close();
-  const reopened = await open({ dir: kit.dir });
+  const reopened = await open(test, { dir: kit.dir });
   await expect(openAgentStorage(join(kit.dir, "state.sqlite"))).rejects.toThrow(/already owned/);
   expect(await reopened.agent.operator.withdraw("remove-followup")).toBe("withdrawn");
   await reopened.agent.operator.message({ requestId: "remove-followup", text: "Retried original send." });
@@ -360,9 +332,9 @@ it("withdraws buffered follow-ups and steers durably, without resurrecting a ret
   expect(await reopened.agent.operator.withdraw("keep")).toBe("already_placed");
 });
 
-it("never acknowledges a failed withdrawal commit and retains the message after reopening", async () => {
+it("never acknowledges a failed withdrawal commit and retains the message after reopening", async (test) => {
   let armed = false;
-  const kit = await open({ openStorage: async (file) => {
+  const kit = await open(test, { openStorage: async (file) => {
     const storage = await openAgentStorage(file);
     return new Proxy(storage, {
       get(target, key) {
@@ -380,19 +352,19 @@ it("never acknowledges a failed withdrawal commit and retains the message after 
   armed = true;
   await expect(kit.agent.operator.withdraw("retry")).rejects.toThrow();
   await kit.agent.closed;
-  const reopened = await open({ dir: kit.dir });
+  const reopened = await open(test, { dir: kit.dir });
   expect(await reopened.agent.operator.queued()).toEqual([{ requestId: "retry", text: "Retain me until withdrawal commits.", mode: "followUp" }]);
   expect((await reopened.agent.operator.state()).withdrawn ?? {}).not.toHaveProperty("retry");
   expect(await reopened.agent.operator.withdraw("retry")).toBe("withdrawn");
   await reopened.agent.close();
-  const last = await open({ dir: kit.dir });
+  const last = await open(test, { dir: kit.dir });
   expect(await last.agent.operator.queued()).toEqual([]);
   expect(await last.agent.operator.withdraw("retry")).toBe("withdrawn");
 });
 
-it("atomically withdraws busy Pi inbox follow-ups, direct steers and promoted steers", async () => {
+it("atomically withdraws busy Pi inbox follow-ups, direct steers and promoted steers", async (test) => {
   const entered = marker(), release = marker();
-  const kit = await open({ command: async () => { entered.resolve(); await release.promise; return { outcome: "ok", data: {} }; } });
+  const kit = await open(test, { replies: heldWallet(entered.resolve, release.promise) });
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("wallet_balance", {})], { stopReason: "toolUse" }),
     fauxAssistantMessage("Finish only the current work."),
@@ -409,7 +381,7 @@ it("atomically withdraws busy Pi inbox follow-ups, direct steers and promoted st
   await kit.agent.waitForIdle();
   expect(await operatorInputs(kit.agent)).toEqual([]);
   await kit.agent.close();
-  const reopened = await open({ dir: kit.dir });
+  const reopened = await open(test, { dir: kit.dir });
   reopened.faux.setResponses([fauxAssistantMessage("A new check-in.")]);
   await reopened.agent.ping(); await reopened.agent.waitForIdle();
   expect(await operatorInputs(reopened.agent)).toEqual([]);
@@ -417,9 +389,9 @@ it("atomically withdraws busy Pi inbox follow-ups, direct steers and promoted st
 });
 
 for (const stage of ["intent", "aborted", "replacement"] as const) {
-  it(`withdraws an interrupted promotion at ${stage} without leaving a recoverable half-promotion`, async () => {
+  it(`withdraws an interrupted promotion at ${stage} without leaving a recoverable half-promotion`, async (test) => {
     const entered = marker(), release = marker();
-    const kit = await open({ command: async () => { entered.resolve(); await release.promise; return { outcome: "ok", data: {} }; } });
+    const kit = await open(test, { replies: heldWallet(entered.resolve, release.promise) });
     kit.faux.setResponses([
       fauxAssistantMessage([fauxToolCall("wallet_balance", {})], { stopReason: "toolUse" }),
       fauxAssistantMessage("Current work finishes."),
@@ -444,7 +416,7 @@ for (const stage of ["intent", "aborted", "replacement"] as const) {
       expect(await kit.agent.operator.queued()).toEqual([]);
     } finally { release.resolve(); }
     await kit.agent.waitForIdle(); await kit.agent.close();
-    const reopened = await open({ dir: kit.dir });
+    const reopened = await open(test, { dir: kit.dir });
     reopened.faux.setResponses([fauxAssistantMessage("Only a fresh check-in.")]);
     await reopened.agent.operator.setPaused(false);
     await reopened.agent.ping(); await reopened.agent.waitForIdle();
@@ -453,9 +425,9 @@ for (const stage of ["intent", "aborted", "replacement"] as const) {
   });
 }
 
-it("refuses withdrawal when a promoted replacement was already received despite a lingering intent", async () => {
+it("refuses withdrawal when a promoted replacement was already received despite a lingering intent", async (test) => {
   const entered = marker(), release = marker();
-  const kit = await open({ command: async () => { entered.resolve(); await release.promise; return { outcome: "ok", data: {} }; } });
+  const kit = await open(test, { replies: heldWallet(entered.resolve, release.promise) });
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("wallet_balance", {})], { stopReason: "toolUse" }),
     fauxAssistantMessage("Received the promoted correction."),
@@ -477,9 +449,9 @@ it("refuses withdrawal when a promoted replacement was already received despite 
   expect((await kit.agent.operator.state()).pendingSteers).toEqual({});
 });
 
-it("reports the actual winner when withdrawal races Pi placement, never a false withdrawal", async () => {
+it("reports the actual winner when withdrawal races Pi placement, never a false withdrawal", async (test) => {
   const entered = marker(), release = marker();
-  const kit = await open({ command: async () => { entered.resolve(); await release.promise; return { outcome: "ok", data: {} }; } });
+  const kit = await open(test, { replies: heldWallet(entered.resolve, release.promise) });
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("wallet_balance", {})], { stopReason: "toolUse" }),
     fauxAssistantMessage("Finished the tool round."),
