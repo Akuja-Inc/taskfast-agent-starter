@@ -1,0 +1,113 @@
+// A switch to another agent clears the search, so nothing asked or loaded before it may reach the next list.
+// Run with `bun run tui:test`.
+import { expect, test } from "bun:test";
+import { testRender } from "@opentui/solid";
+import { stubAgent } from "../../test/agent-stub.js";
+import { example } from "../../test/example.js";
+import { view } from "../console.js";
+import { parseAgentSpec } from "../core/spec.js";
+import { App } from "./app.js";
+
+const spec = parseAgentSpec(example("brisk-poster"));
+const views = { shop: await view("local", { id: "shop", spec, agent: stubAgent() }), other: await view("local", { id: "other", spec, agent: stubAgent() }) };
+const page = (doneEarlier: number) => Response.json({ rows: [], counts: { needs: 0, active: 1, doneToday: 0, doneEarlier }, byState: {} });
+
+type Routes = Record<string, () => Response | Promise<Response>>;
+const roster = (...ids: string[]) => Response.json({ env: "local", agents: ids.map((id) => ({ id, generation: 1, state: "ready" })) });
+const down503 = () => new Response(null, { status: 503 });
+const never = () => new Promise<Response>(() => {});
+const SHOP = "/api/agents/shop/conversations?section=", OTHER = "/api/agents/other/conversations?section=";
+
+// The host answers exactly the URLs in `routes`, each a GET with no body and only the console token. Any other request
+// is recorded, and the case asserts there is none. A 503 stream makes the TUI poll.
+async function draw(routes: Routes) {
+  const asked: string[] = [], unexpected: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch(req) {
+    const url = new URL(req.url), path = url.pathname + url.search;
+    asked.push(path);
+    if (req.method === "GET" && req.body === null && req.headers.get("authorization") === "Bearer test" && req.headers.get("content-type") === null && Object.hasOwn(routes, path)) return routes[path]();
+    unexpected.push(`${req.method} ${path}`);
+    return Response.json({ error: "unexpected request" }, { status: 500 });
+  } });
+  const setup = await testRender(() => <App origin={server.url.origin} token="test" start={1} open={() => {}} quit={() => {}} />, { width: 130, height: 40 });
+  async function until(seen: (frame: string) => boolean): Promise<string> {
+    for (let tries = 0; tries < 200; tries++) {
+      await setup.renderOnce();
+      const frame = setup.captureCharFrame();
+      if (seen(frame)) return frame;
+      await Bun.sleep(25);
+    }
+    throw new Error(`never drew it:\n${setup.captureCharFrame()}`);
+  }
+  // Searches the list, waits until `asked` sees the request, and leaves the search box.
+  async function search(asked: () => boolean) {
+    setup.mockInput.pressKey("/");
+    // One pass, so the search box takes the keys that follow.
+    await Bun.sleep(50);
+    await setup.renderOnce();
+    for (const key of "zz") setup.mockInput.pressKey(key);
+    await until(asked);
+    setup.mockInput.pressEnter();
+  }
+  return { until, search, asked, unexpected, keys: setup.mockInput, stop: () => { setup.renderer.destroy(); server.stop(true); } };
+}
+
+test("starter#356: a switch with no view on screen keeps no filtered list", async () => {
+  const held = new Map<string, (response: Response) => void>();
+  const hold = (name: string) => () => new Promise<Response>((resolve) => held.set(name, resolve));
+  let down = false, holdFresh = false;
+  const d = await draw({
+    "/api/agents": () => roster("shop", "other"),
+    "/api/agents/shop?c=1": () => down ? Response.json({ error: "down" }, { status: 500 }) : Response.json(views.shop),
+    "/api/agents/shop/stream?c=1": down503,
+    [SHOP + "active"]: () => holdFresh ? hold("fresh")() : page(14),
+    [SHOP + "needs&q=zz"]: hold("needs"),
+    [SHOP + "active&q=zz"]: hold("active"),
+    // The second agent's view never arrives.
+    "/api/agents/other": never,
+  });
+  try {
+    await d.until((frame) => frame.includes("DONE EARLIER · 14"));
+    await d.search(() => held.has("needs") && held.has("active"));
+    down = true;
+    await d.until((frame) => frame.includes("Can't reach"));
+    d.keys.pressKey(">");
+    d.keys.pressKey("<");
+    holdFresh = true;
+    down = false;
+    await d.until((frame) => frame.includes("DONE EARLIER") && !frame.includes("Can't reach"));
+    held.get("needs")!(page(5));
+    // The late reply has time to land; the fresh Active reply is still held.
+    await Bun.sleep(200);
+    expect(await d.until(() => true)).toContain("DONE EARLIER · search to find");
+    await d.until(() => held.has("fresh"));
+    held.get("fresh")!(page(14));
+    await d.until((frame) => frame.includes("DONE EARLIER · 14"));
+    expect(d.unexpected).toEqual([]);
+  } finally { d.stop(); }
+}, 30000);
+
+test("starter#356: a search is not sent for the agent that replaces the selected one", async () => {
+  let dropped = false;
+  const d = await draw({
+    "/api/agents": () => dropped ? roster("other") : roster("shop", "other"),
+    "/api/agents/shop?c=1": () => Response.json(views.shop),
+    "/api/agents/shop/stream?c=1": down503,
+    [SHOP + "active"]: () => page(14),
+    [SHOP + "needs&q=zz"]: () => page(14),
+    [SHOP + "active&q=zz"]: () => page(14),
+    "/api/agents/other": () => Response.json(views.other),
+    "/api/agents/other/stream": down503,
+    [OTHER + "active"]: () => page(14),
+  });
+  try {
+    await d.until((frame) => frame.includes("DONE EARLIER · 14"));
+    await d.search(() => d.asked.includes(SHOP + "needs&q=zz"));
+    dropped = true;
+    // Any Active request, with or without the search; the exact one is checked below.
+    await d.until(() => d.asked.some((path) => path.startsWith(OTHER + "active")));
+    await Bun.sleep(200);
+    expect(d.unexpected).toEqual([]);
+    expect(d.asked).toContain(OTHER + "active");
+  } finally { d.stop(); }
+}, 30000);

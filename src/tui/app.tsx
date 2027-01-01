@@ -479,14 +479,16 @@ export function App(p: AppProps) {
     if (folded) void loadList("done");
   }
   const searching = (text: string) => { setUi({ ...ui(), q: text }); clearTimeout(searchTimer); searchTimer = setTimeout(() => refresh(true), 250); };
-  // The list reloads when the pushed list revision moves, and starts over for another agent or generation.
+  // The list starts over for another agent or generation, with or without a view on screen. It reloads when that
+  // agent's pushed list revision moves; the view of the agent before it says nothing.
   let listFor = "", listRevision = -1;
   createEffect(() => {
-    const revision = view()?.conversations?.revision, entry = agent();
-    if (revision === undefined || !entry) return;
+    const shown = view(), entry = agent();
+    if (!entry) return;
     const key = `${entry.id}/${entry.generation}`;
     if (key !== listFor) { listFor = key; listRevision = -1; seq.needs++; seq.active++; seq.done++; setPages({}); setListError(""); }
-    if (revision === listRevision) return;
+    const revision = shown?.id === entry.id ? shown.conversations?.revision : undefined;
+    if (revision === undefined || revision === listRevision) return;
     listRevision = revision;
     untrack(() => {
       if (filtered()) void loadList("needs");
