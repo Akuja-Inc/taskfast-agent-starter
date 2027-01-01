@@ -446,6 +446,16 @@ const claim: Call = ["task_claim", { task_id: task }];
 const claimArgs = ["task", "claim", "--", task];
 
 describe("AGENTS.md Only a refusal is retried", () => {
+  it("gives no bond pending reads for error text without the settled code", async (test) => {
+    const uncoded: CliResult = { outcome: "failed", error: "validation: validation [bond_pending]: claim refused: bond_pending" };
+    const kit = await open(test, { now: () => new Date(fixedTime), spec: capped, replies: [[claimArgs, () => uncoded], getReply] });
+    kit.faux.setResponses([round(claim), ...repeat(10, detail), end()]);
+    await message(kit.agent);
+    await settle(kit.agent);
+    expect(kit.calls).toEqual([["me"], claimArgs, get, get, get, get]);
+    expect((await kit.agent.status()).actions[`claim:${task}`]).toMatchObject({ status: "failed", amount: 0 });
+  }, 15000);
+
   it("preserves the bond pending claim retry", async (test) => {
     let time = fixedTime, claims = 0;
     const token = "0x20c0000000000000000000000000000000000000";

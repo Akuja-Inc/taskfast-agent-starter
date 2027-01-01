@@ -18,6 +18,7 @@ export interface CliResult {
   data?: Json;
   error?: string;
   errorCode?: string;
+  serverCode?: string;
   retryAfterSeconds?: number;
   dryRun?: true;
   sampleIds?: string[];
@@ -100,7 +101,10 @@ export const signs = (args: string[]): boolean => SIGNING_COMMANDS.has(commandPa
 
 const SPENDS_BEFORE_REFUSAL = new Set(Object.values(TOOLS).flatMap((tool) => tool.kind === "money" && tool.spendAfterPreflight && tool.command ? [tool.command] : []));
 const refusalOutcome = (args: string[]): Outcome => SPENDS_BEFORE_REFUSAL.has(commandPath(args)) && !args.includes("--dry-run") ? "uncertain" : "failed";
-export const refusedBeforeRun = (args: string[], error: string): CliResult => ({ outcome: refusalOutcome(args), error });
+export const refusedBeforeRun = (args: string[], error: string): CliResult => {
+  const errorCode = /^(config|keystore|unavailable): /.exec(error)?.[1];
+  return { outcome: refusalOutcome(args), error, ...(errorCode ? { errorCode } : {}) };
+};
 
 // Runs one command with the agent's env before the subcommand, its own TaskFast
 // config, and a clean environment. Only signing commands receive the host's file
@@ -154,6 +158,8 @@ export function payoutData(task: string, data: CliResult["data"]): PayoutData | 
 type Envelope = { ok?: unknown; environment?: unknown; dry_run?: unknown; data?: Json; error?: { code?: unknown; message?: unknown; retry_after_seconds?: unknown; sample_ids?: unknown; partial?: { operation?: unknown; signed_tx_hash?: unknown } | null } };
 type Invocation = { env: Env; args: string[]; exitCode?: number };
 const redactClaimToken = (message: string) => message.replace(/claim_token=[^&\s"']+/g, "claim_token=***");
+const serverCodeOf = (code: unknown, message: string) => code === "validation" ? /^validation \[([a-z_]+)\]: /.exec(message)?.[1] : undefined;
+export const replyCodes = new WeakMap<object, string>();
 
 // Only refusal classes in the released CLI's CmdError::exit_code (cmd/mod.rs, exit.rs).
 const PAYOUT_REFUSAL_EXIT = new Map([
@@ -176,7 +182,9 @@ function verifyPayoutReply(envelope: Envelope | null, invocation: Invocation, fa
   if (exitCode !== undefined && envelope.ok === false && envelope.dry_run === false && envelope.data === undefined &&
       error?.partial === undefined && typeof error?.code === "string" && typeof error.message === "string" && PAYOUT_REFUSAL_EXIT.get(error.code) === exitCode) {
     const delay = error.retry_after_seconds;
-    return { outcome: "failed", errorCode: error.code, error: `${error.code}: ${redactClaimToken(error.message)}`,
+    const message = redactClaimToken(error.message);
+    const serverCode = serverCodeOf(error.code, message);
+    return { outcome: "failed", errorCode: error.code, ...(serverCode ? { serverCode } : {}), error: `${error.code}: ${message}`,
       ...(error.code === "rate_limited" && typeof delay === "number" && Number.isSafeInteger(delay) && delay >= 0 ? { retryAfterSeconds: delay } : {}) };
   }
   return uncertain;
@@ -211,7 +219,9 @@ export function cliOutcome(stdout: string, failure: string | undefined, stderr =
   const sampleNotSent = !refused && command === "bid create" && invocation?.args.some((arg) => arg.startsWith("--sample=")) && code !== null && CLI_CODES.has(code) && !text.includes("the bid may already exist");
   const notSent = approvalOnly || handInNotSent || sampleNotSent;
   const outcome: Outcome = notSent ? "failed" : refused ? refusalOutcome(invocation?.args ?? []) : "uncertain";
+  const serverCode = serverCodeOf(code, message);
+  const errorCode = code === "cancelled_refund_not_requested" ? code : undefined;
   // `review create` prints the server's 409 code only inside its message.
-  const reviewCooldown = code === "validation" && invocation !== undefined && commandPath(invocation.args) === TOOLS.review_create!.command && message.startsWith("validation [review_cooldown]: ");
-  return { outcome, error: signedTxHash ? `${text} (signed_tx_hash: ${signedTxHash})` : text, ...(signedTxHash ? { signedTxHash } : {}), ...(sentTx ? { sentTx } : {}), ...(sentStep ? { sentStep } : {}), ...(reverted ? { reverted } : {}), ...(noSend ? { noSend: true as const } : {}), ...(notSent ? { notSent: true as const } : {}), ...(reviewCooldown ? { reviewCooldown: true as const } : {}), ...(Array.isArray(ids) ? { sampleIds: ids.filter((id): id is string => typeof id === "string") } : {}) };
+  const reviewCooldown = serverCode === "review_cooldown" && invocation !== undefined && commandPath(invocation.args) === TOOLS.review_create!.command;
+  return { outcome, error: signedTxHash ? `${text} (signed_tx_hash: ${signedTxHash})` : text, ...(errorCode ? { errorCode } : {}), ...(serverCode ? { serverCode } : {}), ...(signedTxHash ? { signedTxHash } : {}), ...(sentTx ? { sentTx } : {}), ...(sentStep ? { sentStep } : {}), ...(reverted ? { reverted } : {}), ...(noSend ? { noSend: true as const } : {}), ...(notSent ? { notSent: true as const } : {}), ...(reviewCooldown ? { reviewCooldown: true as const } : {}), ...(Array.isArray(ids) ? { sampleIds: ids.filter((id): id is string => typeof id === "string") } : {}) };
 }
