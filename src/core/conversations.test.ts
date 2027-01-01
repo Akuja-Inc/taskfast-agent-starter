@@ -10,7 +10,7 @@ import { Events } from "./events.js";
 import { FROZEN, Operator } from "./operator.js";
 import { Policy, Route } from "./policy.js";
 import { openAgentStorage } from "./storage.js";
-import { EVENT_RETRY } from "./events.js";
+import { EVENT_RETRY, type EventWork } from "./events.js";
 import type { Limits } from "./types.js";
 
 // The conversation list, creation, needs and answers, against real SQLite and Pi stores.
@@ -919,4 +919,110 @@ it("conversations (gh#323): an answer to a question is refused when the chat is 
   expect((await agent.operator.state()).messages).toEqual([]);
   expect(await saidTo(agent, id)).not.toContain("The first one.");
   expect(calls).toEqual([["me"]]);
+}, 30_000);
+
+const indexOf = (agent: MarketplaceAgent) => agent.conversation.commit(async (tx) => JSON.parse(JSON.stringify(await tx.doc(Conversations))) as { open: Record<string, ConversationRow>; revision: number }, context);
+const editRow = (agent: MarketplaceAgent, id: number, change: (row: ConversationRow) => void) => agent.conversation.commit(async (tx) => { change((await tx.doc(Conversations)).open[String(id)]!); }, context);
+const doneIn = (agent: MarketplaceAgent, month: string) => agent.conversation.commit(async (tx) => JSON.parse(JSON.stringify((await tx.doc(Done, month, "")).items)) as unknown[], context);
+const abandonedEvent = (conversation: number): EventWork => ({ kind: "abandoned", attempt: EVENT_RETRY.retries, submission: 1 as never, event: { event_id: "x", event: "match_blocked" }, conversation: conversation as never });
+
+it("conversations (gh#361): an archived chat keeps its exact row with no reason, and a later buffered message does not hold it and is still sent", async (test) => {
+  const now = "2026-06-10T09:00:00.000Z";
+  const { agent, faux } = await kit(test, { now: () => new Date(now) });
+  faux.setResponses([fauxAssistantMessage("Hi.")]);
+  const { id } = await agent.conversations.create({ requestId: "sent", text: "Hello." });
+  await agent.waitForIdle();
+  await agent.operator.setPaused(true);
+  await agent.operator.message({ requestId: "second", text: "Second words.", conversation: id });
+  const before = await indexOf(agent);
+  expect(await agent.conversations.archive(id, { revision: before.revision - 1 })).toBe("changed");
+  expect(await agent.conversations.archive(id, { revision: before.revision })).toBe("done");
+  expect((await indexOf(agent)).revision).toBe(before.revision + 1);
+  expect(await doneIn(agent, "2026-06")).toEqual([{ id, kind: "operator", title: "Hello.", createdAt: now, doneAt: now }]);
+  faux.setResponses([fauxAssistantMessage("Second seen.")]);
+  await agent.operator.setPaused(false);
+  await agent.waitForIdle();
+  expect(await saidTo(agent, id)).toContain("Second words.");
+}, 30_000);
+
+it("conversations (gh#361): a finished event conversation leaves with no reason, and each of its blockers holds it", async (test) => {
+  const now = "2026-06-10T09:00:00.000Z";
+  const { agent, faux } = await kit(test, { now: () => new Date(now) });
+  faux.setResponses(Array.from({ length: 4 }, () => fauxAssistantMessage("Hi.")));
+  const ids: number[] = [];
+  for (const name of ["free", "first", "needs", "event"]) {
+    ids.push((await agent.conversations.create({ requestId: name, text: name })).id as number);
+    await agent.waitForIdle();
+  }
+  const [free, first, needs, event] = ids as [number, number, number, number];
+  let end!: () => void;
+  const running = new Promise<void>((resolve) => { end = resolve; });
+  faux.setResponses([async () => { await running; return fauxAssistantMessage("Done."); }]);
+  const live = (await agent.conversations.create({ requestId: "live", text: "live" })).id as number;
+  await vi.waitFor(async () => expect((await rowOf(agent, live))?.state).toBe("running"));
+  await agent.operator.setPaused(true);
+  await agent.conversation.commit(async (tx) => {
+    const index = await tx.doc(Conversations);
+    for (const id of [first, needs, event, live]) index.open[String(id)]!.kind = "event";
+    index.open[String(first)]!.first = { requestId: "f", text: "Held." };
+    index.open[String(needs)]!.needs = { kind: "refused", text: "Held.", at: now };
+    (await tx.doc(Events)).events["event:x"] = abandonedEvent(event);
+  }, context);
+  await agent.recover();
+  const { revision } = await indexOf(agent);
+  await editRow(agent, free, (row) => { row.kind = "event"; });
+  await agent.recover();
+  const open = Object.keys((await indexOf(agent)).open).map(Number);
+  expect(open.filter((id) => [...ids, live].includes(id))).toEqual([first, needs, event, live]);
+  expect((await indexOf(agent)).revision).toBe(revision + 1);
+  expect(await doneIn(agent, "2026-06")).toEqual([{ id: free, kind: "event", title: "free", createdAt: now, doneAt: now }]);
+  end();
+  await agent.waitForIdle();
+}, 30_000);
+
+it("conversations (gh#361): the day reset keeps its exact row and reason, and an abandoned event does not hold it", async (test) => {
+  const createdAt = "2026-06-10T09:00:00.000Z";
+  let now = createdAt;
+  const { agent, faux } = await kit(test, { now: () => new Date(now) });
+  const checkin = async () => { faux.setResponses([fauxAssistantMessage("Checked.")]); await agent.ping(); await agent.waitForIdle(); };
+  await checkin();
+  const old = (await agent.conversations.list()).find((row) => row.kind === "background")!;
+  await agent.conversation.commit(async (tx) => { (await tx.doc(Events)).events["event:x"] = abandonedEvent(old.id); }, context);
+  now = "2026-06-11T00:00:05.000Z";
+  await checkin();
+  expect(await rowOf(agent, old.id)).toBeUndefined();
+  expect(await doneIn(agent, "2026-06")).toEqual([{ id: old.id, kind: "background", title: "Background", createdAt, doneAt: now, reason: "reset at 00:00 UTC" }]);
+}, 30_000);
+
+it("conversations (gh#361): each waiting input alone holds the day reset, and a free Background conversation is reset", async (test) => {
+  const cases: [string, boolean, (row: ConversationRow, operator: ReturnType<typeof Operator.definition.initial>, id: number) => void][] = [
+    ["free", true, () => {}],
+    ["opening input", false, (row) => { row.first = { requestId: "held", text: "Held." }; }],
+    ["waiting run", false, (row) => { row.pendingRun = { class: "background", since: closedAt }; }],
+    ["promoted message", false, (_row, operator, id) => { operator.pendingSteers = { s: { submission: 1 as never, text: "Held.", conversation: id as never } }; }],
+  ];
+  for (const [name, resets, hold] of cases) {
+    const { agent, id, done, respond } = await pollingUnansweredBid(test);
+    const chat = (await agent.conversations.list()).find((row) => row.title === "Bid on it.")!.id as number;
+    expect(chat).not.toBe(id);
+    await agent.conversation.commit(async (tx) => {
+      const row = (await tx.doc(Conversations)).open[String(chat)]!;
+      row.kind = "background";
+      hold(row, await tx.doc(Operator), chat);
+    }, context);
+    respond();
+    await done;
+    await agent.conversation.commit(async (tx) => { delete (await tx.doc(Operator)).pendingSteers; }, context);
+    await agent.waitForIdle();
+    expect((await rowOf(agent, chat)) === undefined, name).toBe(resets);
+  }
+}, 60_000);
+
+it("conversations (gh#322): a note and a waiting run that do not move the bid's activity do not hold the 7-day close", async (test) => {
+  const { agent, id, done, respond } = await pollingUnansweredBid(test);
+  await editRow(agent, id, (row) => { row.needs = { kind: "refused", text: "Held.", at: closedAt }; row.pendingRun = { class: "job", since: closedAt }; });
+  respond();
+  await done;
+  await agent.waitForIdle();
+  expect(await agent.conversations.find(id as never)).toMatchObject({ state: "done", done: { reason: "no reply" } });
 }, 30_000);
