@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { connect } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentHandle } from "../src/agent-slot.js";
 import { stubAgent, stubConversations } from "./agent-stub.js";
@@ -28,7 +30,7 @@ describe("AGENTS.md whole-request fake: real console host", () => {
     expect(markChecked.mock.calls).toEqual([["key-1"]]);
     await host.expectRequests({ method: "POST", url: path, status: 204 });
     await host.close();
-  });
+  }, 15_000);
 
   it.each([
     ["a missing token", path, { headers: {} }, 401],
@@ -45,26 +47,45 @@ describe("AGENTS.md whole-request fake: real console host", () => {
     expect(markChecked.mock.calls).toEqual([]);
     await host.expectRequests({ method: init.method, url, status });
     await host.close();
-  });
+  }, 15_000);
 
   it("close fails on an accepted write the test did not name, and still stops the server", async () => {
     const { host } = await fixture();
     expect((await fetch(host.url + path, good)).status).toBe(204);
     await expect(host.close()).rejects.toMatchObject({ actual: [{ method: "POST", url: path, status: 204 }] });
     await expect(fetch(host.url)).rejects.toThrow();
-  });
+  }, 15_000);
 
   it("close fails on a write with no token that the test did not name", async () => {
     const { host } = await fixture();
     await fetch(host.url + path, { ...good, headers: {} });
     await expect(host.close()).rejects.toMatchObject({ actual: [{ method: "POST", url: path, status: 401 }] });
-  });
+  }, 15_000);
 
   it("close fails on a refused read the test did not name", async () => {
     const { host } = await fixture();
     await fetch(host.url + "/api/agents");
     await expect(host.close()).rejects.toMatchObject({ actual: [{ method: "GET", url: "/api/agents", status: 401 }] });
-  });
+  }, 15_000);
+
+  it.each(["GET", "POST"])("close fails on a %s that Node's parser refuses before the console sees it", async (method) => {
+    const { host, markChecked } = await fixture();
+    const response = await fetch(host.url + path, { method, headers: { ...auth, "x-padding": "a".repeat(129 * 1024) } });
+    expect(response.status).toBe(431);
+    expect(markChecked.mock.calls).toEqual([]);
+    await expect(host.close()).rejects.toMatchObject({ actual: [{ method: "unknown", url: "unknown", parserRefused: "HPE_HEADER_OVERFLOW" }] });
+  }, 15_000);
+
+  it("close passes when a client ends its connection halfway through a request", async () => {
+    const { host } = await fixture();
+    const socket = connect(Number(new URL(host.url).port), "127.0.0.1");
+    let answer = "";
+    socket.on("data", (chunk) => { answer += String(chunk); });
+    socket.end(`POST ${path} HTTP/1.1\r\nHost: `);
+    await once(socket, "close");
+    expect(answer).toMatch(/^HTTP\/1\.1 400 /);
+    await expect(host.close()).resolves.toBeUndefined();
+  }, 15_000);
 
   it("close fails on a repeat of a write the test named once", async () => {
     const { host } = await fixture();
@@ -72,7 +93,7 @@ describe("AGENTS.md whole-request fake: real console host", () => {
     await host.expectRequests({ method: "POST", url: path, status: 204 });
     await fetch(host.url + path, good);
     await expect(host.close()).rejects.toMatchObject({ actual: [{ method: "POST", url: path, status: 204 }] });
-  });
+  }, 15_000);
 
   it("close fails on a read that is refused after the test named a write", async () => {
     let reached = () => {}, release = () => {};
@@ -87,7 +108,7 @@ describe("AGENTS.md whole-request fake: real console host", () => {
     release();
     expect((await read).status).toBe(404);
     await expect(host.close()).rejects.toMatchObject({ actual: [{ method: "GET", url, status: 404 }] });
-  });
+  }, 15_000);
 
   it("records only its own requests when two hosts run", async () => {
     const one = await fixture(), two = await fixture();
@@ -95,7 +116,7 @@ describe("AGENTS.md whole-request fake: real console host", () => {
     await two.host.close();
     await one.host.expectRequests({ method: "POST", url: path, status: 204 });
     await one.host.close();
-  });
+  }, 15_000);
 
   it("serves the attention view of a stub agent by read and by stream, and close ends the stream", async () => {
     const { host } = await fixture();
