@@ -56,14 +56,15 @@ export function removeUnowned(folder: string, agentDir = folder): Error | undefi
 // the folder under examples/ that `spec` changes.
 export async function openAgentKit(context: TestContext, options: {
   dir?: string; faux?: ReturnType<typeof fauxProvider>; base?: string; spec?: Partial<AgentSpec>; replies?: Reply[];
-} & Pick<AgentOptions, "log" | "now" | "recoverEveryMs" | "startHeld" | "openStorage" | "unattended"> = {}) {
+  runtime?: Partial<Runtime>; bytesOnly?: boolean;
+} & Pick<AgentOptions, "log" | "now" | "recoverEveryMs" | "startHeld" | "openStorage" | "unattended" | "signal"> = {}) {
   for (const setting of ["repeats", "retry"] as const) {
     if (context.task[setting]) throw new Error(`openAgentKit refuses a test that sets \`${setting}\`.`);
   }
   // Refused: a late call from a test that timed out or whose body ended, as Vitest would never run its hook.
   if (context.signal.aborted || context.task.result?.state !== "run") throw new Error("openAgentKit refuses a test that has ended.");
-  const { faux = fauxProvider({ models: [{ id: "test" }] }), base = "brisk-poster", spec, replies, dir = mkdtempSync(join(tmpdir(), "agent-kit-")), ...rest } = options;
-  const runtime: Runtime = { env: "staging", configPath: join(dir, "config.json") };
+  const { faux = fauxProvider({ models: [{ id: "test" }] }), base = "brisk-poster", spec, replies, bytesOnly, dir = mkdtempSync(join(tmpdir(), "agent-kit-")), ...rest } = options;
+  const runtime: Runtime = { env: "staging", configPath: join(dir, "config.json"), ...options.runtime };
   const cli = strictCli(runtime, replies);
   // The teardown holds the promise, not the handle: a body can fail while the agent is still opening.
   let opening: Promise<MarketplaceAgent> | undefined;
@@ -80,7 +81,7 @@ export async function openAgentKit(context: TestContext, options: {
   const models = createModels();
   models.setProvider(faux.provider);
   opening = openMarketplaceAgent({
-    ...rest, storePath: join(dir, "state.sqlite"), runtime, models, command: cli.command,
+    ...rest, storePath: join(dir, "state.sqlite"), runtime, models, command: bytesOnly ? Object.assign(cli.command, { bytesOnly: true as const }) : cli.command,
     spec: { ...parseAgentSpec(example(base)), model: `faux:${faux.getModel().id}`, ...spec },
   });
   return { agent: await opening, dir, faux };
