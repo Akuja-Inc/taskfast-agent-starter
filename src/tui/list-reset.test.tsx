@@ -111,3 +111,97 @@ test("starter#356: a search is not sent for the agent that replaces the selected
     expect(d.asked).toContain(OTHER + "active");
   } finally { d.stop(); }
 }, 30000);
+
+const PAST_SEARCH_DELAY_MS = 400;
+
+async function reopening() {
+  let entry: Record<string, unknown> = { generation: 1, state: "ready" };
+  let gate: Promise<void> | undefined, from = 0, holding = false, revision = 1;
+  const held: (() => void)[] = [];
+  const shown = () => Response.json({ ...views.shop, conversations: { ...views.shop.conversations, revision } });
+  const d = await draw({
+    "/api/agents": async () => { await gate; return Response.json({ env: "local", agents: [{ id: "shop", ...entry }] }); },
+    "/api/agents/shop?c=1": () => holding ? new Promise<Response>((resolve) => held.push(() => resolve(shown()))) : shown(),
+    "/api/agents/shop/stream?c=1": down503,
+    [SHOP + "active"]: () => page(from ? 15 : 14),
+    [SHOP + "needs&q=z"]: () => page(15),
+    [SHOP + "active&q=z"]: () => page(15),
+  });
+  const active = () => d.asked.slice(from).filter((path) => path.startsWith(SHOP + "active"));
+  await d.until((frame) => frame.includes("DONE EARLIER · 14"));
+  expect(active()).toEqual([SHOP + "active"]);
+  return {
+    ...d, active,
+    async reopen(throughStarting: boolean, whileRosterHeld = async () => {}) {
+      let release = () => {};
+      const polls = () => d.asked.filter((path) => path === "/api/agents").length, seen = polls();
+      gate = new Promise((resolve) => { release = resolve; });
+      await d.until(() => polls() > seen);
+      await whileRosterHeld();
+      from = d.asked.length;
+      holding = true;
+      if (throughStarting) {
+        entry = { generation: 2, state: "starting", phase: "opening" };
+        release();
+        await d.until((frame) => frame.includes("Agent starting"));
+      }
+      entry = { generation: 2, state: "ready" };
+      release();
+      await d.until((frame) => frame.includes("Loading agent") && held.length > 0);
+      await Bun.sleep(PAST_SEARCH_DELAY_MS);
+    },
+    async show(next: number) {
+      revision = next;
+      holding = false;
+      for (const answer of held.splice(0)) answer();
+      await d.until((frame) => frame.includes("Conversations · n new"));
+      await Bun.sleep(200);
+      return d.until(() => true);
+    },
+  };
+}
+
+for (const [through, starting] of [["ready, starting, ready", true], ["ready, ready", false]] as const)
+  for (const [kind, revision] of [["the same", 1], ["another", 2]] as const)
+    test(`starter#381: ${through} with ${kind} list revision asks for the Active list once, after the fresh view`, async () => {
+      const d = await reopening();
+      try {
+        await d.reopen(starting);
+        expect(d.active()).toEqual([]);
+        const frame = await d.show(revision);
+        expect(d.active()).toEqual([SHOP + "active"]);
+        expect(frame).toContain("DONE EARLIER · 15");
+        expect(frame).not.toContain("Loading…");
+        expect(d.unexpected).toEqual([]);
+      } finally { d.stop(); }
+    }, 30000);
+
+test("starter#381: a search typed just before a reopening is asked once, after the fresh view", async () => {
+  const d = await reopening();
+  try {
+    await d.reopen(false, async () => {
+      d.keys.pressKey("/");
+      await Bun.sleep(50);
+      await d.until(() => true);
+      d.keys.pressKey("z");
+      await Bun.sleep(20);
+    });
+    expect(d.active()).toEqual([]);
+    await d.show(1);
+    expect(d.active()).toEqual([SHOP + "active&q=z"]);
+    expect(d.unexpected).toEqual([]);
+  } finally { d.stop(); }
+}, 30000);
+
+test("starter#381: a list revision pushed after a reopening asks for the Active list once more", async () => {
+  const d = await reopening();
+  try {
+    await d.reopen(true);
+    await d.show(1);
+    await d.show(2);
+    await d.until(() => d.active().length > 1);
+    await Bun.sleep(400);
+    expect(d.active()).toEqual([SHOP + "active", SHOP + "active"]);
+    expect(d.unexpected).toEqual([]);
+  } finally { d.stop(); }
+}, 30000);
