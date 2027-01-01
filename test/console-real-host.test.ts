@@ -97,6 +97,17 @@ describe("AGENTS.md whole-request fake: real console host", () => {
     await expect(host.close()).resolves.toBeUndefined();
   }, 15_000);
 
+  it("close fails on a request Node itself answers 400 because it names no Host", async () => {
+    const { host } = await fixture();
+    const reply = await new Promise<string>((resolve) => {
+      let text = "";
+      const socket = connect(Number(new URL(host.url).port), "127.0.0.1", () => socket.write("GET /api/agents HTTP/1.1\r\n\r\n"));
+      socket.on("data", (chunk) => { text += chunk; }).on("close", () => resolve(text));
+    });
+    expect(reply).toMatch(/^HTTP\/1\.1 400 /);
+    await expect(host.close()).rejects.toMatchObject({ actual: [{ method: "GET", url: "/api/agents", status: 400 }] });
+  }, 15_000);
+
   it("close fails on a repeat of a write the test named once", async () => {
     const { host } = await fixture();
     await fetch(host.url + path, good);
