@@ -28,7 +28,6 @@ export interface CliResult {
   reverted?: { tx: string; step: "request" | "execute" };
   notSent?: true;
   reviewCooldown?: true;
-  uploadIncomplete?: true;
 }
 
 // CLI error codes that mean the request was refused before it did anything.
@@ -95,16 +94,16 @@ export const commandPath = (args: string[]): string => {
 
 export const signs = (args: string[]): boolean => SIGNING_COMMANDS.has(commandPath(args));
 
+const SPENDS_BEFORE_REFUSAL = new Set(Object.values(TOOLS).flatMap((tool) => tool.kind === "money" && tool.spendAfterPreflight && tool.command ? [tool.command] : []));
+const refusalOutcome = (args: string[]): Outcome => SPENDS_BEFORE_REFUSAL.has(commandPath(args)) && !args.includes("--dry-run") ? "uncertain" : "failed";
+export const refusedBeforeRun = (args: string[], error: string): CliResult => ({ outcome: refusalOutcome(args), error });
+
 // Runs one command with the agent's env before the subcommand, its own TaskFast
 // config, and a clean environment. Only signing commands receive the host's file
 // path, as one option before the positional delimiter; no password is inherited.
 export const HAND_IN_TIMEOUT_MS = 600_000;
 const CHAIN_WAIT = new Set(["task cancel", "escrow refund"]);
 export const commandTimeout = (args: string[]): number => HAND_IN.has(commandPath(args)) || CHAIN_WAIT.has(commandPath(args)) || (commandPath(args) === "bid create" && args.some((arg) => arg.startsWith("--sample="))) ? HAND_IN_TIMEOUT_MS : 120_000;
-
-export const uploadNotSent = (args: string[], result: CliResult): boolean =>
-  result.outcome === "uncertain" && result.uploadIncomplete === true && (commandPath(args) === "task submit" || commandPath(args) === "task remedy") ||
-  result.outcome === "uncertain" && commandPath(args) === "bid create" && args.some((arg) => arg.startsWith("--sample=")) && /^[a-z_]+: /.test(result.error ?? "") && !(result.error ?? "").includes("the bid may already exist");
 
 export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], timeoutMs = commandTimeout(args)): Promise<CliResult> {
   const beforeOperands = (list: string[], option: string): string[] => {
@@ -116,18 +115,17 @@ export function runCli(rt: Runtime, args: string[], files: ResolvedFile[] = [], 
   if (rt.walletPasswordFile !== undefined) {
     let file: string;
     try { file = parseWalletPasswordFile(rt.walletPasswordFile); }
-    catch { return Promise.resolve({ outcome: "failed", error: "config: wallet password file must be an absolute path without NUL" }); }
+    catch { return Promise.resolve(refusedBeforeRun(args, "config: wallet password file must be an absolute path without NUL")); }
     if (signs(args)) commandArgs = beforeOperands(commandArgs, `--wallet-password-file=${file}`);
   }
   try { writeArtifactFiles(agentDirectory(rt), files); }
-  catch (error) { return Promise.resolve({ outcome: "failed", error: `could not write the artifact files: ${error instanceof Error ? error.message : String(error)}` }); }
+  catch (error) { return Promise.resolve(refusedBeforeRun(args, `could not write the artifact files: ${error instanceof Error ? error.message : String(error)}`)); }
   const env = rt.env;
   return new Promise((resolve) => {
     const child = execFile(taskfastBin(), ["--env", env, ...commandArgs], { env: cliEnv(rt), cwd: agentDirectory(rt), timeout: timeoutMs, maxBuffer: 8 << 20 }, (err, stdout, stderr) => {
       const code = err ? err.code : 0;
       const exitCode = typeof code === "number" && !child.killed && !err?.killed && !err?.signal ? code : undefined;
-      const result = cliOutcome(stdout, err?.message, stderr, { env, args: commandArgs, exitCode });
-      resolve(uploadNotSent(commandArgs, result) ? { ...result, notSent: true } : result);
+      resolve(cliOutcome(stdout, err?.message, stderr, { env, args: commandArgs, exitCode }));
     });
   });
 }
@@ -181,7 +179,7 @@ function verifyPayoutReply(envelope: Envelope | null, invocation: Invocation, fa
 }
 
 // One finished command's stdout as an outcome. `failure` is set when the process
-// did not exit 0 (or never ran); only a known refusal code becomes `failed`.
+// did not exit 0 (or never ran); only a known refusal or proof of no send becomes `failed`.
 export function cliOutcome(stdout: string, failure: string | undefined, stderr = "", invocation?: Invocation): CliResult {
   let envelope: Envelope | null = null;
   try { envelope = JSON.parse(stdout); } catch {}
@@ -193,8 +191,9 @@ export function cliOutcome(stdout: string, failure: string | undefined, stderr =
   // A partial that names money already on its way: a finalize refused after the escrow open landed is not a refusal.
   const feeSent = operation === "fee_transfer" || operation === "escrow_open";
   // `escrow sign` returns every approval error before it sends the open (escrow_v4.rs), so no deposit was sent.
-  const approvalOnly = operation === "token_approval" && invocation !== undefined && commandPath(invocation.args) === TOOLS.escrow_sign!.command;
-  const outcome: Outcome = code && REFUSED.has(code) && !feeSent ? "failed" : "uncertain";
+  const command = invocation && commandPath(invocation.args);
+  const approvalOnly = operation === "token_approval" && command === TOOLS.escrow_sign!.command;
+  const refused = code !== null && REFUSED.has(code) && !feeSent;
   const ids = envelope?.error?.sample_ids;
   const hash = envelope?.error?.partial?.signed_tx_hash;
   const sentTx = typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash) ? hash : undefined;
@@ -203,9 +202,12 @@ export function cliOutcome(stdout: string, failure: string | undefined, stderr =
   const reverted = revert ? { tx: revert[2]!, step: revert[1] === "refund" ? "request" as const : "execute" as const } : undefined;
   const noSend = code !== null && PLACED.has(code) && hash === undefined && !/reverted on-chain|UNCONFIRMED/.test(message);
   const sentStep = !sentTx ? undefined : operation === "refund" ? "request" as const : operation === "execute_refund" ? "execute" as const : undefined;
-  const uploadIncomplete = code === "upload_not_completed" && envelope?.error?.partial?.signed_tx_hash === undefined;
   const text = code ? `${code}: ${message}` : message;
+  const handInNotSent = code === "upload_not_completed" && hash === undefined && command !== undefined && HAND_IN.has(command);
+  const sampleNotSent = !refused && command === "bid create" && invocation?.args.some((arg) => arg.startsWith("--sample=")) && /^[a-z_]+: /.test(text) && !text.includes("the bid may already exist");
+  const notSent = approvalOnly || handInNotSent || sampleNotSent;
+  const outcome: Outcome = notSent ? "failed" : refused ? refusalOutcome(invocation?.args ?? []) : "uncertain";
   // `review create` prints the server's 409 code only inside its message.
   const reviewCooldown = code === "validation" && invocation !== undefined && commandPath(invocation.args) === TOOLS.review_create!.command && message.startsWith("validation [review_cooldown]: ");
-  return { outcome, error: signedTxHash ? `${text} (signed_tx_hash: ${signedTxHash})` : text, ...(signedTxHash ? { signedTxHash } : {}), ...(sentTx ? { sentTx } : {}), ...(sentStep ? { sentStep } : {}), ...(reverted ? { reverted } : {}), ...(noSend ? { noSend: true as const } : {}), ...(approvalOnly ? { notSent: true as const } : {}), ...(uploadIncomplete ? { uploadIncomplete: true as const } : {}), ...(reviewCooldown ? { reviewCooldown: true as const } : {}), ...(Array.isArray(ids) ? { sampleIds: ids.filter((id): id is string => typeof id === "string") } : {}) };
+  return { outcome, error: signedTxHash ? `${text} (signed_tx_hash: ${signedTxHash})` : text, ...(signedTxHash ? { signedTxHash } : {}), ...(sentTx ? { sentTx } : {}), ...(sentStep ? { sentStep } : {}), ...(reverted ? { reverted } : {}), ...(noSend ? { noSend: true as const } : {}), ...(notSent ? { notSent: true as const } : {}),...(reviewCooldown ? { reviewCooldown: true as const } : {}), ...(Array.isArray(ids) ? { sampleIds: ids.filter((id): id is string => typeof id === "string") } : {}) };
 }

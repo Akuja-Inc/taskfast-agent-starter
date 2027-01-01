@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync, truncate
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi, describe } from "vitest";
-import { HAND_IN_TIMEOUT_MS, commandTimeout, uploadNotSent, atLeast, cliOutcome, commandPath, exactCommand, parseTaskfastVersion, resolveTaskfastBin, runCli, signs, stageArtifacts, type Command } from "./cli.js";
+import { HAND_IN_TIMEOUT_MS, commandTimeout, atLeast, cliOutcome, commandPath, exactCommand, parseTaskfastVersion, resolveTaskfastBin, runCli, signs, stageArtifacts, type Command } from "./cli.js";
 import type { Command as PolicyCommand } from "./policy.js";
 import { SAMPLES } from "../../test/cli-parity.js";
 import { TOOLS } from "./tools.js";
@@ -404,13 +404,18 @@ it("gives a bid that uploads samples the upload timeout, and a text-only bid or 
 
 it("marks a failed sample upload as not sent only for a structured CLI error that does not say the bid may exist", () => {
   const bid = ["bid", "create", "--price=1.00", "--sample=a.png", "--", TASK];
-  const uncertain = (error: string) => ({ outcome: "uncertain" as const, error });
-  expect(uploadNotSent(bid, uncertain("network: sample upload did not finish before the ticket expired"))).toBe(true);
-  expect(uploadNotSent(bid, uncertain("network: boom; the bid may already exist: run `taskfast bid list`"))).toBe(false);
-  expect(uploadNotSent(bid, uncertain("Command failed: killed"))).toBe(false);
-  expect(uploadNotSent(["bid", "create", "--price=1.00", "--", TASK], uncertain("network: boom"))).toBe(false);
-  expect(uploadNotSent(["task", "claim", "--sample=a", "--", TASK], uncertain("network: boom"))).toBe(false);
-  expect(uploadNotSent(bid, { outcome: "ok" })).toBe(false);
+  const reply = (message: string, args = bid) => cliOutcome(JSON.stringify({ ok: false, error: { code: "network", message } }), "exit 6", "", { env: "local", args });
+  expect(reply("sample upload did not finish before the ticket expired")).toMatchObject({ outcome: "failed", notSent: true });
+  for (const held of [
+    reply("boom; the bid may already exist: run `taskfast bid list`"),
+    cliOutcome("", "Command failed: killed", "", { env: "local", args: bid }),
+    reply("boom", ["bid", "create", "--price=1.00", "--", TASK]),
+    reply("boom", ["task", "claim", "--sample=a", "--", TASK]),
+  ]) {
+    expect(held.outcome).toBe("uncertain");
+    expect(held).not.toHaveProperty("notSent");
+  }
+  expect(cliOutcome(JSON.stringify({ ok: true, data: null }), undefined, "", { env: "local", args: bid })).toEqual({ outcome: "ok", data: null });
 });
 
 it("escrow sign recovery (AGENTS.md, Only a refusal is retried): an approval partial is not sent, a finalize partial is uncertain, and other commands are unchanged", () => {
@@ -418,13 +423,22 @@ it("escrow sign recovery (AGENTS.md, Only a refusal is retried): an approval par
   const reply = (code: string, operation: string, args: string[]) => cliOutcome(JSON.stringify({ ok: false, environment: "local", dry_run: false, error: { code, message: "offline", partial: { operation, state: "open_not_sent", signed_tx_hash: hash } } }), "exit 1", "", { env: "local", args });
   const sign = ["escrow", "sign", "--", TASK];
   for (const code of ["server", "validation", "auth", "rate_limited"]) {
-    const refused = code === "server" ? "uncertain" : "failed";
-    expect(reply(code, "token_approval", sign)).toMatchObject({ outcome: refused, notSent: true });
+    expect(reply(code, "token_approval", sign)).toMatchObject({ outcome: "failed", notSent: true });
     const finalize = reply(code, "escrow_open", sign);
     expect(finalize.outcome).toBe("uncertain");
     expect(finalize).not.toHaveProperty("noSend");
     expect(finalize).not.toHaveProperty("notSent");
     expect(reply(code, "token_approval", ["bond", "post", "--", TASK])).not.toHaveProperty("notSent");
+  }
+});
+
+it("AGENTS.md, Only a refusal is retried: a bond post refusal is uncertain before and after the CLI runs, and its dry run and other money commands stay failed", async () => {
+  const runtime = { ...commandFixture(), walletPasswordFile: "relative.pw" };
+  const refusal = JSON.stringify({ ok: false, error: { code: "validation", message: "refused" } });
+  for (const [outcome, ...head] of [["uncertain", "bond", "post"], ["failed", "bond", "post", "--dry-run"], ["failed", "post", "--title=Guide"], ["failed", "escrow", "sign"]]) {
+    const args = [...head, "--", TASK];
+    expect(await runCli(runtime, args), head.join(" ")).toEqual({ outcome, error: "config: wallet password file must be an absolute path without NUL" });
+    expect(cliOutcome(refusal, "exit 7", "", { env: "local", args, exitCode: 7 }), head.join(" ")).toEqual({ outcome, error: "validation: refused", noSend: true });
   }
 });
 
