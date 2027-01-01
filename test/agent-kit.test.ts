@@ -1,8 +1,8 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { afterAll, describe, expect, it, onTestFinished, vi, type TestContext } from "vitest";
+import { afterAll, aroundEach, describe, expect, it, onTestFinished, vi, type TestContext } from "vitest";
 import { openAgentKit, strictCli, type Reply } from "./agent-kit.js";
 
 // Most cases open a real store, which is slow on a busy host.
@@ -12,6 +12,8 @@ const task = "11111111-1111-4111-8111-111111111111";
 const taskGet = ["task", "get", "--", task];
 const found: Reply = [taskGet, () => ({ outcome: "ok", data: { task: { id: task, status: "open" } } })];
 const runtime = { env: "staging", configPath: "/kit/config.json" } as const;
+const ended = "openAgentKit refuses a test that has ended.";
+const outcome = (opening: Promise<unknown>) => opening.then(() => "opened", (error: Error) => error.message);
 async function readTask(context: TestContext, replies?: Reply[]) {
   const kit = await openAgentKit(context, { replies });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_get", { task_id: task })], { stopReason: "toolUse" }), fauxAssistantMessage("Read.")]);
@@ -94,6 +96,7 @@ it("closes the agent and removes the folder after a body that passes", async (co
   let kit: Awaited<ReturnType<typeof openAgentKit>>;
   // Registered before the kit's teardown, so Vitest runs it after.
   onTestFinished(async () => {
+    await expect(openAgentKit(context)).rejects.toThrow(ended);
     expect(existsSync(kit.dir)).toBe(false);
     await expect(kit.agent.closed).resolves.toEqual({ kind: "closed" });
   });
@@ -149,9 +152,6 @@ it("reopens the same store from the folder of an earlier kit", async (context) =
   expect((await second.agent.operator.state()).orders).toEqual(["Keep bids low."]);
 });
 
-const ended = "openAgentKit refuses a test that has ended.";
-const outcome = (opening: Promise<unknown>) => opening.then(() => "opened", (error: Error) => error.message);
-
 // Each group has an `afterAll` for its check, so it also runs when one case is selected alone with `-t`.
 describe("a timed-out case that resumes during the next case", () => {
   let atAbort: Promise<string> | undefined;
@@ -183,6 +183,27 @@ describe("a branch that is still running after its case ended", () => {
   it.fails("fails while the branch waits", async (context) => {
     late = new Promise<void>((resolve) => setTimeout(resolve, 50)).then(() => outcome(openAgentKit(context)));
     throw new Error("the body throws");
+  });
+});
+
+describe("a branch that resumes after the finish hooks", () => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let late: Promise<string> | undefined;
+  aroundEach(async (runTest) => {
+    await runTest();
+    // A kit makes its folder, and the store in it, under TMPDIR.
+    const temp = mkdtempSync(join(tmpdir(), "kit-late-refusal-"));
+    vi.stubEnv("TMPDIR", temp);
+    release();
+    const result = await late;
+    vi.unstubAllEnvs();
+    expect([result, readdirSync(temp)]).toEqual([ended, []]);
+    rmdirSync(temp);
+  });
+  it("is refused before it makes a folder or a store", (context) => {
+    late = held.then(() => outcome(openAgentKit(context)));
+    expect(context.task.result?.state).toBe("run");
   });
 });
 

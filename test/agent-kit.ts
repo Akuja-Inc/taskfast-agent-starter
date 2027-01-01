@@ -34,8 +34,9 @@ export function strictCli(runtime: Runtime, replies: Reply[] = []) {
 export async function openAgentKit(context: TestContext, options: {
   dir?: string; faux?: ReturnType<typeof fauxProvider>; spec?: Partial<AgentSpec>; replies?: Reply[];
 } & Pick<AgentOptions, "log" | "recoverEveryMs"> = {}) {
-  // A test that timed out or ended can still have code running. Vitest would keep its hook and never run it.
-  if (context.signal.aborted || context.task.result?.duration !== undefined) throw new Error("openAgentKit refuses a test that has ended.");
+  // Refused: a late call from a test that timed out or whose body ended, as Vitest would never run its hook. Vitest
+  // does not set `state` back to `run` for a repeat, so a repeat after the first is refused too.
+  if (context.signal.aborted || context.task.result?.state !== "run") throw new Error("openAgentKit refuses a test that has ended.");
   const { faux = fauxProvider({ models: [{ id: "test" }] }), spec, replies, dir = mkdtempSync(join(tmpdir(), "agent-kit-")), ...rest } = options;
   const runtime: Runtime = { env: "staging", configPath: join(dir, "config.json") };
   const cli = strictCli(runtime, replies);
