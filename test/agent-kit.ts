@@ -22,7 +22,8 @@ const me: Reply = [["me"], () => ({ outcome: "ok", data: { profile: { id: "33333
 export function strictCli(runtime: Runtime, replies: Reply[] = []) {
   const unexpected: unknown[] = [];
   const command: Command = async (rt, args, files) => {
-    const reply = [...replies, me].find(([argv, , sent]) => isDeepStrictEqual([rt, args, files], [runtime, argv, sent]));
+    const answers = replies.some(([argv]) => isDeepStrictEqual(argv, ["me"])) ? replies : [...replies, me];
+    const reply = answers.find(([argv, , sent]) => isDeepStrictEqual([rt, args, files], [runtime, argv, sent]));
     if (reply) return reply[1]();
     unexpected.push({ runtime: rt, args, files: files?.map((file) => file.path) });
     return { outcome: "failed", error: "unexpected CLI request" };
