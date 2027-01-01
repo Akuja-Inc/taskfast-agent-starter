@@ -13,7 +13,7 @@ import { startListener } from "../src/core/listener.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import type { MarketEvent, Runtime } from "../src/core/types.js";
 import { runAgents } from "../src/run.js";
-import { strictCli, type Reply } from "./agent-kit.js";
+import { cleanThenCheck, strictCli, type Reply } from "./agent-kit.js";
 import { failingStorage } from "./failing-storage.js";
 import { example } from "./example.js";
 
@@ -26,7 +26,7 @@ const listeners: { close(): Promise<void> }[] = [];
 const runs: Promise<unknown>[] = [];
 const gates: { resolve(): void }[] = [];
 const originalBin = process.env.TASKFAST_BIN;
-afterEach(async () => {
+afterEach(() => cleanThenCheck(async () => {
   await Promise.allSettled(listeners.splice(0).map((listener) => listener.close()));
   stops.splice(0).forEach((stop) => stop.abort());
   gates.splice(0).forEach((gate) => gate.resolve());
@@ -35,9 +35,7 @@ afterEach(async () => {
   if (originalBin === undefined) delete process.env.TASKFAST_BIN;
   else process.env.TASKFAST_BIN = originalBin;
   dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
-  const unexpected = fakes.splice(0).flat();
-  if (unexpected.length) throw new Error(`unexpected CLI requests: ${JSON.stringify(unexpected)}`);
-});
+}, () => fakes.splice(0).flat()));
 function listen(options: Parameters<typeof startListener>[0]) {
   const listener = startListener(options);
   listeners.push(listener);
