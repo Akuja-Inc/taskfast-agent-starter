@@ -1,13 +1,22 @@
 // The terminal UI against a throwaway host (test/fixtures/tui-host.mjs: temporary agent
 // folders, real stores, scripted model, fake CLI). Run with `bun run tui:test`.
 import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
+import type { AgentHandle } from "../agent-slot.js";
 import type { AgentRosterEntry } from "../console-lifecycle.js";
+import type { MessageBody } from "../console-protocol.js";
 import type { ConsoleView } from "../console.js";
 import { spawn } from "node:child_process";
 import { connect } from "node:net";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { testRender } from "@opentui/solid";
-import { stubAgent } from "../../test/agent-stub.js";
+import { stubAgent, stubConversations } from "../../test/agent-stub.js";
 import { realConsoleWith, token as stubToken } from "../../test/console-real-host.js";
+import { example } from "../../test/example.js";
+import { NoConversation, type ListRow, type Selected } from "../core/conversations.js";
+import type { Action } from "../core/money.js";
+import { initialOperator, MESSAGE_PREFIX } from "../core/operator.js";
+import { parseAgentSpec } from "../core/spec.js";
+import type { AgentSpec } from "../core/types.js";
 import { App } from "./app.js";
 
 const ROOT = new URL("../../", import.meta.url);
@@ -77,31 +86,58 @@ async function openRoot(d: { until: (seen: (frame: string) => boolean) => Promis
   return d.until((frame) => frame.includes("┌─ Earlier conversation"));
 }
 
-const STUB_SPEC = { role: "poster" as const, model: "faux:test", instructions: "You are Demo.", dials: { competence: 0.9, diligence: 0.9, priceSensitivity: 0.5, temperament: "patient" as const } };
+const STUB_SPEC: AgentSpec = { role: "poster", model: "faux:test", instructions: "You are Demo.", dials: { competence: 0.9, diligence: 0.9, priceSensitivity: 0.5, temperament: "patient" } };
+const SHOP_SPEC = parseAgentSpec(example("brisk-poster"));
+const SAVE = { method: "PUT", url: "/api/agents/shop/spec" };
 const READY: AgentRosterEntry = { id: "shop", role: "poster", generation: 1, state: "ready" };
 const INVALID = { id: "shop", role: "poster", state: "ready" } as AgentRosterEntry;
 const MESSAGES = { method: "POST", url: "/api/agents/shop/messages", status: 204 };
 const messaged = (text: string, steer?: true) => ({ requestId: expect.any(String), text, conversation: ROOT_CONVERSATION, ...(steer ? { steer } : {}) });
 const closing: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of closing.splice(0)) await close().catch(() => {}); });
-async function messageHost() {
-  const agent = stubAgent(), sent: unknown[] = [];
-  const state = { roster: [READY], held: Promise.resolve() };
+async function messageHost(spec = STUB_SPEC, over: Partial<AgentHandle> = {}) {
+  const agent = stubAgent({ transcript: async () => [{ role: "user", content: "A new bid arrived.", timestamp: 1 }], ...over }), sent: MessageBody[] = [], saved: AgentSpec[] = [], holds: (() => void)[] = [], listeners = new Set<() => void>();
+  const state = { roster: [READY], spec, held: Promise.resolve(), queued: [] as Awaited<ReturnType<AgentHandle["operator"]["queued"]>>, operator: initialOperator() };
   const entry = (id: string) => ({
-    id, spec: STUB_SPEC,
+    id, get spec() { return state.spec; },
+    saveSpec: async (next: AgentSpec) => { saved.push(next); await state.held; },
     agent: {
       ...agent,
-      transcript: async () => [{ role: "user" as const, content: "A new bid arrived.", timestamp: 1 }],
-      operator: { ...agent.operator, message: async (input: unknown) => { sent.push(input); await state.held; } },
+      changes: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      operator: {
+        ...agent.operator,
+        state: async () => state.operator,
+        queued: async () => state.queued,
+        withdraw: async (requestId: string) => {
+          const kept = state.queued.filter((row) => row.requestId !== requestId), found = kept.length < state.queued.length;
+          state.queued = kept;
+          return found ? "withdrawn" as const : "not_found" as const;
+        },
+        message: async (input: MessageBody) => { sent.push(input); await state.held; },
+      },
     },
   });
   const reads = new Set(["/api/agents", ...["", "/stream"].map((path) => `/api/agents/shop${path}?c=1`), "/api/agents/shop/conversations?section=active"]);
   const host = await realConsoleWith({ reads, roster: () => state.roster }, entry("shop"), entry("other"));
-  closing.push(host.close);
+  const close = () => { for (const release of holds) release(); return host.close(); };
+  closing.push(close);
   return {
-    ...host, state, sent, reads,
-    hold() { let release = () => {}; state.held = new Promise<void>((resolve) => { release = resolve; }); return release; },
+    ...host, close, state, sent, saved, reads,
+    changed() { for (const listener of listeners) listener(); },
+    hold(refusal?: Error) {
+      let release = () => {};
+      state.held = new Promise<void>((resolve, reject) => { release = () => refusal ? reject(refusal) : resolve(); });
+      state.held.catch(() => {});
+      holds.push(release);
+      return release;
+    },
   };
+}
+async function reopen(host: Awaited<ReturnType<typeof messageHost>>, until: Awaited<ReturnType<typeof draw>>["until"], change: () => void) {
+  host.state.roster = [{ ...READY, generation: 2, role: "worker" }];
+  await until((frame) => frame.includes("shop (worker)"));
+  change();
+  host.changed();
 }
 
 test("keeps startup independent, switches without a view, and ignores a late view from another generation", async () => {
@@ -757,41 +793,38 @@ test("a draft dropped while the agent starts gets a discard notice", async () =>
   } finally { setup.renderer.destroy(); }
   await host.close();
 }, 30_000);
-test.each([[204, "Follow-up queued"], [400, "Reason from the host."]])("a message answered %i after the list turned invalid still shows its result", async (status, shown) => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  let roster: unknown = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] }, release = () => {};
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  const posts: string[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method !== "GET") { posts.push(path); await held; return status === 204 ? new Response(null, { status }) : Response.json({ error: "Reason from the host." }, { status }); }
-    if (path === "/api/agents") return Response.json(roster);
-    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
-    return Response.json(base);
-  } });
-  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+test.each([[204, "Follow-up queued", undefined], [400, "no conversation 1", new NoConversation(ROOT_CONVERSATION as never)]] as const)("a message answered %i after the list turned invalid still shows its result", async (status, shown, refusal) => {
+  const host = await messageHost();
+  const release = host.hold(refusal);
+  const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline") && frame.includes("A new bid arrived"));
     keys.pressKey("m");
     await until((frame) => frame.includes("Your message to the agent"));
     await keys.typeText("Already queued text");
     keys.pressEnter();
-    await until(() => posts.length === 1);
-    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    await until(() => host.sent.length === 1);
+    host.state.roster = [INVALID];
     await until((frame) => frame.includes("Invalid agent"));
     release();
     await until((frame) => frame.includes(shown));
-  } finally { release(); setup.renderer.destroy(); server.stop(true); }
+    expect(host.sent).toEqual([messaged("Already queued text")]);
+    await host.expectRequests({ ...MESSAGES, status });
+  } finally { release(); setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 test("an invalid list at first launch does not claim a draft was discarded", async () => {
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] }); } });
-  const { setup, until } = await draw(130, 40, server.url.origin);
+  const host = await messageHost();
+  host.state.roster = [INVALID];
+  const { setup, until } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Invalid agent"));
     await Bun.sleep(300);
     await setup.renderOnce();
     expect(setup.captureCharFrame()).not.toContain("Unsaved changes were discarded");
-  } finally { setup.renderer.destroy(); server.stop(true); }
+    await host.expectRequests();
+  } finally { setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 test("the discard notice survives the next valid list", async () => {
   const host = await messageHost();
@@ -815,63 +848,46 @@ test("the discard notice survives the next valid list", async () => {
   await host.close();
 }, 30_000);
 test("a refusal of an earlier message shows with its own label while a newer one is pending", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const gates: (() => void)[] = [];
-  const posts: string[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method !== "GET") {
-      const index = posts.push(path) - 1;
-      await new Promise<void>((resolve) => { gates[index] = resolve; });
-      return index === 0 ? Response.json({ error: "Old refusal." }, { status: 400 }) : new Response(null, { status: 204 });
-    }
-    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
-    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
-    return Response.json(base);
-  } });
-  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  const host = await messageHost();
+  const refuseFirst = host.hold(new Error("Old refusal."));
+  const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline") && frame.includes("A new bid arrived"));
     keys.pressKey("m");
     await until((frame) => frame.includes("Your message to the agent"));
     await keys.typeText("Alpha text");
     keys.pressEnter();
-    await until(() => posts.length === 1);
+    await until(() => host.sent.length === 1);
+    const acceptSecond = host.hold();
     keys.pressKey("a", { ctrl: true });
     keys.pressKey("k", { ctrl: true });
     await keys.typeText("Bravo text");
     keys.pressEnter();
-    await until(() => posts.length === 2);
-    gates[0]();
+    await until(() => host.sent.length === 2);
+    refuseFirst();
     await until((frame) => frame.includes("Old refusal."));
     expect(setup.captureCharFrame()).toContain("Alpha text");
-    gates[1]();
+    acceptSecond();
     await until((frame) => frame.includes("Follow-up queued") && frame.includes("Bravo text"));
-  } finally { gates.forEach((gate) => gate()); setup.renderer.destroy(); server.stop(true); }
+    expect(host.sent).toEqual([messaged("Alpha text"), messaged("Bravo text")]);
+    await host.expectRequests({ ...MESSAGES, status: 500 }, MESSAGES);
+  } finally { refuseFirst(); setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 test("a refusal that arrives after switching away and back does not replace a newer confirmation", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const gates: (() => void)[] = [];
-  const posts: string[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method !== "GET") {
-      const index = posts.push(path) - 1;
-      await new Promise<void>((resolve) => { gates[index] = resolve; });
-      return index === 0 ? Response.json({ error: "Old refusal." }, { status: 400 }) : new Response(null, { status: 204 });
-    }
-    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }, { id: "other", role: "poster", generation: 1, state: "ready" }] });
-    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
-    return Response.json(base);
-  } });
-  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  const host = await messageHost();
+  host.state.roster = [READY, { ...READY, id: "other" }];
+  for (const path of ["", "/stream", "/conversations?section=active"]) host.reads.add(`/api/agents/other${path}`);
+  const refuseFirst = host.hold(new Error("Old refusal."));
+  const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline") && frame.includes("A new bid arrived"));
     keys.pressKey("m");
     await until((frame) => frame.includes("Your message to the agent"));
     await keys.typeText("Same prefix one");
     keys.pressEnter();
-    await until(() => posts.length === 1);
+    await until(() => host.sent.length === 1);
+    const acceptSecond = host.hold();
     keys.pressEscape();
     await until(() => setup.renderer.currentFocusedEditor === null);
     keys.pressKey(">");
@@ -884,58 +900,51 @@ test("a refusal that arrives after switching away and back does not replace a ne
     keys.pressKey("k", { ctrl: true });
     await keys.typeText("Same prefix two");
     keys.pressEnter();
-    await until(() => posts.length === 2);
-    gates[1]();
+    await until(() => host.sent.length === 2);
+    acceptSecond();
     await until((frame) => frame.includes("Follow-up queued"));
-    gates[0]();
+    refuseFirst();
     await Bun.sleep(500);
     await setup.renderOnce();
     expect(setup.captureCharFrame()).toContain("Follow-up queued");
     expect(setup.captureCharFrame()).not.toContain("Old refusal.");
-  } finally { gates.forEach((gate) => gate()); setup.renderer.destroy(); server.stop(true); }
+    expect(host.sent).toEqual([messaged("Same prefix one"), messaged("Same prefix two")]);
+    await host.expectRequests({ ...MESSAGES, status: 500 }, MESSAGES);
+  } finally { refuseFirst(); setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 test("a refusal of an earlier send stays visible and distinct beside a newer confirmation with the same prefix", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };
-  let roster: unknown = good;
-  const gates: (() => void)[] = [];
-  const posts: string[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method !== "GET") {
-      const index = posts.push(path) - 1;
-      await new Promise<void>((resolve) => { gates[index] = resolve; });
-      return index === 0 ? Response.json({ error: "Old refusal." }, { status: 400 }) : new Response(null, { status: 204 });
-    }
-    if (path === "/api/agents") return Response.json(roster);
-    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
-    return Response.json(base);
-  } });
-  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  const host = await messageHost();
+  const refuseFirst = host.hold(new Error("Old refusal."));
+  const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline"));
     keys.pressKey("m");
     await until((frame) => frame.includes("Your message to the agent"));
     await keys.typeText("Use version A only");
     keys.pressEnter();
-    await until(() => posts.length === 1);
-    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    await until(() => host.sent.length === 1);
+    const acceptSecond = host.hold();
+    host.state.roster = [INVALID];
     await until((frame) => frame.includes("Invalid agent"));
-    roster = good;
+    host.state.roster = [READY];
     await until((frame) => !frame.includes("Invalid agent") && frame.includes("Timeline") && frame.includes("running"));
     keys.pressKey("m");
     await until(() => setup.renderer.currentFocusedEditor !== null);
     await keys.typeText("Use version B only");
     keys.pressEnter();
-    await until(() => posts.length === 2);
-    gates[1]();
+    await until(() => host.sent.length === 2);
+    acceptSecond();
     await until((frame) => frame.includes("Follow-up queued"));
-    gates[0]();
+    refuseFirst();
     await until((frame) => frame.includes("Old refusal."));
     const frame = setup.captureCharFrame().replace(/\s+/g, " ");
     expect(frame).toContain("Follow-up queued for #2 \"Use version …\"");
     expect(frame).toContain("#1 \"Use version …\": Old refusal.");
-  } finally { gates.forEach((gate) => gate()); setup.renderer.destroy(); server.stop(true); }
+    expect(host.sent).toEqual([messaged("Use version A only"), messaged("Use version B only")]);
+    await host.expectRequests({ ...MESSAGES, status: 500 }, MESSAGES);
+  } finally { refuseFirst(); setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 test("a send result that arrived while the list was invalid does not appear under another agent after recovery", async () => {
   const host = await messageHost();
@@ -1036,33 +1045,21 @@ test("at 80 columns the discard warning and a full send result are both readable
 }, 30_000);
 const stream = () => new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
 for (const status of [204, 500]) test(`a send reply (${status}) that arrives after its message was withdrawn leaves Message withdrawn`, async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };
-  let roster: unknown = good, queued: ConsoleView["queuedMessages"] = [];
-  const ids: string[] = [];
-  let release = () => {};
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method === "POST" && path.endsWith("/messages")) { const body = await req.json() as { requestId: string; text: string }; ids.push(body.requestId); queued = [{ requestId: body.requestId, text: body.text, mode: "followUp" }]; await held; return new Response(status === 204 ? null : JSON.stringify({ error: "Could not queue." }), { status }); }
-    if (req.method === "DELETE") { queued = []; return new Response(null, { status: 204 }); }
-    if (req.method !== "GET") return new Response(null, { status: 204 });
-    if (path === "/api/agents") return Response.json(roster);
-    if (path.endsWith("/stream")) return stream();
-    return Response.json({ ...base, queuedMessages: queued });
-  } });
-  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  const host = await messageHost();
+  const release = host.hold(status === 500 ? new Error("Could not queue.") : undefined);
+  const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline"));
     keys.pressKey("m");
     await until((frame) => frame.includes("Your message to the agent"));
     await keys.typeText("Withdraw me");
     keys.pressEnter();
-    await until(() => queued.length === 1);
+    await until(() => host.sent.length === 1);
+    host.state.queued = [{ requestId: host.sent[0].requestId, text: "Withdraw me", mode: "followUp" }];
     keys.pressEscape();
-    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    host.state.roster = [INVALID];
     await until((frame) => frame.includes("Invalid agent"));
-    roster = good;
+    host.state.roster = [READY];
     await until((frame) => !frame.includes("Invalid agent") && frame.includes("Earlier conversation"));
     keys.pressKey("i"); // Recovery starts the UI over with the agent panel closed.
     await until((frame) => frame.includes("Withdraw me"));
@@ -1080,23 +1077,17 @@ for (const status of [204, 500]) test(`a send reply (${status}) that arrives aft
     await until(() => setup.renderer.currentFocusedEditor !== null);
     await keys.typeText("Withdraw me");
     keys.pressEnter();
-    await until(() => ids.length === 2);
-    expect(ids[1]).not.toBe(ids[0]);
-  } finally { release(); setup.renderer.destroy(); server.stop(true); }
+    await until(() => host.sent.length === 2);
+    expect(host.sent[1].requestId).not.toBe(host.sent[0].requestId);
+    expect(host.sent).toEqual([messaged("Withdraw me"), messaged("Withdraw me")]);
+    await host.expectRequests({ ...MESSAGES, status }, { ...MESSAGES, method: "DELETE", url: `${MESSAGES.url}/${host.sent[0].requestId}` }, { ...MESSAGES, status });
+  } finally { release(); setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 test("at 80x24, paused and frozen, the discard warning, the wrapped send result and the key hints use separate rows", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const view = { ...base, operator: { ...base.operator, paused: true, frozen: true } };
-  const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };
-  let roster: unknown = good;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method !== "GET") return new Response(null, { status: 204 });
-    if (path === "/api/agents") return Response.json(roster);
-    if (path.endsWith("/stream")) return stream();
-    return Response.json(view);
-  } });
-  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  const host = await messageHost();
+  host.state.operator = { ...host.state.operator, paused: true, frozen: true };
+  const { setup, until, keys } = await draw(80, 24, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline") && frame.includes("SPENDING FROZEN"));
     keys.pressKey("m");
@@ -1104,9 +1095,9 @@ test("at 80x24, paused and frozen, the discard warning, the wrapped send result 
     await keys.typeText("Keep this draft.");
     keys.pressEscape();
     await until(() => setup.renderer.currentFocusedEditor === null);
-    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    host.state.roster = [INVALID];
     await until((frame) => frame.includes("Invalid agent"));
-    roster = good;
+    host.state.roster = [READY];
     await until((frame) => !frame.includes("Invalid agent") && frame.includes("Timeline"));
     keys.pressKey("m");
     await until((frame) => frame.includes("Your message to the agent"));
@@ -1120,28 +1111,15 @@ test("at 80x24, paused and frozen, the discard warning, the wrapped send result 
     expect(frame).toContain("Unsaved changes were discarded");
     expect(frame).toContain("Steer queued for #1 \"Check the bi…\"; read after the current tool round, or on resume.");
     expect(frame).toContain("i list/agent");
-  } finally { setup.renderer.destroy(); server.stop(true); }
+    expect(host.sent).toEqual([messaged("Check the bids please", true)]);
+    await host.expectRequests(MESSAGES);
+  } finally { setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 test("a later send of the same text shows its own error after the earlier message was withdrawn", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const roster = (generation: number) => ({ env: "local", agents: [{ id: "shop", role: "poster", generation, state: "ready" }] });
-  let generation = 1, queued: ConsoleView["queuedMessages"] = [];
-  const ids: string[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method === "POST" && path.endsWith("/messages")) {
-      const body = await req.json() as { requestId: string; text: string };
-      ids.push(body.requestId);
-      if (ids.length === 1) queued = [{ requestId: body.requestId, text: body.text, mode: "followUp" }];
-      return new Response(JSON.stringify({ error: ids.length === 1 ? "Reply lost." : "Still disconnected." }), { status: 500 });
-    }
-    if (req.method === "DELETE") { queued = []; return new Response(null, { status: 204 }); }
-    if (req.method !== "GET") return new Response(null, { status: 204 });
-    if (path === "/api/agents") return Response.json(roster(generation));
-    if (path.endsWith("/stream")) return stream();
-    return Response.json({ ...base, queuedMessages: queued });
-  } });
-  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  const host = await messageHost();
+  host.hold(new Error("Reply lost."))();
+  const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline"));
     keys.pressKey("i"); // The agent panel (queue, readiness, tasks) is behind i.
@@ -1150,7 +1128,8 @@ test("a later send of the same text shows its own error after the earlier messag
     await keys.typeText("Same text");
     keys.pressEnter();
     await until((frame) => frame.includes("Reply lost."));
-    generation = 2;
+    host.hold(new Error("Still disconnected."))();
+    await reopen(host, until, () => { host.state.queued = [{ requestId: host.sent[0].requestId, text: "Same text", mode: "followUp" }]; });
     await until((frame) => frame.includes("Queued messages · 1"));
     for (let i = 0; i < 4 && !setup.captureCharFrame().includes("▶ Follow-up"); i++) { keys.pressTab(); await setup.renderOnce(); }
     keys.pressKey("w");
@@ -1158,12 +1137,15 @@ test("a later send of the same text shows its own error after the earlier messag
     keys.pressKey("m");
     await until(() => setup.renderer.currentFocusedEditor !== null);
     keys.pressEnter();
-    await until(() => ids.length === 2);
+    await until(() => host.sent.length === 2);
     await Bun.sleep(300);
     await setup.renderOnce();
-    expect(ids[1]).not.toBe(ids[0]);
+    expect(host.sent[1].requestId).not.toBe(host.sent[0].requestId);
     expect(setup.captureCharFrame()).toContain("Still disconnected.");
-  } finally { setup.renderer.destroy(); server.stop(true); }
+    expect(host.sent).toEqual([messaged("Same text"), messaged("Same text")]);
+    await host.expectRequests({ ...MESSAGES, status: 500 }, { ...MESSAGES, method: "DELETE", url: `${MESSAGES.url}/${host.sent[0].requestId}` }, { ...MESSAGES, status: 500 });
+  } finally { setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 test("at 80x24, paused and frozen, Settings keeps its key hints and send result with five orders", async () => {
   const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
@@ -1346,16 +1328,8 @@ test("at 80x24 an unchanged live view leaves a mouse scroll up to the first orde
   } finally { setup.renderer.destroy(); host.server.stop(true); }
 }, 30_000);
 test("on Settings at 80 columns a long notice wraps on its own row and the key hints stay", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method === "PUT") return Response.json({ error: "Temperament must be one of: brisk, careful, relaxed, thorough, anxious, bold, patient, curious." }, { status: 400 });
-    if (req.method !== "GET") return new Response(null, { status: 204 });
-    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
-    if (path.endsWith("/stream")) return stream();
-    return Response.json(base);
-  } });
-  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  const host = await messageHost(SHOP_SPEC);
+  const { setup, until, keys } = await draw(80, 24, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline"));
     keys.pressKey("2");
@@ -1373,9 +1347,12 @@ test("on Settings at 80 columns a long notice wraps on its own row and the key h
     await Bun.sleep(300);
     await setup.renderOnce();
     const frame = setup.captureCharFrame();
-    expect(frame.replace(/\s+/g, " ")).toContain("careful, relaxed, thorough, anxious, bold, patient, curious.");
+    expect(frame.replace(/\s+/g, " ")).toContain("must be one of patient, brisk, exacting, easygoing, curt");
     expect(frame).toContain("tab orders/fields");
-  } finally { setup.renderer.destroy(); server.stop(true); }
+    expect(host.saved).toEqual([]);
+    await host.expectRequests({ ...SAVE, status: 400 });
+  } finally { setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 test("pressing Enter twice while a message is pending makes one request and still shows its result", async () => {
   const host = await messageHost();
@@ -1423,20 +1400,8 @@ test("a message result does not erase the warning that a later draft was discard
   await host.close();
 }, 30_000);
 test("an invalid agent list closes a limit edit and discards it, so a later save keeps the saved cap", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };
-  const bad = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
-  let roster: unknown = good;
-  const puts: { limits?: { perJobUsd?: number; dailyUsd?: number } }[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method === "PUT") { puts.push(await req.json() as never); return new Response(null, { status: 204 }); }
-    if (req.method !== "GET") return new Response(null, { status: 204 });
-    if (path === "/api/agents") return Response.json(roster);
-    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
-    return Response.json(base);
-  } });
-  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  const host = await messageHost(SHOP_SPEC);
+  const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline") && frame.includes("A new bid arrived"));
     keys.pressKey("2");
@@ -1447,9 +1412,9 @@ test("an invalid agent list closes a limit edit and discards it, so a later save
     await until(() => setup.renderer.currentFocusedEditor !== null);
     keys.pressKey("a", { ctrl: true });
     keys.pressKey("k", { ctrl: true });
-    roster = bad;
+    host.state.roster = [INVALID];
     await until((frame) => frame.includes("Invalid agent") && frame.includes("Unsaved changes were discarded"));
-    roster = good;
+    host.state.roster = [READY];
     await until((frame) => !frame.includes("Invalid agent") && frame.includes("A new bid arrived"));
     expect(setup.renderer.currentFocusedEditor).toBeNull();
     keys.pressKey("2");
@@ -1468,10 +1433,11 @@ test("an invalid agent list closes a limit edit and discards it, so a later save
     keys.pressKey("s", { ctrl: true });
     await until((frame) => frame.includes("Confirm"));
     keys.pressKey("y");
-    await until(() => puts.length === 1);
-    expect(puts[0].limits?.perJobUsd).toBe(base.spec.limits?.perJobUsd);
-    expect(puts[0].limits?.dailyUsd).toBe(60);
-  } finally { setup.renderer.destroy(); server.stop(true); }
+    await until(() => host.saved.length === 1);
+    expect(host.saved).toEqual([{ ...SHOP_SPEC, limits: { ...SHOP_SPEC.limits, dailyUsd: 60 } }]);
+    await host.expectRequests({ ...SAVE, status: 204 });
+  } finally { setup.renderer.destroy(); }
+  await host.close();
 }, 40_000);
 test("a late reply for one agent leaves the notice of the agent now selected", async () => {
   const other = await startHost();
@@ -1659,21 +1625,9 @@ test("names every money tool in the freeze confirm and the frozen bar", async ()
 }, 60_000);
 
 test("keeps a settings draft and says so when its save is refused because the limits changed", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const puts: { limits: unknown; expectLimits: unknown }[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", generation: 1, state: "ready" }] });
-    if (path === "/api/agents/shop/spec" && req.method === "PUT") {
-      const body = await req.json() as { limits: unknown; expectLimits: unknown };
-      puts.push({ limits: body.limits, expectLimits: body.expectLimits });
-      return Response.json({ error: "limits changed; refresh" }, { status: 409 });
-    }
-    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
-    if (path === "/api/agents/shop") return Response.json(base);
-    return Response.json({ error: "not found" }, { status: 404 });
-  } });
-  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  const host = await messageHost(SHOP_SPEC);
+  const requests = spyFetch();
+  const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline"));
     keys.pressKey("2");
@@ -1681,40 +1635,30 @@ test("keeps a settings draft and says so when its save is refused because the li
     await until((frame) => frame.includes("agent.json"));
     keys.pressEnter();
     await until(() => setup.renderer.currentFocusedEditor !== null);
-    await keys.typeText("x");
+    keys.pressKey("a", { ctrl: true });
+    keys.pressKey("k", { ctrl: true });
+    await keys.typeText("curt");
     keys.pressEnter();
     await until((frame) => frame.includes("Unsaved changes") && setup.renderer.currentFocusedEditor === null);
     keys.pressKey("s", { ctrl: true });
     await until((frame) => frame.includes("Save agent.json and reopen only this agent?"));
+    host.state.spec = { ...SHOP_SPEC, limits: { ...SHOP_SPEC.limits, dailyUsd: 40 } };
     keys.pressKey("y");
     await until((frame) => frame.includes("Limits changed elsewhere"));
     await Bun.sleep(300);
-    expect(puts).toEqual([{ limits: base.spec.limits, expectLimits: base.spec.limits ?? {} }]);
+    expect(host.saved).toEqual([]);
+    expect(requests.sent.filter((sent) => sent.method === "PUT").map((sent) => sent.body)).toEqual([{ ...SHOP_SPEC, dials: { ...SHOP_SPEC.dials, temperament: "curt" }, expectLimits: SHOP_SPEC.limits }]);
     expect(setup.captureCharFrame()).toContain("Unsaved changes");
-  } finally { setup.renderer.destroy(); server.stop(true); }
+    await host.expectRequests({ ...SAVE, status: 409 });
+  } finally { requests.restore(); setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 
 test("clears the sent settings draft when the reopen arrives before the save is acknowledged", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  let generation = 1, limits = base.spec.limits, sawReopen = false;
-  const puts: { limits: unknown; expectLimits: unknown }[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (path === "/api/agents") { if (generation === 2) sawReopen = true; return Response.json({ env: "local", agents: [{ id: "shop", generation, state: "ready" }] }); }
-    if (path === "/api/agents/shop/spec" && req.method === "PUT") {
-      const body = await req.json() as { limits: typeof limits; expectLimits: unknown };
-      puts.push({ limits: body.limits, expectLimits: body.expectLimits });
-      limits = body.limits;
-      generation = 2;
-      for (let tries = 0; tries < 100 && !sawReopen; tries++) await Bun.sleep(50);
-      await Bun.sleep(2000);
-      return new Response(null, { status: 204 });
-    }
-    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
-    if (path === "/api/agents/shop") return Response.json({ ...base, spec: { ...base.spec, limits } });
-    return Response.json({ error: "not found" }, { status: 404 });
-  } });
-  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  const host = await messageHost(SHOP_SPEC);
+  const release = host.hold();
+  const requests = spyFetch();
+  const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline"));
     keys.pressKey("2");
@@ -1730,11 +1674,18 @@ test("clears the sent settings draft when the reopen arrives before the save is 
     keys.pressKey("s", { ctrl: true });
     await until((frame) => frame.includes("Confirm spending change: Per job limit $20.00 → $25.00"));
     keys.pressKey("y");
-    await until(() => generation === 2);
+    await until(() => host.saved.length === 1);
+    host.state.spec = host.saved[0];
+    await reopen(host, until, () => { host.state.operator = { ...host.state.operator, orders: ["Reopened."] }; });
+    await until((frame) => frame.includes("Reopened."));
+    release();
     await until((frame) => frame.includes("Saved. Only this agent reopened."));
     expect(setup.captureCharFrame()).not.toContain("Unsaved changes");
-    expect(puts).toEqual([{ limits: { ...base.spec.limits, perJobUsd: 25 }, expectLimits: base.spec.limits ?? {} }]);
-  } finally { setup.renderer.destroy(); server.stop(true); }
+    expect(host.saved).toEqual([{ ...SHOP_SPEC, limits: { ...SHOP_SPEC.limits, perJobUsd: 25 } }]);
+    expect(requests.sent.filter((sent) => sent.method === "PUT").map((sent) => sent.body)).toEqual([{ ...SHOP_SPEC, limits: { ...SHOP_SPEC.limits, perJobUsd: 25 }, expectLimits: SHOP_SPEC.limits }]);
+    await host.expectRequests({ ...SAVE, status: 204 });
+  } finally { release(); requests.restore(); setup.renderer.destroy(); }
+  await host.close();
 }, 60_000);
 
 // A fake host serving one agent's orders from memory. The next write waits on hold() after it is applied, the next roster
@@ -2973,20 +2924,26 @@ test("gh#309 TUI: a start confirmed after an agent switch does not bring its wor
 // One held refund's warning as the host writes it, at about the length the note reaches.
 const heldRefund = (task: string, hash: string) => `escrow_refund: This call may have sent a transaction. The refund execution for task ${task} is not confirmed: transaction ${hash}. Next: later, call escrow_refund with task_id ${task} and attempt 2. The kit reads the chain first and sends nothing until the chain shows the refund paid, or shows that this transaction failed. Operator: if this repeats, run \`taskfast --env staging task get -- ${task}\` in the agent folder (it sends nothing) and read data.refund, and look up the transaction on the explorer. If it is pending, wait. If it failed, the next call reads its receipt and sends one new attempt. If it is not there, or it failed and the kit still sends nothing, do not send it again by hand; report the task and hash to TaskFast support. End of ${task.slice(0, 4)}.`;
 
+type Needs = NonNullable<ListRow["needs"]>;
+function warnedHost(needs: Needs, asked: string, reply: string, actions: Record<string, Action> = {}, startedWith?: Selected["startedWith"]) {
+  const found: Selected = { id: ROOT_CONVERSATION, kind: "operator", title: "Earlier conversation", state: "needs-you", createdAt: needs.at, activityAt: needs.at, needs, startedWith };
+  const conversations = stubConversations(), status = stubAgent().status;
+  return messageHost(SHOP_SPEC, {
+    transcript: async () => [{ role: "user", content: `${MESSAGE_PREFIX}${asked}`, timestamp: 1 }, fauxAssistantMessage(reply)],
+    status: async () => ({ ...await status(), actions }),
+    conversations: { ...conversations, ofAction: async () => ROOT_CONVERSATION as never, overview: async (o) => ({ ...await conversations.overview(o), found }) },
+  });
+}
+function heldHost(first: readonly [string, string], second: readonly [string, string], startedWith?: Selected["startedWith"]) {
+  const at = new Date().toISOString();
+  return warnedHost({ kind: "uncertain", text: `${heldRefund(...first)}\n${heldRefund(...second)}`, at }, "Get both deposits back.", "Latest reply stays visible.",
+    Object.fromEntries([first, second].map(([task]) => [`refund:${task}:1`, { status: "uncertain", amount: 0, at } as Action])), startedWith);
+}
+
 test("at 80x24 two held warnings leave the timeline and the reply box on screen, and Tab with j and k reads both whole", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
   const [first, second] = [["aaaa1111-1111-4111-8111-111111111111", `0x${"ab".repeat(32)}`], ["bbbb2222-2222-4222-8222-222222222222", `0x${"cd".repeat(32)}`]] as const;
-  const needs = { kind: "uncertain" as const, text: `${heldRefund(...first)}\n${heldRefund(...second)}`, at: new Date().toISOString() };
-  const attention: ConsoleView["attention"] = [first, second].map(([task]) => ({ kind: "uncertain", id: `refund:${task}:1`, at: new Date().toISOString(), amount: 0, conversation: 1 }));
-  const view: ConsoleView = { ...base, operator: { ...base.operator, paused: false, frozen: false }, attention, selected: { ...base.selected!, state: "needs-you", needs }, timeline: [{ id: "held", kind: "operator", at: Date.now(), text: "Get both deposits back.", replies: [{ text: "Latest reply stays visible.", calls: [], tasks: [] }] }] };
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method !== "GET") return new Response(null, { status: 204 });
-    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
-    if (path.endsWith("/stream")) return stream();
-    return Response.json(view);
-  } });
-  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  const host = await heldHost(first, second);
+  const { setup, until, keys } = await draw(80, 24, host.url, stubToken);
   // The frame's words without its borders and line breaks, so a wrapped sentence or hash reads as one.
   const words = (frame: string) => frame.replace(/[│┃█▀▄]/g, "").replace(/\s+/g, "");
   const shows = (frame: string, text: string) => words(frame).includes(words(text));
@@ -3018,45 +2975,31 @@ test("at 80x24 two held warnings leave the timeline and the reply box on screen,
     keys.pressKey("a");
     await until((frame) => frame.includes("Needs attention") && onScreen(frame) && frame.split("\n").some((line) => line.startsWith("│") && line.includes("Latest reply stays visible.")));
     await read("j", "End of bbbb.");
-  } finally { setup.renderer.destroy(); server.stop(true); }
+    await host.expectRequests();
+  } finally { setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 
 test("a short warning takes only its own rows, so the timeline starts right under it", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const needs = { kind: "refused" as const, text: "Over the daily limit.", at: new Date().toISOString() };
-  const view: ConsoleView = { ...base, selected: { ...base.selected!, state: "needs-you", needs }, timeline: [{ id: "short", kind: "operator", at: Date.now(), text: "Post the job.", replies: [{ text: "I could not.", calls: [], tasks: [] }] }] };
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method !== "GET") return new Response(null, { status: 204 });
-    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
-    if (path.endsWith("/stream")) return stream();
-    return Response.json(view);
-  } });
-  const { setup, until } = await draw(160, 40, server.url.origin);
+  const host = await warnedHost({ kind: "refused", text: "Over the daily limit.", at: new Date().toISOString() }, "Post the job.", "I could not.");
+  const { setup, until } = await draw(160, 40, host.url, stubToken);
   try {
     const frame = await until((shown) => shown.includes("Over the daily limit.") && shown.includes("I could not."));
     const row = (text: string) => frame.split("\n").findIndex((line) => line.includes(text));
     expect(row("Post the job.") - row("Over the daily limit.")).toBeLessThanOrEqual(2);
     expect(frame).not.toContain("Tab, then j/k");
-  } finally { setup.renderer.destroy(); server.stop(true); }
+    await host.expectRequests();
+  } finally { setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 
 // Frozen spending, paused, is what an operator may well do beside unclear refunds: its banners take rows too. The
 // operator state is set here, because earlier tests leave the shared host paused or frozen.
 for (const held of [false, true]) test(`at 80x24 with the agent panel open${held ? ", paused and frozen" : ""}, two held warnings leave the latest reply and the focused reply box on screen, and both are read whole`, async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
   const [first, second] = [["aaaa1111-1111-4111-8111-111111111111", `0x${"ab".repeat(32)}`], ["bbbb2222-2222-4222-8222-222222222222", `0x${"cd".repeat(32)}`]] as const;
-  const needs = { kind: "uncertain" as const, text: `${heldRefund(...first)}\n${heldRefund(...second)}`, at: new Date().toISOString() };
-  const attention: ConsoleView["attention"] = [first, second].map(([task]) => ({ kind: "uncertain", id: `refund:${task}:1`, at: needs.at, amount: 0, conversation: 1 }));
-  const view: ConsoleView = { ...base, operator: { ...base.operator, paused: held, frozen: held }, attention, selected: { ...base.selected!, state: "needs-you", needs, startedWith: { bytes: 100, max: 4096 } }, timeline: [{ id: "held", kind: "operator", at: Date.now(), text: "Get both deposits back.", replies: [{ text: "Latest reply stays visible.", calls: [], tasks: [] }] }] };
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method !== "GET") return new Response(null, { status: 204 });
-    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
-    if (path.endsWith("/stream")) return stream();
-    return Response.json(view);
-  } });
-  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  const host = await heldHost(first, second, { bytes: 100, max: 4096 });
+  host.state.operator = { ...host.state.operator, paused: held, frozen: held };
+  const { setup, until, keys } = await draw(80, 24, host.url, stubToken);
   const words = (frame: string) => frame.replace(/[│┃█▀▄]/g, "").replace(/\s+/g, "");
   const shows = (frame: string, text: string) => words(frame).includes(words(text));
   // The latest reply on a row of its own inside the conversation box, then that box's whole bottom border, then the
@@ -3096,18 +3039,21 @@ for (const held of [false, true]) test(`at 80x24 with the agent panel open${held
     keys.pressKey("g");
     await until((frame) => shows(frame, "This call may have sent a transaction") && clean(frame) && panel(frame));
     // With the banners there is no screen left for the alerts as well, here or before this note existed.
-    if (held) return;
-    // The alerts too: the conversation has no room left. The reply box stays whole and the warning says how to read it.
-    keys.pressKey("a");
-    const whole = (frame: string) => frame.includes("┌─ Message · Enter follow-up · Ctrl+S steer ──");
-    // The one row is drawn over the box's border, which shows through its spaces.
-    const over = (frame: string) => frame.replace(/─/g, " ");
-    await until((frame) => frame.includes("Needs attention") && panel(over(frame)) && over(frame).includes("▼ Tab, j/k · UNCERTAIN") && whole(frame));
-    for (const text of [first[1], second[1]]) {
-      for (let step = 0; step < 80 && !shows(over(await until(whole)), text); step++) { keys.pressKey("j"); await setup.renderOnce(); }
-      await until((frame) => shows(over(frame), text) && whole(frame));
+    if (!held) {
+      // The alerts too: the conversation has no room left. The reply box stays whole and the warning says how to read it.
+      keys.pressKey("a");
+      const whole = (frame: string) => frame.includes("┌─ Message · Enter follow-up · Ctrl+S steer ──");
+      // The one row is drawn over the box's border, which shows through its spaces.
+      const over = (frame: string) => frame.replace(/─/g, " ");
+      await until((frame) => frame.includes("Needs attention") && panel(over(frame)) && over(frame).includes("▼ Tab, j/k · UNCERTAIN") && whole(frame));
+      for (const text of [first[1], second[1]]) {
+        for (let step = 0; step < 80 && !shows(over(await until(whole)), text); step++) { keys.pressKey("j"); await setup.renderOnce(); }
+        await until((frame) => shows(over(frame), text) && whole(frame));
+      }
     }
-  } finally { setup.renderer.destroy(); server.stop(true); }
+    await host.expectRequests();
+  } finally { setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 
 const PAUSED = "/api/agents/alpha/paused";
