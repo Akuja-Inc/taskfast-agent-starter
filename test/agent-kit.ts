@@ -1,15 +1,14 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import type { TestContext } from "vitest";
 import { openMarketplaceAgent, type AgentOptions, type MarketplaceAgent } from "../src/core/agent.js";
 import type { CliResult, Command } from "../src/core/cli.js";
 import { parseAgentSpec } from "../src/core/spec.js";
-import { openAgentStorage } from "../src/core/storage.js";
 import type { AgentSpec, Runtime } from "../src/core/types.js";
 import { example } from "./example.js";
 
@@ -51,8 +50,16 @@ export async function openAgentKit(context: TestContext, options: {
     try {
       await opening?.then((agent) => agent.close(), () => {});
       if (!options.dir) {
-        // A later kit or a caught close error can leave the store live. Taking its lock fails then, so the folder stays.
-        await (await openAgentStorage(join(dir, "state.sqlite"))).close(BACKGROUND_CONTEXT);
+        // Must stay the same lock as openAgentStorage in src/core/storage.ts. A full open can refuse a closed store.
+        const store = join(dir, "state.sqlite");
+        const owner = new DatabaseSync(`${existsSync(store) ? realpathSync(store) : store}.owner`);
+        try {
+          owner.exec("PRAGMA busy_timeout=0; PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE");
+        } catch (error) {
+          throw new Error(`agent store is already owned: ${store}`, { cause: error });
+        } finally {
+          owner.close();
+        }
         rmSync(dir, { recursive: true, force: true });
       }
     } finally {
