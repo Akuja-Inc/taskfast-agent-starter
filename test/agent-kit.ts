@@ -35,6 +35,15 @@ export function strictCli(runtime: Runtime, replies: Reply[] = []) {
   return { command, unexpected };
 }
 
+export async function cleanThenCheck(clean: () => Promise<void>, unexpected: () => unknown[]) {
+  const errors: unknown[] = [];
+  await clean().catch((error: unknown) => errors.push(error));
+  const requests = unexpected();
+  if (requests.length) errors.push(new Error(`unexpected CLI requests: ${JSON.stringify(requests)}`));
+  if (errors.length > 1) throw new AggregateError(errors, errors.join("; "));
+  if (errors.length) throw errors[0];
+}
+
 export function removeUnowned(folder: string, agentDir = folder): Error | undefined {
   // Must stay the same lock as openAgentStorage in src/core/storage.ts. A full open can refuse a closed store.
   const store = join(agentDir, "state.sqlite");
@@ -69,16 +78,12 @@ export async function openAgentKit(context: TestContext, options: {
   const cli = strictCli(runtime, replies);
   // The teardown holds the promise, not the handle: a body can fail while the agent is still opening.
   let opening: Promise<MarketplaceAgent> | undefined;
-  context.onTestFinished(async () => {
+  context.onTestFinished(() => cleanThenCheck(async () => {
     // A failed open closes itself and reaches the caller, so only an agent is left to close here.
-    try {
-      await opening?.then((agent) => agent.close(), () => {});
-      const owned = options.dir ? undefined : removeUnowned(dir);
-      if (owned) throw owned;
-    } finally {
-      if (cli.unexpected.length) throw new Error(`unexpected CLI requests: ${JSON.stringify(cli.unexpected)}`);
-    }
-  });
+    await opening?.then((agent) => agent.close(), () => {});
+    const owned = options.dir ? undefined : removeUnowned(dir);
+    if (owned) throw owned;
+  }, () => cli.unexpected));
   const models = createModels();
   models.setProvider(faux.provider);
   opening = openMarketplaceAgent({
