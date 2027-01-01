@@ -185,6 +185,7 @@ test("keeps startup independent, switches without a view, and ignores a late vie
   try {
     await until((frame) => frame.includes("Agent starting") && frame.includes("x cancel startup"));
     expect(slowReads).toBe(0);
+    expect(requests.sent.filter((sent) => sent.url.includes("/api/agents/slow"))).toEqual([]);
     keys.pressKey("m");
     await until((frame) => frame.includes("Not queued"));
     keys.pressKey("x");
@@ -1357,6 +1358,31 @@ test("at 80x24 a notice that appears under an open new-order editor keeps the dr
   } finally { setup.renderer.destroy(); }
   await host.done(["DELETE", 0, { expect: "Order 1.", revision: 5 }, 500]);
 }, 30_000);
+test("at 80x24 with ten orders, a refused add keeps its own submitted text on screen and focused", async () => {
+  const host = await ordersHost(tenOrders, 5, { paused: true, frozen: true });
+  const { setup, until, keys } = await draw(80, 24, host.url, stubToken);
+  try {
+    await until((frame) => frame.includes("SPENDING FROZEN"));
+    keys.pressKey("2");
+    await until((frame) => frame.includes("Standing orders"));
+    keys.pressKey("a");
+    await until(() => focused(setup));
+    await keys.typeText("Visible words");
+    await until((frame) => frame.includes("Visible words"));
+    const roster = host.holdRoster();
+    await until(roster.held);
+    host.state.roster = [STARTING];
+    keys.pressEnter();
+    await until((frame) => frame.includes("agent is not ready"));
+    host.state.roster = [READY];
+    await Bun.sleep(300);
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("Visible words");
+    expect(focused(setup)).toBe(true);
+    roster.release();
+  } finally { setup.renderer.destroy(); }
+  await host.done(["POST", undefined, { text: "Visible words" }, 409]);
+}, 30_000);
 test("at 80x24 an unchanged live view leaves a mouse scroll up to the first order alone", async () => {
   const host = await ordersHost(tenOrders, 5, { paused: true, frozen: true });
   const { setup, until, keys } = await draw(80, 24, host.url, stubToken);
@@ -1774,9 +1800,11 @@ async function ordersHost(rows: string[], revision = 5, operator: Partial<Consol
 }
 async function openOrders(host: Awaited<ReturnType<typeof ordersHost>>, rowText?: string) {
   const drawn = await draw(130, 40, host.url, stubToken);
-  await drawn.until((frame) => frame.includes("Timeline"));
-  drawn.keys.pressKey("2");
-  if (rowText) await drawn.until((frame) => frame.includes(rowText));
+  try {
+    await drawn.until((frame) => frame.includes("Timeline"));
+    drawn.keys.pressKey("2");
+    if (rowText) await drawn.until((frame) => frame.includes(rowText));
+  } catch (error) { drawn.setup.renderer.destroy(); throw error; }
   return drawn;
 }
 const focused = (setup: Awaited<ReturnType<typeof draw>>["setup"]) => setup.renderer.currentFocusedEditor !== null;
@@ -2511,8 +2539,9 @@ function spyFetch() {
   type Sent = { method: string; url: string; body?: any };
   const sent: Sent[] = [], net = { late: async (_sent: Sent, reply: Response) => reply };
   const spy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
-    const one = { method: init?.method ?? "GET", url: String(input), body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined };
+    const one: Sent = { method: init?.method ?? "GET", url: String(input), body: init?.body };
     sent.push(one);
+    if (typeof one.body === "string") try { one.body = JSON.parse(one.body); } catch { one.body = { malformed: one.body }; }
     return net.late(one, await fetchReal(input, init));
   }, { preconnect: fetchReal.preconnect }));
   return { sent, net, restore: () => spy.mockRestore() };
