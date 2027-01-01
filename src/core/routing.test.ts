@@ -1,13 +1,11 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { createModels } from "@earendil-works/pi-ai/models";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { describe, expect, it, vi, type TestContext } from "vitest";
+import { openAgentKit, type Reply } from "../../test/agent-kit.js";
 import { example } from "../../test/example.js";
 import { startConsole, type ConsoleView } from "../console.js";
-import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import type { CliResult } from "./cli.js";
 import { Conversations, EVENT_ROUTES, type ConversationListing, type ListPage } from "./conversations.js";
 import { Done, Retention } from "./conversation-list.js";
@@ -18,15 +16,9 @@ import { openWorkSummary, SUMMARY_MAX_BYTES, SUMMARY_OPENING } from "./summary.j
 import type { MarketEvent } from "./types.js";
 
 // Event routing, job conversations, the open-work summary and check-ins, against real SQLite and Pi stores.
-// Each routing test starts from a passing example and breaks one precondition at a time. Every fake CLI call is
-// recorded, and a test that must make none asserts that list is empty.
+// Each routing test starts from a passing example and breaks one precondition at a time. Every listed
+// fake CLI call is recorded, and the kit fails a test that makes any other call.
 const context = BACKGROUND_CONTEXT;
-const dirs: string[] = [];
-const agents: MarketplaceAgent[] = [];
-afterEach(async () => {
-  await Promise.all(agents.splice(0).map((agent) => agent.close().catch(() => {})));
-  dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
-});
 const ME = "33333333-3333-4333-8333-333333333333";
 const TASK = "11111111-1111-4111-8111-111111111111";
 const OTHER = "22222222-2222-4222-8222-222222222222";
@@ -37,27 +29,22 @@ const ACCOUNT = taskRead.assigned_account_id as string;
 const unassigned = async (): Promise<CliResult> => ({ outcome: "ok", data: { task: { ...taskRead, status: "open", worker_agent_id: null, assigned_account_id: null } } });
 const posted = (JSON.parse(readFileSync(join(import.meta.dirname, "../../test/fixtures/cli/gh252/post.json"), "utf8")) as { data: { task_id: string } }).data;
 
-async function kit(options: { dir?: string; running?: number; keepDays?: number; clock?: { at: number }; command?: (args: string[]) => Promise<CliResult> } = {}) {
-  let dir = options.dir;
-  if (!dir) { dir = mkdtempSync(join(tmpdir(), "routing-")); dirs.push(dir); }
-  const faux = fauxProvider({ models: [{ id: "test" }] });
-  const models = createModels();
-  models.setProvider(faux.provider);
+const ok = (data: CliResult["data"] = {}) => async (): Promise<CliResult> => ({ outcome: "ok", data });
+const failed = (error: string) => async (): Promise<CliResult> => ({ outcome: "failed", error });
+const me: Reply = [["me"], ok({ profile: { id: ME } })];
+const bidReply = (taskId = TASK, answer: Reply[1] = ok()): Reply => [["bid", "create", "--price=40.00", "--", taskId], answer];
+const readReply = (answer: Reply[1] = unassigned, taskId = TASK): Reply => [["task", "get", "--", taskId], answer];
+const claimReply: Reply = [["task", "claim", "--", TASK], ok()];
+
+async function kit(test: TestContext, options: { dir?: string; running?: number; keepDays?: number; clock?: { at: number }; replies?: Reply[] } = {}) {
   const calls: string[][] = [];
   const spec = { ...parseAgentSpec(example("brisk-poster")), model: "faux:test", ...(options.running || options.keepDays ? { conversations: { ...(options.running ? { running: options.running } : {}), ...(options.keepDays ? { keepDays: options.keepDays } : {}) } } : {}) };
-  const agent = await openMarketplaceAgent({
-    storePath: join(dir, "state.sqlite"), spec,
-    runtime: { env: "staging", configPath: join(dir, "config.json") }, models, recoverEveryMs: 60_000,
+  const opened = await openAgentKit(test, {
+    dir: options.dir, spec, recoverEveryMs: 60_000,
     ...(options.clock ? { now: () => new Date(options.clock!.at) } : {}),
-    command: async (_runtime, args): Promise<CliResult> => {
-      calls.push(args);
-      if (JSON.stringify(args) === '["me"]') return { outcome: "ok", data: { profile: { id: ME } } };
-      if (JSON.stringify(args) === '["platform","config"]') return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
-      return options.command ? options.command(args) : { outcome: "ok", data: {} };
-    },
+    replies: [me, ...(options.replies ?? [])].map(([args, answer]) => [args, () => { calls.push(args); return answer(); }]),
   });
-  agents.push(agent);
-  return { agent, faux, dir, calls, spec };
+  return { ...opened, calls, spec };
 }
 type Kit = Awaited<ReturnType<typeof kit>>;
 
@@ -101,37 +88,9 @@ const quietPing = async (k: Kit) => {
   await k.agent.waitForIdle();
 };
 
-function exactJobCli(read = unassigned, claim = false) {
-  const unexpected: string[][] = [];
-  return {
-    unexpected,
-    command: async (args: string[]): Promise<CliResult> => {
-      const argv = JSON.stringify(args);
-      if (argv === JSON.stringify(bidCreate) || (claim && argv === JSON.stringify(taskClaim))) return { outcome: "ok", data: {} };
-      if (argv === JSON.stringify(taskGet)) return read();
-      unexpected.push(args);
-      return { outcome: "failed", error: "unexpected fake CLI call" };
-    },
-  };
-}
-
-function staleJobCli(reading: string[]) {
-  const unexpected: string[][] = [];
-  const bids = reading.map((taskId) => JSON.stringify(["bid", "create", "--price=40.00", "--", taskId]));
-  const gets = reading.map((taskId) => JSON.stringify(["task", "get", "--", taskId]));
-  const command = async (args: string[]): Promise<CliResult> => {
-    const argv = JSON.stringify(args);
-    if (bids.includes(argv)) return { outcome: "ok", data: {} };
-    if (gets.includes(argv)) return unassigned();
-    unexpected.push(args);
-    return { outcome: "failed", error: "unexpected fake CLI call" };
-  };
-  return { unexpected, command };
-}
-
-async function staleBid(options: Parameters<typeof kit>[0] = {}) {
+async function staleBid(test: TestContext, replies: Reply[] = [readReply()]) {
   const clock = { at: Date.parse("2026-06-01T12:00:00Z") };
-  const k = await kit({ ...options, clock });
+  const k = await kit(test, { clock, replies: [bidReply(), ...replies] });
   await placeBid(k);
   const job = (await jobRow(k))!;
   expect(job).toMatchObject({ side: "work", jobState: "bid placed", jobStateAt: new Date(clock.at).toISOString() });
@@ -190,8 +149,8 @@ async function placeBid(k: Kit, taskId = TASK) {
 }
 
 describe("AGENTS.md, an event belongs to one conversation: the routing table (plan 7.5)", () => {
-  it("row 1: an event for a task with a task: route goes to that job conversation, and reopens it when it is done", async () => {
-    const k = await kit();
+  it("row 1: an event for a task with a task: route goes to that job conversation, and reopens it when it is done", async (test) => {
+    const k = await kit(test, { replies: [bidReply()] });
     await placeBid(k);
     const job = (await jobRow(k))!;
     // Passing example: a match_blocked event would open no job for an unlinked task, but this one is linked.
@@ -207,9 +166,9 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect((await jobRow(k))?.id).toBe(job.id);
   });
 
-  it("a message reopens a finished hire job with its last seen state after a restart", async () => {
+  it("a message reopens a finished hire job with its last seen state after a restart", async (test) => {
     const clock = { at: Date.parse("2026-06-10T09:00:00Z") };
-    const k = await kit({ clock });
+    const k = await kit(test, { clock });
     const initialCalls = k.calls.length;
     const id = (await send(k, payoutRequired(TASK)))!;
     const job = (await jobRow(k))!;
@@ -223,7 +182,7 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     await k.agent.close();
 
     clock.at = Date.parse("2026-09-01T12:00:00Z");
-    const again = await kit({ dir: k.dir, clock });
+    const again = await kit(test, { dir: k.dir, clock });
     const reopenCalls = again.calls.length;
     const token = "routing-console-test-token";
     const host = await startConsole({ port: 0, token, env: "local", agents: () => [{ id: "poster", spec: again.spec, agent: again.agent }] });
@@ -256,9 +215,9 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     }
   }, 20_000);
 
-  it("linked notice rules run against the restored job state", async () => {
+  it("linked notice rules run against the restored job state", async (test) => {
     const clock = { at: Date.parse("2026-06-10T09:00:00Z") };
-    const k = await kit({ clock });
+    const k = await kit(test, { clock });
     const before = k.calls.length;
     const savedAt = "2026-06-10T08:00:00.000Z";
     const cases = [
@@ -291,8 +250,8 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(k.calls.slice(before)).toEqual([]);
   }, 30_000);
 
-  it("the three unlinked poster notices open hire jobs with their first states", async () => {
-    const k = await kit();
+  it("the three unlinked poster notices open hire jobs with their first states", async (test) => {
+    const k = await kit(test);
     const calls = k.calls.length;
     for (const [event, jobState] of [
       [signatureRequired(TASK), "bid accepted"],
@@ -308,9 +267,9 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(k.calls.slice(calls)).toEqual([]);
   }, 20_000);
 
-  it("the three poster notices keep the linked job side and apply their own state rules", async () => {
+  it("the three poster notices keep the linked job side and apply their own state rules", async (test) => {
     const clock = { at: Date.parse("2026-06-10T09:00:00Z") };
-    const k = await kit({ clock });
+    const k = await kit(test, { clock });
     const calls = k.calls.length;
     const signatureCases = [
       ["posted", "bid accepted", true], ["bid placed", "bid accepted", true], ["bid accepted", "bid accepted", true],
@@ -401,8 +360,8 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(Object.fromEntries(Object.entries(EVENT_ROUTES).map(([event, { route, side }]) => [event, { route, side }]))).toEqual(expected);
   });
 
-  it("known job openers keep their named sides and states outside the three poster notices", async () => {
-    const k = await kit();
+  it("known job openers keep their named sides and states outside the three poster notices", async (test) => {
+    const k = await kit(test);
     const before = k.calls.length;
     for (const [n, [event, [side, jobState]]] of Object.entries(otherOpeners).entries()) {
       const task_id = taskNumber(n);
@@ -415,8 +374,8 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(k.calls.slice(before)).toEqual([]);
   }, 30_000);
 
-  it("each job opener with a nested-only task ID goes to Background without a task route", async () => {
-    const k = await kit();
+  it("each job opener with a nested-only task ID goes to Background without a task route", async (test) => {
+    const k = await kit(test);
     const before = k.calls.length;
     const cases = [
       ...Object.entries(otherOpeners).map(([event, [side, state]], n) => {
@@ -446,8 +405,8 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(k.calls.slice(before)).toEqual([]);
   }, 30_000);
 
-  it("the envelope task ID wins a conflict with the data task ID", async () => {
-    const k = await kit();
+  it("the envelope task ID wins a conflict with the data task ID", async (test) => {
+    const k = await kit(test);
     const before = k.calls.length;
     const first = await send(k, auctionEnded(TASK, 1));
     const seed = await jobRow(k);
@@ -467,8 +426,8 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(k.calls.slice(before)).toEqual([]);
   }, 20_000);
 
-  it("unknown event names keep the runtime routing default", async () => {
-    const k = await kit();
+  it("unknown event names keep the runtime routing default", async (test) => {
+    const k = await kit(test);
     const before = k.calls.length;
     const linked = await send(k, auctionEnded(TASK, 1));
     for (const [n, event] of ["future_event", "__proto__", "constructor", "toString"].entries()) {
@@ -486,8 +445,8 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(k.calls.slice(before)).toEqual([]);
   }, 20_000);
 
-  it("a poster opens the delivered event's hire job in the console view", async () => {
-    const k = await kit();
+  it("a poster opens the delivered event's hire job in the console view", async (test) => {
+    const k = await kit(test);
     const token = "routing-console-test-token";
     const before = k.calls.length;
     const id = await send(k, signatureRequired(TASK));
@@ -514,8 +473,8 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     }
   }, 20_000);
 
-  it("early review clock opens from task status rather than the chain clock", async () => {
-    const k = await kit();
+  it("early review clock opens from task status rather than the chain clock", async (test) => {
+    const k = await kit(test);
     const before = k.calls.length;
     const cases = [
       ["in_progress", "working"], ["assigned", "assigned"], ["blocked_on_submission_fee_debt", "blocked on submission fee debt"],
@@ -531,8 +490,8 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(k.calls.slice(before)).toEqual([]);
   }, 20_000);
 
-  it("auction_ended opens one posted hire job for an unlinked auction", async () => {
-    const k = await kit();
+  it("auction_ended opens one posted hire job for an unlinked auction", async (test) => {
+    const k = await kit(test);
     const before = k.calls.length;
     const notice = { event_id: "auction-three-bids", ...auctionEnded(TASK, 3) };
     k.faux.setResponses([fauxAssistantMessage("Seen.")]);
@@ -552,8 +511,8 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(k.calls.slice(before)).toEqual([]);
   }, 20_000);
 
-  it("a replayed zero-bid auction_ended gives the poster one turn", async () => {
-    const k = await kit();
+  it("a replayed zero-bid auction_ended gives the poster one turn", async (test) => {
+    const k = await kit(test);
     const before = k.calls.length;
     const notice = { event_id: "auction-no-bids", ...auctionEnded(TASK, 0) };
     k.faux.setResponses([fauxAssistantMessage("No bid arrived.")]);
@@ -564,7 +523,7 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     await k.agent.recover();
     await k.agent.waitForIdle();
     await k.agent.close();
-    const again = await kit({ dir: k.dir });
+    const again = await kit(test, { dir: k.dir });
     const reopened = again.calls.length;
     await again.agent.recover();
     await again.agent.waitForIdle();
@@ -581,8 +540,8 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(again.calls.slice(reopened)).toEqual([]);
   }, 30_000);
 
-  it("auction_ended preserves a linked hire job in either order with payment_held", async () => {
-    const k = await kit();
+  it("auction_ended preserves a linked hire job in either order with payment_held", async (test) => {
+    const k = await kit(test);
     const before = k.calls.length;
     const FIRST = "44444444-4444-4444-8444-444444444441";
     const SECOND = "44444444-4444-4444-8444-444444444442";
@@ -601,8 +560,8 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(k.calls.slice(before)).toEqual([]);
   }, 30_000);
 
-  it("Background alerts and test events keep their special routes", async () => {
-    const k = await kit();
+  it("Background alerts and test events keep their special routes", async (test) => {
+    const k = await kit(test);
     const before = k.calls.length;
     const match = { event: "match_blocked", task_id: TASK };
     const search = { event: "saved_search_match", timestamp, data: { task_id: OTHER, title: "A new job", status: "open", matched_search_ids: [taskNumber(1)] } };
@@ -635,8 +594,8 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(k.calls.slice(before)).toEqual([]);
   }, 20_000);
 
-  it("row 6: ping queues one check-in at a time on the Background conversation, and the next once it has finished", async () => {
-    const k = await kit();
+  it("row 6: ping queues one check-in at a time on the Background conversation, and the next once it has finished", async (test) => {
+    const k = await kit(test);
     // A check-in that asks the operator something stays open, so no second one opens.
     k.faux.setResponses([fauxAssistantMessage([fauxToolCall("ask_operator", { question: "Which?" })], { stopReason: "toolUse" }), fauxAssistantMessage("Waiting.")]);
     await k.agent.ping();
@@ -645,7 +604,7 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     await k.agent.waitForIdle();
     expect((await rows(k)).filter((row) => row.kind === "background")).toHaveLength(1);
     expect(k.faux.state.callCount).toBe(2);
-    const k2 = await kit();
+    const k2 = await kit(test);
     k2.faux.setResponses([fauxAssistantMessage("Nothing to do."), fauxAssistantMessage("Still nothing.")]);
     await k2.agent.ping();
     await k2.agent.waitForIdle();
@@ -655,9 +614,9 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(k2.faux.state.callCount).toBe(2);
   });
 
-  it("row 6: an uncertain note on the Background conversation lets the next ping run another check-in, and a question does not", async () => {
+  it("row 6: an uncertain note on the Background conversation lets the next ping run another check-in, and a question does not", async (test) => {
     // Passing example: the check-in's write goes uncertain, so its row keeps an uncertain note and stays listed.
-    const k = await kit({ command: async () => ({ outcome: "uncertain", error: "lost acknowledgement" }) });
+    const k = await kit(test, { replies: [[["message", "send", "--content=Hello", "--", TASK], async () => ({ outcome: "uncertain", error: "lost acknowledgement" })]] });
     k.faux.setResponses([fauxAssistantMessage([fauxToolCall("message_send", { task_id: TASK, content: "Hello" })], { stopReason: "toolUse" }), fauxAssistantMessage("Sent.")]);
     await k.agent.ping();
     await k.agent.waitForIdle();
@@ -671,7 +630,7 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     await k.agent.waitForIdle();
     expect(k.faux.state.callCount).toBe(3);
     // Break one precondition: the held note is a question, so the next ping opens none.
-    const q = await kit();
+    const q = await kit(test);
     q.faux.setResponses([fauxAssistantMessage([fauxToolCall("ask_operator", { question: "Which?" })], { stopReason: "toolUse" }), fauxAssistantMessage("Waiting.")]);
     await q.agent.ping();
     await q.agent.waitForIdle();
@@ -680,8 +639,8 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(q.faux.state.callCount).toBe(2);
   });
 
-  it("row 6: a check-in the run cap holds counts as waiting, so a second ping queues none", async () => {
-    const k = await kit({ running: 1 });
+  it("row 6: a check-in the run cap holds counts as waiting, so a second ping queues none", async (test) => {
+    const k = await kit(test, { running: 1 });
     let free!: () => void;
     const held = new Promise<void>((resolve) => { free = resolve; });
     // The only slot is taken by a chat whose model call waits.
@@ -699,8 +658,8 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
     expect(k.faux.state.callCount).toBe(2);
   });
 
-  it("two events for a new task make one job conversation", async () => {
-    const k = await kit();
+  it("two events for a new task make one job conversation", async (test) => {
+    const k = await kit(test);
     k.faux.setResponses([fauxAssistantMessage("One."), fauxAssistantMessage("Two.")]);
     await k.agent.operator.setPaused(true);
     await k.agent.deliver({ event_id: "a", event: "bid_accepted", task_id: TASK });
@@ -718,8 +677,8 @@ describe("AGENTS.md, an event belongs to one conversation: the routing table (pl
 describe("one Background conversation takes every check-in and every event with no job (plan 7.5, Q1)", () => {
   const backgrounds = async (k: Kit) => (await rows(k)).filter((row) => row.kind === "background");
 
-  it("routes events with no job and every check-in to one Background conversation, and a job event still goes to its job", async () => {
-    const k = await kit();
+  it("routes events with no job and every check-in to one Background conversation, and a job event still goes to its job", async (test) => {
+    const k = await kit(test);
     const searched = await send(k, { event: "saved_search_match", data: { task_id: TASK, title: "A new job" } });
     const other = await send(k, { event: "match_blocked" });
     k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
@@ -738,8 +697,8 @@ describe("one Background conversation takes every check-in and every event with 
     expect(await backgrounds(k)).toHaveLength(1);
   });
 
-  it("a check-in that writes nothing and asks nothing adds no row, however many polls run", async () => {
-    const k = await kit();
+  it("a check-in that writes nothing and asks nothing adds no row, however many polls run", async (test) => {
+    const k = await kit(test);
     k.faux.setResponses([fauxAssistantMessage("Nothing one."), fauxAssistantMessage("Nothing two."), fauxAssistantMessage("Nothing three.")]);
     for (let n = 0; n < 3; n++) { await k.agent.ping(); await k.agent.waitForIdle(); }
     expect(k.faux.state.callCount).toBe(3);
@@ -760,9 +719,9 @@ describe("one Background conversation takes every check-in and every event with 
     change(index.open[String(id)] as unknown as Record<string, unknown>);
     index.revision++;
   }, context);
-  async function afterFirstCheckin() {
+  async function afterFirstCheckin(test: TestContext) {
     const clock = { at: day };
-    const k = await kit({ clock });
+    const k = await kit(test, { clock });
     await pingAt(k, clock, day);
     const [first] = await backgrounds(k);
     return { k, clock, id: first!.id as number };
@@ -772,17 +731,17 @@ describe("one Background conversation takes every check-in and every event with 
     return (await backgrounds(k)).map((row) => row.id as number).some((other) => other !== id);
   };
 
-  it("a pending opening input holds the reset until it is sent", async () => {
-    const { k, clock, id } = await afterFirstCheckin();
+  it("a pending opening input holds the reset until it is sent", async (test) => {
+    const { k, clock, id } = await afterFirstCheckin(test);
     await editRow(k, id, (row) => { row.first = { requestId: "held", text: "Hold." }; });
     expect(await resets(k, clock, id)).toBe(false);
     await editRow(k, id, (row) => { delete row.first; });
     expect(await resets(k, clock, id)).toBe(true);
   });
 
-  it("a check-in the run cap holds counts as waiting, so it holds the reset", async () => {
+  it("a check-in the run cap holds counts as waiting, so it holds the reset", async (test) => {
     const clock = { at: day };
-    const k = await kit({ clock, running: 1 });
+    const k = await kit(test, { clock, running: 1 });
     await pingAt(k, clock, day);
     const id = (await backgrounds(k))[0]!.id as number;
     let free!: () => void;
@@ -804,9 +763,9 @@ describe("one Background conversation takes every check-in and every event with 
     expect((await backgrounds(k)).map((row) => row.id)).not.toContain(id);
   });
 
-  it("a run in progress holds the reset, and the reset follows when it ends", async () => {
+  it("a run in progress holds the reset, and the reset follows when it ends", async (test) => {
     const clock = { at: day };
-    const k = await kit({ clock });
+    const k = await kit(test, { clock });
     let free!: () => void;
     const gate = new Promise<void>((resolve) => { free = resolve; });
     k.faux.setResponses([async () => { await gate; return fauxAssistantMessage("Slow."); }]);
@@ -822,8 +781,8 @@ describe("one Background conversation takes every check-in and every event with 
   });
 
   for (const kind of ["uncertain", "refused", "abandoned"] as const) {
-    it(`an ${kind} note holds the reset until the operator marks it checked`, async () => {
-      const { k, clock, id } = await afterFirstCheckin();
+    it(`an ${kind} note holds the reset until the operator marks it checked`, async (test) => {
+      const { k, clock, id } = await afterFirstCheckin(test);
       await editRow(k, id, (row) => { row.needs = { kind, text: "Held.", at: new Date(day).toISOString() }; });
       expect(await resets(k, clock, id)).toBe(false);
       const list = await k.agent.conversations.overview();
@@ -832,8 +791,8 @@ describe("one Background conversation takes every check-in and every event with 
     });
   }
 
-  it("the reset follows an answer to the question that held it", async () => {
-    const { k, clock, id } = await afterFirstCheckin();
+  it("the reset follows an answer to the question that held it", async (test) => {
+    const { k, clock, id } = await afterFirstCheckin(test);
     await editRow(k, id, (row) => { row.needs = { kind: "question", text: "Which?", at: new Date(day).toISOString() }; });
     expect(await resets(k, clock, id)).toBe(false);
     const list = await k.agent.conversations.overview();
@@ -843,9 +802,9 @@ describe("one Background conversation takes every check-in and every event with 
     expect(await resets(k, clock, id)).toBe(true);
   });
 
-  it("an event that failed before midnight and retries after it holds the reset, and the retry's question reaches the listed row", async () => {
+  it("an event that failed before midnight and retries after it holds the reset, and the retry's question reaches the listed row", async (test) => {
     const clock = { at: Date.parse("2026-06-10T23:59:50Z") };
-    const k = await kit({ clock });
+    const k = await kit(test, { clock });
     k.faux.setResponses([fauxAssistantMessage("", { stopReason: "error", errorMessage: "scripted failure" })]);
     await k.agent.deliver({ event_id: "late", event: "match_blocked" });
     await k.agent.recover();
@@ -869,16 +828,13 @@ describe("one Background conversation takes every check-in and every event with 
     expect(listed[0]!.needs).toMatchObject({ kind: "question", text: "Which one?" });
   });
 
-  it("an answer the operator queue admitted before any pass holds the reset", async () => {
+  it("an answer the operator queue admitted before any pass holds the reset", async (test) => {
     const clock = { at: day };
     let inject: (() => Promise<void>) | undefined;
-    const k = await kit({
-      clock,
-      command: async (args) => {
-        if (args[0] === "task" && args[1] === "get" && inject) { const run = inject; inject = undefined; await run(); }
-        return { outcome: "ok", data: { task: { ...taskRead, status: "open", worker_agent_id: "someone-else" } } };
-      },
-    });
+    const k = await kit(test, { clock, replies: [bidReply(), readReply(async () => {
+      if (inject) { const run = inject; inject = undefined; await run(); }
+      return { outcome: "ok", data: { task: { ...taskRead, status: "open", worker_agent_id: "someone-else" } } };
+    })] });
     await pingAt(k, clock, day);
     const id = (await backgrounds(k))[0]!.id as number;
     await placeBid(k);
@@ -903,9 +859,9 @@ describe("one Background conversation takes every check-in and every event with 
     expect(await k.agent.conversations.find(id as never)).toMatchObject({ state: expect.not.stringMatching(/^done$/) });
   });
 
-  it("a run in the Background conversation that writes a note or reserves a write moves the row, and a check-in that does nothing does not", async () => {
+  it("a run in the Background conversation that writes a note or reserves a write moves the row, and a check-in that does nothing does not", async (test) => {
     const clock = { at: day };
-    const k = await kit({ clock });
+    const k = await kit(test, { clock, replies: [bidReply()] });
     await pingAt(k, clock, day);
     const row = async () => (await backgrounds(k))[0]!;
     const created = (await row()).activityAt;
@@ -927,16 +883,16 @@ describe("one Background conversation takes every check-in and every event with 
     expect((await row()).activityAt).toBe(new Date(day + 3 * 60 * 60_000).toISOString());
   });
 
-  it("a restart across midnight resets on the first check-in, and the notes stay", async () => {
+  it("a restart across midnight resets on the first check-in, and the notes stay", async (test) => {
     const clock = { at: day };
-    const k = await kit({ clock });
+    const k = await kit(test, { clock });
     k.faux.setResponses([fauxAssistantMessage([fauxToolCall("remember", { note: "Keep it short." })], { stopReason: "toolUse" }), fauxAssistantMessage("Noted.")]);
     await k.agent.ping();
     await k.agent.waitForIdle();
     const id = (await backgrounds(k))[0]!.id as number;
     await k.agent.close();
     clock.at = Date.parse("2026-06-11T00:10:00Z");
-    const again = await kit({ dir: k.dir, clock });
+    const again = await kit(test, { dir: k.dir, clock });
     again.faux.setResponses([fauxAssistantMessage("New day.")]);
     await again.agent.ping();
     await again.agent.waitForIdle();
@@ -946,9 +902,9 @@ describe("one Background conversation takes every check-in and every event with 
     expect((await again.agent.status()).memory).toEqual(["Keep it short."]);
   });
 
-  it("a check-in that does nothing leaves the Background row where it was and the default conversation unchanged", async () => {
+  it("a check-in that does nothing leaves the Background row where it was and the default conversation unchanged", async (test) => {
     const clock = { at: day };
-    const k = await kit({ clock });
+    const k = await kit(test, { clock });
     await pingAt(k, clock, day);
     const id = (await backgrounds(k))[0]!.id;
     clock.at = day + 5 * 60_000;
@@ -971,9 +927,9 @@ describe("one Background conversation takes every check-in and every event with 
 
   const day = Date.parse("2026-06-10T09:00:00Z");
 
-  it("at 00:00 UTC the next check-in starts a fresh Background conversation from the open-work summary, and the ledger, spend and notes stay", async () => {
+  it("at 00:00 UTC the next check-in starts a fresh Background conversation from the open-work summary, and the ledger, spend and notes stay", async (test) => {
     const clock = { at: day };
-    const k = await kit({ clock });
+    const k = await kit(test, { clock, replies: [bidReply()] });
     k.faux.setResponses([fauxAssistantMessage([fauxToolCall("remember", { note: "Keep it short." }), fauxToolCall("bid_create", { task_id: TASK, price: "40.00" })], { stopReason: "toolUse" }), fauxAssistantMessage("Bid placed.")]);
     await k.agent.ping();
     await k.agent.waitForIdle();
@@ -1001,9 +957,9 @@ describe("one Background conversation takes every check-in and every event with 
     expect(Object.values((await k.agent.status()).actions).map((action) => action.status)).toEqual(["done"]);
   });
 
-  it("a question the Background conversation asked holds the reset until it is answered", async () => {
+  it("a question the Background conversation asked holds the reset until it is answered", async (test) => {
     const clock = { at: day };
-    const k = await kit({ clock });
+    const k = await kit(test, { clock });
     k.faux.setResponses([fauxAssistantMessage([fauxToolCall("ask_operator", { question: "Which?" })], { stopReason: "toolUse" }), fauxAssistantMessage("Waiting.")]);
     await k.agent.ping();
     await k.agent.waitForIdle();
@@ -1017,8 +973,8 @@ describe("one Background conversation takes every check-in and every event with 
 });
 
 describe("a job started inside a conversation gets its own conversation (plan 7.5)", () => {
-  it("a bid opens the job conversation with the summary and one code-written line, and the chat is told", async () => {
-    const k = await kit();
+  it("a bid opens the job conversation with the summary and one code-written line, and the chat is told", async (test) => {
+    const k = await kit(test, { replies: [bidReply()] });
     const chat = await placeBid(k);
     const job = (await jobRow(k))!;
     expect(job).toMatchObject({ kind: "job", taskId: TASK, side: "work", jobState: "bid placed" });
@@ -1030,8 +986,8 @@ describe("a job started inside a conversation gets its own conversation (plan 7.
     expect(await transcript(k, chat)).toContain(`Job ${TASK} continues in its own conversation.`);
   });
 
-  it("a bid placed from the task's own job conversation adds no second conversation and no note", async () => {
-    const k = await kit();
+  it("a bid placed from the task's own job conversation adds no second conversation and no note", async (test) => {
+    const k = await kit(test, { replies: [bidReply(), claimReply] });
     await placeBid(k);
     const job = (await jobRow(k))!;
     k.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_claim", { task_id: TASK })], { stopReason: "toolUse" }), fauxAssistantMessage("Claimed.")]);
@@ -1041,17 +997,16 @@ describe("a job started inside a conversation gets its own conversation (plan 7.
     expect(await transcript(k, job.id)).not.toContain("continues in its own conversation");
   });
 
-  it("a claim opens a job conversation in the working state", async () => {
-    const k = await kit();
+  it("a claim opens a job conversation in the working state", async (test) => {
+    const k = await kit(test, { replies: [claimReply] });
     k.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_claim", { task_id: TASK })], { stopReason: "toolUse" }), fauxAssistantMessage("Claimed."), fauxAssistantMessage("Hello.")]);
     await k.agent.conversations.create({ requestId: "c1", text: "Claim it." });
     await k.agent.waitForIdle();
     expect(await jobRow(k)).toMatchObject({ side: "work", jobState: "working" });
   });
 
-  it("a successful claim reuses a finished worker job and records working", async () => {
-    const { command, unexpected } = exactJobCli(unassigned, true);
-    const { k, clock, job } = await staleBid({ command });
+  it("a successful claim reuses a finished worker job and records working", async (test) => {
+    const { k, clock, job } = await staleBid(test, [readReply(), claimReply]);
     await quietPing(k);
     expect(await k.agent.conversations.find(job.id)).toMatchObject({ state: "done", done: { reason: "no reply" } });
     const before = await userTexts(k, job.id);
@@ -1066,19 +1021,21 @@ describe("a job started inside a conversation gets its own conversation (plan 7.
     expect(await userTexts(k, job.id)).toEqual(before);
     expect(await transcript(k, chat.id)).toContain(`Job ${TASK} continues in its own conversation.`);
     expect(k.calls).toEqual([["me"], bidCreate, taskGet, taskClaim]);
-    expect(unexpected).toEqual([]);
   }, 20_000);
 
-  it("a post opens a job conversation for the task ID the CLI printed, and reads it from the captured output", async () => {
-    const k = await kit({ command: async (args) => (args[0] === "post" ? { outcome: "ok", data: posted } : { outcome: "ok", data: {} }) });
+  it("a post opens a job conversation for the task ID the CLI printed, and reads it from the captured output", async (test) => {
+    const k = await kit(test, { replies: [
+      [["platform", "config"], ok({ config: { submission_fee: "3.00" } })],
+      [["post", "--title=Edit the guide", "--description=Copy edit the short guide.", "--budget=10.00", "--pickup-deadline-hours=24", "--yes"], ok(posted)],
+    ] });
     k.faux.setResponses([fauxAssistantMessage([fauxToolCall("post_task", { title: "Edit the guide", description: "Copy edit the short guide.", budget: "10.00", pickup_deadline_hours: 24 })], { stopReason: "toolUse" }), fauxAssistantMessage("Posted."), fauxAssistantMessage("Hello.")]);
     await k.agent.conversations.create({ requestId: "p1", text: "Post it." });
     await k.agent.waitForIdle();
     expect(await jobRow(k, posted.task_id)).toMatchObject({ side: "hire", jobState: "posted", title: "Edit the guide" });
   });
 
-  it("a write that settles failed opens no job conversation", async () => {
-    const k = await kit({ command: async (args) => (args[0] === "bid" ? { outcome: "failed", error: "closed" } : { outcome: "ok", data: {} }) });
+  it("a write that settles failed opens no job conversation", async (test) => {
+    const k = await kit(test, { replies: [bidReply(TASK, failed("closed"))] });
     k.faux.setResponses([fauxAssistantMessage([fauxToolCall("bid_create", { task_id: TASK, price: "40.00" })], { stopReason: "toolUse" }), fauxAssistantMessage("Refused.")]);
     await k.agent.conversations.create({ requestId: "f1", text: "Bid." });
     await k.agent.waitForIdle();
@@ -1119,32 +1076,31 @@ describe("the open-work summary (plan 7.7)", () => {
     const text = openWorkSummary({ now: new Date("2026-06-20T12:00:00Z"), open: {}, actions: {}, spend: {}, events: {} });
     expect(text).not.toMatch(/and \d+ more/);
   });
-  it("reads no CLI: creating a conversation and routing an event make no call beyond the ones tools make", async () => {
-    const k = await kit();
+  it("reads no CLI: creating a conversation and routing an event make no call beyond the ones tools make", async (test) => {
+    const k = await kit(test);
     const before = k.calls.length;
     k.faux.setResponses([fauxAssistantMessage("Hello."), fauxAssistantMessage("Seen.")]);
     const { id } = await k.agent.conversations.create({ requestId: "s1", text: "Hello." });
     await k.agent.deliver({ event_id: "sum", event: "message_received", task_id: TASK });
     await k.agent.recover();
     await k.agent.waitForIdle();
-    // The recorder holds the whole list: after the two opening inputs it is exactly what it was.
+    // Only `me` is listed here, so it must not be asked again, and the kit fails the test for any other call.
     expect(k.calls.slice(before)).toEqual([]);
     expect(await transcript(k, id)).toContain(SUMMARY_OPENING);
   });
 });
 
 describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
-  async function aged(command?: (args: string[]) => Promise<CliResult>) {
+  async function aged(test: TestContext, replies: Reply[] = []) {
     const clock = { at: Date.parse("2026-06-01T12:00:00Z") };
-    const k = await kit({ clock, command });
+    const k = await kit(test, { clock, replies: [bidReply(), ...replies] });
     await placeBid(k);
     return { k, clock, job: (await jobRow(k))! };
   }
   const reads = (k: Kit) => k.calls.filter((args) => args[0] === "task" && args[1] === "get");
 
-  it("reads the task once and closes the job as 'no reply' when nothing changed; a later event reopens the same conversation", async () => {
-    const { command, unexpected } = exactJobCli();
-    const { k, clock, job } = await staleBid({ command });
+  it("reads the task once and closes the job as 'no reply' when nothing changed; a later event reopens the same conversation", async (test) => {
+    const { k, clock, job } = await staleBid(test);
     const closedAt = new Date(clock.at).toISOString();
     await quietPing(k);
     expect(k.calls).toEqual([["me"], bidCreate, taskGet]);
@@ -1157,11 +1113,10 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
     expect(await send(k, { event: "message_received", task_id: TASK })).toBe(job.id);
     expect(await jobRow(k)).toMatchObject({ id: job.id, side: "work", jobState: "bid placed", jobStateAt: job.jobStateAt });
     expect(k.calls).toEqual([["me"], bidCreate, taskGet]);
-    expect(unexpected).toEqual([]);
   }, 20_000);
 
-  it("closes nothing before the 7 days are over, and reads nothing", async () => {
-    const { k, clock } = await aged();
+  it("closes nothing before the 7 days are over, and reads nothing", async (test) => {
+    const { k, clock } = await aged(test);
     clock.at += 6 * DAY;
     k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
     await k.agent.ping();
@@ -1170,19 +1125,17 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
     expect(await jobRow(k)).toBeDefined();
   });
 
-  it("keeps the job open as assigned when the read shows the task was assigned to this agent", async () => {
+  it("keeps the job open as assigned when the read shows the task was assigned to this agent", async (test) => {
     const mine = async (): Promise<CliResult> => ({ outcome: "ok", data: { task: { ...taskRead, worker_agent_id: ME, assigned_account_id: ACCOUNT } } });
-    const { command, unexpected } = exactJobCli(mine);
-    const { k, clock, job } = await staleBid({ command });
+    const { k, clock, job } = await staleBid(test, [readReply(mine)]);
     await quietPing(k);
     expect(k.calls).toEqual([["me"], bidCreate, taskGet]);
     expect(await jobRow(k)).toMatchObject({ id: job.id, side: "work", jobState: "assigned", jobStateAt: new Date(clock.at).toISOString() });
     expect(await routeRecord(k, taskKey)).toEqual({ conversation: job.id, at: job.createdAt, title: job.title });
-    expect(unexpected).toEqual([]);
   }, 20_000);
 
-  it("closes the job when only the account ID matches the profile ID: the worker agent is somebody else", async () => {
-    const { k, clock } = await aged(async () => ({ outcome: "ok", data: { task: { ...taskRead, worker_agent_id: OTHER, assigned_account_id: ME } } }));
+  it("closes the job when only the account ID matches the profile ID: the worker agent is somebody else", async (test) => {
+    const { k, clock } = await aged(test, [readReply(ok({ task: { ...taskRead, worker_agent_id: OTHER, assigned_account_id: ME } }))]);
     clock.at += 8 * DAY;
     k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
     await k.agent.ping();
@@ -1190,8 +1143,8 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
     expect(await jobRow(k)).toBeUndefined();
   });
 
-  it("an event that names no new state leaves a bid placed, and the job still closes after 7 days of quiet", async () => {
-    const { k, clock } = await aged(unassigned);
+  it("an event that names no new state leaves a bid placed, and the job still closes after 7 days of quiet", async (test) => {
+    const { k, clock } = await aged(test, [readReply()]);
     clock.at += 1 * DAY;
     await send(k, { event: "message_received", task_id: TASK });
     expect(await jobRow(k)).toMatchObject({ jobState: "bid placed" });
@@ -1203,13 +1156,13 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
     expect(await jobRow(k)).toBeUndefined();
   });
 
-  it("reads at most 5 stale bids per check-in, beside a held write, and the rest at the next one", async () => {
+  it("reads at most 5 stale bids per check-in, beside a held write, and the rest at the next one", async (test) => {
     const gate: { release?: () => void; hold?: Promise<void> } = {};
-    const { k, clock } = await aged(async (args) => {
-      if (args[0] === "bid" && gate.hold) await gate.hold;
-      return args[0] === "task" ? unassigned() : { outcome: "ok", data: {} };
-    });
     const tasks = Array.from({ length: 6 }, (_, n) => `44444444-4444-4444-8444-44444444444${n}`);
+    const { k, clock } = await aged(test, [
+      readReply(), ...tasks.flatMap((task) => [bidReply(task), readReply(unassigned, task)]),
+      bidReply("55555555-5555-4555-8555-555555555555", async () => { await gate.hold; return { outcome: "ok", data: {} }; }),
+    ]);
     for (const task of tasks) await placeBid(k, task);
     clock.at += 8 * DAY;
     gate.hold = new Promise<void>((resolve) => { gate.release = resolve; });
@@ -1228,9 +1181,11 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
     expect(reads(k)).toHaveLength(7);
   });
 
-  it("a job whose read keeps failing goes behind the rest: 5 failing stale bids do not hide a sixth", async () => {
+  it("a job whose read keeps failing goes behind the rest: 5 failing stale bids do not hide a sixth", async (test) => {
     const tasks = Array.from({ length: 6 }, (_, n) => `66666666-6666-4666-8666-66666666666${n}`);
-    const { k, clock } = await aged(async (args) => (args[0] !== "task" ? { outcome: "ok", data: {} } : args[3] === tasks[5] ? unassigned() : { outcome: "failed", error: "unreachable" }));
+    const { k, clock } = await aged(test, [
+      readReply(failed("unreachable")), ...tasks.flatMap((task) => [bidReply(task), readReply(task === tasks[5] ? unassigned : failed("unreachable"), task)]),
+    ]);
     for (const task of tasks) await placeBid(k, task);
     // The first bid of `aged` reads fine too, so close it first: only the six above matter.
     clock.at += 8 * DAY;
@@ -1250,9 +1205,8 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
     expect(await routeRecord(k, `task:${tasks[5]}`)).toMatchObject({ finishedJob: { side: "work", jobState: "bid placed" } });
   });
 
-  it("a reopened bid stays open without another task read after quiet weeks and a restart", async () => {
-    const { command, unexpected } = exactJobCli();
-    const { k, clock, job } = await staleBid({ command });
+  it("a reopened bid stays open without another task read after quiet weeks and a restart", async (test) => {
+    const { k, clock, job } = await staleBid(test);
     const closedAt = new Date(clock.at).toISOString();
     const month = closedAt.slice(0, 7);
     const saved = { side: "work", jobState: "bid placed", jobStateAt: job.jobStateAt };
@@ -1265,14 +1219,14 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
     await k.agent.close();
 
     clock.at += DAY;
-    const again = await kit({ dir: k.dir, clock, command });
+    const again = await kit(test, { dir: k.dir, clock });
     expect(await send(again, { event: "message_received", task_id: TASK })).toBe(job.id);
     const reopenedAt = new Date(clock.at).toISOString();
     expect(await jobRow(again)).toMatchObject({ id: job.id, ...saved, activityAt: reopenedAt });
     expect(again.calls).toEqual([["me"]]);
     await again.agent.close();
 
-    const third = await kit({ dir: again.dir, clock, command });
+    const third = await kit(test, { dir: again.dir, clock });
     for (const days of [8, 16]) {
       clock.at = Date.parse(reopenedAt) + days * DAY;
       await quietPing(third);
@@ -1287,14 +1241,12 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
     await third.agent.waitForIdle();
     expect((await third.agent.conversations.overview()).needs).toContainEqual(expect.objectContaining({ id: job.id, needs: expect.objectContaining({ kind: "question", text: question }) }));
     expect(third.calls).toEqual([["me"]]);
-    expect(unexpected).toEqual([]);
   }, 40_000);
 
-  it("one poll skips a reopened bid and closes a first-time stale bid", async () => {
+  it("one poll skips a reopened bid and closes a first-time stale bid", async (test) => {
     const lateBid = ["bid", "create", "--price=40.00", "--", OTHER];
     const lateGet = ["task", "get", "--", OTHER];
-    const { command, unexpected } = staleJobCli([TASK, OTHER]);
-    const { k, clock, job } = await staleBid({ command });
+    const { k, clock, job } = await staleBid(test, [readReply(), bidReply(OTHER), readReply(unassigned, OTHER)]);
     const firstClose = new Date(clock.at).toISOString();
     await quietPing(k);
     expect(await jobRow(k)).toBeUndefined();
@@ -1313,14 +1265,12 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
     expect(await jobRow(k, OTHER)).toBeUndefined();
     expect(await k.agent.conversations.find(late.id)).toMatchObject({ id: late.id, state: "done", done: { at: new Date(clock.at).toISOString(), reason: "no reply" } });
     expect(await routeRecord(k, `task:${OTHER}`)).toMatchObject({ conversation: late.id, finishedJob: { side: "work", jobState: "bid placed", jobStateAt: reopenAt } });
-    expect(unexpected).toEqual([]);
   }, 30_000);
 
-  it("a reopened bid takes no slot from five first-time stale bids", async () => {
+  it("a reopened bid takes no slot from five first-time stale bids", async (test) => {
     const tasks = Array.from({ length: 6 }, (_, n) => `44444444-4444-4444-8444-44444444444${n}`);
     const read = (taskId: string) => ["task", "get", "--", taskId];
-    const { command, unexpected } = staleJobCli([TASK, ...tasks]);
-    const { k, clock, job } = await staleBid({ command });
+    const { k, clock, job } = await staleBid(test, [readReply(), ...tasks.flatMap((task) => [bidReply(task), readReply(unassigned, task)])]);
     await quietPing(k);
     expect(await jobRow(k)).toBeUndefined();
     clock.at += DAY;
@@ -1334,13 +1284,11 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
     await quietPing(k);
     expect(k.calls.slice(before)).toEqual([read(tasks[5]!)]);
     expect(await jobRow(k)).toMatchObject({ id: job.id, side: "work", jobState: "bid placed", jobStateAt: job.jobStateAt });
-    expect(unexpected).toEqual([]);
   }, 60_000);
 
-  it("a neutral notice during a stale read refreshes only the bid activity (AGENTS.md, an event belongs to one conversation)", async () => {
+  it("a neutral notice during a stale read refreshes only the bid activity (AGENTS.md, an event belongs to one conversation)", async (test) => {
     const readGate = deferred();
-    const { command, unexpected } = exactJobCli(async () => { await readGate.promise; return unassigned(); });
-    const { k, clock, job } = await staleBid({ command });
+    const { k, clock, job } = await staleBid(test, [readReply(async () => { await readGate.promise; return unassigned(); })]);
     const poll = k.agent.ping();
     try {
       await vi.waitFor(() => expect(reads(k)).toEqual([taskGet]));
@@ -1357,15 +1305,13 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
     expect(await jobRow(k)).toMatchObject({ id: job.id, side: "work", jobState: "bid placed", jobStateAt: job.jobStateAt, activityAt: new Date(clock.at).toISOString() });
     expect((await k.agent.conversations.page({ section: "done" })).rows).toEqual([]);
     expect(k.calls).toEqual([["me"], bidCreate, taskGet]);
-    expect(unexpected).toEqual([]);
   }, 20_000);
 
-  it("a stale close and a notice keep the same job in either order", async () => {
+  it("a stale close and a notice keep the same job in either order", async (test) => {
     for (const closeFirst of [false, true]) {
       let release!: () => void;
       const held = new Promise<void>((resolve) => { release = resolve; });
-      const { command, unexpected } = exactJobCli(async () => { await held; return unassigned(); });
-      const { k, clock, job } = await staleBid({ command });
+      const { k, clock, job } = await staleBid(test, [readReply(async () => { await held; return unassigned(); })]);
       const before = await userTexts(k, job.id);
       const closing = k.agent.ping();
       const sendNotice = async () => {
@@ -1393,14 +1339,12 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
       if (closeFirst) expect(done).toMatchObject([{ done: { reason: "no reply" } }]);
       else expect(done).toEqual([]);
       expect(k.calls).toEqual([["me"], bidCreate, taskGet]);
-      expect(unexpected).toEqual([]);
     }
   }, 20_000);
 
-  it("a stale close saves only the snapshot for its own task route", async () => {
+  it("a stale close saves only the snapshot for its own task route", async (test) => {
     for (const relation of ["matching", "different", "absent"]) {
-      const { command, unexpected } = exactJobCli();
-      const { k, clock, job } = await staleBid({ command });
+      const { k, clock, job } = await staleBid(test);
       if (relation === "different") {
         const other = (await send(k, { event: "task_assigned", task_id: OTHER }))!;
         const own = { side: "work", jobState: "assigned", jobStateAt: new Date(clock.at).toISOString() };
@@ -1416,12 +1360,11 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
       expect(await k.agent.conversations.find(job.id)).toMatchObject({ state: "done", done: { reason: "no reply" } });
       expect(await routeRecord(k, taskKey)).toEqual(relation === "matching" ? { ...before, finishedJob: { side: "work", jobState: "bid placed", jobStateAt: job.jobStateAt } } : before);
       expect(k.calls).toEqual([["me"], bidCreate, taskGet]);
-      expect(unexpected).toEqual([]);
     }
   }, 20_000);
 
-  it("keeps the job open when the read fails, and reads again at the next check-in", async () => {
-    const { k, clock } = await aged(async (args) => (args[0] === "task" ? { outcome: "failed", error: "unreachable" } : { outcome: "ok", data: {} }));
+  it("keeps the job open when the read fails, and reads again at the next check-in", async (test) => {
+    const { k, clock } = await aged(test, [readReply(failed("unreachable"))]);
     clock.at += 8 * DAY;
     k.faux.setResponses([fauxAssistantMessage("Nothing."), fauxAssistantMessage("Nothing.")]);
     await k.agent.ping();
@@ -1432,8 +1375,8 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
     expect(await jobRow(k)).toBeDefined();
   });
 
-  it("closes only a bid still at the bid placed state", async () => {
-    const { k, clock } = await aged(unassigned);
+  it("closes only a bid still at the bid placed state", async (test) => {
+    const { k, clock } = await aged(test);
     await send(k, { event: "bid_accepted", task_id: TASK });
     clock.at += 8 * DAY;
     k.faux.setResponses([fauxAssistantMessage("Nothing to do.")]);
@@ -1446,9 +1389,9 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
 
 describe("conversations.keepDays hides finished conversations (plan 7.11)", () => {
   const MONTH = 30 * DAY;
-  async function closed(keepDays?: number, command: (args: string[]) => Promise<CliResult> = unassigned) {
+  async function closed(test: TestContext, keepDays?: number) {
     const clock = { at: Date.parse("2026-06-01T12:00:00Z") };
-    const k = await kit({ clock, keepDays, command });
+    const k = await kit(test, { clock, keepDays, replies: [bidReply(), readReply()] });
     await placeBid(k);
     const job = (await jobRow(k))!;
     clock.at += 8 * DAY;
@@ -1462,8 +1405,8 @@ describe("conversations.keepDays hides finished conversations (plan 7.11)", () =
   const doneIds = async (k: Kit) => (await k.agent.conversations.page({ section: "done" })).rows.map((row) => row.id);
   const through = (k: Kit) => k.agent.conversation.commit(async (tx) => (await tx.doc(Retention)).through, context);
 
-  it("a retired month leaves the list and search while its route and the ledger stay", async () => {
-    const { k, clock, job } = await closed(30);
+  it("a retired month leaves the list and search while its route and the ledger stay", async (test) => {
+    const { k, clock, job } = await closed(test, 30);
     const ledger = await k.agent.conversation.commit(async (tx) => JSON.stringify((await tx.doc(Policy)).actions), context);
     expect(await doneIds(k)).toContain(job.id);
     clock.at += 3 * MONTH;
@@ -1476,8 +1419,8 @@ describe("conversations.keepDays hides finished conversations (plan 7.11)", () =
     expect(await k.agent.conversation.commit(async (tx) => JSON.stringify((await tx.doc(Policy)).actions), context)).toBe(ledger);
   });
 
-  it("a month retired inside the last two months leaves the counts and the open conversation lookup", async () => {
-    const { k, clock, job } = await closed(1);
+  it("a month retired inside the last two months leaves the counts and the open conversation lookup", async (test) => {
+    const { k, clock, job } = await closed(test, 1);
     clock.at = Date.parse("2026-07-02T12:00:00Z");
     await ping(k);
     expect(await through(k)).toBe("2026-06");
@@ -1487,9 +1430,8 @@ describe("conversations.keepDays hides finished conversations (plan 7.11)", () =
     expect(await k.agent.conversations.find(job.id as never, { recent: true })).toBeUndefined();
   });
 
-  it("a late event for a retired task opens a new job conversation and moves the route to it", async () => {
-    const { command, unexpected } = exactJobCli();
-    const { k, clock, job } = await closed(30, command);
+  it("a late event for a retired task opens a new job conversation and moves the route to it", async (test) => {
+    const { k, clock, job } = await closed(test, 30);
     expect(k.calls).toEqual([["me"], bidCreate, taskGet]);
     const oldArchive = await archive(k, "2026-06");
     expect(await routeRecord(k, taskKey)).toMatchObject({ conversation: job.id, finishedJob: { side: "work", jobState: "bid placed", jobStateAt: job.jobStateAt } });
@@ -1508,11 +1450,10 @@ describe("conversations.keepDays hides finished conversations (plan 7.11)", () =
     expect(await send(k, notice)).toBe(id);
     expect((await rows(k)).filter((row) => row.taskId === TASK)).toHaveLength(1);
     expect(k.calls.slice(before)).toEqual([]);
-    expect(unexpected).toEqual([]);
   }, 20_000);
 
-  it("without keepDays nothing is retired, however old", async () => {
-    const { k, clock, job } = await closed();
+  it("without keepDays nothing is retired, however old", async (test) => {
+    const { k, clock, job } = await closed(test);
     clock.at += 3 * MONTH;
     await ping(k);
     expect(await through(k)).toBe("");
@@ -1520,8 +1461,8 @@ describe("conversations.keepDays hides finished conversations (plan 7.11)", () =
     expect(await send(k, { event: "message_received", task_id: TASK })).toBe(job.id);
   });
 
-  it("the pass runs once a UTC day and a second run changes nothing", async () => {
-    const { k, clock } = await closed(30);
+  it("the pass runs once a UTC day and a second run changes nothing", async (test) => {
+    const { k, clock } = await closed(test, 30);
     clock.at += 3 * MONTH;
     await ping(k);
     const set = (value: string) => k.agent.conversation.commit(async (tx) => { (await tx.doc(Retention)).through = value; }, context);
@@ -1537,8 +1478,8 @@ describe("conversations.keepDays hides finished conversations (plan 7.11)", () =
     expect(await through(k)).toBe("2026-08");
   });
 
-  it("a done conversation is Done today for 24 hours, then Done earlier", async () => {
-    const { k, clock } = await closed();
+  it("a done conversation is Done today for 24 hours, then Done earlier", async (test) => {
+    const { k, clock } = await closed(test);
     const counts = async () => (await k.agent.conversations.page({ section: "done" })).counts;
     expect(await counts()).toMatchObject({ doneToday: 1, doneEarlier: 0 });
     clock.at += 23 * 3600_000;
@@ -1547,32 +1488,32 @@ describe("conversations.keepDays hides finished conversations (plan 7.11)", () =
     expect(await counts()).toMatchObject({ doneToday: 0, doneEarlier: 1 });
   });
 
-  const reopen = async (k: Kit, clock: { at: number }, keepDays?: number) => {
+  const reopen = async (test: TestContext, k: Kit, clock: { at: number }, keepDays?: number) => {
     await k.agent.close();
-    return kit({ dir: k.dir, clock, keepDays, command: unassigned });
+    return kit(test, { dir: k.dir, clock, keepDays });
   };
 
-  it("hiding follows the current keepDays: reopened without keepDays the row is listed again, and a larger keepDays lowers the cutoff", async () => {
-    const first = await closed(30);
+  it("hiding follows the current keepDays: reopened without keepDays the row is listed again, and a larger keepDays lowers the cutoff", async (test) => {
+    const first = await closed(test, 30);
     first.clock.at += 3 * MONTH;
     await ping(first.k);
     expect(await doneIds(first.k)).not.toContain(first.job.id);
-    const larger = await reopen(first.k, first.clock, 365);
+    const larger = await reopen(test, first.k, first.clock, 365);
     await ping(larger);
     expect(await through(larger)).toBe("2025-08");
     expect(await doneIds(larger)).toContain(first.job.id);
-    const smaller = await reopen(larger, first.clock, 30);
+    const smaller = await reopen(test, larger, first.clock, 30);
     await ping(smaller);
     expect(await doneIds(smaller)).not.toContain(first.job.id);
-    const none = await reopen(smaller, first.clock);
+    const none = await reopen(test, smaller, first.clock);
     await ping(none);
     expect(await through(none)).toBe("");
     expect(await doneIds(none)).toContain(first.job.id);
     expect(await none.agent.conversations.find(first.job.id as never)).toBeDefined();
   });
 
-  it("a clock that jumps back lowers the cutoff on the next day's pass", async () => {
-    const { k, clock, job } = await closed(30);
+  it("a clock that jumps back lowers the cutoff on the next day's pass", async (test) => {
+    const { k, clock, job } = await closed(test, 30);
     clock.at += 3 * MONTH;
     await ping(k);
     expect(await through(k)).toBe("2026-07");
@@ -1582,11 +1523,11 @@ describe("conversations.keepDays hides finished conversations (plan 7.11)", () =
     expect(await doneIds(k)).toContain(job.id);
   });
 
-  it("taskfast.retention survives a restart on the real store: the hidden month stays hidden and the pass does not rerun the same day", async () => {
-    const first = await closed(30);
+  it("taskfast.retention survives a restart on the real store: the hidden month stays hidden and the pass does not rerun the same day", async (test) => {
+    const first = await closed(test, 30);
     first.clock.at += 3 * MONTH;
     await ping(first.k);
-    const second = await reopen(first.k, first.clock, 30);
+    const second = await reopen(test, first.k, first.clock, 30);
     expect(await through(second)).toBe("2026-07");
     expect(await doneIds(second)).not.toContain(first.job.id);
     await second.agent.conversation.commit(async (tx) => { (await tx.doc(Retention)).through = "2026-01"; }, context);
@@ -1594,8 +1535,8 @@ describe("conversations.keepDays hides finished conversations (plan 7.11)", () =
     expect(await through(second)).toBe("2026-01");
   });
 
-  it("a done cursor into a month a pass retired between pages returns no rows", async () => {
-    const { k, clock, job } = await closed(30);
+  it("a done cursor into a month a pass retired between pages returns no rows", async (test) => {
+    const { k, clock, job } = await closed(test, 30);
     const cursor = `2026-06-09T12:00:00.000Z|${job.id}`;
     expect((await k.agent.conversations.page({ section: "done", cursor })).rows.map((row) => row.id)).not.toContain(job.id);
     clock.at += 3 * MONTH;
@@ -1604,17 +1545,17 @@ describe("conversations.keepDays hides finished conversations (plan 7.11)", () =
     await expect(k.agent.conversations.page({ section: "done", cursor: "2030-01-01T00:00:00.000Z|1" })).rejects.toThrow(RangeError);
   });
 
-  it("an event before any pass uses the current keepDays: reopened without keepDays it reaches the old conversation", async () => {
-    const first = await closed(30);
+  it("an event before any pass uses the current keepDays: reopened without keepDays it reaches the old conversation", async (test) => {
+    const first = await closed(test, 30);
     first.clock.at += 3 * MONTH;
     await ping(first.k);
-    const none = await reopen(first.k, first.clock);
+    const none = await reopen(test, first.k, first.clock);
     expect(await send(none, { event: "message_received", task_id: TASK })).toBe(first.job.id);
     expect(await none.agent.conversation.commit(async (tx) => (await tx.doc(Route, `task:${TASK}`, 0)).conversation, context)).toBe(first.job.id);
   });
 
-  it("an event after the clock jumps back, before the next pass, uses the lower cutoff", async () => {
-    const first = await closed(30);
+  it("an event after the clock jumps back, before the next pass, uses the lower cutoff", async (test) => {
+    const first = await closed(test, 30);
     first.clock.at += 3 * MONTH;
     await ping(first.k);
     first.clock.at = Date.parse("2026-06-20T12:00:00Z");
