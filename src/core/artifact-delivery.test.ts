@@ -81,5 +81,6 @@ it.for(["submit", "remedy"] as const)("refuses an input file handle on another t
   ]);
   await agent.ping();
   await agent.waitForIdle();
+  expect(calls).toEqual(kind === "submit" ? [list, deliver] : [deliver]);
   expect(results).toEqual([[{ path: expect.stringContaining(`/${home}/`), bytes }]]);
 });

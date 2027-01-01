@@ -124,6 +124,14 @@ describe("AGENTS.md: a fake matches the whole request and records each unexpecte
     await expect(endKit(context)).rejects.toHaveProperty("message", `unexpected CLI requests: ${JSON.stringify([{ runtime: { env: "staging", configPath: `${kit.dir}/config.json` }, args: taskGet }])}`);
   });
 
+  it("names the request and the close error when the close also rejects", async (context) => {
+    const kit = await readTask(context);
+    const close = kit.agent.close.bind(kit.agent);
+    vi.spyOn(kit.agent, "close").mockImplementation(async () => { await close(); throw new Error("close rejected"); });
+    await expect(endKit(context)).rejects.toHaveProperty("message", `Error: close rejected; Error: unexpected CLI requests: ${JSON.stringify([{ runtime: { env: "staging", configPath: `${kit.dir}/config.json` }, args: taskGet }])}`);
+    removeUnowned(kit.dir);
+  });
+
   it("opens the agent with the `runtime` a case passes, and expects that whole runtime from the CLI", async (context) => {
     const runtime = { env: "local", walletPasswordFile: "/kit/wallet.pw" } as const;
     const kit = await openAgentKit(context, { runtime });
