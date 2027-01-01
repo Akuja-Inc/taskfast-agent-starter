@@ -500,7 +500,8 @@ it("console conversations (gh#376): an archive of a chat whose first message is 
   const id = await chat(k.agent, "unsent-chat", "Not sent yet.");
   const revision = await k.revision();
   const refused = await k.post(`/conversations/${id}`, { action: "archive", revision });
-  expect([refused.status, refused.headers.get("x-console-refusal"), await refused.json()]).toEqual([409, "not_archivable", { error: "The first message of this chat is not sent yet. Archive the chat after the agent gets the message." }]);
+  expect(refused.status).toBe(409);
+  expect([refused.headers.get("x-console-refusal"), await refused.json()]).toEqual(["not_archivable", { error: "The first message of this chat is not sent yet. Archive the chat after the agent gets the message." }]);
   expect(await k.revision()).toBe(revision);
   expect((await k.view(`?c=${id}`)).selected).toMatchObject({ id, archivable: true });
   expect((await k.page("section=done")).rows).toEqual([]);
