@@ -41,8 +41,8 @@ export type ToolSpec =
   // For a money tool, where its amount comes from, always read from the server: the
   // bid's price, the platform's submission fee, or a task's quoted performance bond.
   // Never free text from the model. spendAfterPreflight marks a command that can move
-  // funds after its own preflight and before a refusal: policy then records a failed
-  // dispatch as uncertain, because the CLI may have signed before it refused.
+  // funds after its own preflight and before a refusal: cli.ts then answers a refusal
+  // of it with uncertain, because the CLI may have signed before it refused.
   | (ToolBase & Runs & { kind: "money"; amount: AmountSource; key(input: Record<string, unknown>): string; spendAfterPreflight?: true });
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
