@@ -7,18 +7,19 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@ear
 import { ROOT_CONVERSATION_ID, type ConversationId } from "@earendil-works/pi-durable";
 import type { HostFacts } from "../src/console.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "../src/core/agent.js";
-import type { CliResult } from "../src/core/cli.js";
 import { Conversations, Done, type ConversationRow, type DoneRow, type Needs } from "../src/core/conversation-list.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import { SUMMARY_OPENING } from "../src/core/summary.js";
 import type { AgentSpec } from "../src/core/types.js";
+import { cleanThenCheck, strictCli, type Reply } from "./agent-kit.js";
 import { example } from "./example.js";
 
 // A store shaped like the slice 7 mockups, on real SQLite and Pi stores with the faux provider: 3 Needs you,
 // 243 Active (3 running and 1 waiting at a cap of 3), 58 Done today and 2,914 Done earlier. The bulk rows and the
 // month archives are document writes; the timelines worth reading (a job from check-in to payment, a chat's first
 // reply, an asked question) are faux model runs through the real policy, routing and run cap.
-// ponytail: no live server; every CLI call answers ok from a stub, so nothing here proves CLI behavior.
+// ponytail: no live server; the strict CLI answers the listed requests, so nothing here proves CLI behavior. `close`
+// rejects when a run sent any other request.
 const context = BACKGROUND_CONTEXT;
 const MIN = 60_000;
 export const ME = "33333333-3333-4333-8333-333333333333";
@@ -83,15 +84,18 @@ export async function seedConversations(o: { dir: string; spec?: AgentSpec }) {
   const models = createModels();
   models.setProvider(faux.provider);
   const spec: AgentSpec = o.spec ?? { ...parseAgentSpec(example("both-sides")), model: "faux:test", limits: { perJobUsd: 45, dailyUsd: 50 }, conversations: { running: 3 } };
+  const runtime = { env: "staging" as const, configPath: join(o.dir, "config.json") };
+  const empty = (args: string[]): Reply => [args, () => ({ outcome: "ok", data: {} })];
+  const fake = strictCli(runtime, [
+    [["me"], () => ({ outcome: "ok", data: { profile: { id: ME } } })],
+    [["bid", "list"], () => ({ outcome: "ok", data: { bids: [], total: 31 } })],
+    empty(["discover"]), empty(["bid", "create", "--price=38.00", "--", TASKS.grant]),
+    empty(["task", "submit", "--summary=Proofread report and change list: 143 corrections, 6 queries for the author.", "--", TASKS.grant]),
+    empty(["task", "get", "--", TASKS.crm]), empty(["task", "get", "--", TASKS.donor]),
+  ]);
   const agent = await openMarketplaceAgent({
     storePath: join(o.dir, "state.sqlite"), spec, models, recoverEveryMs: 60_000,
-    runtime: { env: "staging", configPath: join(o.dir, "config.json") },
-    command: async (_runtime, args): Promise<CliResult> => {
-      if (args[0] === "me") return { outcome: "ok", data: { profile: { id: ME } } };
-      if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
-      if (args[0] === "bid" && args[1] === "list") return { outcome: "ok", data: { bids: [], total: 31 } };
-      return { outcome: "ok", data: {} };
-    },
+    runtime, command: fake.command,
   });
   const edit = (change: (open: Record<string, ConversationRow>) => void) => agent.conversation.commit(async (tx) => { const index = await tx.doc(Conversations); change(index.open); index.revision++; }, context);
   const until = async (what: string, test: () => Promise<boolean>) => {
@@ -191,6 +195,6 @@ export async function seedConversations(o: { dir: string; spec?: AgentSpec }) {
       await until("four waiting", async () => (await agent.conversations.overview()).counts.waiting === 4);
       return pause;
     },
-    close: async () => { release(); await agent.close(); },
+    close: () => cleanThenCheck(async () => { release(); await agent.close(); }, () => fake.unexpected),
   };
 }

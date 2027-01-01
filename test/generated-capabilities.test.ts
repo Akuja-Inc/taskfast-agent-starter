@@ -5,14 +5,15 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { openMarketplaceAgent, type MarketplaceAgent } from "../src/core/agent.js";
-import type { CliResult } from "../src/core/cli.js";
+import type { Command } from "../src/core/cli.js";
 import { loadMcpConfig } from "../src/core/mcp-config.js";
 import { loadSkills } from "../src/core/skills.js";
 import { parseAgentFile, parseAgentSpec } from "../src/core/spec.js";
 import { openAgentStorage } from "../src/core/storage.js";
 import { setup, type SetupIO } from "../src/setup.js";
+import { cleanThenCheck, strictCli } from "./agent-kit.js";
 import { approve, FIXTURE, httpFixture, writeMcp } from "./mcp-fixture.js";
 import { workTranscript } from "./work-conversation.js";
 
@@ -69,12 +70,16 @@ cpSync(join(ROOT, "agent-skills"), join(root, "agent-skills"), { recursive: true
       writeMcp(folder, { docs: { command: process.execPath, args: ["server.mjs"], cwd: "fixture", env: { DOCS_TOKEN: "DOCS_SECRET" }, tools: { search: approve("search") } } }, { DOCS_SECRET: secret });
     }
     const config = readFileSync(join(folder, "mcp.json"), "utf8");
-    const command = async (_runtime: unknown, args: string[]): Promise<CliResult> => {
-      commands.push(args);
-      if (args[0] === "me") return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
-      if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
-      if (args[0] === "post") return { outcome: "uncertain", error: "connection lost after dispatch" };
-      throw new Error(`unexpected marketplace command: ${args.join(" ")}`);
+    // One fake for each open, because the folder moves between them.
+    const cli = (): Command => {
+      const fake = strictCli({ env: "staging", configPath: join(folder, ".taskfast/config.json") }, [
+        [["platform", "config"], () => ({ outcome: "ok", data: { config: { submission_fee: "3.00" } } })],
+        // The check-in of a both-role agent reads discover (AGENTS.md).
+        [["discover"], () => ({ outcome: "ok", data: { tasks: [] } })],
+        [["post", "--title=Edit the guide", "--description=Copy edit two lines.", "--budget=5.00", "--pickup-deadline-hours=24", "--yes"], () => ({ outcome: "uncertain", error: "connection lost after dispatch" })],
+      ]);
+      onTestFinished(() => cleanThenCheck(async () => {}, () => fake.unexpected));
+      return (runtime, args, files) => { commands.push(args); return fake.command(runtime, args, files); };
     };
     async function open() {
       const faux = fauxProvider({ models: [{ id: "test", contextWindow: 128000 }] });
@@ -83,7 +88,7 @@ cpSync(join(ROOT, "agent-skills"), join(root, "agent-skills"), { recursive: true
       const generated = parseAgentSpec({ ...parseAgentFile(file), instructions: readFileSync(join(folder, "INSTRUCTIONS.md"), "utf8") });
       const agent = await openMarketplaceAgent({
         storePath: join(folder, ".pi-state/staging/state.sqlite"),
-        spec: { ...generated, model: "faux:test" }, models, command,
+        spec: { ...generated, model: "faux:test" }, models, command: cli(),
         runtime: { env: "staging", configPath: join(folder, ".taskfast/config.json") },
         now: () => new Date("2026-06-20T12:00:00Z"), recoverEveryMs: 60_000,
         log: (line) => { logs.push(line); },
