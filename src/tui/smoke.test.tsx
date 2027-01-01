@@ -1,13 +1,18 @@
 // The terminal UI against a throwaway host (test/fixtures/tui-host.mjs: temporary agent
 // folders, real stores, scripted model, fake CLI). Run with `bun run tui:test`.
 import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
+import type { AgentHandle } from "../agent-slot.js";
 import type { AgentRosterEntry } from "../console-lifecycle.js";
+import type { MessageBody } from "../console-protocol.js";
 import type { ConsoleView } from "../console.js";
 import { spawn } from "node:child_process";
 import { connect } from "node:net";
 import { testRender } from "@opentui/solid";
 import { stubAgent } from "../../test/agent-stub.js";
 import { realConsoleWith, token as stubToken } from "../../test/console-real-host.js";
+import { NoConversation } from "../core/conversations.js";
+import { initialOperator } from "../core/operator.js";
+import type { AgentSpec } from "../core/types.js";
 import { App } from "./app.js";
 
 const ROOT = new URL("../../", import.meta.url);
@@ -77,30 +82,45 @@ async function openRoot(d: { until: (seen: (frame: string) => boolean) => Promis
   return d.until((frame) => frame.includes("┌─ Earlier conversation"));
 }
 
-const STUB_SPEC = { role: "poster" as const, model: "faux:test", instructions: "You are Demo.", dials: { competence: 0.9, diligence: 0.9, priceSensitivity: 0.5, temperament: "patient" as const } };
+const STUB_SPEC: AgentSpec = { role: "poster", model: "faux:test", instructions: "You are Demo.", dials: { competence: 0.9, diligence: 0.9, priceSensitivity: 0.5, temperament: "patient" } };
 const READY: AgentRosterEntry = { id: "shop", role: "poster", generation: 1, state: "ready" };
 const INVALID = { id: "shop", role: "poster", state: "ready" } as AgentRosterEntry;
 const MESSAGES = { method: "POST", url: "/api/agents/shop/messages", status: 204 };
 const messaged = (text: string, steer?: true) => ({ requestId: expect.any(String), text, conversation: ROOT_CONVERSATION, ...(steer ? { steer } : {}) });
 const closing: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of closing.splice(0)) await close().catch(() => {}); });
-async function messageHost() {
-  const agent = stubAgent(), sent: unknown[] = [];
-  const state = { roster: [READY], held: Promise.resolve() };
+async function messageHost(spec = STUB_SPEC, over: Partial<AgentHandle> = {}) {
+  const agent = stubAgent({ transcript: async () => [{ role: "user", content: "A new bid arrived.", timestamp: 1 }], ...over }), sent: MessageBody[] = [], saved: AgentSpec[] = [];
+  const state = { roster: [READY], spec, held: Promise.resolve(), queued: [] as Awaited<ReturnType<AgentHandle["operator"]["queued"]>>, operator: initialOperator() };
   const entry = (id: string) => ({
-    id, spec: STUB_SPEC,
+    id, get spec() { return state.spec; },
+    saveSpec: async (next: AgentSpec) => { saved.push(next); await state.held; },
     agent: {
       ...agent,
-      transcript: async () => [{ role: "user" as const, content: "A new bid arrived.", timestamp: 1 }],
-      operator: { ...agent.operator, message: async (input: unknown) => { sent.push(input); await state.held; } },
+      operator: {
+        ...agent.operator,
+        state: async () => state.operator,
+        queued: async () => state.queued,
+        withdraw: async (requestId: string) => {
+          const kept = state.queued.filter((row) => row.requestId !== requestId), found = kept.length < state.queued.length;
+          state.queued = kept;
+          return found ? "withdrawn" as const : "not_found" as const;
+        },
+        message: async (input: MessageBody) => { sent.push(input); await state.held; },
+      },
     },
   });
   const reads = new Set(["/api/agents", ...["", "/stream"].map((path) => `/api/agents/shop${path}?c=1`), "/api/agents/shop/conversations?section=active"]);
   const host = await realConsoleWith({ reads, roster: () => state.roster }, entry("shop"), entry("other"));
   closing.push(host.close);
   return {
-    ...host, state, sent, reads,
-    hold() { let release = () => {}; state.held = new Promise<void>((resolve) => { release = resolve; }); return release; },
+    ...host, state, sent, saved, reads,
+    hold(refusal?: Error) {
+      let release = () => {};
+      state.held = new Promise<void>((resolve, reject) => { release = () => refusal ? reject(refusal) : resolve(); });
+      state.held.catch(() => {});
+      return release;
+    },
   };
 }
 
@@ -757,41 +777,38 @@ test("a draft dropped while the agent starts gets a discard notice", async () =>
   } finally { setup.renderer.destroy(); }
   await host.close();
 }, 30_000);
-test.each([[204, "Follow-up queued"], [400, "Reason from the host."]])("a message answered %i after the list turned invalid still shows its result", async (status, shown) => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  let roster: unknown = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] }, release = () => {};
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  const posts: string[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method !== "GET") { posts.push(path); await held; return status === 204 ? new Response(null, { status }) : Response.json({ error: "Reason from the host." }, { status }); }
-    if (path === "/api/agents") return Response.json(roster);
-    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
-    return Response.json(base);
-  } });
-  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+test.each([[204, "Follow-up queued", undefined], [400, "no conversation 1", new NoConversation(ROOT_CONVERSATION as never)]] as const)("a message answered %i after the list turned invalid still shows its result", async (status, shown, refusal) => {
+  const host = await messageHost();
+  const release = host.hold(refusal);
+  const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline") && frame.includes("A new bid arrived"));
     keys.pressKey("m");
     await until((frame) => frame.includes("Your message to the agent"));
     await keys.typeText("Already queued text");
     keys.pressEnter();
-    await until(() => posts.length === 1);
-    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    await until(() => host.sent.length === 1);
+    host.state.roster = [INVALID];
     await until((frame) => frame.includes("Invalid agent"));
     release();
     await until((frame) => frame.includes(shown));
-  } finally { release(); setup.renderer.destroy(); server.stop(true); }
+    expect(host.sent).toEqual([messaged("Already queued text")]);
+    await host.expectRequests({ ...MESSAGES, status });
+  } finally { release(); setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 test("an invalid list at first launch does not claim a draft was discarded", async () => {
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] }); } });
-  const { setup, until } = await draw(130, 40, server.url.origin);
+  const host = await messageHost();
+  host.state.roster = [INVALID];
+  const { setup, until } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Invalid agent"));
     await Bun.sleep(300);
     await setup.renderOnce();
     expect(setup.captureCharFrame()).not.toContain("Unsaved changes were discarded");
-  } finally { setup.renderer.destroy(); server.stop(true); }
+    await host.expectRequests();
+  } finally { setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 test("the discard notice survives the next valid list", async () => {
   const host = await messageHost();
@@ -815,63 +832,46 @@ test("the discard notice survives the next valid list", async () => {
   await host.close();
 }, 30_000);
 test("a refusal of an earlier message shows with its own label while a newer one is pending", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const gates: (() => void)[] = [];
-  const posts: string[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method !== "GET") {
-      const index = posts.push(path) - 1;
-      await new Promise<void>((resolve) => { gates[index] = resolve; });
-      return index === 0 ? Response.json({ error: "Old refusal." }, { status: 400 }) : new Response(null, { status: 204 });
-    }
-    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
-    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
-    return Response.json(base);
-  } });
-  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  const host = await messageHost();
+  const refuseFirst = host.hold(new Error("Old refusal."));
+  const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline") && frame.includes("A new bid arrived"));
     keys.pressKey("m");
     await until((frame) => frame.includes("Your message to the agent"));
     await keys.typeText("Alpha text");
     keys.pressEnter();
-    await until(() => posts.length === 1);
+    await until(() => host.sent.length === 1);
+    const acceptSecond = host.hold();
     keys.pressKey("a", { ctrl: true });
     keys.pressKey("k", { ctrl: true });
     await keys.typeText("Bravo text");
     keys.pressEnter();
-    await until(() => posts.length === 2);
-    gates[0]();
+    await until(() => host.sent.length === 2);
+    refuseFirst();
     await until((frame) => frame.includes("Old refusal."));
     expect(setup.captureCharFrame()).toContain("Alpha text");
-    gates[1]();
+    acceptSecond();
     await until((frame) => frame.includes("Follow-up queued") && frame.includes("Bravo text"));
-  } finally { gates.forEach((gate) => gate()); setup.renderer.destroy(); server.stop(true); }
+    expect(host.sent).toEqual([messaged("Alpha text"), messaged("Bravo text")]);
+    await host.expectRequests({ ...MESSAGES, status: 500 }, MESSAGES);
+  } finally { refuseFirst(); setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 test("a refusal that arrives after switching away and back does not replace a newer confirmation", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const gates: (() => void)[] = [];
-  const posts: string[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method !== "GET") {
-      const index = posts.push(path) - 1;
-      await new Promise<void>((resolve) => { gates[index] = resolve; });
-      return index === 0 ? Response.json({ error: "Old refusal." }, { status: 400 }) : new Response(null, { status: 204 });
-    }
-    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }, { id: "other", role: "poster", generation: 1, state: "ready" }] });
-    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
-    return Response.json(base);
-  } });
-  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  const host = await messageHost();
+  host.state.roster = [READY, { ...READY, id: "other" }];
+  for (const path of ["", "/stream", "/conversations?section=active"]) host.reads.add(`/api/agents/other${path}`);
+  const refuseFirst = host.hold(new Error("Old refusal."));
+  const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline") && frame.includes("A new bid arrived"));
     keys.pressKey("m");
     await until((frame) => frame.includes("Your message to the agent"));
     await keys.typeText("Same prefix one");
     keys.pressEnter();
-    await until(() => posts.length === 1);
+    await until(() => host.sent.length === 1);
+    const acceptSecond = host.hold();
     keys.pressEscape();
     await until(() => setup.renderer.currentFocusedEditor === null);
     keys.pressKey(">");
@@ -884,58 +884,51 @@ test("a refusal that arrives after switching away and back does not replace a ne
     keys.pressKey("k", { ctrl: true });
     await keys.typeText("Same prefix two");
     keys.pressEnter();
-    await until(() => posts.length === 2);
-    gates[1]();
+    await until(() => host.sent.length === 2);
+    acceptSecond();
     await until((frame) => frame.includes("Follow-up queued"));
-    gates[0]();
+    refuseFirst();
     await Bun.sleep(500);
     await setup.renderOnce();
     expect(setup.captureCharFrame()).toContain("Follow-up queued");
     expect(setup.captureCharFrame()).not.toContain("Old refusal.");
-  } finally { gates.forEach((gate) => gate()); setup.renderer.destroy(); server.stop(true); }
+    expect(host.sent).toEqual([messaged("Same prefix one"), messaged("Same prefix two")]);
+    await host.expectRequests({ ...MESSAGES, status: 500 }, MESSAGES);
+  } finally { refuseFirst(); setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 test("a refusal of an earlier send stays visible and distinct beside a newer confirmation with the same prefix", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };
-  let roster: unknown = good;
-  const gates: (() => void)[] = [];
-  const posts: string[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method !== "GET") {
-      const index = posts.push(path) - 1;
-      await new Promise<void>((resolve) => { gates[index] = resolve; });
-      return index === 0 ? Response.json({ error: "Old refusal." }, { status: 400 }) : new Response(null, { status: 204 });
-    }
-    if (path === "/api/agents") return Response.json(roster);
-    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
-    return Response.json(base);
-  } });
-  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  const host = await messageHost();
+  const refuseFirst = host.hold(new Error("Old refusal."));
+  const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline"));
     keys.pressKey("m");
     await until((frame) => frame.includes("Your message to the agent"));
     await keys.typeText("Use version A only");
     keys.pressEnter();
-    await until(() => posts.length === 1);
-    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    await until(() => host.sent.length === 1);
+    const acceptSecond = host.hold();
+    host.state.roster = [INVALID];
     await until((frame) => frame.includes("Invalid agent"));
-    roster = good;
+    host.state.roster = [READY];
     await until((frame) => !frame.includes("Invalid agent") && frame.includes("Timeline") && frame.includes("running"));
     keys.pressKey("m");
     await until(() => setup.renderer.currentFocusedEditor !== null);
     await keys.typeText("Use version B only");
     keys.pressEnter();
-    await until(() => posts.length === 2);
-    gates[1]();
+    await until(() => host.sent.length === 2);
+    acceptSecond();
     await until((frame) => frame.includes("Follow-up queued"));
-    gates[0]();
+    refuseFirst();
     await until((frame) => frame.includes("Old refusal."));
     const frame = setup.captureCharFrame().replace(/\s+/g, " ");
     expect(frame).toContain("Follow-up queued for #2 \"Use version …\"");
     expect(frame).toContain("#1 \"Use version …\": Old refusal.");
-  } finally { gates.forEach((gate) => gate()); setup.renderer.destroy(); server.stop(true); }
+    expect(host.sent).toEqual([messaged("Use version A only"), messaged("Use version B only")]);
+    await host.expectRequests({ ...MESSAGES, status: 500 }, MESSAGES);
+  } finally { refuseFirst(); setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 test("a send result that arrived while the list was invalid does not appear under another agent after recovery", async () => {
   const host = await messageHost();
@@ -1036,33 +1029,21 @@ test("at 80 columns the discard warning and a full send result are both readable
 }, 30_000);
 const stream = () => new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
 for (const status of [204, 500]) test(`a send reply (${status}) that arrives after its message was withdrawn leaves Message withdrawn`, async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };
-  let roster: unknown = good, queued: ConsoleView["queuedMessages"] = [];
-  const ids: string[] = [];
-  let release = () => {};
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method === "POST" && path.endsWith("/messages")) { const body = await req.json() as { requestId: string; text: string }; ids.push(body.requestId); queued = [{ requestId: body.requestId, text: body.text, mode: "followUp" }]; await held; return new Response(status === 204 ? null : JSON.stringify({ error: "Could not queue." }), { status }); }
-    if (req.method === "DELETE") { queued = []; return new Response(null, { status: 204 }); }
-    if (req.method !== "GET") return new Response(null, { status: 204 });
-    if (path === "/api/agents") return Response.json(roster);
-    if (path.endsWith("/stream")) return stream();
-    return Response.json({ ...base, queuedMessages: queued });
-  } });
-  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  const host = await messageHost();
+  const release = host.hold(status === 500 ? new Error("Could not queue.") : undefined);
+  const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline"));
     keys.pressKey("m");
     await until((frame) => frame.includes("Your message to the agent"));
     await keys.typeText("Withdraw me");
     keys.pressEnter();
-    await until(() => queued.length === 1);
+    await until(() => host.sent.length === 1);
+    host.state.queued = [{ requestId: host.sent[0].requestId, text: "Withdraw me", mode: "followUp" }];
     keys.pressEscape();
-    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    host.state.roster = [INVALID];
     await until((frame) => frame.includes("Invalid agent"));
-    roster = good;
+    host.state.roster = [READY];
     await until((frame) => !frame.includes("Invalid agent") && frame.includes("Earlier conversation"));
     keys.pressKey("i"); // Recovery starts the UI over with the agent panel closed.
     await until((frame) => frame.includes("Withdraw me"));
@@ -1080,23 +1061,17 @@ for (const status of [204, 500]) test(`a send reply (${status}) that arrives aft
     await until(() => setup.renderer.currentFocusedEditor !== null);
     await keys.typeText("Withdraw me");
     keys.pressEnter();
-    await until(() => ids.length === 2);
-    expect(ids[1]).not.toBe(ids[0]);
-  } finally { release(); setup.renderer.destroy(); server.stop(true); }
+    await until(() => host.sent.length === 2);
+    expect(host.sent[1].requestId).not.toBe(host.sent[0].requestId);
+    expect(host.sent).toEqual([messaged("Withdraw me"), messaged("Withdraw me")]);
+    await host.expectRequests({ ...MESSAGES, status }, { ...MESSAGES, method: "DELETE", url: `${MESSAGES.url}/${host.sent[0].requestId}` }, { ...MESSAGES, status });
+  } finally { release(); setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 test("at 80x24, paused and frozen, the discard warning, the wrapped send result and the key hints use separate rows", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const view = { ...base, operator: { ...base.operator, paused: true, frozen: true } };
-  const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };
-  let roster: unknown = good;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method !== "GET") return new Response(null, { status: 204 });
-    if (path === "/api/agents") return Response.json(roster);
-    if (path.endsWith("/stream")) return stream();
-    return Response.json(view);
-  } });
-  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  const host = await messageHost();
+  host.state.operator = { ...host.state.operator, paused: true, frozen: true };
+  const { setup, until, keys } = await draw(80, 24, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline") && frame.includes("SPENDING FROZEN"));
     keys.pressKey("m");
@@ -1104,9 +1079,9 @@ test("at 80x24, paused and frozen, the discard warning, the wrapped send result 
     await keys.typeText("Keep this draft.");
     keys.pressEscape();
     await until(() => setup.renderer.currentFocusedEditor === null);
-    roster = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
+    host.state.roster = [INVALID];
     await until((frame) => frame.includes("Invalid agent"));
-    roster = good;
+    host.state.roster = [READY];
     await until((frame) => !frame.includes("Invalid agent") && frame.includes("Timeline"));
     keys.pressKey("m");
     await until((frame) => frame.includes("Your message to the agent"));
@@ -1120,28 +1095,15 @@ test("at 80x24, paused and frozen, the discard warning, the wrapped send result 
     expect(frame).toContain("Unsaved changes were discarded");
     expect(frame).toContain("Steer queued for #1 \"Check the bi…\"; read after the current tool round, or on resume.");
     expect(frame).toContain("i list/agent");
-  } finally { setup.renderer.destroy(); server.stop(true); }
+    expect(host.sent).toEqual([messaged("Check the bids please", true)]);
+    await host.expectRequests(MESSAGES);
+  } finally { setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 test("a later send of the same text shows its own error after the earlier message was withdrawn", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const roster = (generation: number) => ({ env: "local", agents: [{ id: "shop", role: "poster", generation, state: "ready" }] });
-  let generation = 1, queued: ConsoleView["queuedMessages"] = [];
-  const ids: string[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method === "POST" && path.endsWith("/messages")) {
-      const body = await req.json() as { requestId: string; text: string };
-      ids.push(body.requestId);
-      if (ids.length === 1) queued = [{ requestId: body.requestId, text: body.text, mode: "followUp" }];
-      return new Response(JSON.stringify({ error: ids.length === 1 ? "Reply lost." : "Still disconnected." }), { status: 500 });
-    }
-    if (req.method === "DELETE") { queued = []; return new Response(null, { status: 204 }); }
-    if (req.method !== "GET") return new Response(null, { status: 204 });
-    if (path === "/api/agents") return Response.json(roster(generation));
-    if (path.endsWith("/stream")) return stream();
-    return Response.json({ ...base, queuedMessages: queued });
-  } });
-  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  const host = await messageHost();
+  host.hold(new Error("Reply lost."))();
+  const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline"));
     keys.pressKey("i"); // The agent panel (queue, readiness, tasks) is behind i.
@@ -1150,7 +1112,9 @@ test("a later send of the same text shows its own error after the earlier messag
     await keys.typeText("Same text");
     keys.pressEnter();
     await until((frame) => frame.includes("Reply lost."));
-    generation = 2;
+    host.hold(new Error("Still disconnected."))();
+    host.state.queued = [{ requestId: host.sent[0].requestId, text: "Same text", mode: "followUp" }];
+    host.state.roster = [{ ...READY, generation: 2 }];
     await until((frame) => frame.includes("Queued messages · 1"));
     for (let i = 0; i < 4 && !setup.captureCharFrame().includes("▶ Follow-up"); i++) { keys.pressTab(); await setup.renderOnce(); }
     keys.pressKey("w");
@@ -1158,12 +1122,15 @@ test("a later send of the same text shows its own error after the earlier messag
     keys.pressKey("m");
     await until(() => setup.renderer.currentFocusedEditor !== null);
     keys.pressEnter();
-    await until(() => ids.length === 2);
+    await until(() => host.sent.length === 2);
     await Bun.sleep(300);
     await setup.renderOnce();
-    expect(ids[1]).not.toBe(ids[0]);
+    expect(host.sent[1].requestId).not.toBe(host.sent[0].requestId);
     expect(setup.captureCharFrame()).toContain("Still disconnected.");
-  } finally { setup.renderer.destroy(); server.stop(true); }
+    expect(host.sent).toEqual([messaged("Same text"), messaged("Same text")]);
+    await host.expectRequests({ ...MESSAGES, status: 500 }, { ...MESSAGES, method: "DELETE", url: `${MESSAGES.url}/${host.sent[0].requestId}` }, { ...MESSAGES, status: 500 });
+  } finally { setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 test("at 80x24, paused and frozen, Settings keeps its key hints and send result with five orders", async () => {
   const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
