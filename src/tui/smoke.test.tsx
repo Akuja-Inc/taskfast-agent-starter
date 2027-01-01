@@ -3127,5 +3127,15 @@ test("at 80x24 with the agent panel open, two held warnings leave the latest rep
     await read("j", "End of bbbb.");
     keys.pressKey("g");
     await until((frame) => shows(frame, "This call may have sent a transaction") && clean(frame) && panel(frame));
+    // The alerts too: the conversation has no room left. The reply box stays whole and the warning says how to read it.
+    keys.pressKey("a");
+    const whole = (frame: string) => frame.includes("┌─ Message · Enter follow-up · Ctrl+S steer ──");
+    // The one row is drawn over the box's border, which shows through its spaces.
+    const over = (frame: string) => frame.replace(/─/g, " ");
+    await until((frame) => frame.includes("Needs attention") && panel(over(frame)) && over(frame).includes("▼ Tab, j/k · UNCERTAIN") && whole(frame));
+    for (const text of [first[1], second[1]]) {
+      for (let step = 0; step < 80 && !shows(over(await until(whole)), text); step++) { keys.pressKey("j"); await setup.renderOnce(); }
+      await until((frame) => shows(over(frame), text) && whole(frame));
+    }
   } finally { setup.renderer.destroy(); server.stop(true); }
 }, 30_000);

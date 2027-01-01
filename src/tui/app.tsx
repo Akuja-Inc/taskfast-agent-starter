@@ -1,7 +1,7 @@
 // The terminal UI: one console client drawn with OpenTUI. It reads and acts only through
 // the host's console API; what to draw comes from screen.ts and what keys do from keys.ts.
 import type { KeyEvent } from "@opentui/core";
-import type { ScrollBoxRenderable, TextRenderable } from "@opentui/core";
+import type { BoxRenderable, ScrollBoxRenderable, TextRenderable } from "@opentui/core";
 import { useKeyboard, useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid";
 import { createEffect, createMemo, createSignal, For, Index, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
 import type { ConsoleView } from "../console.js";
@@ -597,15 +597,25 @@ export function App(p: AppProps) {
   const selected = () => items()[Math.max(0, Math.min(ui().reply, items().length - 1))];
   let scroll: ScrollBoxRenderable | undefined;
   let sidebarScroll: ScrollBoxRenderable | undefined;
-  // What waits on the operator takes the rows it needs, up to half the screen less six rows (less nine while the
-  // alerts a narrow screen folds away are open), and scrolls past that, so the timeline and the reply box stay. A scrollbox
-  // does not size itself to its content, and only the drawn text knows how many rows it wraps to.
+  // What waits on the operator takes the rows its text needs, at most half the screen less six, and scrolls past that.
+  // Panels share a narrow column, so the room is what the conversation's box was given, less its border, two rows for
+  // the latest reply and one for the hint. Under three rows, the facts fold away first. A scrollbox does not size
+  // itself to its content, and only the drawn text knows how many rows it wraps to.
+  let talkBox: BoxRenderable | undefined;
   let noteScroll: ScrollBoxRenderable | undefined;
   let noteText: TextRenderable | undefined;
+  const [talkRows, setTalkRows] = createSignal(0);
   const [noteRows, setNoteRows] = createSignal(1);
-  const noteCap = () => Math.max(3, Math.floor(dims().height / 2) - (narrow() && ui().alerts && drawn()?.attention.length ? 9 : 6));
+  const facts = () => (head().note && talkRows() - 5 - head().facts.length < 3 ? [] : head().facts);
+  const noteCap = () => Math.max(1, Math.min(Math.floor(dims().height / 2) - 6, talkRows() - 5 - facts().length));
   const noteMore = () => Boolean(head().note) && noteRows() > noteCap();
-  const measureNote = () => { if (head().note && noteText) setNoteRows(Math.max(1, noteText.height)); };
+  // Not even a row for the note and one for the hint: the note's one row says how to read on, and the timeline, which
+  // has no row either, is left out so it does not draw over the reply box.
+  const noteBare = () => noteMore() && talkRows() - 2 < 2;
+  const measureNote = () => {
+    if (talkBox) setTalkRows(talkBox.height);
+    if (head().note && noteText) setNoteRows(Math.max(1, noteText.height));
+  };
   renderer.addPostProcessFn(measureNote);
   onCleanup(() => renderer.removePostProcessFn(measureNote));
   createEffect(on(() => view()?.selected?.id, () => noteScroll?.scrollTo(0)));
@@ -764,15 +774,15 @@ export function App(p: AppProps) {
                       )}</For>
                     </box>
                   </Show>
-                  <box flexDirection="column" flexGrow={1} border borderColor={ui().panel === "timeline" ? ACCENT : MUTED} title={` ${head().title} `}>
-                    <Show when={head().facts.length || head().note}>
-                      <box flexShrink={0} flexDirection="column" paddingX={1}><For each={head().facts}>{(line) => <text wrapMode="none" truncate fg={MUTED}>{line}</text>}</For></box>
+                  <box ref={(box: BoxRenderable) => { talkBox = box; }} flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} border borderColor={ui().panel === "timeline" ? ACCENT : MUTED} title={` ${head().title} `}>
+                    <Show when={facts().length}>
+                      <box flexShrink={0} flexDirection="column" paddingX={1}><For each={facts()}>{(line) => <text wrapMode="none" truncate fg={MUTED}>{line}</text>}</For></box>
                     </Show>
                     <Show when={head().note}>
-                      <scrollbox ref={(box: ScrollBoxRenderable) => { noteScroll = box; }} flexGrow={0} flexShrink={0} height={Math.min(noteRows(), noteCap())} paddingX={1}><text ref={(text: TextRenderable) => { noteText = text; }} fg={WARN}>{head().note}</text></scrollbox>
-                      <Show when={noteMore()}><text flexShrink={0} paddingX={1} wrapMode="none" truncate fg={ui().panel === "note" ? ACCENT : MUTED}>{ui().panel === "note" ? "▶ j/k scroll · g/G ends · Tab leaves" : "▼ more · Tab, then j/k"}</text></Show>
+                      <scrollbox ref={(box: ScrollBoxRenderable) => { noteScroll = box; }} flexGrow={0} flexShrink={0} height={Math.min(noteRows(), noteCap())} paddingX={1}><text ref={(text: TextRenderable) => { noteText = text; }} fg={WARN}>{noteBare() ? `▼ Tab, j/k · ${head().note}` : head().note}</text></scrollbox>
+                      <Show when={noteMore() && !noteBare()}><text flexShrink={0} paddingX={1} wrapMode="none" truncate fg={ui().panel === "note" ? ACCENT : MUTED}>{ui().panel === "note" ? "▶ j/k scroll · g/G ends · Tab leaves" : "▼ more · Tab, then j/k"}</text></Show>
                     </Show>
-                  <scrollbox ref={(box: ScrollBoxRenderable) => { scroll = box; }} flexGrow={1} stickyScroll stickyStart="bottom">
+                  <scrollbox ref={(box: ScrollBoxRenderable) => { scroll = box; }} visible={!noteBare()} flexGrow={1} stickyScroll stickyStart="bottom">
                     <For each={s().turns}>{(turn) => (
                       <box flexDirection="column" paddingX={1} marginBottom={1}>
                         <text><Span fg={TAG[turn.tag]}><b>{turn.tag}</b></Span><Span fg={MUTED}>{`  ${time(turn.at)}  `}</Span><Show when={turn.link} fallback={turn.title}><a href={turn.link!}>{turn.title}</a></Show></text>
