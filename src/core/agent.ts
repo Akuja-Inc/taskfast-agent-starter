@@ -4,6 +4,7 @@ import { arr, num, obj, opt, str, type Schema } from "@earendil-works/pi-schema"
 import * as piDurable from "@earendil-works/pi-durable";
 import { parseWalletPasswordFile, taskfastBin } from "./cli.js";
 import { createRegistry, defineExtension, defineTool, LiveDoc, section, type Conversation, type ConversationId, type SessionEnd, type Storage, type SubmissionId, type ToolRegistration, type Tx } from "@earendil-works/pi-durable";
+import { stampJob } from "./conversation-list.js";
 import { Conversations, NoConversation, openConversations, type ConversationControls, type RunClass } from "./conversations.js";
 import { releaseKeys } from "./needs-you.js";
 import { openEventWork, type EventWork } from "./events.js";
@@ -342,7 +343,9 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
       },
       message: async ({ requestId, text, steer, conversation: at }) => {
         if (at !== undefined && at !== conversation.id && !(await owner.snapshot(Conversations, context))?.open[String(at)]) throw new NoConversation(at);
-        await operatorQueue.admit({ requestId, text, steer, conversation: at });
+        const to = at ?? conversation.id;
+        const saved = await operatorQueue.admit({ requestId, text, steer, conversation: to, alsoCommit: (tx) => stampJob(tx, to, new Date(now()).toISOString()) });
+        if (!saved) throw new NoConversation(to);
         await gate.fresh();
       },
       queued: operatorQueue.read,
