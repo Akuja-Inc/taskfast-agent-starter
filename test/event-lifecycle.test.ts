@@ -9,17 +9,18 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { openMarketplaceAgent, type MarketplaceAgent } from "../src/core/agent.js";
 import { EVENT_RETRY } from "../src/core/events.js";
 import { runCli } from "../src/core/cli.js";
-import type { Command } from "../src/core/cli.js";
 import { startListener } from "../src/core/listener.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import type { MarketEvent, Runtime } from "../src/core/types.js";
 import { runAgents } from "../src/run.js";
+import { strictCli, type Reply } from "./agent-kit.js";
 import { failingStorage } from "./failing-storage.js";
 import { example } from "./example.js";
 
 const context = BACKGROUND_CONTEXT;
 const dirs: string[] = [];
 const agents: MarketplaceAgent[] = [];
+const fakes: unknown[][] = [];
 const stops: AbortController[] = [];
 const listeners: { close(): Promise<void> }[] = [];
 const runs: Promise<unknown>[] = [];
@@ -34,6 +35,8 @@ afterEach(async () => {
   if (originalBin === undefined) delete process.env.TASKFAST_BIN;
   else process.env.TASKFAST_BIN = originalBin;
   dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
+  const unexpected = fakes.splice(0).flat();
+  if (unexpected.length) throw new Error(`unexpected CLI requests: ${JSON.stringify(unexpected)}`);
 });
 function listen(options: Parameters<typeof startListener>[0]) {
   const listener = startListener(options);
@@ -72,11 +75,11 @@ function spec(name = "careful-worker", running?: number) {
   });
 }
 const event = (id: string): MarketEvent => ({ event_id: id, event: "task.updated", task_id: "11111111-1111-4111-8111-111111111111" });
-const identityCommand: Command = async (_runtime, args) => {
-  if (JSON.stringify(args) !== JSON.stringify(["me"])) throw new Error("event lifecycle fixture permits only the identity read");
-  return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
-};
-async function open({ dir, selected, example, recoverEveryMs = 20, runtime = { env: "staging", configPath: join(dir, "config.json") }, command = identityCommand, now, log, openStorage, running }: { dir: string; selected: ReturnType<typeof selectedModels>; example?: string; recoverEveryMs?: number; runtime?: Runtime; command?: Command; now?: () => Date; log?: (line: string) => void; openStorage?: (file: string) => Promise<Storage>; running?: number }) {
+const discover: Reply = [["discover"], () => ({ outcome: "ok", data: { tasks: [] } })];
+const hostReplies = (runtime: Runtime): Reply[] => [[["me"], () => runCli(runtime, ["me"])], discover];
+async function open({ dir, selected, example, recoverEveryMs = 20, runtime = { env: "staging", configPath: join(dir, "config.json") }, replies, now, log, openStorage, running }: { dir: string; selected: ReturnType<typeof selectedModels>; example?: string; recoverEveryMs?: number; runtime?: Runtime; replies?: Reply[]; now?: () => Date; log?: (line: string) => void; openStorage?: (file: string) => Promise<Storage>; running?: number }) {
+  const { command, unexpected } = strictCli(runtime, replies);
+  fakes.push(unexpected);
   const agent = await openMarketplaceAgent({ storePath: join(dir, "state.sqlite"), spec: spec(example, running), runtime, models: selected.models, recoverEveryMs, command, now, log, openStorage });
   agents.push(agent);
   return agent;
@@ -125,7 +128,7 @@ it("the real pump ACKs durable admission, not a blocked model, and the admitted 
   const modelRelease = marker();
   const selected = selectedModels([async () => { modelStarted.resolve(); await modelRelease.promise; return fauxAssistantMessage("Poll complete"); }, fauxAssistantMessage("Event complete")]);
   // One slot, so the event waits behind the blocked check-in and the provider count shows the model still blocked.
-  const agent = await open({ dir, selected, running: 1 });
+  const agent = await open({ dir, selected, running: 1, replies: [discover] });
   await agent.ping();
   await modelStarted.promise;
   const fixture = streamFixture({ dir, incoming: event("ack-after-admission") });
@@ -259,10 +262,10 @@ it("reopening recovers an admitted event whose model run failed before shutdown"
   await agent.close();
   const denied = selectedModels([fauxAssistantMessage("Must not resume without identity")]);
   const identityReads: string[][] = [];
-  await expect(open({ dir, selected: denied, command: async (_runtime, args) => {
-    identityReads.push(args);
+  await expect(open({ dir, selected: denied, replies: [[["me"], () => {
+    identityReads.push(["me"]);
     return { outcome: "failed", error: "auth: refused" };
-  } })).rejects.toThrow(/identity/);
+  }]] })).rejects.toThrow(/identity/);
   expect(identityReads).toEqual([["me"]]);
   expect(denied.faux.state.callCount).toBe(0);
   const retried = marker();
@@ -424,7 +427,7 @@ it("the host's periodic poll survives restart and abort closes real agents and l
     const stop = stopSignal();
     const host = runAgents({
       agentsDir: join(root, "agents"), env: "staging", signal: stop.signal, log: () => {}, pingEveryMs: 30,
-      openAgent: async ({ runtime, storePath }) => open({ dir: dirname(storePath), selected, runtime, command: runCli }),
+      openAgent: async ({ runtime, storePath }) => open({ dir: dirname(storePath), selected, runtime, replies: hostReplies(runtime) }),
     });
     runs.push(host);
     await waitForRecord({ path: fixture.journal, kind: "start", count: restart + 1 });
@@ -450,7 +453,7 @@ it("the host passes its unlock path into agent runtime options", async () => {
   const file = join(root, "user-owned-wallet.pw");
   const host = runAgents({
     agentsDir: join(root, "agents"), env: "staging", walletPasswordFile: file, signal: stop.signal, log: () => {}, pingEveryMs: 30,
-    openAgent: async ({ runtime, storePath }) => { files.push(runtime.walletPasswordFile); return open({ dir: dirname(storePath), selected, runtime, command: runCli }); },
+    openAgent: async ({ runtime, storePath }) => { files.push(runtime.walletPasswordFile); return open({ dir: dirname(storePath), selected, runtime, replies: hostReplies(runtime) }); },
   });
   runs.push(host);
   try { await waitForRecord({ path: fixture.journal, kind: "start" }); expect(files).toEqual([file]); }
@@ -470,7 +473,7 @@ it("a failed sibling opening preserves the healthy store and event child until s
     agentsDir: join(root, "agents"), env: "staging", signal: stop.signal, log: (line) => logs.push(line), pingEveryMs: 30,
     openAgent: async ({ id, runtime, storePath }) => {
       if (id === "b-worker") await waitForRecord({ path: first.fixture.journal, kind: "start" });
-      return open({ dir: dirname(storePath), selected, runtime, command: runCli });
+      return open({ dir: dirname(storePath), selected, runtime, replies: hostReplies(runtime) });
     },
   });
   runs.push(host);
