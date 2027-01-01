@@ -26,7 +26,7 @@ describe.skipIf(!browserPath)("console conversations in Chromium", () => {
     const link = (c: number) => `http://127.0.0.1:${server.port}/agents/me?c=${c}#token=${token}`;
     let open: Awaited<ReturnType<typeof browser>> | undefined;
     const failed: string[] = [];
-    for (const [width, height, edge, reason] of [
+    for (const [width, height, edge, reason, typing] of [
       [390, 844, "center", "error refused"],
       [390, 844, "end", "error refused"],
       [390, 844, "start", "error refused"],
@@ -39,14 +39,20 @@ describe.skipIf(!browserPath)("console conversations in Chromium", () => {
       [1440, 500, "start", "error refused"],
       [1100, 900, "none", "error action-error"],
       [1440, 900, "none", "error action-error"],
+      [390, 844, "start", "error refused", true],
+      [820, 900, "start", "error refused", true],
     ] as const) {
-      const at = `${width}x${height} ${edge}`;
+      const at = `${width}x${height} ${edge}${typing ? " while typing" : ""}`;
       const { id } = await agent.conversations.create({ requestId: `tap ${at}`, text: "Plan the weekend launch" });
       const page = open ??= await browser(link(id), cleanup);
       await page.protocol("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width <= 640 });
       await page.go(link(id));
       await page.until("document.querySelector('[data-focus=archive]') && document.body.textContent.includes('Older chat 0')");
       await page.evaluate(settled);
+      if (typing) {
+        await page.evaluate(`document.querySelector("form.composer textarea").focus()`);
+        await page.protocol("Input.insertText", { text: "Half a thought" });
+      }
       if (edge !== "none") {
         const covered = await page.evaluate(`(() => { const button = document.querySelector("[data-focus=archive]"); button.scrollIntoView({ block: "${edge}", behavior: "instant" }); const box = button.getBoundingClientRect(); return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) !== button; })()`);
         if (covered) await page.evaluate(`scrollBy(0, ${edge === "end" ? 200 : -200})`);
@@ -55,10 +61,13 @@ describe.skipIf(!browserPath)("console conversations in Chromium", () => {
       await page.evaluate(settled);
       const tap = await page.evaluate(centre) as { x: number; y: number };
       expect(tap.y >= 0 && tap.y < height, `${at} Archive is on screen when tapped`).toBe(true);
-      for (const type of ["mousePressed", "mouseReleased"]) await page.protocol("Input.dispatchMouseEvent", { type, ...tap, button: "left", clickCount: 1 });
+      if (typing) await page.evaluate(`document.querySelector("[data-focus=archive]").click()`);
+      else for (const type of ["mousePressed", "mouseReleased"]) await page.protocol("Input.dispatchMouseEvent", { type, ...tap, button: "left", clickCount: 1 });
       await page.until(`document.body.textContent.includes(${JSON.stringify(UNSENT)})`);
+      await page.evaluate(settled);
       let seen: unknown;
       await expect.poll(async () => { seen = await page.evaluate(shown); return seen; }, { timeout: 3_000 }).toEqual([reason]).catch(() => failed.push(`${at}: ${JSON.stringify(seen)}`));
+      if (typing) expect(await page.evaluate(`[document.activeElement.tagName, document.activeElement.value]`), at).toEqual(["TEXTAREA", "Half a thought"]);
       expect((await agent.conversations.find(id))?.state).not.toBe("done");
     }
     expect(failed).toEqual([]);
