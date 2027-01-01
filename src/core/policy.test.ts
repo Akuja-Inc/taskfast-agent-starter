@@ -2367,6 +2367,44 @@ it("gh#284: confirming one task's refund keeps the hash and next step of another
   }
 });
 
+it("needs (CONTEXT.md, uncertain writes never repeat): a refund found not pending keeps its hash on the note after another task's refund is confirmed", async () => {
+  const otherState = ["escrow", "refund", "--dry-run", "--", otherTask];
+  const calls: Array<[string[], CliResult]> = [
+    [["escrow", "refund", "--", otherTask], unclear("execute", secondTx)],
+    [refundArgs, unclear("execute")],
+    [stateArgs, escrowState("refund_not_pending")], [refundArgs, sentRefund("refund_not_pending")],
+    [otherState, escrowState("already_refunded")], [["escrow", "refund", "--", otherTask], sentRefund("already_refunded")],
+  ];
+  const argv = calls.map(([args]) => args);
+  const market = ledger(calls);
+  const kit = await open({ respond: market.respond });
+  await kit.policy.initialize();
+  await listRow(kit);
+  await kit.run("escrow_refund", { task_id: otherTask, attempt: 1 });
+  await attempt(kit, 1);
+  await attempt(kit, 2);
+  const found = (await needsOf(kit))!;
+  await kit.run("escrow_refund", { task_id: otherTask, attempt: 2 });
+  const needs = (await needsOf(kit))!;
+
+  // What runs and what the ledger records.
+  expect(kit.writes()).toEqual(argv);
+  expect(market.unexpected).toEqual([]);
+  expect(market.expected).toEqual([]);
+  const { actions, spend } = await kit.policy.snapshot();
+  expect(Object.fromEntries(Object.entries(actions).map(([key, action]) => [key, [action.status, action.unresolved]]))).toEqual({
+    [`refund:${otherTask}:1`]: ["done", undefined], [`refund:${task}:1`]: ["uncertain", undefined],
+    [`refund:${task}:2`]: ["done", undefined], [`refund:${otherTask}:2`]: ["done", undefined],
+  });
+  expect(Object.values(spend).reduce((sum, value) => sum + value, 0)).toBe(0);
+
+  // What the operator reads: the observation as soon as it is made, and still after the other refund settles.
+  const line = `escrow_refund: An earlier call may have sent a transaction. The refund execution for task ${task} was not confirmed: transaction ${firstTx} (https://explore.testnet.tempo.xyz/tx/${firstTx}). A later check found no refund waiting for this task, which does not confirm that this transaction paid it. Do not call escrow_refund or task_cancel for this task again. Operator: run \`taskfast --env staging task get -- ${task}\` in the agent folder (it sends nothing) and read data.refund, and look up the transaction on the explorer. Do not send it again by hand; if the deposit has not come back, report the task and hash to TaskFast support.`;
+  expect(found.keys).toEqual([`refund:${otherTask}:1`, `refund:${task}:1`]);
+  expect(found.text.split("\n")).toContain(line);
+  expect(needs).toMatchObject({ kind: "uncertain", keys: [`refund:${task}:1`], text: line });
+});
+
 it("AGENTS.md, a limit or freeze refusal is a note on the calling conversation: a confirmed refund leaves it as it is", async () => {
   const approve = ["task", "approve", "--", task];
   const market = ledger([[refundArgs, unclear("execute")], [approve, { outcome: "uncertain", error: "timed out" }], [stateArgs, escrowState("already_refunded")], [refundArgs, sentRefund("already_refunded")]]);
