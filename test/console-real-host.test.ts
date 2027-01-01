@@ -1,5 +1,5 @@
-import { once } from "node:events";
-import { connect } from "node:net";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import { connect, type Socket } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentHandle } from "../src/agent-slot.js";
 import { stubAgent, stubConversations } from "./agent-stub.js";
@@ -69,21 +69,28 @@ describe("AGENTS.md whole-request fake: real console host", () => {
   }, 15_000);
 
   it.each(["GET", "POST"])("close fails on a %s that Node's parser refuses before the console sees it", async (method) => {
-    const { host, markChecked } = await fixture();
+    const { host, markChecked } = await fixture(), other = await fixture();
     const response = await fetch(host.url + path, { method, headers: { ...auth, "x-padding": "a".repeat(129 * 1024) } });
     expect(response.status).toBe(431);
     expect(markChecked.mock.calls).toEqual([]);
+    await other.host.close();
     await expect(host.close()).rejects.toMatchObject({ actual: [{ method: "unknown", url: "unknown", parserRefused: "HPE_HEADER_OVERFLOW" }] });
   }, 15_000);
 
-  it("close passes when a client ends its connection halfway through a request", async () => {
+  it.each([
+    ["ends", (client: Socket) => { client.end(); client.resume(); }, "HPE_INVALID_EOF_STATE"],
+    ["resets", (client: Socket) => { client.resetAndDestroy(); }, "ECONNRESET"],
+  ])("close passes when a client %s its connection halfway through a request", async (_name, drop, code) => {
     const { host } = await fixture();
-    const socket = connect(Number(new URL(host.url).port), "127.0.0.1");
-    let answer = "";
-    socket.on("data", (chunk) => { answer += String(chunk); });
-    socket.end(`POST ${path} HTTP/1.1\r\nHost: `);
-    await once(socket, "close");
-    expect(answer).toMatch(/^HTTP\/1\.1 400 /);
+    let accepted: Socket | undefined;
+    const take = (message: unknown) => { accepted = (message as { socket: Socket }).socket; };
+    subscribe("net.server.socket", take);
+    const client = connect(Number(new URL(host.url).port), "127.0.0.1");
+    client.write(`POST ${path} HTTP/1.1\r\nHost: `);
+    await expect.poll(() => accepted?.bytesRead).toBeGreaterThan(0);
+    unsubscribe("net.server.socket", take);
+    drop(client);
+    await expect.poll(() => (accepted!.errored as NodeJS.ErrnoException | null)?.code).toBe(code);
     await expect(host.close()).resolves.toBeUndefined();
   }, 15_000);
 

@@ -1,5 +1,6 @@
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Socket } from "node:net";
 import { expect } from "vitest";
 import { startConsole, type ConsoleAgent } from "../src/console.js";
 
@@ -15,6 +16,16 @@ export async function realConsole(...agents: ConsoleAgent[]) {
     if (exchange.request.socket.localPort === server.port) seen.add(exchange);
   };
   subscribe("http.server.request.start", record);
+  const sockets: Socket[] = [];
+  const accept = (message: unknown) => {
+    const { socket } = message as { socket: Socket };
+    if (socket.localPort === server.port) sockets.push(socket);
+  };
+  subscribe("net.server.socket", accept);
+  const refused = () => sockets.flatMap((socket) => {
+    const code = (socket.errored as NodeJS.ErrnoException | null)?.code;
+    return code?.startsWith("HPE_") && code !== "HPE_INVALID_EOF_STATE" ? [{ method: "unknown", url: "unknown", parserRefused: code }] : [];
+  });
   const unnamed = () => [...seen].filter(({ request, response }) => request.method !== "GET" || response.statusCode >= 400);
   const report = (exchanges: Exchange[]) => exchanges.map(({ request, response }) => ({ method: request.method, url: request.url, status: response.headersSent ? response.statusCode : undefined }));
   return {
@@ -27,7 +38,8 @@ export async function realConsole(...agents: ConsoleAgent[]) {
     async close() {
       await server.close();
       unsubscribe("http.server.request.start", record);
-      expect(report(unnamed()), "requests the test did not name").toEqual([]);
+      unsubscribe("net.server.socket", accept);
+      expect([...report(unnamed()), ...refused()], "requests the test did not name").toEqual([]);
     },
   };
 }
