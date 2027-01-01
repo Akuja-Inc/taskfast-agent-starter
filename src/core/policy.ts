@@ -155,10 +155,16 @@ export function marketplacePolicy(o: PolicyOptions) {
       for (const [key, action] of Object.entries(actions)) {
         const open = action.unresolved;
         if (open?.task !== task || !open.tx || !open.step) continue;
-        if (landed(open.step)) { delete action.unresolved; confirmed.push(key); }
+        const tool = key.startsWith("cancel:") ? "task_cancel" as const : "escrow_refund" as const;
+        if (landed(open.step)) {
+          const last = { task, tx: open.tx, step: open.step };
+          delete action.unresolved;
+          confirmed.push(key);
+          // Not pending confirms nothing, so the key stays held and its note keeps what the ledger just dropped.
+          if (state === "refund_not_pending") await updateHeld(tx, ledger, key, { tool, chainId: typeof chainId === "number" ? chainId : undefined, notPending: last });
+        }
         else if (open.tx === reverted?.tx) {
           delete action.unresolved;
-          const tool = key.startsWith("cancel:") ? "task_cancel" as const : "escrow_refund" as const;
           await updateHeld(tx, ledger, key, { tool, chainId: chainId as number, refund: { tool, task, reverted } });
         }
       }

@@ -13,6 +13,8 @@ export type HeldFact = {
   chainId?: number;
   preview?: boolean;
   refund?: { tool: "task_cancel" | "escrow_refund"; task: string; cancelled?: boolean; reverted?: Reverted };
+  // An unconfirmed transaction the ledger stopped holding because a later check found no refund waiting.
+  notPending?: { task: string; tx: string; step: "request" | "execute" };
   event?: { name: string; runs: number };
 };
 // `keys` are the `operator.checked` keys the note stands for (a ledger action key, or `event:<id>`), and `held` has

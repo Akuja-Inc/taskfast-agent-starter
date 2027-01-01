@@ -5,7 +5,7 @@ import { Conversations, type HeldFact, type Needs } from "./conversation-list.js
 import { FUNDING_UNCERTAIN, escrowText } from "./funding.js";
 import type { Action } from "./money.js";
 import { payoutPreview, payoutTaskFromKey, payoutUncertain } from "./payout-approval.js";
-import { nextAttempt, noteFor, openText } from "./refund.js";
+import { nextAttempt, noteFor, notPendingText, openText } from "./refund.js";
 import type { Env } from "./types.js";
 
 // The Policy document. The caller passes it in, because importing policy.ts here would make a cycle.
@@ -31,6 +31,7 @@ function line(ledger: NeedsLedger, key: string, fact: HeldFact | undefined): str
   const env = ledger.identity?.env ?? "prod";
   const open = action?.unresolved;
   if (open) return openText({ task: open.task, open, env, attempt: nextAttempt(ledger.actions, open.task), sent: true, chainId: fact?.chainId });
+  if (fact?.notPending) return notPendingText(fact.notPending, env, fact.chainId);
   if (fact?.refund) {
     const { tool, task, cancelled, reverted } = fact.refund;
     const next = nextAttempt(ledger.actions, task);
