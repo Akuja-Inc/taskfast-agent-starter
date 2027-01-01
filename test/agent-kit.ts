@@ -1,6 +1,7 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
@@ -33,9 +34,11 @@ export function strictCli(runtime: Runtime, replies: Reply[] = []) {
 // thrown error. Pass `dir` of an earlier kit to reopen its store. The kit that made the folder removes it.
 export async function openAgentKit(context: TestContext, options: {
   dir?: string; faux?: ReturnType<typeof fauxProvider>; spec?: Partial<AgentSpec>; replies?: Reply[];
-} & Pick<AgentOptions, "log" | "recoverEveryMs"> = {}) {
-  // Refused: a late call from a test that timed out or whose body ended, as Vitest would never run its hook. Vitest
-  // does not set `state` back to `run` for a repeat, so a repeat after the first is refused too.
+} & Pick<AgentOptions, "log" | "recoverEveryMs" | "openStorage"> = {}) {
+  for (const setting of ["repeats", "retry"] as const) {
+    if (context.task[setting]) throw new Error(`openAgentKit refuses a test that sets \`${setting}\`.`);
+  }
+  // Refused: a late call from a test that timed out or whose body ended, as Vitest would never run its hook.
   if (context.signal.aborted || context.task.result?.state !== "run") throw new Error("openAgentKit refuses a test that has ended.");
   const { faux = fauxProvider({ models: [{ id: "test" }] }), spec, replies, dir = mkdtempSync(join(tmpdir(), "agent-kit-")), ...rest } = options;
   const runtime: Runtime = { env: "staging", configPath: join(dir, "config.json") };
@@ -46,8 +49,19 @@ export async function openAgentKit(context: TestContext, options: {
     // A failed open closes itself and reaches the caller, so only an agent is left to close here.
     try {
       await opening?.then((agent) => agent.close(), () => {});
-      // After a failed close the store can still be live, so its folder stays.
-      if (!options.dir) rmSync(dir, { recursive: true, force: true });
+      if (!options.dir) {
+        // Must stay the same lock as openAgentStorage in src/core/storage.ts. A full open can refuse a closed store.
+        const store = join(dir, "state.sqlite");
+        const owner = new DatabaseSync(`${existsSync(store) ? realpathSync(store) : store}.owner`);
+        try {
+          owner.exec("PRAGMA busy_timeout=0; PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE");
+        } catch (error) {
+          throw new Error(`agent store is already owned: ${store}`, { cause: error });
+        } finally {
+          owner.close();
+        }
+        rmSync(dir, { recursive: true, force: true });
+      }
     } finally {
       if (cli.unexpected.length) throw new Error(`unexpected CLI requests: ${JSON.stringify(cli.unexpected)}`);
     }
