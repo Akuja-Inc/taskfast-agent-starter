@@ -158,7 +158,7 @@ export function payoutData(task: string, data: CliResult["data"]): PayoutData | 
 type Envelope = { ok?: unknown; environment?: unknown; dry_run?: unknown; data?: Json; error?: { code?: unknown; message?: unknown; retry_after_seconds?: unknown; sample_ids?: unknown; partial?: { operation?: unknown; signed_tx_hash?: unknown } | null } };
 type Invocation = { env: Env; args: string[]; exitCode?: number };
 const redactClaimToken = (message: string) => message.replace(/claim_token=[^&\s"']+/g, "claim_token=***");
-const serverCodeOf = (code: unknown, message: string) => code === "validation" ? /^validation \[([a-z_]+)\]: /.exec(message)?.[1] : undefined;
+const serverCodeOf = (error: Envelope["error"]) => error?.code === "validation" && typeof error.message === "string" ? /^validation \[([a-z_]+)\]: /.exec(error.message)?.[1] : undefined;
 export const replyCodes = new WeakMap<object, string>();
 
 // Only refusal classes in the released CLI's CmdError::exit_code (cmd/mod.rs, exit.rs).
@@ -182,9 +182,8 @@ function verifyPayoutReply(envelope: Envelope | null, invocation: Invocation, fa
   if (exitCode !== undefined && envelope.ok === false && envelope.dry_run === false && envelope.data === undefined &&
       error?.partial === undefined && typeof error?.code === "string" && typeof error.message === "string" && PAYOUT_REFUSAL_EXIT.get(error.code) === exitCode) {
     const delay = error.retry_after_seconds;
-    const message = redactClaimToken(error.message);
-    const serverCode = serverCodeOf(error.code, message);
-    return { outcome: "failed", errorCode: error.code, ...(serverCode ? { serverCode } : {}), error: `${error.code}: ${message}`,
+    const serverCode = serverCodeOf(error);
+    return { outcome: "failed", errorCode: error.code, ...(serverCode ? { serverCode } : {}), error: `${error.code}: ${redactClaimToken(error.message)}`,
       ...(error.code === "rate_limited" && typeof delay === "number" && Number.isSafeInteger(delay) && delay >= 0 ? { retryAfterSeconds: delay } : {}) };
   }
   return uncertain;
@@ -219,7 +218,7 @@ export function cliOutcome(stdout: string, failure: string | undefined, stderr =
   const sampleNotSent = !refused && command === "bid create" && invocation?.args.some((arg) => arg.startsWith("--sample=")) && code !== null && CLI_CODES.has(code) && !text.includes("the bid may already exist");
   const notSent = approvalOnly || handInNotSent || sampleNotSent;
   const outcome: Outcome = notSent ? "failed" : refused ? refusalOutcome(invocation?.args ?? []) : "uncertain";
-  const serverCode = serverCodeOf(code, message);
+  const serverCode = serverCodeOf(envelope?.error);
   const errorCode = code === "cancelled_refund_not_requested" ? code : undefined;
   // `review create` prints the server's 409 code only inside its message.
   const reviewCooldown = serverCode === "review_cooldown" && invocation !== undefined && commandPath(invocation.args) === TOOLS.review_create!.command;

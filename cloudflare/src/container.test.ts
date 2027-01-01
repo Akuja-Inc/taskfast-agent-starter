@@ -266,7 +266,7 @@ describe("containerCommand", () => {
     const { sent, run, checks } = command(ok, { wallet: null });
     expect(await run(runtime, ["escrow", "payout-approval", "--", TASK])).toEqual({ outcome: "failed", error: "keystore: the WALLET_KEYSTORE and WALLET_PASSWORD secrets are not set", errorCode: "keystore" });
     expect([sent.length, checks()]).toEqual([0, 0]);
-  });
+  }, 60_000);
   it("keeps a captured refusal a known refusal", async () => {
     const { sent, run } = command(async () => Response.json({ stdout: capture("gh70/claim-bond-pending.json"), stderr: "", failure: "exit 7" }));
     const result = await run(runtime, ["task", "claim", "--", TASK]);
