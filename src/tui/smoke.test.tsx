@@ -10,8 +10,10 @@ import { connect } from "node:net";
 import { testRender } from "@opentui/solid";
 import { stubAgent } from "../../test/agent-stub.js";
 import { realConsoleWith, token as stubToken } from "../../test/console-real-host.js";
+import { example } from "../../test/example.js";
 import { NoConversation } from "../core/conversations.js";
 import { initialOperator } from "../core/operator.js";
+import { parseAgentSpec } from "../core/spec.js";
 import type { AgentSpec } from "../core/types.js";
 import { App } from "./app.js";
 
@@ -83,6 +85,8 @@ async function openRoot(d: { until: (seen: (frame: string) => boolean) => Promis
 }
 
 const STUB_SPEC: AgentSpec = { role: "poster", model: "faux:test", instructions: "You are Demo.", dials: { competence: 0.9, diligence: 0.9, priceSensitivity: 0.5, temperament: "patient" } };
+const SHOP_SPEC = parseAgentSpec(example("brisk-poster"));
+const SAVE = { method: "PUT", url: "/api/agents/shop/spec" };
 const READY: AgentRosterEntry = { id: "shop", role: "poster", generation: 1, state: "ready" };
 const INVALID = { id: "shop", role: "poster", state: "ready" } as AgentRosterEntry;
 const MESSAGES = { method: "POST", url: "/api/agents/shop/messages", status: 204 };
@@ -1313,16 +1317,8 @@ test("at 80x24 an unchanged live view leaves a mouse scroll up to the first orde
   } finally { setup.renderer.destroy(); host.server.stop(true); }
 }, 30_000);
 test("on Settings at 80 columns a long notice wraps on its own row and the key hints stay", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method === "PUT") return Response.json({ error: "Temperament must be one of: brisk, careful, relaxed, thorough, anxious, bold, patient, curious." }, { status: 400 });
-    if (req.method !== "GET") return new Response(null, { status: 204 });
-    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
-    if (path.endsWith("/stream")) return stream();
-    return Response.json(base);
-  } });
-  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  const host = await messageHost(SHOP_SPEC);
+  const { setup, until, keys } = await draw(80, 24, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline"));
     keys.pressKey("2");
@@ -1340,9 +1336,12 @@ test("on Settings at 80 columns a long notice wraps on its own row and the key h
     await Bun.sleep(300);
     await setup.renderOnce();
     const frame = setup.captureCharFrame();
-    expect(frame.replace(/\s+/g, " ")).toContain("careful, relaxed, thorough, anxious, bold, patient, curious.");
+    expect(frame.replace(/\s+/g, " ")).toContain("must be one of patient, brisk, exacting, easygoing, curt");
     expect(frame).toContain("tab orders/fields");
-  } finally { setup.renderer.destroy(); server.stop(true); }
+    expect(host.saved).toEqual([]);
+    await host.expectRequests({ ...SAVE, status: 400 });
+  } finally { setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 test("pressing Enter twice while a message is pending makes one request and still shows its result", async () => {
   const host = await messageHost();
@@ -1390,20 +1389,8 @@ test("a message result does not erase the warning that a later draft was discard
   await host.close();
 }, 30_000);
 test("an invalid agent list closes a limit edit and discards it, so a later save keeps the saved cap", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const good = { env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] };
-  const bad = { env: "local", agents: [{ id: "shop", role: "poster", state: "ready" }] };
-  let roster: unknown = good;
-  const puts: { limits?: { perJobUsd?: number; dailyUsd?: number } }[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method === "PUT") { puts.push(await req.json() as never); return new Response(null, { status: 204 }); }
-    if (req.method !== "GET") return new Response(null, { status: 204 });
-    if (path === "/api/agents") return Response.json(roster);
-    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
-    return Response.json(base);
-  } });
-  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  const host = await messageHost(SHOP_SPEC);
+  const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline") && frame.includes("A new bid arrived"));
     keys.pressKey("2");
@@ -1414,9 +1401,9 @@ test("an invalid agent list closes a limit edit and discards it, so a later save
     await until(() => setup.renderer.currentFocusedEditor !== null);
     keys.pressKey("a", { ctrl: true });
     keys.pressKey("k", { ctrl: true });
-    roster = bad;
+    host.state.roster = [INVALID];
     await until((frame) => frame.includes("Invalid agent") && frame.includes("Unsaved changes were discarded"));
-    roster = good;
+    host.state.roster = [READY];
     await until((frame) => !frame.includes("Invalid agent") && frame.includes("A new bid arrived"));
     expect(setup.renderer.currentFocusedEditor).toBeNull();
     keys.pressKey("2");
@@ -1435,10 +1422,11 @@ test("an invalid agent list closes a limit edit and discards it, so a later save
     keys.pressKey("s", { ctrl: true });
     await until((frame) => frame.includes("Confirm"));
     keys.pressKey("y");
-    await until(() => puts.length === 1);
-    expect(puts[0].limits?.perJobUsd).toBe(base.spec.limits?.perJobUsd);
-    expect(puts[0].limits?.dailyUsd).toBe(60);
-  } finally { setup.renderer.destroy(); server.stop(true); }
+    await until(() => host.saved.length === 1);
+    expect(host.saved).toEqual([{ ...SHOP_SPEC, limits: { ...SHOP_SPEC.limits, dailyUsd: 60 } }]);
+    await host.expectRequests({ ...SAVE, status: 204 });
+  } finally { setup.renderer.destroy(); }
+  await host.close();
 }, 40_000);
 test("a late reply for one agent leaves the notice of the agent now selected", async () => {
   const other = await startHost();
@@ -1626,21 +1614,8 @@ test("names every money tool in the freeze confirm and the frozen bar", async ()
 }, 60_000);
 
 test("keeps a settings draft and says so when its save is refused because the limits changed", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const puts: { limits: unknown; expectLimits: unknown }[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", generation: 1, state: "ready" }] });
-    if (path === "/api/agents/shop/spec" && req.method === "PUT") {
-      const body = await req.json() as { limits: unknown; expectLimits: unknown };
-      puts.push({ limits: body.limits, expectLimits: body.expectLimits });
-      return Response.json({ error: "limits changed; refresh" }, { status: 409 });
-    }
-    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
-    if (path === "/api/agents/shop") return Response.json(base);
-    return Response.json({ error: "not found" }, { status: 404 });
-  } });
-  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  const host = await messageHost(SHOP_SPEC);
+  const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline"));
     keys.pressKey("2");
@@ -1648,40 +1623,28 @@ test("keeps a settings draft and says so when its save is refused because the li
     await until((frame) => frame.includes("agent.json"));
     keys.pressEnter();
     await until(() => setup.renderer.currentFocusedEditor !== null);
-    await keys.typeText("x");
+    keys.pressKey("a", { ctrl: true });
+    keys.pressKey("k", { ctrl: true });
+    await keys.typeText("curt");
     keys.pressEnter();
     await until((frame) => frame.includes("Unsaved changes") && setup.renderer.currentFocusedEditor === null);
     keys.pressKey("s", { ctrl: true });
     await until((frame) => frame.includes("Save agent.json and reopen only this agent?"));
+    host.state.spec = { ...SHOP_SPEC, limits: { ...SHOP_SPEC.limits, dailyUsd: 40 } };
     keys.pressKey("y");
     await until((frame) => frame.includes("Limits changed elsewhere"));
     await Bun.sleep(300);
-    expect(puts).toEqual([{ limits: base.spec.limits, expectLimits: base.spec.limits ?? {} }]);
+    expect(host.saved).toEqual([]);
     expect(setup.captureCharFrame()).toContain("Unsaved changes");
-  } finally { setup.renderer.destroy(); server.stop(true); }
+    await host.expectRequests({ ...SAVE, status: 409 });
+  } finally { setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 
 test("clears the sent settings draft when the reopen arrives before the save is acknowledged", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  let generation = 1, limits = base.spec.limits, sawReopen = false;
-  const puts: { limits: unknown; expectLimits: unknown }[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (path === "/api/agents") { if (generation === 2) sawReopen = true; return Response.json({ env: "local", agents: [{ id: "shop", generation, state: "ready" }] }); }
-    if (path === "/api/agents/shop/spec" && req.method === "PUT") {
-      const body = await req.json() as { limits: typeof limits; expectLimits: unknown };
-      puts.push({ limits: body.limits, expectLimits: body.expectLimits });
-      limits = body.limits;
-      generation = 2;
-      for (let tries = 0; tries < 100 && !sawReopen; tries++) await Bun.sleep(50);
-      await Bun.sleep(2000);
-      return new Response(null, { status: 204 });
-    }
-    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
-    if (path === "/api/agents/shop") return Response.json({ ...base, spec: { ...base.spec, limits } });
-    return Response.json({ error: "not found" }, { status: 404 });
-  } });
-  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  const host = await messageHost(SHOP_SPEC);
+  const release = host.hold();
+  const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline"));
     keys.pressKey("2");
@@ -1697,11 +1660,18 @@ test("clears the sent settings draft when the reopen arrives before the save is 
     keys.pressKey("s", { ctrl: true });
     await until((frame) => frame.includes("Confirm spending change: Per job limit $20.00 → $25.00"));
     keys.pressKey("y");
-    await until(() => generation === 2);
+    await until(() => host.saved.length === 1);
+    host.state.spec = host.saved[0];
+    host.state.operator = { ...host.state.operator, orders: ["Reopened."] };
+    host.state.roster = [{ ...READY, generation: 2 }];
+    await until((frame) => frame.includes("Reopened."));
+    release();
     await until((frame) => frame.includes("Saved. Only this agent reopened."));
     expect(setup.captureCharFrame()).not.toContain("Unsaved changes");
-    expect(puts).toEqual([{ limits: { ...base.spec.limits, perJobUsd: 25 }, expectLimits: base.spec.limits ?? {} }]);
-  } finally { setup.renderer.destroy(); server.stop(true); }
+    expect(host.saved).toEqual([{ ...SHOP_SPEC, limits: { ...SHOP_SPEC.limits, perJobUsd: 25 } }]);
+    await host.expectRequests({ ...SAVE, status: 204 });
+  } finally { release(); setup.renderer.destroy(); }
+  await host.close();
 }, 60_000);
 
 // A fake host serving one agent's orders from memory. The next write waits on hold() after it is applied, the next roster
