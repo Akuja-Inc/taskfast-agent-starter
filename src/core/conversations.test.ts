@@ -737,3 +737,63 @@ it("needs (AGENTS.md, A question or a refusal for the operator is a note): an an
   ];
   for (const [key, action, text] of cases) expect(await answered(key, action, events)).toMatchObject({ kind: "uncertain", keys: [...events, key], text: `${text}\n${lines}` });
 }, 60_000);
+
+const HELD_TOKEN = "0x20c0000000000000000000000000000000000000";
+const HELD_TX = `0x${"cd".repeat(32)}`;
+const NOTE = "needs (AGENTS.md, A question or a refusal for the operator is a note)";
+// One check-in turn that makes `uses` in order, each write answered as unclear. The note is the Background row's.
+async function held(uses: [string, Record<string, unknown>][], limits?: Limits) {
+  const k = await kit({ limits, command: async (args): Promise<CliResult> => {
+    if (args[0] === "bond" && args.includes("--dry-run")) return { outcome: "ok", data: { action: "would_post_bond", amount: 1500000, token: HELD_TOKEN } as never };
+    if (args[0] === "cast") return { outcome: "ok", data: { decoded: ["6"] } as never };
+    if (args[0] === "escrow") return { outcome: "uncertain", error: "server: receipt not seen", sentTx: HELD_TX, sentStep: "execute" };
+    return { outcome: "uncertain", error: "timed out" };
+  } });
+  k.faux.setResponses([fauxAssistantMessage(uses.map(([name, input]) => fauxToolCall(name, input)), { stopReason: "toolUse" }), fauxAssistantMessage("Done.")]);
+  await k.agent.ping();
+  await k.agent.waitForIdle();
+  const id = (await k.agent.conversations.list()).find((row) => row.kind === "background")!.id as number;
+  return { ...k, id, needs: async () => (await rowOf(k.agent, id))?.needs };
+}
+const question: [string, Record<string, unknown>] = ["ask_operator", { question: "Which?", options: "A|B" }];
+const bondPost: [string, Record<string, unknown>] = ["bond_post", { task_id: TASK }];
+const submitWork: [string, Record<string, unknown>] = ["task_submit", { task_id: TASK, summary: "Edited." }];
+const SUBMIT_LINE = "task_submit: the command may have reached the server. Counted, never retried.";
+
+it(`${NOTE}: checking a held key leaves an unanswered question with its options`, async () => {
+  const k = await held([question, bondPost]);
+  expect(await k.needs()).toMatchObject({ kind: "question", keys: [`bond:${TASK}`] });
+  await k.agent.operator.markChecked(`bond:${TASK}`);
+  const needs = await k.needs();
+  expect(needs).toMatchObject({ kind: "question", text: "Which?", options: ["A", "B"] });
+  expect(needs?.keys).toBeUndefined();
+  expect(Object.keys((await k.agent.operator.state()).checked)).toEqual([`bond:${TASK}`]);
+}, 30_000);
+
+it(`${NOTE}: an answer keeps the hash and the next step of a held refund`, async () => {
+  const refund: [string, Record<string, unknown>] = ["escrow_refund", { task_id: TASK, attempt: 1 }];
+  const fresh = (await (await held([refund])).needs())!;
+  for (const part of [HELD_TX, `call escrow_refund with task_id ${TASK} and attempt 2`]) expect(fresh.text).toContain(part);
+  const k = await held([question, refund]);
+  await k.agent.operator.setPaused(true);
+  expect(await k.agent.conversations.answer(k.id as never, { requestId: "ans", text: "A" })).toBe("done");
+  expect(await k.needs()).toMatchObject({ kind: "uncertain", text: fresh.text, keys: [`refund:${TASK}:1`] });
+}, 30_000);
+
+it(`${NOTE}: checking one of two held writes leaves the other with its own line`, async () => {
+  const k = await held([bondPost, submitWork]);
+  expect((await k.needs())?.keys).toEqual([`bond:${TASK}`, `submit:${TASK}`]);
+  await k.agent.operator.markChecked(`bond:${TASK}`);
+  expect(await k.needs()).toMatchObject({ kind: "uncertain", keys: [`submit:${TASK}`], text: SUBMIT_LINE });
+  expect(Object.keys((await k.agent.operator.state()).checked)).toEqual([`bond:${TASK}`]);
+}, 30_000);
+
+it(`${NOTE}: a refusal stays when a key behind it is checked`, async () => {
+  const k = await held([submitWork, ["post_task", post]], { perJobUsd: 2, dailyUsd: 50 });
+  const refused = (await k.needs())!;
+  expect(refused).toMatchObject({ kind: "refused", keys: [`submit:${TASK}`] });
+  await k.agent.operator.markChecked(`submit:${TASK}`);
+  const needs = await k.needs();
+  expect(needs).toMatchObject({ kind: "refused", text: refused.text });
+  expect(needs?.keys).toBeUndefined();
+}, 30_000);
