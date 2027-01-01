@@ -1,37 +1,23 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { createModels } from "@earendil-works/pi-ai/models";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { expect, it, vi } from "vitest";
 import { CapabilityManager } from "../src/capabilities.js";
-import { openMarketplaceAgent, type MarketplaceAgent } from "../src/core/agent.js";
-import { parseAgentSpec } from "../src/core/spec.js";
-import { example } from "./example.js";
+import { openAgentKit } from "./agent-kit.js";
 
-it("publishes a staged skill through a real idle store reopen without losing a completed action or Pause", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "capability-activation-"));
-  const models = createModels();
-  const faux = fauxProvider({ models: [{ id: "test" }] }); models.setProvider(faux.provider);
+it("publishes a staged skill through a real idle store reopen without losing a completed action or Pause", async (test) => {
   let dispatches = 0;
-  const options = {
-    spec: { ...parseAgentSpec(example("brisk-poster")), model: "faux:test" }, models,
-    storePath: join(dir, "state.sqlite"), runtime: { env: "staging" as const, configPath: join(dir, "config.json") },
-    command: async (_runtime: unknown, args: string[]) => {
-      if (args[0] === "me") return { outcome: "ok" as const, data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
-      dispatches++; return { outcome: "ok" as const };
-    },
-  };
-  let agent: MarketplaceAgent | undefined;
+  const kit = await openAgentKit(test, { replies: [[["task", "claim", "--", "11111111-1111-4111-8111-111111111111"], () => { dispatches++; return { outcome: "ok" }; }]] });
+  const { dir, faux } = kit;
+  let agent = kit.agent;
   const manager = new CapabilityManager({
     agentDir: dir, env: "staging", active: false,
     activate: async (apply) => {
-      if (!agent) throw new Error("No active agent");
       const release = await agent.quiesce(apply.signal);
       try {
         await apply.stage();
         await agent.close();
-        agent = await openMarketplaceAgent({ ...options, startHeld: true });
+        agent = (await openAgentKit(test, { dir, faux, startHeld: true })).agent;
         apply.verify();
         await apply.commit();
         await agent.releaseInitialHold();
@@ -39,7 +25,6 @@ it("publishes a staged skill through a real idle store reopen without losing a c
     },
   });
   try {
-    agent = await openMarketplaceAgent(options);
     await manager.markActive();
     faux.setResponses([fauxAssistantMessage([fauxToolCall("task_claim", { task_id: "11111111-1111-4111-8111-111111111111" })], { stopReason: "toolUse" }), fauxAssistantMessage("Claimed.")]);
     await agent.ping(); await agent.waitForIdle();
@@ -55,5 +40,5 @@ it("publishes a staged skill through a real idle store reopen without losing a c
     expect(await agent.status()).toEqual(before);
     expect((await agent.operator.state()).paused).toBe(true);
     expect(dispatches).toBe(1);
-  } finally { await manager.close(); await agent?.close(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { await manager.close(); }
 });
