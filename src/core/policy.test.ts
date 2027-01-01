@@ -385,16 +385,35 @@ it("keeps a failed spendAfterPreflight dispatch uncertain, spent and never repea
   const respond: Respond = (args): CliResult => {
     if (args[0] === "cast") return walletOk({ decoded: ["6"] });
     if (args.includes("--dry-run")) return { outcome: "ok", data: { action: "would_post_bond", amount: 2500000, token } };
-    return { outcome: "failed", error: "validation [posting_disabled]: report refused" };
+    return cliOutcome(JSON.stringify({ ok: false, error: { code: "validation", message: "posting_disabled: report refused" } }), "exit 7", "", { env: "staging", args });
   };
   const kit = await open({ respond });
   await kit.policy.initialize();
-  expect(await kit.run("bond_post", { task_id: task })).toEqual({ uncertain: "validation [posting_disabled]: report refused" });
+  expect(await kit.run("bond_post", { task_id: task })).toEqual({ uncertain: "validation: posting_disabled: report refused" });
   expect(await kit.run("bond_post", { task_id: task })).toMatchObject({ skipped: "outcome unknown; read the current state" });
   const state = await kit.policy.snapshot();
   expect(Object.values(state.actions).map((action) => action.status)).toEqual(["uncertain"]);
   expect(state.spend).toEqual({ "2026-06-20": 2.5 });
   expect(kit.calls.filter((args) => args[0] === "bond" && !args.includes("--dry-run"))).toEqual([["bond", "post", `--amount=2500000`, `--token=${token}`, "--", task]]);
+});
+
+it("AGENTS.md, Only a refusal is retried: an unfinished upload releases the submit or remedy key, and the next call sends once", async () => {
+  for (const tool of ["task_submit", "task_remedy"]) {
+    let sends = 0;
+    const kit = await open({ respond: (args): CliResult => {
+      if (args[0] !== "task") return { outcome: "ok", data: { artifacts: [] } };
+      sends += 1;
+      return sends > 1 ? { outcome: "ok", data: null } : cliOutcome(JSON.stringify({ ok: false, error: { code: "upload_not_completed", message: "upload did not finish" } }), "exit 11", "", { env: "staging", args });
+    } });
+    await kit.policy.initialize();
+    const input = { task_id: task, summary: "Done", artifacts: [{ name: "out.txt", content: "the delivery" }] };
+    expect(await kit.run(tool, input)).toEqual({ failed: "upload_not_completed: upload did not finish" });
+    expect(await statuses(kit)).toEqual(["failed"]);
+    expect(await kit.run(tool, input)).toBeNull();
+    expect(await kit.run(tool, input)).toMatchObject({ skipped: "already done" });
+    expect(await statuses(kit)).toEqual(["done"]);
+    expect(sends).toBe(2);
+  }
 });
 
 it("turns a reserved action into uncertain on reopen, keeps its spend and never repeats it", async () => {
@@ -1703,9 +1722,9 @@ describe("AGENTS.md, Only a refusal is retried: a mined revert changed nothing, 
 
 // Issue #297: an unclear escrow_sign outcome is checked before any repeat. The replies are shaped like the CLI's escrow_v4.rs.
 const CHECK_ARGS = ["escrow", "sign", "--dry-run", "--", BID_ID];
-const signReply = (code: string, message: string, partial?: Record<string, unknown>): CliResult => cliOutcome(JSON.stringify({ ok: false, environment: "local", dry_run: false, error: { code, message, ...(partial ? { partial } : {}) } }), "exit 1", "", { env: "local", args: escrowArgs });
-const P03 = () => signReply("server", `chain read eth_getBlockByNumber failed: rpc returned non-2xx 500. no open was sent, but the token approval ${HASH} succeeded and its spending permission for the escrow contract is still active. Re-run \`escrow sign\` to fetch a fresh request, or revoke the allowance`, { operation: "token_approval", state: "open_not_sent", signed_tx_hash: HASH });
-const P05 = () => signReply("server", "HTTP 500: An unexpected error occurred");
+const signReply = (code: string, message: string, partial?: Record<string, unknown>, args = escrowArgs): CliResult => cliOutcome(JSON.stringify({ ok: false, environment: "local", dry_run: false, error: { code, message, ...(partial ? { partial } : {}) } }), "exit 1", "", { env: "local", args });
+const P03 = (args?: string[]) => signReply("server", `chain read eth_getBlockByNumber failed: rpc returned non-2xx 500. no open was sent, but the token approval ${HASH} succeeded and its spending permission for the escrow contract is still active. Re-run \`escrow sign\` to fetch a fresh request, or revoke the allowance`, { operation: "token_approval", state: "open_not_sent", signed_tx_hash: HASH }, args);
+const P05 = (args?: string[]) => signReply("server", "HTTP 500: An unexpected error occurred", undefined, args);
 const unobserved = () => signReply("server", "open receipt: transaction sent but the receipt was not observed", { operation: "open", state: "receipt_unobserved", signed_tx_hash: HASH });
 const unconfirmed = () => signReply("server", "open broadcast failed: broadcast not confirmed", { operation: "open", state: "broadcast_unconfirmed", signed_tx_hash: HASH });
 const finalizeFailed = (code = "server") => signReply(code, "HTTP 500: An unexpected error occurred", { operation: "escrow_open", state: "confirmed_finalize_failed", signed_tx_hash: HASH });
@@ -1961,14 +1980,14 @@ it("escrow_sign (AGENTS.md, Only a refusal is retried): a failed, malformed or l
 }, 60_000);
 
 it("escrow_sign (AGENTS.md, Only a refusal is retried): the same answers leave bond_post, post_task, task_retry_fee, payout approval and refunds as they were", async () => {
-  const answers = [["p03", P03()], ["p05", P05()], ["timeout", walletTimeout]] as const;
+  const answers = [["p03", P03], ["p05", P05], ["timeout", () => walletTimeout]] as const;
   const cases = [["bond_post", { task_id: task }, 1.5], ["post_task", post("Unchanged"), 3], ["task_retry_fee", { task_id: task }, 3], ["escrow_payout_approval", { task_id: task }, 0], ["escrow_refund", { task_id: task, attempt: 1 }, 0]] as const;
   for (const [tool, input, amount] of cases) {
     for (const [name, answer] of answers) {
       const kit = await open({ respond: (args) => {
         if (args.includes("--dry-run") && args[0] === "bond") return walletOk({ action: "would_post_bond", amount: 1500000, token });
         if (args[0] === "cast") return walletOk({ decoded: ["6"] });
-        return answer;
+        return answer(args);
       } });
       await kit.policy.initialize();
       const once = () => kit.policy.execute({ tool, input, conversation: kit.conversation.id, commit: kit.commit, taskId: 7 as TaskId });
