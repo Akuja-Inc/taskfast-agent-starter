@@ -1005,13 +1005,20 @@ it("conversations (gh#361): each waiting input alone holds the day reset, and a 
     const { agent, id, done, respond } = await pollingUnansweredBid(test);
     const chat = (await agent.conversations.list()).find((row) => row.title === "Bid on it.")!.id as number;
     expect(chat).not.toBe(id);
-    await agent.conversation.commit(async (tx) => {
-      const row = (await tx.doc(Conversations)).open[String(chat)]!;
-      row.kind = "background";
-      hold(row, await tx.doc(Operator), chat);
-    }, context);
-    respond();
-    await done;
+    await editRow(agent, chat, (row) => { row.kind = "background"; });
+    const commit = agent.conversation.commit.bind(agent.conversation);
+    let commits = 0;
+    const spy = vi.spyOn(agent.conversation, "commit").mockImplementation((async (work: never, ctx: never) => {
+      if (++commits === 2) await commit(async (tx) => { hold((await tx.doc(Conversations)).open[String(chat)]!, await tx.doc(Operator), chat); }, context);
+      return commit(work, ctx);
+    }) as never);
+    try {
+      respond();
+      await done;
+    } finally {
+      spy.mockRestore();
+    }
+    expect(commits, name).toBeGreaterThanOrEqual(2);
     await agent.conversation.commit(async (tx) => { delete (await tx.doc(Operator)).pendingSteers; }, context);
     await agent.waitForIdle();
     expect((await rowOf(agent, chat)) === undefined, name).toBe(resets);
