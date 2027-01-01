@@ -1,3 +1,5 @@
+import type { ListBody, RefusalName } from "./console-protocol.js";
+
 export type DraftList = "orders" | "notes";
 export type DraftSlot = "edit" | "add:orders" | "add:notes";
 export type DraftState = "open" | "sending" | "conflicted";
@@ -13,8 +15,8 @@ export type Draft = {
   state: DraftState;
 };
 export type DraftInit = { list: DraftList; kind: "add" | "edit"; target?: DraftTarget; text: string };
-export type DraftRequest = { method: "POST" | "PUT"; path: string; body: { text: string; expect?: string; revision?: number } };
-export type DraftOutcome = { ok: true } | { ok: false; status?: number; message: string };
+export type DraftRequest = { method: "POST" | "PUT"; path: string; body: ListBody & { text: string } };
+export type DraftOutcome = { ok: true } | { ok: false; status?: number; refusal?: RefusalName; message: string };
 export type DraftAck = { closed: boolean; conflicted: boolean; unsure: boolean; message: string };
 
 export function consoleDrafts(deps: { id(): string; confirmUnsure?: boolean }) {
@@ -29,7 +31,7 @@ export function consoleDrafts(deps: { id(): string; confirmUnsure?: boolean }) {
   const dirtyDraft = (draft: Draft) => draft.state === "conflicted" ? draft.text !== draft.target!.expect
     : (draft.inFlight ? draft.kind === "add" || draft.text.trim() !== draft.inFlight.text : draft.kind === "add" ? !!draft.text.trim() : draft.text !== draft.target!.expect);
   const refused: Record<string, number> = Object.create(null);
-  const conflict = (outcome: DraftOutcome) => !outcome.ok && outcome.status === 409 && /^(orders|notes) changed; refresh$/.test(outcome.message);
+  const conflict = (outcome: DraftOutcome) => !outcome.ok && (outcome.refusal === "orders_changed" || outcome.refusal === "notes_changed");
 
   return {
     get: (slot: DraftSlot, conversation?: number): Draft | undefined => slots[key(slot, conversation)],
