@@ -2,7 +2,7 @@
 // folders, real stores, scripted model, fake CLI). Run with `bun run tui:test`.
 import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import type { AgentHandle } from "../agent-slot.js";
-import type { AgentRosterEntry } from "../console-lifecycle.js";
+import type { AgentRosterEntry, StartupAction } from "../console-lifecycle.js";
 import type { MessageBody } from "../console-protocol.js";
 import type { ConsoleView } from "../console.js";
 import { spawn } from "node:child_process";
@@ -160,31 +160,28 @@ async function reopen(host: Awaited<ReturnType<typeof messageHost>>, until: Awai
 }
 
 test("keeps startup independent, switches without a view, and ignores a late view from another generation", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
   let slow: AgentRosterEntry = { id: "slow", role: "worker", generation: 1, state: "starting", phase: "opening" };
   const healthy: AgentRosterEntry = { id: "healthy", role: "worker", generation: 1, state: "ready" };
-  const calls: { path: string; body: unknown }[] = [];
+  const calls: StartupAction[] = [];
   let releaseCancel = () => {}, releaseView = () => {};
   const cancelGate = new Promise<void>((resolve) => { releaseCancel = resolve; });
   const viewGate = new Promise<void>((resolve) => { releaseView = resolve; });
   let slowReads = 0, reversed = false;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (path === "/api/agents") return Response.json({ env: "local", agents: reversed ? [healthy, slow] : [slow, healthy] });
-    if (path.includes("/startup/")) {
-      calls.push({ path, body: await req.json() });
-      if (path.endsWith("/cancel")) {
-        await cancelGate;
-        slow = { id: "slow", generation: 1, state: "stopped", reason: "MCP handshake failed. Fix the server and retry." };
-      } else slow = { id: "slow", generation: 2, state: "ready" };
-      return Response.json({}, { status: 202 });
-    }
-    if (path === "/api/agents/slow") { slowReads++; await viewGate; return Response.json({ ...base, id: "OLD VIEW MUST NOT APPEAR" }); }
-    if (path.endsWith("/stream")) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
-    if (path === "/api/agents/healthy") return Response.json({ ...base, id: "healthy" });
-    return Response.json({ error: "Not ready" }, { status: 409 });
-  } });
-  const { setup, until, keys } = await draw(90, 32, server.url.origin);
+  const reads = new Set(["/api/agents", "/api/agents/slow", ...["?c=1", "/stream?c=1", "/conversations?section=active"].map((path) => `/api/agents/healthy${path}`)]);
+  const old = stubAgent({ transcript: async () => { slowReads++; await viewGate; return [{ role: "user", content: "OLD VIEW MUST NOT APPEAR", timestamp: 1 }]; } });
+  const host = await realConsoleWith({
+    reads, roster: () => reversed ? [healthy, slow] : [slow, healthy],
+    startup: (request) => {
+      calls.push(request);
+      if (request.action === "cancel") void cancelGate.then(() => { slow = { id: "slow", generation: 1, state: "stopped", reason: "MCP handshake failed. Fix the server and retry." }; });
+      else slow = { id: "slow", generation: 2, state: "ready" };
+      return true;
+    },
+  }, { id: "slow", spec: STUB_SPEC, agent: old }, { id: "healthy", spec: STUB_SPEC, agent: stubAgent() });
+  const requests = spyFetch();
+  closing.push(async () => { releaseView(); requests.restore(); await host.close(); });
+  requests.net.late = async (sent, reply) => { if (sent.url.endsWith("/cancel")) await cancelGate; return reply; };
+  const { setup, until, keys } = await draw(90, 32, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Agent starting") && frame.includes("x cancel startup"));
     expect(slowReads).toBe(0);
@@ -195,7 +192,7 @@ test("keeps startup independent, switches without a view, and ignores a late vie
     keys.pressKey("x");
     keys.pressKey(">");
     await until((frame) => frame.includes("healthy") && frame.includes("Timeline"));
-    expect(calls).toEqual([{ path: "/api/agents/slow/startup/cancel", body: { generation: 1 } }]);
+    expect(calls).toEqual([{ id: "slow", generation: 1, action: "cancel" }]);
     releaseCancel();
     keys.pressKey("m");
     await until((frame) => frame.includes("Your message to the agent"));
@@ -225,8 +222,11 @@ test("keeps startup independent, switches without a view, and ignores a late vie
     expect(setup.captureCharFrame()).not.toContain("OLD VIEW MUST NOT APPEAR");
     keys.pressKey(">");
     await until((frame) => frame.includes("New generation stopped"));
-    expect(calls[1]).toEqual({ path: "/api/agents/slow/startup/retry", body: { generation: 1 } });
-  } finally { releaseCancel(); releaseView(); setup.renderer.destroy(); server.stop(true); }
+    expect(calls[1]).toEqual({ id: "slow", generation: 1, action: "retry" });
+  } finally { releaseCancel(); releaseView(); setup.renderer.destroy(); requests.restore(); }
+  expect(requests.sent.filter((sent) => sent.method !== "GET").map((sent) => sent.body)).toEqual([{ generation: 1 }, { generation: 1 }]);
+  await host.expectRequests(...["cancel", "retry"].map((action) => ({ method: "POST", url: `/api/agents/slow/startup/${action}`, status: 202 })));
+  await host.close();
 }, 30_000);
 
 test("clears only the accepted agent draft on a late send ACK and keeps newer text", async () => {
@@ -2009,36 +2009,27 @@ test("a rejection of a request sent at an older revision records that revision, 
 }, 30_000);
 
 test("a late refusal from the agent left behind does not block recovery on the agent now selected", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const streams: Record<string, ReadableStreamDefaultController<Uint8Array>> = {};
-  let release = () => {}, puts = 0;
-  const gate = new Promise<void>((resolve) => { release = resolve; });
-  const viewOf = (id: string, orders: string[], orderRevision: number) => ({ ...base, id, operator: { ...base.operator, orders, orderRevision } });
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", generation: 1, state: "ready" }, { id: "other", generation: 1, state: "ready" }] });
-    const match = /^\/api\/agents\/(shop|other)(\/stream|\/orders\/\d+)?$/.exec(path);
-    if (!match) return Response.json({ error: "not found" }, { status: 404 });
-    if (match[2] === "/stream") return new Response(new ReadableStream({ start(controller) { streams[match[1]] = controller; controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
-    if (match[2] && req.method === "PUT") { puts++; await req.json(); await gate; return Response.json({ error: "orders changed; refresh" }, { status: 409 }); }
-    return Response.json(match[1] === "shop" ? viewOf("shop", ["A"], 5) : viewOf("other", ["B1", "B2"], 2));
-  } });
-  const { setup, until, keys } = await draw(130, 40, server.url.origin);
+  const host = await ordersHost(["A"]), other = "/api/agents/other";
+  const release = host.hold();
+  host.state.roster = [READY, { ...READY, id: "other" }];
+  host.state.other = { ...host.state.other, orders: ["B1", "B2"], orderRevision: 2 };
+  for (const read of [other, `${other}/stream`, `${other}/conversations?section=active`]) host.reads.add(read);
+  const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline"));
-    await until(() => streams.shop !== undefined);
     keys.pressKey("2");
     await until((frame) => frame.includes("1. A"));
     keys.pressEnter();
     await until(() => focused(setup));
     keys.pressKey("e", { ctrl: true });
     await keys.typeText("B");
+    host.show(["N"], 6);
     keys.pressEnter();
-    await until(() => puts === 1);
+    await until(() => host.state.received === 1);
     keys.pressEscape();
     await until(() => !focused(setup));
     keys.pressKey(">");
-    await until(() => streams.other !== undefined);
+    await until((frame) => frame.includes("m to write to other"));
     keys.pressKey("2");
     await until((frame) => frame.includes("2. B2"));
     keys.pressKey("j");
@@ -2048,10 +2039,12 @@ test("a late refusal from the agent left behind does not block recovery on the a
     await keys.typeText("x");
     release();
     await Bun.sleep(400);
-    streams.other.enqueue(new TextEncoder().encode(`event: view\ndata: ${JSON.stringify(viewOf("other", ["B1"], 3))}\n\n`));
+    host.state.other = { ...host.state.other, orders: ["B1"], orderRevision: 3 };
+    host.changed();
     const frame = await until((shown) => shown.includes("B2x") && !focused(setup));
     expect(frame).toContain("e use on selected row");
-  } finally { setup.renderer.destroy(); server.stop(true); }
+  } finally { setup.renderer.destroy(); }
+  await host.done(["PUT", 0, { expect: "A", text: "AB", revision: 5 }, 409]);
 }, 30_000);
 
 test("an old save reply does not advance a newer draft of the same row, so its refusal can be carried onto the current list", async () => {
