@@ -35,6 +35,21 @@ export function strictCli(runtime: Runtime, replies: Reply[] = []) {
   return { command, unexpected };
 }
 
+export function removeUnowned(folder: string, agentDir = folder): Error | undefined {
+  // Must stay the same lock as openAgentStorage in src/core/storage.ts. A full open can refuse a closed store.
+  const store = join(agentDir, "state.sqlite");
+  const owner = new DatabaseSync(`${existsSync(store) ? realpathSync(store) : store}.owner`);
+  try {
+    owner.exec("PRAGMA busy_timeout=0; PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE");
+  } catch (error) {
+    return new Error(`agent store is already owned: ${store}`, { cause: error });
+  } finally {
+    owner.close();
+  }
+  rmSync(folder, { recursive: true, force: true });
+  return undefined;
+}
+
 // Opens an agent on a real store with a scripted model and the strict CLI. When the test of `context` ends, the kit
 // closes the agent and fails that test for any unexpected request, because a catch in the code under test can hide a
 // thrown error. Pass `dir` of an earlier kit to reopen its store. The kit that made the folder removes it. `base` names
@@ -56,19 +71,8 @@ export async function openAgentKit(context: TestContext, options: {
     // A failed open closes itself and reaches the caller, so only an agent is left to close here.
     try {
       await opening?.then((agent) => agent.close(), () => {});
-      if (!options.dir) {
-        // Must stay the same lock as openAgentStorage in src/core/storage.ts. A full open can refuse a closed store.
-        const store = join(dir, "state.sqlite");
-        const owner = new DatabaseSync(`${existsSync(store) ? realpathSync(store) : store}.owner`);
-        try {
-          owner.exec("PRAGMA busy_timeout=0; PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE");
-        } catch (error) {
-          throw new Error(`agent store is already owned: ${store}`, { cause: error });
-        } finally {
-          owner.close();
-        }
-        rmSync(dir, { recursive: true, force: true });
-      }
+      const owned = options.dir ? undefined : removeUnowned(dir);
+      if (owned) throw owned;
     } finally {
       if (cli.unexpected.length) throw new Error(`unexpected CLI requests: ${JSON.stringify(cli.unexpected)}`);
     }

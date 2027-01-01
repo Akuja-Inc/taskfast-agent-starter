@@ -13,7 +13,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import { createSession, defineDoc, LiveDoc } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it, vi, type TestContext } from "vitest";
-import { openAgentKit, type Reply } from "../../test/agent-kit.js";
+import { openAgentKit, removeUnowned, type Reply } from "../../test/agent-kit.js";
 import { failingStorage } from "../../test/failing-storage.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import { Route } from "./policy.js";
@@ -107,7 +107,7 @@ it("distinguishes failed opening cleanup while the real store remains owned", as
 
 it("moves a stopped agent folder without losing notes, spend or completed business keys", async (test) => {
   const root = mkdtempSync(join(tmpdir(), "marketplace-move-"));
-  test.onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  test.onTestFinished(() => void removeUnowned(root, join(root, existsSync(join(root, "relocated")) ? "relocated" : "original")));
   const home = join(root, "original");
   mkdirSync(home);
   const configPath = join(home, "config.json");
@@ -1117,7 +1117,7 @@ it("a storage error fails the session: nothing is admitted afterwards, closing s
 const BUNDLE = join(import.meta.dirname, "../../test/fixtures/cli/skills/taskfast-agent");
 function agentFolder(skill = true, test?: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), "marketplace-skills-"));
-  if (test) test.onTestFinished(() => rmSync(dir, { recursive: true, force: true })); else dirs.push(dir);
+  if (test) test.onTestFinished(() => void removeUnowned(dir)); else dirs.push(dir);
   if (skill) cpSync(BUNDLE, join(dir, ".agents/skills/taskfast-agent"), { recursive: true });
   return dir;
 }

@@ -7,7 +7,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/provid
 import type { Storage } from "@earendil-works/pi-durable";
 import { afterAll, aroundEach, describe, expect, it, onTestFinished, vi, type TestContext } from "vitest";
 import { openAgentStorage } from "../src/core/storage.js";
-import { openAgentKit, strictCli, type Reply } from "./agent-kit.js";
+import { openAgentKit, removeUnowned, strictCli, type Reply } from "./agent-kit.js";
 
 // Most cases open a real store, which is slow on a busy host.
 vi.setConfig({ testTimeout: 30_000 });
@@ -160,7 +160,7 @@ it("closes the agent and removes the folder after a body that passes", async (co
 it("closes an agent that finishes opening after its test body ended, so the store opens again", async (context) => {
   const dir = mkdtempSync(join(tmpdir(), "kit-late-"));
   // Registered before the kits, so it runs after their teardowns.
-  onTestFinished(() => { rmSync(dir, { recursive: true, force: true }); });
+  onTestFinished(() => { removeUnowned(dir); });
   let reached = () => {};
   const asked = new Promise<void>((resolve) => { reached = resolve; });
   let release = () => {};
@@ -180,6 +180,25 @@ it("closes an agent that finishes opening after its test body ended, so the stor
 });
 
 describe("AGENTS.md: never delete or copy a live store or companion files", () => {
+  it.for([".", "agent"])("keeps every file in a folder that the case made, with its agent in %s, when close fails", async (sub, context) => {
+    const folder = mkdtempSync(join(tmpdir(), "kit-own-"));
+    const dir = join(folder, sub);
+    mkdirSync(dir, { recursive: true });
+    context.onTestFinished(() => { removeUnowned(folder, dir); });
+    const { agent } = await openAgentKit(context, { dir });
+    const { close } = agent;
+    agent.close = async () => { throw new Error("close failed"); };
+    const list = () => readdirSync(folder, { recursive: true, encoding: "utf8" });
+    const files = list();
+    expect(files).toContain(join(sub, "state.sqlite"));
+    expect(await outcome(endKit(context))).toBe("close failed");
+    await endKit(context);
+    expect(list()).toEqual(expect.arrayContaining(files));
+    await close();
+    expect(removeUnowned(folder, dir)).toBeUndefined();
+    expect(existsSync(folder)).toBe(false);
+  });
+
   it("keeps the folder and reports the error when close fails and leaves the store live", async (context) => {
     const kit = await openAgentKit(context);
     const { close } = kit.agent;
