@@ -1,8 +1,11 @@
 import { existsSync, mkdtempSync, readdirSync, rmdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import type { Storage } from "@earendil-works/pi-durable";
 import { afterAll, aroundEach, describe, expect, it, onTestFinished, vi, type TestContext } from "vitest";
+import { openAgentStorage } from "../src/core/storage.js";
 import { openAgentKit, strictCli, type Reply } from "./agent-kit.js";
 
 // Most cases open a real store, which is slow on a busy host.
@@ -24,6 +27,7 @@ async function readTask(context: TestContext, replies?: Reply[]) {
 
 // Runs the kit's teardown inside the case, as Vitest would after it, so that the case can read what it does. Vitest
 // keeps the hooks on the task but leaves them out of its types. If that moves, the cases that use this fail.
+// Before another `endKit`, read an error with `outcome`: `.rejects` adds a finish hook, which the next call would pop.
 const endKit = async (context: TestContext) =>
   (context.task as { onFinished?: ((context: TestContext) => unknown)[] }).onFinished?.pop()?.(context);
 
@@ -150,6 +154,44 @@ it("reopens the same store from the folder of an earlier kit", async (context) =
   await first.agent.close();
   const second = await openAgentKit(context, { dir: first.dir });
   expect((await second.agent.operator.state()).orders).toEqual(["Keep bids low."]);
+  await endKit(context);
+  expect(existsSync(first.dir)).toBe(true);
+  await endKit(context);
+  expect(existsSync(first.dir)).toBe(false);
+});
+
+it("keeps the folder and reports the error when a reopened store fails to close and stays live", async (context) => {
+  const first = await openAgentKit(context);
+  await first.agent.close();
+  const { agent } = await openAgentKit(context, { dir: first.dir });
+  const { close } = agent;
+  agent.close = async () => { throw new Error("close failed"); };
+  expect(await outcome(endKit(context))).toBe("close failed");
+  expect(await outcome(endKit(context))).toContain("already owned");
+  expect(existsSync(first.dir)).toBe(true);
+  await close();
+  rmSync(first.dir, { recursive: true, force: true });
+});
+
+it("keeps the folder and fails the test when the test caught a close error that left the store live", async (context) => {
+  let store: Storage | undefined;
+  const kit = await openAgentKit(context, { openStorage: async (file) => {
+    store = await openAgentStorage(file);
+    return Object.create(store, { close: { value: async () => { throw new Error("close failed"); } } }) as Storage;
+  } });
+  expect(await outcome(kit.agent.close())).toBe("close failed");
+  expect(await outcome(endKit(context))).toContain("already owned");
+  expect(existsSync(kit.dir)).toBe(true);
+  await store?.close(BACKGROUND_CONTEXT);
+  rmSync(kit.dir, { recursive: true, force: true });
+});
+
+it("refuses a test that sets repeats, and names the setting", { repeats: 1 }, async (context) => {
+  await expect(openAgentKit(context)).rejects.toThrow("openAgentKit refuses a test that sets `repeats`.");
+});
+
+it("refuses a test that sets retry, and names the setting", { retry: 1 }, async (context) => {
+  await expect(openAgentKit(context)).rejects.toThrow("openAgentKit refuses a test that sets `retry`.");
 });
 
 // Each group has an `afterAll` for its check, so it also runs when one case is selected alone with `-t`.

@@ -33,7 +33,7 @@ export function strictCli(runtime: Runtime, replies: Reply[] = []) {
 // thrown error. Pass `dir` of an earlier kit to reopen its store. The kit that made the folder removes it.
 export async function openAgentKit(context: TestContext, options: {
   dir?: string; faux?: ReturnType<typeof fauxProvider>; spec?: Partial<AgentSpec>; replies?: Reply[];
-} & Pick<AgentOptions, "log" | "recoverEveryMs"> = {}) {
+} & Pick<AgentOptions, "log" | "recoverEveryMs" | "openStorage"> = {}) {
   // Refused: a late call from a test that timed out or whose body ended, as Vitest would never run its hook. Vitest
   // does not set `state` back to `run` for a repeat, so a repeat after the first is refused too.
   if (context.signal.aborted || context.task.result?.state !== "run") throw new Error("openAgentKit refuses a test that has ended.");
