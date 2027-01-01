@@ -873,7 +873,7 @@ export function App(p: AppProps) {
             </Show>
             <Show when={!ui().help && ui().tab === "settings"}>
               <box flexDirection={narrow() ? "column" : "row"} flexGrow={1} minHeight={0}>
-                <box flexDirection="column" flexGrow={1} flexShrink={1} minHeight={0}>
+                <box flexDirection="column" flexGrow={narrow() ? 2 : 1} flexBasis={narrow() ? 0 : undefined} flexShrink={1} minHeight={0}>
                 <Show when={kept()}>
                   {(held: () => NonNullable<ReturnType<typeof kept>>) => (
                     <box flexDirection="column" flexShrink={0} border borderColor={WARN} title={(tick(), writes.carryable("orders", view()?.operator.orderRevision ?? -1)) ? " e use on selected row · esc discard " : " list refreshing · esc discard "} paddingX={1}>
@@ -910,7 +910,7 @@ export function App(p: AppProps) {
                   </box>
                 </scrollbox>
                 </box>
-                <scrollbox border borderColor={MUTED} title=" What the agent reads every turn " width={narrow() ? "100%" : "45%"} flexGrow={narrow() ? 1 : 0} minHeight={0}>
+                <scrollbox border borderColor={MUTED} title=" What the agent reads every turn " width={narrow() ? "100%" : "45%"} flexGrow={narrow() ? 1 : 0} flexBasis={narrow() ? 0 : undefined} minHeight={0}>
                   <text fg={MUTED}>{clean(view()?.prompt ?? "")}</text>
                 </scrollbox>
               </box>

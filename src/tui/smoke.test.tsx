@@ -35,6 +35,14 @@ async function startHost() {
     });
     host.once("exit", (code) => reject(new Error(`tui-host exited with ${code}`)));
   });
+  const signal = AbortSignal.timeout(10_000);
+  const ready = async () => (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${link.hash.slice("#token=".length)}` }, signal })).ok;
+  try {
+    while (!(await ready())) await Bun.sleep(25);
+  } catch (error) {
+    host.kill("SIGTERM");
+    throw new Error("tui-host never had a ready agent", { cause: error });
+  }
   return { host, link };
 }
 const { link } = await startHost();
@@ -1180,6 +1188,31 @@ test("at 80x24, paused and frozen, Settings keeps its key hints and send result 
     await keys.typeText("7");
     await until((frame) => /Per job limit \(\$\)\s+207/.test(frame));
   } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("at 80x24 a much longer prompt leaves all five standing orders, the key hints and the send result on screen", async () => {
+  const host = await messageHost({ ...STUB_SPEC, instructions: Array.from({ length: 400 }, (_, at) => `Prompt line ${at + 1}.`).join("\n") });
+  const orders = ["Order one.", "Order two.", "Order three.", "Order four.", "Order five."];
+  host.state.operator = { ...host.state.operator, paused: true, frozen: true, orders };
+  const { setup, until, keys } = await draw(80, 24, host.url, stubToken);
+  try {
+    await until((frame) => frame.includes("SPENDING FROZEN"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Check the bids please");
+    keys.pressKey("s", { ctrl: true });
+    await until((frame) => frame.includes("Steer queued"));
+    keys.pressKey("2");
+    await until((frame) => frame.includes("Standing orders"));
+    await Bun.sleep(300);
+    await setup.renderOnce();
+    const frame = setup.captureCharFrame();
+    expect(orders.filter((order) => frame.includes(order))).toEqual(orders);
+    expect(frame.replace(/\s+/g, " ")).toContain("read after the current tool round, or on resume.");
+    expect(frame).toContain("tab orders/fields");
+    expect(frame).toMatch(/^│Prompt line 1\. /m);
+    await host.expectRequests(MESSAGES);
+  } finally { setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 const tenOrders = Array.from({ length: 10 }, (_, at) => `Order ${at + 1}.`);
 test("at 80x24 with ten orders, the new-order editor and its typed text are on screen at once and after a roster refresh", async () => {
@@ -2431,6 +2464,18 @@ async function finishChat(on: { link: URL }, text: string) {
 }
 const JOB_REPLY = "New bid on the copywriting job.";
 const CHECKIN_REPLY = "Checked the marketplace: two open tasks, nothing new to bid on.";
+async function hostQuiet(on: { link: URL }) {
+  const headers = { authorization: `Bearer ${on.link.hash.slice("#token=".length)}` };
+  const view = async (query = "") => await (await fetch(`${on.link.origin}/api/agents/shop${query}`, { headers })).json() as ConsoleView;
+  for (let tries = 0; tries < 200; tries++) {
+    const rows = [...await section(on, "needs"), ...await section(on, "active")];
+    const said = JSON.stringify(await Promise.all(rows.map(async (row) => (await view(`?c=${row.id}`)).timeline)));
+    const { running, waiting } = (await view()).conversations.counts;
+    if (!running && !waiting && ["Before I act", JOB_REPLY, CHECKIN_REPLY, "Understood. I will follow that from my next action."].every((reply) => said.includes(reply))) return;
+    await Bun.sleep(100);
+  }
+  throw new Error("the host never finished its own work");
+}
 // The frame line that starts with the list cursor and names a row or fold.
 const cursorOn = (text: string) => (frame: string) => frame.split("\n").some((line) => line.includes("▶") && line.includes(text));
 // Presses `j` until the list cursor sits on `text`.
@@ -2529,6 +2574,7 @@ test("plan 7.12 TUI: a draft stays with its conversation across a switch and nev
 test("plan 7.12 TUI: [ and ] move only inside the visible list, so a folded Done section is skipped", async () => {
   const own = await startHost();
   await conversationsOf(own);
+  await hostQuiet(own);
   await finishChat(own, "Finished chat");
   const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length));
   try {
@@ -2648,6 +2694,7 @@ const conversationPosts = (spy: { sent: { method: string; url: string; body?: an
 
 test("plan 7.12 TUI: A answers the question the open chat asks with a picked option, and the row leaves Needs you", async () => {
   const own = await startHost();
+  await hostQuiet(own);
   const spy = spyFetch();
   const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length));
   try {
@@ -2716,6 +2763,7 @@ test("plan 7.12 TUI: a 409 on an answer shows the host's reason and is not sent 
 
 test("plan 7.12 TUI: X archives the open chat after y, and n cancels without a request", async () => {
   const own = await startHost();
+  await hostQuiet(own);
   const spy = spyFetch();
   const d = await draw(130, 44, own.link.origin, own.link.hash.slice("#token=".length));
   try {
@@ -2735,6 +2783,7 @@ test("plan 7.12 TUI: X archives the open chat after y, and n cancels without a r
     expect(conversationPosts(spy)[0].body).toEqual({ action: "archive", revision: expect.any(Number) });
     await d.until((frame) => !frame.includes("read-only"));
     await d.until((frame) => !frame.includes("› Plan weekend")); // the chat left the list
+    await d.until((frame) => frame.includes("DONE TODAY · 1"));
     await Bun.sleep(300);
     expect(conversationPosts(spy)).toHaveLength(1);
   } finally { spy.restore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
