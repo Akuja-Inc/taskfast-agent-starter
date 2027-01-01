@@ -448,6 +448,28 @@ it("escrow sign recovery (AGENTS.md, Only a refusal is retried): an approval par
   }
 });
 
+it("gives the server's code and the cancel code as fields, and no code for text that only looks like one", () => {
+  const captured = readFileSync(join(import.meta.dirname, "../../test/fixtures/cli/gh70/claim-bond-pending.json"), "utf8");
+  expect(cliOutcome(captured, "exit 7")).toEqual({ outcome: "failed", error: "validation: validation [bond_pending]: claim refused: bond_pending", noSend: true, serverCode: "bond_pending" });
+  const envelope = (code: string | undefined, message: string) => JSON.stringify({ ok: false, error: { code, message } });
+  expect(cliOutcome(envelope("cancelled_refund_not_requested", "refund not requested"), "exit 10"))
+    .toEqual({ outcome: "uncertain", error: "cancelled_refund_not_requested: refund not requested", noSend: true, errorCode: "cancelled_refund_not_requested" });
+  const bond = "validation [bond_pending]: claim refused: bond_pending";
+  const cancelled = "cancelled_refund_not_requested: x";
+  const lookalikes = [
+    envelope("validation", `claim refused: ${bond}`),
+    envelope("validation", "claim refused: bond_pending"),
+    envelope("auth", bond),
+    envelope(undefined, bond),
+    envelope("server", cancelled),
+    envelope(undefined, cancelled),
+  ];
+  for (const result of [...lookalikes.map((stdout) => cliOutcome(stdout, "exit 7")), cliOutcome("", undefined, `validation: ${bond}`)]) {
+    expect(result).not.toHaveProperty("serverCode");
+    expect(result).not.toHaveProperty("errorCode");
+  }
+});
+
 it("AGENTS.md, Only a refusal is retried: a bond post refusal is uncertain before and after the CLI runs, and its dry run and other money commands stay failed", async () => {
   const runtime = { ...commandFixture(), walletPasswordFile: "relative.pw" };
   const refusal = JSON.stringify({ ok: false, error: { code: "validation", message: "refused" } });
