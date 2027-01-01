@@ -35,6 +35,11 @@ async function startHost() {
     });
     host.once("exit", (code) => reject(new Error(`tui-host exited with ${code}`)));
   });
+  const ready = async () => (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${link.hash.slice("#token=".length)}` } })).ok;
+  for (let tries = 0; !(await ready()); tries++) {
+    if (tries === 400) throw new Error("tui-host never had a ready agent");
+    await Bun.sleep(25);
+  }
   return { host, link };
 }
 const { link } = await startHost();
@@ -1180,6 +1185,31 @@ test("at 80x24, paused and frozen, Settings keeps its key hints and send result 
     await keys.typeText("7");
     await until((frame) => /Per job limit \(\$\)\s+207/.test(frame));
   } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+test("at 80x24 a much longer prompt leaves all five standing orders, the key hints and the send result on screen", async () => {
+  const host = await messageHost({ ...STUB_SPEC, instructions: Array.from({ length: 400 }, (_, at) => `Prompt line ${at + 1}.`).join("\n") });
+  const orders = ["Order one.", "Order two.", "Order three.", "Order four.", "Order five."];
+  host.state.operator = { ...host.state.operator, paused: true, frozen: true, orders };
+  const { setup, until, keys } = await draw(80, 24, host.url, stubToken);
+  try {
+    await until((frame) => frame.includes("SPENDING FROZEN"));
+    keys.pressKey("m");
+    await until((frame) => frame.includes("Your message to the agent"));
+    await keys.typeText("Check the bids please");
+    keys.pressKey("s", { ctrl: true });
+    await until((frame) => frame.includes("Steer queued"));
+    keys.pressKey("2");
+    await until((frame) => frame.includes("Standing orders"));
+    await Bun.sleep(300);
+    await setup.renderOnce();
+    const frame = setup.captureCharFrame();
+    expect(orders.filter((order) => frame.includes(order))).toEqual(orders);
+    expect(frame.replace(/\s+/g, " ")).toContain("read after the current tool round, or on resume.");
+    expect(frame).toContain("tab orders/fields");
+    expect(frame).toMatch(/^│Prompt line 1\. /m);
+    await host.expectRequests(MESSAGES);
+  } finally { setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 const tenOrders = Array.from({ length: 10 }, (_, at) => `Order ${at + 1}.`);
 test("at 80x24 with ten orders, the new-order editor and its typed text are on screen at once and after a roster refresh", async () => {
