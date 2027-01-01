@@ -43,9 +43,11 @@ export async function openAgentKit(options: {
   const { faux = fauxProvider({ models: [{ id: "test" }] }), spec, replies, dir = mkdtempSync(join(tmpdir(), "agent-kit-")), ...rest } = options;
   const runtime: Runtime = { env: "staging", configPath: join(dir, "config.json") };
   const cli = strictCli(runtime, replies);
-  let agent: MarketplaceAgent | undefined;
+  // The teardown holds the promise, not the handle: a body can fail while the agent is still opening.
+  let opening: Promise<MarketplaceAgent> | undefined;
   onTestFinished(async () => {
-    try { await agent?.close(); }
+    // A failed open closes itself and reaches the caller, so only an agent is left to close here.
+    try { await opening?.then((agent) => agent.close(), () => {}); }
     finally {
       if (!options.dir) rmSync(dir, { recursive: true, force: true });
       if (cli.unexpected.length) throw new Error(`unexpected CLI requests: ${JSON.stringify(cli.unexpected)}`);
@@ -53,9 +55,9 @@ export async function openAgentKit(options: {
   });
   const models = createModels();
   models.setProvider(faux.provider);
-  agent = await openMarketplaceAgent({
+  opening = openMarketplaceAgent({
     ...rest, storePath: join(dir, "state.sqlite"), runtime, models, command: cli.command,
     spec: { ...parseAgentSpec(example("brisk-poster")), model: `faux:${faux.getModel().id}`, ...spec },
   });
-  return { agent, dir, faux };
+  return { agent: await opening, dir, faux };
 }

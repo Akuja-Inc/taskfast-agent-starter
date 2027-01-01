@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, rmdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -99,6 +99,28 @@ it("closes the agent and removes the folder after a body that passes", async () 
   });
   kit = await openAgentKit();
   expect(existsSync(kit.dir)).toBe(true);
+});
+
+it("closes an agent that finishes opening after its test body ended, so the store opens again", async (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "kit-late-"));
+  // Registered before the kits, so it runs after their teardowns.
+  onTestFinished(() => { rmSync(dir, { recursive: true, force: true }); });
+  let reached = () => {};
+  const asked = new Promise<void>((resolve) => { reached = resolve; });
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const opening = openAgentKit({ dir, replies: [[["me"], async () => {
+    reached();
+    await held;
+    return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
+  }]] });
+  await asked;
+  // Vitest runs this teardown when a body fails, here while the agent is still opening.
+  const ending = endKit(context);
+  release();
+  const [{ agent }] = await Promise.all([opening, ending]);
+  await expect(openAgentKit({ dir })).resolves.toHaveProperty("agent");
+  await expect(agent.closed).resolves.toEqual({ kind: "closed" });
 });
 
 it("removes the folder and reports the error when close fails", async (context) => {
