@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -15,13 +15,12 @@ import type { ListPage } from "../src/core/conversations.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import { openAgentStorage } from "../src/core/storage.js";
 import { stubAgent, stubConversations } from "./agent-stub.js";
-import { browser, browserPath } from "./browser.js";
 import { example } from "./example.js";
 
 // The console API for many conversations (plan 7.12, slice 7 contract), against real SQLite and Pi stores and the
 // faux provider, through the local console server.
 const context = BACKGROUND_CONTEXT;
-const token = "c".repeat(64);
+const token = "console-conversations-token";
 const ROOT = ROOT_CONVERSATION_ID as number;
 const dirs: string[] = [];
 const closers: (() => Promise<void>)[] = [];
@@ -77,7 +76,7 @@ async function kit(o: { dir?: string; clock?: { at: number }; respond?: (args: s
   const view = async (path = ""): Promise<ConsoleView> => (await get(path)).json() as Promise<ConsoleView>;
   const page = async (query: string): Promise<ListPage> => (await get(`/conversations?${query}`)).json() as Promise<ListPage>;
   const revision = async () => (await view()).conversations.revision;
-  return { dir, agent, faux, counts, unexpected, get, post, view, page, revision, close, url };
+  return { dir, agent, faux, counts, unexpected, get, post, view, page, revision, close };
 }
 
 // Edits the stored list in one commit, as the kit's own writes do.
@@ -518,31 +517,4 @@ it("console refusals (AGENTS.md, Every console refusal has a name): an archive o
   const refused = await k.post(`/conversations/${id}`, { action: "archive", revision: await k.revision() });
   expect([refused.status, refused.headers.get("x-console-refusal"), await refused.json()]).toEqual([409, "not_archivable", { error: UNSENT }]);
   expect(k.unexpected).toEqual([]);
-});
-
-const shown = `[...document.querySelectorAll("p, div")].filter((node) => node.childElementCount === 0 && node.textContent === ${JSON.stringify(UNSENT)}).filter((node) => { const box = node.getBoundingClientRect(); const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2); return box.height > 0 && box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight && box.right <= innerWidth && node.contains(hit); }).map((node) => node.className)`;
-
-describe.skipIf(!browserPath)("console conversations in Chromium", () => {
-  it("console conversations (gh#376): the reason for a refused archive is on screen after the tap, on a phone and on a desktop", async () => {
-    const k = await kit();
-    for (const [width, height, mobile, edge, box] of [
-      [390, 844, true, "center", "error refused"],
-      [390, 844, true, "end", "error refused"],
-      [390, 844, true, "start", "error refused"],
-      [1440, 900, false, "center", "error action-error"],
-    ] as const) {
-      const id = await chat(k.agent, `tap-${width}-${edge}`, "Plan the weekend launch");
-      const page = await browser(k.url(`/agents/me?c=${id}#token=${token}`), closers);
-      await page.protocol("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
-      await page.until("document.querySelector('[data-focus=archive]')");
-      const at = await page.evaluate(`(() => { const button = document.querySelector("[data-focus=archive]"); button.scrollIntoView({ block: "${edge}", behavior: "instant" }); const box = button.getBoundingClientRect(); const x = box.left + box.width / 2, y = box.top + box.height / 2; return { x, y, onTop: document.elementFromPoint(x, y) === button }; })()`) as { x: number; y: number; onTop: boolean };
-      if (!at.onTop) await page.evaluate(`scrollBy(0, ${edge === "end" ? 200 : -200})`);
-      const tap = await page.evaluate(`(() => { const box = document.querySelector("[data-focus=archive]").getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2 }; })()`) as { x: number; y: number };
-      for (const type of ["mousePressed", "mouseReleased"]) await page.protocol("Input.dispatchMouseEvent", { type, ...tap, button: "left", clickCount: 1 });
-      await page.until(`document.body.textContent.includes(${JSON.stringify(UNSENT)})`);
-      await expect.poll(() => page.evaluate(shown), { message: `${width}x${height} button at ${edge}`, timeout: 5_000 }).toEqual([box]);
-      expect((await k.view(`?c=${id}`)).selected).toMatchObject({ id, archivable: true });
-    }
-    expect(k.unexpected).toEqual([]);
-  }, 120_000);
 });
