@@ -732,7 +732,9 @@ const composerHolds = (agent, key, draft) => ui.agent === agent && draftKey() ==
 // The conversation list's pages live here, apart from view: a stream push or a conversation switch keeps them.
 // Each section's answer is dropped when a newer request for it was sent or the agent changed.
 const convList = { key: null, revision: null, q: "", state: "", seq: { needs: 0, active: 0, done: 0 }, needs: null, active: null, done: null, error: "", open: { today: false, earlier: false } };
-function resetList() { Object.assign(convList, { key: null, revision: null, q: "", state: "", needs: null, active: null, done: null, error: "", open: { today: false, earlier: false } }); }
+// Drops list replies still on their way: they answer a search, chip or agent that is gone. Not every section is asked again.
+function dropPending() { for (const section in convList.seq) convList.seq[section]++; }
+function resetList() { dropPending(); Object.assign(convList, { key: null, revision: null, q: "", state: "", needs: null, active: null, done: null, error: "", open: { today: false, earlier: false } }); }
 const filtered = () => !!(convList.q || convList.state);
 function syncList() {
   const key = listKey(), c = view && view.conversations;
@@ -772,8 +774,7 @@ function searchFor(text) {
   searchTimer = setTimeout(() => { if (convList.q === text.trim()) return; convList.q = text.trim(); filterChanged(); }, 250);
 }
 function filterChanged() {
-  // Drop replies still on their way for the old filter. Not every section is asked again.
-  for (const section in convList.seq) convList.seq[section]++;
+  dropPending();
   convList.needs = convList.active = convList.done = null;
   reloadList();
   patchList();

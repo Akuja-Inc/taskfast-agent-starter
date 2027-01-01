@@ -3814,6 +3814,39 @@ describe("console page with many conversations", () => {
     expect(fake.unexpected).toEqual([]);
   });
 
+  // Review round 2: a switch to another agent and back clears the search, so what was asked before belongs to no list.
+  it.each([["needs", "reply"], ["done", "reply"], ["needs", "failure"]])("starter#356: a filtered %s %s from before an agent switch does not reach the fresh list", async (section, outcome) => {
+    const held = new Map<string, (response: Response) => void>();
+    const urls = [LIST + "active", LIST + "active&q=crm", LIST + "needs&q=crm", LIST + "done&q=crm"];
+    const counted = (doneEarlier: number) => json({ ...page50, rows: [], counts: { ...page50.counts, doneEarlier } });
+    const fake = host((req) => req.method === "GET" && urls.includes(req.path) ? new Promise<Response>((resolve) => held.set(req.path, resolve)) : undefined,
+      { "": listView(crm, { conversations: overview({ default: 21 }) }) });
+    const inner = fake.fetch;
+    // A second agent, whose view never arrives.
+    fake.fetch = async (path, init) => String(path) === "/api/agents" ? json({ env: "local", agents: ["shop", "other"].map((id) => ({ id, role: "worker", state: "ready", generation: 0 })) })
+      : String(path).startsWith("/api/agents/other") ? new Promise<Response>(() => {}) : inner(path, init);
+    const page = boot(fake);
+    await settle(); await settle();
+    const earlier = () => page.app.querySelectorAll("details.fold summary").map(text)[1];
+    held.get(LIST + "active")!(counted(2914));
+    await settle();
+    await search(page, "crm");
+    if (section === "done") for (const open of [true, false]) page.app.querySelector("details.fold")!.listeners.toggle[0]({ target: { open } });
+    await settle();
+    const late = held.get(LIST + section + "&q=crm")!;
+    page.selectAgent("other"); await settle();
+    page.selectAgent("shop"); await settle(); await settle();
+    expect(earlier()).toBe("Done earliersearch to find");
+    late(outcome === "failure" ? json({ error: "the old search failed" }, 500) : counted(5));
+    await settle();
+    expect(earlier()).toBe("Done earliersearch to find");
+    expect(page.app.querySelector(".convs .error")).toBeNull();
+    held.get(LIST + "active")!(counted(2914));
+    await settle();
+    expect(earlier()).toBe("Done earliersearch to find" + (2914).toLocaleString());
+    expect(fake.unexpected).toEqual([]);
+  });
+
   // Finding 2 of review round 1: the words come from the projected status, in both clients.
   it("starter#356: a refused job's row shows the refusal and its heading the job state, in both clients, as the projection says", async () => {
     const refused = { ...stopped, jobState: "working" };
