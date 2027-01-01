@@ -1,5 +1,6 @@
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, InboxDoc, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type InboxItem, type SubmissionId, type Tx } from "@earendil-works/pi-durable";
+import { Conversations } from "./conversation-list.js";
 import type { Started } from "./run-cap.js";
 import { MESSAGE_PREFIX } from "./timeline-markers.js";
 
@@ -90,7 +91,7 @@ export interface OperatorQueue {
   // Admit the words once per request ID: a tombstone or an earlier submission for the
   // same request ID wins, then a buffered entry with that ID.
   // `conversation` defaults to the root; `alsoCommit` runs in the same commit (an answer clears what it answers).
-  admit(message: { requestId: string; text: string; steer?: true; conversation?: ConversationId; alsoCommit?: (tx: Tx) => Promise<void> }): Promise<void>;
+  admit(message: { requestId: string; text: string; steer?: true; conversation?: ConversationId; alsoCommit?: (tx: Tx) => Promise<void> }): Promise<boolean>;
   // Promote an unplaced message to a steer: an in-place buffer edit when still
   // buffered, otherwise a durable intent committed before the original is aborted.
   promote(requestId: string): Promise<SteerResult>;
@@ -212,20 +213,22 @@ export function openOperatorQueue(host: OperatorQueueHost): OperatorQueue {
       }, context);
     }),
     admit: ({ requestId, text, steer, conversation = ROOT_CONVERSATION_ID, alsoCommit }) => onLine(async () => {
-      const ids = await host.ids();
+      const ids = [...await host.ids(), conversation];
       return root.commit(async (tx) => {
       const state = await tx.doc(Operator);
-      if (state.withdrawn && Object.hasOwn(state.withdrawn, requestId)) return;
+      if (state.withdrawn && Object.hasOwn(state.withdrawn, requestId)) return true;
       // Request IDs are unique across conversations: one already sent to any of them is the same message.
       for (const id of ids) {
-        if (await tx.submissionByRequest(id, `operator:${requestId}`) || await tx.submissionByRequest(id, `operator-steer:${requestId}`)) return;
+        if (await tx.submissionByRequest(id, `operator:${requestId}`) || await tx.submissionByRequest(id, `operator-steer:${requestId}`)) return true;
       }
       if (!state.messages.some((item) => item.requestId === requestId)) {
+        if (conversation !== ROOT_CONVERSATION_ID && !(await tx.doc(Conversations)).open[String(conversation)]) return false;
         // A stored message with no conversation is the root's, so the root's own entries stay as they were.
         state.messages.push({ requestId, text, mode: steer ? "steer" : "followUp", ...(conversation === ROOT_CONVERSATION_ID ? {} : { conversation }) });
         state.queuedOrder = [...(state.queuedOrder ?? []), requestId];
         await alsoCommit?.(tx);
       }
+      return true;
       }, context);
     }),
     promote: (requestId) => onLine(async (): Promise<SteerResult> => {

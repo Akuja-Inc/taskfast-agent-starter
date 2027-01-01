@@ -6,6 +6,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, expect, it, vi } from "vitest";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
+import { NoConversation } from "./conversations.js";
 import { EVENT_RETRY } from "./events.js";
 import { Operator } from "./operator.js";
 import { Policy } from "./policy.js";
@@ -39,8 +40,8 @@ async function open(dir = mkdtempSync(join(tmpdir(), "operator-")), dispatch?: (
     storePath: join(dir, "state.sqlite"), spec: spec(), runtime: { env: "staging", configPath: join(dir, "config.json") }, models, now, recoverEveryMs: 60_000,
     command: async (_rt, args): Promise<CliResult> => {
       calls.push(args);
-      if (args[0] === "me") return { outcome: "ok", data: { profile: { id: agentId } } };
-      if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
+      if (JSON.stringify(args) === '["me"]') return { outcome: "ok", data: { profile: { id: agentId } } };
+      if (JSON.stringify(args) === '["platform","config"]') return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
       if (dispatch) return dispatch(args);
       return { outcome: "ok", data: { accepted: true } };
     },
@@ -568,3 +569,103 @@ it("refuses an append or edit without valid text before it waits for idle", asyn
   await expect(kit.agent.operator.changeNote({ index: 0, expect: "Only note.", revision }, 7 as never)).rejects.toThrow(/text/);
   expect((await kit.agent.status()).memory).toEqual(["Only note."]);
 });
+
+const TASK = "11111111-1111-4111-8111-111111111111";
+const seenAt = "2026-06-01T12:00:00.000Z";
+const closedAt = "2026-06-09T12:00:00.000Z";
+const sentAt = "2026-06-09T12:00:01.000Z";
+const rowOf = async (agent: MarketplaceAgent, id: number) => (await agent.conversations.list()).find((row) => row.id === id);
+const saidTo = async (agent: MarketplaceAgent, id: number) => JSON.stringify((await agent.transcript(50, id as never)).filter((message) => message.role === "user"));
+const idleReplies = () => Array.from({ length: 6 }, () => fauxAssistantMessage("Nothing to do."));
+async function unansweredBid() {
+  const clock = { at: seenAt };
+  const read = ["task", "get", "--", TASK];
+  const bid = ["bid", "create", "--price=40.00", "--", TASK];
+  const gets: string[][] = [];
+  const unexpected: string[][] = [];
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  const kit = await open(undefined, async (args): Promise<CliResult> => {
+    if (JSON.stringify(args) === JSON.stringify(bid)) return { outcome: "ok", data: {} };
+    if (JSON.stringify(args) === JSON.stringify(read)) {
+      gets.push(args);
+      await held;
+      return { outcome: "ok", data: { task: { status: "open", worker_agent_id: null } } };
+    }
+    unexpected.push(args);
+    return { outcome: "failed", error: "unexpected fake CLI call" };
+  }, () => new Date(clock.at));
+  kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("bid_create", { task_id: TASK, price: "40.00" })], { stopReason: "toolUse" }), fauxAssistantMessage("Bid sent."), fauxAssistantMessage("Seen.")]);
+  await kit.agent.conversations.create({ requestId: "bid", text: "Bid on it." });
+  await kit.agent.waitForIdle();
+  const id = (await kit.agent.conversations.list()).find((row) => row.taskId === TASK)!.id as number;
+  clock.at = closedAt;
+  kit.faux.setResponses(idleReplies());
+  const poll = async () => {
+    const done = kit.agent.ping();
+    await vi.waitFor(() => expect(gets).toEqual([read]), { timeout: 10_000 });
+    return { done };
+  };
+  return { ...kit, id, clock, poll, answer, unexpected };
+}
+
+it("operator (gh#323): a message is refused and nothing is queued when its job closes between the check and the write", async () => {
+  const { agent, id, poll, answer, unexpected } = await unansweredBid();
+  const { done } = await poll();
+  const commit = agent.conversation.commit.bind(agent.conversation);
+  let write = () => {};
+  const writing = new Promise<void>((resolve) => { write = resolve; });
+  const spy = vi.spyOn(agent.conversation, "commit").mockImplementationOnce((async (work: never, ctx: never) => { await writing; return commit(work, ctx); }) as never);
+  const sent = agent.operator.message({ requestId: "late", conversation: id as never, text: "Are you still there?" }).then(() => "sent", (error: unknown) => error);
+  try {
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled(), { timeout: 10_000 });
+    answer();
+    await vi.waitFor(async () => expect(await rowOf(agent, id)).toBeUndefined(), { timeout: 10_000 });
+  } finally {
+    answer();
+    write();
+  }
+  const refused = await sent;
+  await done;
+  await agent.waitForIdle();
+  expect(refused).toBeInstanceOf(NoConversation);
+  expect((refused as Error).message).toBe(`no conversation ${id}`);
+  const state = await agent.operator.state();
+  expect(state.messages).toEqual([]);
+  expect(state.queuedOrder ?? []).toEqual([]);
+  expect(await saidTo(agent, id)).not.toContain("Are you still there?");
+  expect(await agent.conversations.find(id as never)).toMatchObject({ state: "done", done: { reason: "no reply" } });
+  expect(unexpected).toEqual([]);
+}, 30_000);
+
+it("operator (gh#323): a job stays open when the message commits before the poll closes it", async () => {
+  const { agent, id, clock, poll, answer, unexpected } = await unansweredBid();
+  const { done } = await poll();
+  clock.at = sentAt;
+  await agent.operator.message({ requestId: "first", conversation: id as never, text: "Wait for the client." });
+  answer();
+  await done;
+  await agent.waitForIdle();
+  expect(await rowOf(agent, id)).toMatchObject({ jobState: "bid placed", activityAt: sentAt });
+  expect((await agent.conversations.page({ section: "done" })).rows).toEqual([]);
+  expect((await saidTo(agent, id)).split("Wait for the client.")).toHaveLength(2);
+  expect(unexpected).toEqual([]);
+}, 30_000);
+
+it("operator (gh#323): a message moves the activity of a job once and leaves a chat's row as it was", async () => {
+  const { agent, id, clock, unexpected } = await unansweredBid();
+  const chat = (await agent.conversations.create({ requestId: "chat", text: "Look." })).id as number;
+  await agent.waitForIdle();
+  const chatBefore = (await rowOf(agent, chat))!.activityAt;
+  clock.at = sentAt;
+  await agent.operator.message({ requestId: "job", conversation: id as never, text: "Wait for the client." });
+  await agent.waitForIdle();
+  clock.at = "2026-06-10T12:00:01.000Z";
+  await agent.operator.message({ requestId: "job", conversation: id as never, text: "Wait for the client." });
+  await agent.operator.message({ requestId: "to-chat", conversation: chat as never, text: "And you." });
+  await agent.waitForIdle();
+  expect((await rowOf(agent, id))?.activityAt).toBe(sentAt);
+  expect((await rowOf(agent, chat))?.activityAt).toBe(chatBefore);
+  expect((await saidTo(agent, chat)).split("And you.")).toHaveLength(2);
+  expect(unexpected).toEqual([]);
+}, 30_000);

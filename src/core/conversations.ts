@@ -325,16 +325,14 @@ export function openConversations(host: ConversationsHost) {
       // The same commit buffers the message and clears the question, so neither happens alone. A stale revision
       // throws inside that commit, so the buffered message rolls back with it.
       try {
-        await host.queue.admit({
+        const saved = await host.queue.admit({
           requestId: `answer:${requestId}`, text, conversation: id,
           alsoCommit: async (tx) => {
-            const index = await tx.doc(Conversations);
-            const row = index.open[String(id)];
-            if (!row) return;
-            if (revision !== undefined && revision !== index.revision) throw new StaleRevision();
+            if (revision !== undefined && revision !== (await tx.doc(Conversations)).revision) throw new StaleRevision();
             await answerNeeds(tx, await tx.doc(Policy), id, iso());
           },
         });
+        if (!saved) return "not_found";
       } catch (error) { if (error instanceof StaleRevision) return "changed"; throw error; }
       await host.fresh();
       return "done";
@@ -672,14 +670,13 @@ export function openConversations(host: ConversationsHost) {
           const current = index.open[key];
           if (!current || current.jobState !== "bid placed" || Date.parse(current.activityAt) >= cutoff) return;
           const at = iso();
+          const route = known ? await tx.doc(Route, `task:${row.taskId}`, Number(key)) : undefined;
+          const linked = route?.conversation === Number(key) ? route : undefined;
+          if (linked?.finishedJob) return;
           if (mine) { current.jobState = "assigned"; current.jobStateAt = at; current.activityAt = at; index.revision++; return; }
-          if (known) {
-            const route = await tx.doc(Route, `task:${row.taskId}`, Number(key));
-            if (route.conversation === Number(key)) {
-              if (route.finishedJob) return;
-              const { side, jobState, jobStateAt } = current;
-              route.finishedJob = { jobState, ...(side === undefined ? {} : { side }), ...(jobStateAt === undefined ? {} : { jobStateAt }) };
-            }
+          if (linked) {
+            const { side, jobState, jobStateAt } = current;
+            linked.finishedJob = { jobState, ...(side === undefined ? {} : { side }), ...(jobStateAt === undefined ? {} : { jobStateAt }) };
           }
           (await tx.doc(Done, at.slice(0, 7), "")).items.push(finish(index, key, at, NO_REPLY));
         }, context);

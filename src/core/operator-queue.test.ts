@@ -5,7 +5,8 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { createRegistry, Harness, type Conversation } from "@earendil-works/pi-durable";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { Conversations, type ConversationRow } from "./conversation-list.js";
 import { MESSAGE_PREFIX, openOperatorQueue, Operator, type OperatorQueue, type OperatorQueueHost } from "./operator.js";
 import { openAgentStorage } from "./storage.js";
 
@@ -381,10 +382,40 @@ it("keeps the store owned by one handle while the queue is open, and frees it on
   expect(await reopened.queue.read()).toEqual([{ requestId: "a", text: "A.", mode: "followUp" }]);
 });
 
+const listed: ConversationRow = { kind: "job", title: "A job", createdAt: "2026-06-01T00:00:00.000Z", activityAt: "2026-06-01T00:00:00.000Z" };
+const list = (kit: Kit, id: number) => kit.conversation.commit(async (tx) => { (await tx.doc(Conversations)).open[String(id)] = listed; }, context);
+
+it("refuses a message for a closed conversation with nothing saved, and answers a repeat of one it already has", async () => {
+  const kit = await open({ allow: { value: false } });
+  const peer = await kit.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "test" } } }, context);
+  await list(kit, peer.id);
+  kit.ids.push(peer.id);
+  const kept = { requestId: "kept", text: "Kept.", conversation: peer.id };
+  const saved = await kit.queue.admit(kept);
+  await kit.conversation.commit(async (tx) => { delete (await tx.doc(Conversations)).open[String(peer.id)]; }, context);
+  kit.ids.pop();
+  const before = JSON.stringify(await operatorState(kit));
+  const alsoCommit = vi.fn(async () => {});
+  const refused = await kit.queue.admit({ requestId: "late", text: "Late.", conversation: peer.id, alsoCommit });
+  expect(JSON.stringify(await operatorState(kit))).toBe(before);
+  expect(alsoCommit).not.toHaveBeenCalled();
+  expect([saved, refused]).toEqual([true, false]);
+  expect(await kit.queue.admit(kept)).toBe(true);
+  expect((await operatorState(kit)).messages.map((message) => message.requestId)).toEqual(["kept"]);
+  kit.faux.setResponses([fauxAssistantMessage("Done.")]);
+  kit.allow.value = true;
+  await kit.queue.drain();
+  await peer.waitForIdle(context);
+  expect(await kit.queue.admit(kept)).toBe(true);
+  expect(await delivered({ conversation: peer })).toEqual(["Kept."]);
+  expect(await kit.queue.admit({ requestId: "root", text: "Root." })).toBe(true);
+});
+
 // gh#158 transitions in two conversations at once (plan 7.8): one queue, one document, request IDs unique across conversations.
 it("runs every transition in two conversations at once: admit, steer, withdraw, tombstone and drain stay with their own conversation", async () => {
   const kit = await open();
   const peer = await kit.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "test" } } }, context);
+  await list(kit, peer.id);
   kit.ids.push(peer.id);
   kit.allow.value = false;
   kit.faux.setResponses([fauxAssistantMessage("Root done."), fauxAssistantMessage("Peer done.")]);
