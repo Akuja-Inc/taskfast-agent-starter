@@ -1,4 +1,4 @@
-import type { Tx } from "@earendil-works/pi-durable";
+import { ROOT_CONVERSATION_ID, type Tx } from "@earendil-works/pi-durable";
 import { Conversations, Done, Route } from "./conversation-list.js";
 import { Events } from "./events.js";
 import { Operator } from "./operator.js";
@@ -6,16 +6,23 @@ import { Operator } from "./operator.js";
 export const NO_REPLY = "no reply";
 export const DAY_RESET = "reset at 00:00 UTC";
 export type Closing =
+  | { why: "archive"; revision?: number }
   | { why: "finished"; busy: ReadonlySet<number> }
   | { why: "day reset"; busy: ReadonlySet<number> }
   | { why: "no reply"; before: number; routed: boolean };
-export type Blocked = "not_found" | "held";
+export type Blocked = "not_found" | "not_archivable" | "changed" | "unsent" | "held";
 
 export async function blocked(tx: Tx, id: number, how: Closing): Promise<Blocked | undefined> {
-  const row = (await tx.doc(Conversations)).open[String(id)];
+  const index = await tx.doc(Conversations);
+  const row = index.open[String(id)];
   if (!row) return "not_found";
   const waits = !!(row.first || row.needs || row.pendingRun);
   switch (how.why) {
+    case "archive":
+      // The earlier conversation holds the store's own commit line and the history from before conversations were routed; it stays listed.
+      if (row.kind !== "operator" || id === ROOT_CONVERSATION_ID) return "not_archivable";
+      if (how.revision !== undefined && how.revision !== index.revision) return "changed";
+      return row.first ? "unsent" : undefined;
     case "finished":
       return row.kind !== "event" || waits || how.busy.has(id) ? "held" : undefined;
     case "day reset": {

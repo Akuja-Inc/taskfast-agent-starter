@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Context } from "@earendil-works/chord/context";
 import { defineDocFamily, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type Tx } from "@earendil-works/pi-durable";
 import { oneLine } from "./notes.js";
-import { blocked, close, type Closing } from "./conversation-close.js";
+import { blocked, close, type Blocked, type Closing } from "./conversation-close.js";
 import { Conversations, Done, Retention, Route, type ConversationKind, type ConversationRow, type DoneRow, type Index, type JobStart, type Needs, type RunClass } from "./conversation-list.js";
 import type { CliResult } from "./cli.js";
 import { type EventWork } from "./events.js";
@@ -133,7 +133,7 @@ export interface ConversationControls {
   create(request: { requestId: string; text: string; title?: string }): Promise<CreateResult>;
   // `revision`, when given, is the list revision the caller rendered: a stale one changes nothing and answers "changed",
   // checked in the same commit as the change.
-  archive(id: ConversationId, o?: { revision?: number }): Promise<"done" | "not_found" | "not_archivable" | "changed">;
+  archive(id: ConversationId, o?: { revision?: number }): Promise<"done" | Exclude<Blocked, "held">>;
   // Queues the operator's answer as an operator message to that conversation and clears what it waited on,
   // in one commit. The message goes when the agent is not paused and the run cap lets the chat start.
   answer(id: ConversationId, request: { requestId: string; text: string; revision?: number }): Promise<"done" | "not_found" | "changed">;
@@ -291,19 +291,10 @@ export function openConversations(host: ConversationsHost) {
       await host.fresh();
       return { id: created.id };
     }),
-    archive: async (id, o = {}) => root.commit(async (tx) => {
-      const index = await tx.doc(Conversations);
-      const row = index.open[String(id)];
-      if (!row) return "not_found" as const;
-      // The earlier conversation holds the store's own commit line and the history from before conversations were routed; it stays listed.
-      if (row.kind !== "operator" || id === ROOT_CONVERSATION_ID) return "not_archivable" as const;
-      if (o.revision !== undefined && o.revision !== index.revision) return "changed" as const;
-      const at = iso();
-      (await tx.doc(Done, at.slice(0, 7), "")).items.push({ id, kind: row.kind, title: row.title, createdAt: row.createdAt, doneAt: at });
-      delete index.open[String(id)];
-      index.revision++;
-      return "done" as const;
-    }, context),
+    archive: async (id, o = {}) => {
+      const result = await root.commit((tx) => close(tx, id, { why: "archive", ...o }, iso()), context);
+      return result === "held" ? bad("an archive is never held") : result;
+    },
     answer: async (id, { requestId, text, revision }) => {
       if (typeof requestId !== "string" || !requestId || requestId.length > 200) bad("requestId must be 1 to 200 characters");
       if (typeof text !== "string" || !text.trim() || text.length > FIRST_MAX) bad(`text must be 1 to ${FIRST_MAX} characters`);
