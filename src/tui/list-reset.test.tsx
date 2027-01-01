@@ -12,16 +12,22 @@ const spec = parseAgentSpec(example("brisk-poster"));
 const views = { shop: await view("local", { id: "shop", spec, agent: stubAgent() }), other: await view("local", { id: "other", spec, agent: stubAgent() }) };
 const page = (doneEarlier: number) => Response.json({ rows: [], counts: { needs: 0, active: 1, doneToday: 0, doneEarlier }, byState: {} });
 
-// Two agents. `answer` may take any request; the rest read the agent's one conversation. A 503 stream makes the TUI poll.
-async function draw(answer: (url: URL) => Response | Promise<Response> | undefined) {
+type Routes = Record<string, () => Response | Promise<Response>>;
+const roster = (...ids: string[]) => Response.json({ env: "local", agents: ids.map((id) => ({ id, generation: 1, state: "ready" })) });
+const down503 = () => new Response(null, { status: 503 });
+const never = () => new Promise<Response>(() => {});
+const SHOP = "/api/agents/shop/conversations?section=", OTHER = "/api/agents/other/conversations?section=";
+
+// The host answers exactly the URLs in `routes`, each a GET with no body and only the console token. Any other request
+// is recorded, and the case asserts there is none. A 503 stream makes the TUI poll.
+async function draw(routes: Routes) {
+  const asked: string[] = [], unexpected: string[] = [];
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch(req) {
-    const url = new URL(req.url);
-    const taken = answer(url);
-    if (taken) return taken;
-    if (url.pathname === "/api/agents") return Response.json({ env: "local", agents: ["shop", "other"].map((id) => ({ id, generation: 1, state: "ready" })) });
-    if (url.pathname.endsWith("/stream")) return new Response(null, { status: 503 });
-    if (url.pathname.endsWith("/conversations")) return page(14);
-    return Response.json(url.pathname.endsWith("/other") ? views.other : views.shop);
+    const url = new URL(req.url), path = url.pathname + url.search;
+    asked.push(path);
+    if (req.method === "GET" && req.body === null && req.headers.get("authorization") === "Bearer test" && req.headers.get("content-type") === null && Object.hasOwn(routes, path)) return routes[path]();
+    unexpected.push(`${req.method} ${path}`);
+    return Response.json({ error: "unexpected request" }, { status: 500 });
   } });
   const setup = await testRender(() => <App origin={server.url.origin} token="test" start={1} open={() => {}} quit={() => {}} />, { width: 130, height: 40 });
   async function until(seen: (frame: string) => boolean): Promise<string> {
@@ -43,18 +49,22 @@ async function draw(answer: (url: URL) => Response | Promise<Response> | undefin
     await until(asked);
     setup.mockInput.pressEnter();
   }
-  return { until, search, keys: setup.mockInput, stop: () => { setup.renderer.destroy(); server.stop(true); } };
+  return { until, search, asked, unexpected, keys: setup.mockInput, stop: () => { setup.renderer.destroy(); server.stop(true); } };
 }
 
 test("starter#356: a switch with no view on screen keeps no filtered list", async () => {
   const held = new Map<string, (response: Response) => void>();
+  const hold = (name: string) => () => new Promise<Response>((resolve) => held.set(name, resolve));
   let down = false, holdFresh = false;
-  const d = await draw((url) => {
-    if (url.pathname === "/api/agents/other") return new Promise<Response>(() => {});
-    if (url.pathname === "/api/agents/shop" && down) return Response.json({ error: "down" }, { status: 500 });
-    if (url.pathname !== "/api/agents/shop/conversations") return undefined;
-    const name = url.searchParams.has("q") ? url.searchParams.get("section")! : holdFresh ? "fresh" : undefined;
-    return name === undefined ? undefined : new Promise<Response>((resolve) => held.set(name, resolve));
+  const d = await draw({
+    "/api/agents": () => roster("shop", "other"),
+    "/api/agents/shop?c=1": () => down ? Response.json({ error: "down" }, { status: 500 }) : Response.json(views.shop),
+    "/api/agents/shop/stream?c=1": down503,
+    [SHOP + "active"]: () => holdFresh ? hold("fresh")() : page(14),
+    [SHOP + "needs&q=zz"]: hold("needs"),
+    [SHOP + "active&q=zz"]: hold("active"),
+    // The second agent's view never arrives.
+    "/api/agents/other": never,
   });
   try {
     await d.until((frame) => frame.includes("DONE EARLIER · 14"));
@@ -73,24 +83,31 @@ test("starter#356: a switch with no view on screen keeps no filtered list", asyn
     await d.until(() => held.has("fresh"));
     held.get("fresh")!(page(14));
     await d.until((frame) => frame.includes("DONE EARLIER · 14"));
+    expect(d.unexpected).toEqual([]);
   } finally { d.stop(); }
 }, 30000);
 
 test("starter#356: a search is not sent for the agent that replaces the selected one", async () => {
   let dropped = false;
-  const asked: Record<string, string[]> = { shop: [], other: [] };
-  const d = await draw((url) => {
-    if (url.pathname === "/api/agents" && dropped) return Response.json({ env: "local", agents: [{ id: "other", generation: 1, state: "ready" }] });
-    const listed = /^\/api\/agents\/(shop|other)\/conversations$/.exec(url.pathname);
-    if (listed) asked[listed[1]].push(url.search);
-    return undefined;
+  const d = await draw({
+    "/api/agents": () => dropped ? roster("other") : roster("shop", "other"),
+    "/api/agents/shop?c=1": () => Response.json(views.shop),
+    "/api/agents/shop/stream?c=1": down503,
+    [SHOP + "active"]: () => page(14),
+    [SHOP + "needs&q=zz"]: () => page(14),
+    [SHOP + "active&q=zz"]: () => page(14),
+    "/api/agents/other": () => Response.json(views.other),
+    "/api/agents/other/stream": down503,
+    [OTHER + "active"]: () => page(14),
   });
   try {
     await d.until((frame) => frame.includes("DONE EARLIER · 14"));
-    await d.search(() => asked.shop.some((query) => query.includes("q=zz")));
+    await d.search(() => d.asked.includes(SHOP + "needs&q=zz"));
     dropped = true;
-    await d.until(() => asked.other.some((query) => query.includes("section=active")));
+    // Any Active request, with or without the search; the exact one is checked below.
+    await d.until(() => d.asked.some((path) => path.startsWith(OTHER + "active")));
     await Bun.sleep(200);
-    expect(asked.other).toEqual(["?section=active"]);
+    expect(d.unexpected).toEqual([]);
+    expect(d.asked).toContain(OTHER + "active");
   } finally { d.stop(); }
 }, 30000);
