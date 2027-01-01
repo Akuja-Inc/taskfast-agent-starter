@@ -282,6 +282,8 @@ header .row { max-width: 1600px; }
 .convhead .titleline .tag.ok { background: var(--ok); }
 .convhead .facts { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--soft); }
 .convhead .acts { display: flex; gap: 8px; align-items: center; }
+.convhead .refused { display: none; }
+@media (max-width: 640px) { .convhead .refused { display: block; grid-column: 1 / -1; margin: 0; } }
 .card.seed { background: var(--ground); }
 .seed summary { cursor: pointer; display: flex; gap: 10px; align-items: center; font-weight: 600; min-height: 32px; }
 .card.ask { border: 2px solid var(--ink); }
@@ -446,7 +448,9 @@ async function act(method, action, body) {
     ui.error = error.refusal === "limits_changed" ? "Limits changed in another tab or the terminal UI. The form keeps your edits; review them and save again."
       : error.refusal === "conversations_changed" ? "The conversation list changed first, in this page's stream, another tab or the terminal UI. Nothing was changed. Check the current list and try again."
       : error.message;
-    render(); showError(); if (error.status === 409) await refresh();
+    ui.refused = error.refusal === "not_archivable" ? action : null;
+    render(); showError(); document.querySelector(".convhead .refused")?.scrollIntoView({ block: "center" });
+    if (error.status === 409) await refresh();
     return false;
   }
 }
@@ -1061,7 +1065,8 @@ function convHeader() {
       s.taskId ? el("span", {}, "task ", el("span", { class: "mono", text: shortTask(s.taskId) })) : null,
       el("span", { title: new Date(Date.parse(s.createdAt)).toLocaleString(), text: "started " + rel(Date.parse(s.createdAt)) }),
       s.done ? el("span", { text: "done " + rel(Date.parse(s.done.at)) + (s.done.reason ? " · " + s.done.reason : "") + " · read-only" }) : null,
-      s.jobStateAt ? el("span", { class: "small", text: "status last seen " + rel(Date.parse(s.jobStateAt)) }) : null)));
+      s.jobStateAt ? el("span", { class: "small", text: "status last seen " + rel(Date.parse(s.jobStateAt)) }) : null),
+    ui.error && ui.refused === "conversations/" + s.id ? el("p", { class: "error refused", text: ui.error }) : null));
 }
 // One change per conversation at a time: a double click must not send the same revision twice.
 const changing = new Set();

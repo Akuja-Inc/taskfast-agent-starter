@@ -8,7 +8,7 @@ export const DAY_RESET = "reset at 00:00 UTC";
 export type Closing =
   | { why: "archive"; revision?: number }
   | { why: "finished"; busy: ReadonlySet<number> }
-  | { why: "day reset"; busy: ReadonlySet<number> }
+  | { why: "day reset" }
   | { why: "no reply"; before: number; routed: boolean };
 export type Blocked = "not_found" | "not_archivable" | "changed" | "unsent" | "held";
 
@@ -26,7 +26,7 @@ export async function blocked(tx: Tx, id: number, how: Closing): Promise<Blocked
     case "finished":
       return row.kind !== "event" || waits || how.busy.has(id) ? "held" : undefined;
     case "day reset": {
-      if (row.kind !== "background" || waits || how.busy.has(id)) return "held";
+      if (row.kind !== "background" || waits) return "held";
       if (Object.values((await tx.doc(Events)).events).some((work) => work.conversation === id && (work.kind === "admitted" || work.kind === "submitted"))) return "held";
       const { messages, pendingSteers } = await tx.doc(Operator);
       return [...messages, ...Object.values(pendingSteers ?? {})].some((item) => item.conversation === id) ? "held" : undefined;
@@ -39,7 +39,7 @@ export async function blocked(tx: Tx, id: number, how: Closing): Promise<Blocked
   }
 }
 
-export async function close(tx: Tx, id: number, how: Closing, at: string): Promise<"done" | Blocked> {
+export async function close(tx: Tx, id: number, how: Closing, now: () => string): Promise<"done" | Blocked> {
   const held = await blocked(tx, id, how);
   if (held) return held;
   const index = await tx.doc(Conversations);
@@ -49,6 +49,7 @@ export async function close(tx: Tx, id: number, how: Closing, at: string): Promi
     const { side, jobState, jobStateAt } = row;
     if (route.conversation === id) route.finishedJob = { jobState, ...(side === undefined ? {} : { side }), ...(jobStateAt === undefined ? {} : { jobStateAt }) };
   }
+  const at = now();
   const reason = how.why === "day reset" ? DAY_RESET : how.why === "no reply" ? NO_REPLY : undefined;
   (await tx.doc(Done, at.slice(0, 7), "")).items.push({ id, kind: row.kind, title: row.title, createdAt: row.createdAt, doneAt: at, ...(reason ? { reason } : {}), ...(row.taskId ? { taskId: row.taskId } : {}) });
   delete index.open[String(id)];

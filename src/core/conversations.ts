@@ -245,9 +245,10 @@ export function openConversations(host: ConversationsHost) {
     const found = Object.entries((await read()).open).find(([, row]) => row.kind === "background");
     if (found && found[1].createdAt.slice(0, 10) === today) return Number(found[0]) as ConversationId;
     if (found) {
-      const id = Number(found[0]) as ConversationId;
-      const busy = await liveIds();
-      if (await root.commit((tx) => close(tx, id, { why: "day reset", busy }, iso()), context) !== "done") return id;
+      const [key, row] = found;
+      const id = Number(key) as ConversationId;
+      if (row.needs || row.first || row.pendingRun || (await liveIds()).has(id)) return id;
+      if (await root.commit((tx) => close(tx, id, { why: "day reset" }, iso), context) !== "done") return id;
     }
     const key = `background:${today}`;
     const known = await harness.snapshot(Route, key, context);
@@ -292,7 +293,7 @@ export function openConversations(host: ConversationsHost) {
       return { id: created.id };
     }),
     archive: async (id, o = {}) => {
-      const result = await root.commit((tx) => close(tx, id, { why: "archive", ...o }, iso()), context);
+      const result = await root.commit((tx) => close(tx, id, { why: "archive", revision: o.revision }, iso), context);
       return result === "held" ? bad("an archive is never held") : result;
     },
     answer: async (id, { requestId, text, revision }) => {
@@ -587,8 +588,9 @@ export function openConversations(host: ConversationsHost) {
       const [live, state] = await Promise.all([liveIds(), host.work()]);
       const busy = new Set([...live, ...Object.values(state.events).flatMap((item) => item.kind !== "done" && item.conversation !== undefined ? [item.conversation as number] : [])]);
       await root.commit(async (tx) => {
+        const keys = Object.keys((await tx.doc(Conversations)).open);
         const at = iso();
-        for (const key of Object.keys((await tx.doc(Conversations)).open)) await close(tx, Number(key), { why: "finished", busy }, at);
+        for (const key of keys) await close(tx, Number(key), { why: "finished", busy }, () => at);
       }, context);
     },
     retire: async (): Promise<void> => {
@@ -631,11 +633,11 @@ export function openConversations(host: ConversationsHost) {
         const mine = me !== undefined && task.worker_agent_id === me;
         await root.commit(async (tx) => {
           const id = Number(key);
+          const index = await tx.doc(Conversations);
           const at = iso();
           const how: Closing = { why: "no reply", before: cutoff, routed: known !== undefined };
-          if (!mine) { await close(tx, id, how, at); return; }
+          if (!mine) { await close(tx, id, how, () => at); return; }
           if (await blocked(tx, id, how)) return;
-          const index = await tx.doc(Conversations);
           const current = index.open[key]!;
           current.jobState = "assigned"; current.jobStateAt = at; current.activityAt = at; index.revision++;
         }, context);
