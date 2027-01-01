@@ -2267,6 +2267,14 @@ it("needs (AGENTS.md, A question or a refusal for the operator is a note): a min
   expect(market.expected).toEqual([]);
 });
 
+it("needs (AGENTS.md, A question or a refusal for the operator is a note): a payout preview says on the note that the CLI returned a preview", async () => {
+  const kit = await open({ respond: () => ({ outcome: "ok", data: {}, dryRun: true }) });
+  await kit.policy.initialize();
+  await listRow(kit);
+  await runPayout(kit, 7);
+  expect((await needsOf(kit))!.text).toContain("escrow_payout_approval: Do not repeat this call. Ask the operator to check why the CLI returned a preview.");
+});
+
 it("gh#284: a later call that confirms the refund settles the earlier write and clears its note in every conversation", async () => {
   const cancelled: CliResult = { outcome: "uncertain", error: "cancelled_refund_not_requested: x", noSend: true };
   const cases: Array<[tool: "task_cancel" | "escrow_refund", sent: CliResult, later: Array<[string[], CliResult]>, next: number]> = [
