@@ -1,6 +1,7 @@
-import { existsSync, mkdtempSync, readdirSync, rmdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { Storage } from "@earendil-works/pi-durable";
@@ -160,6 +161,19 @@ it("reopens the same store from the folder of an earlier kit", async (context) =
   expect(existsSync(first.dir)).toBe(false);
 });
 
+it("removes the folder of a closed store that refuses to reopen", async (context) => {
+  const kit = await openAgentKit(context);
+  await kit.agent.close();
+  const store = join(kit.dir, "state.sqlite");
+  const database = new DatabaseSync(store);
+  database.exec("UPDATE durable_schema SET version = 99");
+  database.close();
+  expect(await outcome(openAgentStorage(store))).toContain("schema version 99 is newer");
+  await endKit(context);
+  expect(existsSync(kit.dir)).toBe(false);
+});
+
+// AGENTS.md, "never delete or copy a live store or companion files": the next four cases keep the folder.
 it("keeps the folder and reports the error when a reopened store fails to close and stays live", async (context) => {
   const first = await openAgentKit(context);
   await first.agent.close();
@@ -183,6 +197,30 @@ it("keeps the folder and fails the test when the test caught a close error that 
   expect(await outcome(endKit(context))).toContain("already owned");
   expect(existsSync(kit.dir)).toBe(true);
   await store?.close(BACKGROUND_CONTEXT);
+  rmSync(kit.dir, { recursive: true, force: true });
+});
+
+it("keeps the folder while a symlinked store is live, whose lock is beside its target", async (context) => {
+  const kit = await openAgentKit(context);
+  await kit.agent.close();
+  const store = join(kit.dir, "state.sqlite");
+  renameSync(store, join(kit.dir, "moved.sqlite"));
+  symlinkSync("moved.sqlite", store);
+  const held = await openAgentStorage(store);
+  expect(await outcome(endKit(context))).toContain("already owned");
+  expect(existsSync(kit.dir)).toBe(true);
+  await held.close(BACKGROUND_CONTEXT);
+  rmSync(kit.dir, { recursive: true, force: true });
+});
+
+it("keeps the folder and fails the test when ownership cannot be checked", async (context) => {
+  const kit = await openAgentKit(context);
+  await kit.agent.close();
+  const owner = join(kit.dir, "state.sqlite.owner");
+  rmSync(owner);
+  mkdirSync(owner);
+  expect(await outcome(endKit(context))).toContain("unable to open database file");
+  expect(existsSync(kit.dir)).toBe(true);
   rmSync(kit.dir, { recursive: true, force: true });
 });
 
