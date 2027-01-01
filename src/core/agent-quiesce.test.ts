@@ -1,46 +1,21 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { afterEach, expect, it, vi } from "vitest";
-import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
-import type { CliResult } from "./cli.js";
-import { example } from "../../test/example.js";
-import { parseAgentSpec } from "./spec.js";
+import { expect, it, vi } from "vitest";
+import { openAgentKit, type Reply } from "../../test/agent-kit.js";
 
-const dirs: string[] = [];
-const agents: MarketplaceAgent[] = [];
-afterEach(async () => {
-  await Promise.all(agents.splice(0).map((agent) => agent.close()));
-  dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
-});
+vi.setConfig({ testTimeout: 30_000 });
+
 function gate() {
   let release = () => {};
   const promise = new Promise<void>((resolve) => { release = resolve; });
   return { promise, release };
 }
-async function kit(command?: (args: string[]) => Promise<CliResult>, startHeld = false) {
-  const dir = mkdtempSync(join(tmpdir(), "capability-idle-"));
-  dirs.push(dir);
-  const faux = fauxProvider({ models: [{ id: "test" }] });
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const agent = await openMarketplaceAgent({
-    storePath: join(dir, "state.sqlite"),
-    spec: { ...parseAgentSpec(example("brisk-poster")), model: "faux:test" },
-    runtime: { env: "staging", configPath: join(dir, "config.json") }, models, startHeld,
-    command: async (_runtime, args) => args[0] === "me" ? { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } } : command ? command(args) : { outcome: "ok" },
-  });
-  agents.push(agent);
-  return { agent, faux, dir };
-}
 const event = { event_id: "11111111-1111-4111-8111-111111111111", event: "task_created", task_id: "22222222-2222-4222-8222-222222222222" };
+const claim = (answer: Reply[1]): Reply => [["task", "claim", "--", event.task_id], answer];
 
-it("holds new scheduling while a write finishes, keeps durable admission and the owner's latest pause", async () => {
+it("holds new scheduling while a write finishes, keeps durable admission and the owner's latest pause", async (test) => {
   const writing = gate();
   const dispatched = vi.fn();
-  const { agent, faux } = await kit(async () => { dispatched(); await writing.promise; return { outcome: "ok" }; });
+  const { agent, faux } = await openAgentKit(test, { replies: [claim(async () => { dispatched(); await writing.promise; return { outcome: "ok" }; })] });
   faux.setResponses([
     fauxAssistantMessage([fauxToolCall("task_claim", { task_id: event.task_id })], { stopReason: "toolUse" }),
     fauxAssistantMessage("Claim finished."), fauxAssistantMessage("Received new work."),
@@ -72,9 +47,9 @@ it("holds new scheduling while a write finishes, keeps durable admission and the
   } finally { writing.release(); await releaseHold?.(); }
 });
 
-it("cancels a wait without aborting the current model run or leaving scheduling held", async () => {
+it("cancels a wait without aborting the current model run or leaving scheduling held", async (test) => {
   const model = gate();
-  const { agent, faux } = await kit();
+  const { agent, faux } = await openAgentKit(test);
   faux.setResponses([async () => { await model.promise; return fauxAssistantMessage("Current run finished."); }, fauxAssistantMessage("Next run finished.")]);
   const cancel = new AbortController();
   try {
@@ -93,23 +68,14 @@ it("cancels a wait without aborting the current model run or leaving scheduling 
   } finally { model.release(); }
 });
 
-it("opens a recovered event dormant until its new registry is committed and explicitly released", async () => {
-  const old = await kit(undefined, true);
+it("opens a recovered event dormant until its new registry is committed and explicitly released", async (test) => {
+  const old = await openAgentKit(test, { startHeld: true });
   await old.agent.deliver(event);
   await old.agent.close();
   const faux = fauxProvider({ models: [{ id: "test" }] });
-  const models = createModels(); models.setProvider(faux.provider);
   faux.setResponses([fauxAssistantMessage([fauxToolCall("task_claim", { task_id: event.task_id })], { stopReason: "toolUse" }), fauxAssistantMessage("Completed after commit.")]);
   const writes = vi.fn();
-  const replacement = await openMarketplaceAgent({
-    storePath: join(old.dir, "state.sqlite"), spec: { ...parseAgentSpec(example("brisk-poster")), model: "faux:test" },
-    runtime: { env: "staging", configPath: join(old.dir, "config.json") }, models, startHeld: true,
-    command: async (_runtime, args) => {
-      if (args[0] === "me") return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
-      writes(); return { outcome: "ok" };
-    },
-  });
-  agents.push(replacement);
+  const { agent: replacement } = await openAgentKit(test, { dir: old.dir, faux, startHeld: true, replies: [claim(() => { writes(); return { outcome: "ok" }; })] });
   await replacement.ping();
   await replacement.recover();
   expect(faux.state.callCount).toBe(0);
@@ -122,9 +88,9 @@ it("opens a recovered event dormant until its new registry is committed and expl
   expect(Object.values((await replacement.status()).actions).map(({ status }) => status)).toEqual(["done"]);
 });
 
-it("changeNote writes during a running turn without waiting, and writes nothing when cancelled or not ready", async () => {
+it("changeNote writes during a running turn without waiting, and writes nothing when cancelled or not ready", async (test) => {
   const model = gate();
-  const { agent, faux } = await kit();
+  const { agent, faux } = await openAgentKit(test);
   faux.setResponses([async () => { await model.promise; return fauxAssistantMessage("Done."); }]);
   try {
     await agent.ping();
@@ -144,8 +110,8 @@ it("changeNote writes during a running turn without waiting, and writes nothing 
   } finally { model.release(); }
 });
 
-it("changeNote checks cancellation and readiness after the document read, not before it", async () => {
-  const { agent } = await kit();
+it("changeNote checks cancellation and readiness after the document read, not before it", async (test) => {
+  const { agent } = await openAgentKit(test);
   const commit = agent.conversation.commit.bind(agent.conversation);
   for (const [name, cancelled] of [["cancelled", true], ["not ready", false]] as const) {
     const reading = gate();

@@ -31,16 +31,17 @@ export function strictCli(runtime: Runtime, replies: Reply[] = []) {
 
 // Opens an agent on a real store with a scripted model and the strict CLI. When the test of `context` ends, the kit
 // closes the agent and fails that test for any unexpected request, because a catch in the code under test can hide a
-// thrown error. Pass `dir` of an earlier kit to reopen its store. The kit that made the folder removes it.
+// thrown error. Pass `dir` of an earlier kit to reopen its store. The kit that made the folder removes it. `base` names
+// the folder under examples/ that `spec` changes.
 export async function openAgentKit(context: TestContext, options: {
-  dir?: string; faux?: ReturnType<typeof fauxProvider>; spec?: Partial<AgentSpec>; replies?: Reply[];
-} & Pick<AgentOptions, "log" | "recoverEveryMs" | "openStorage"> = {}) {
+  dir?: string; faux?: ReturnType<typeof fauxProvider>; base?: string; spec?: Partial<AgentSpec>; replies?: Reply[];
+} & Pick<AgentOptions, "log" | "now" | "recoverEveryMs" | "startHeld" | "openStorage"> = {}) {
   for (const setting of ["repeats", "retry"] as const) {
     if (context.task[setting]) throw new Error(`openAgentKit refuses a test that sets \`${setting}\`.`);
   }
   // Refused: a late call from a test that timed out or whose body ended, as Vitest would never run its hook.
   if (context.signal.aborted || context.task.result?.state !== "run") throw new Error("openAgentKit refuses a test that has ended.");
-  const { faux = fauxProvider({ models: [{ id: "test" }] }), spec, replies, dir = mkdtempSync(join(tmpdir(), "agent-kit-")), ...rest } = options;
+  const { faux = fauxProvider({ models: [{ id: "test" }] }), base = "brisk-poster", spec, replies, dir = mkdtempSync(join(tmpdir(), "agent-kit-")), ...rest } = options;
   const runtime: Runtime = { env: "staging", configPath: join(dir, "config.json") };
   const cli = strictCli(runtime, replies);
   // The teardown holds the promise, not the handle: a body can fail while the agent is still opening.
@@ -70,7 +71,7 @@ export async function openAgentKit(context: TestContext, options: {
   models.setProvider(faux.provider);
   opening = openMarketplaceAgent({
     ...rest, storePath: join(dir, "state.sqlite"), runtime, models, command: cli.command,
-    spec: { ...parseAgentSpec(example("brisk-poster")), model: `faux:${faux.getModel().id}`, ...spec },
+    spec: { ...parseAgentSpec(example(base)), model: `faux:${faux.getModel().id}`, ...spec },
   });
   return { agent: await opening, dir, faux };
 }

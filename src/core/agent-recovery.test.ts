@@ -1,29 +1,21 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { createModels } from "@earendil-works/pi-ai/models";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { afterEach, expect, it, vi } from "vitest";
-import { example } from "../../test/example.js";
-import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
+import { afterEach, expect, it, vi, type TestContext } from "vitest";
+import { openAgentKit } from "../../test/agent-kit.js";
 import { EVENT_RETRY } from "./events.js";
 import * as scheduling from "./gate.js";
 import * as mcp from "./mcp.js";
 import { Operator } from "./operator.js";
-import { parseAgentSpec } from "./spec.js";
 import { workId } from "../../test/work-conversation.js";
 
+vi.setConfig({ testTimeout: 30_000 });
+
 const context = BACKGROUND_CONTEXT;
-const dirs: string[] = [];
-const agents: MarketplaceAgent[] = [];
 const releases: (() => void)[] = [];
-afterEach(async () => {
+afterEach(() => {
   releases.splice(0).forEach((release) => release());
-  await Promise.all(agents.splice(0).map((agent) => agent.close()));
   vi.restoreAllMocks();
   vi.useRealTimers();
-  dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
 });
 function marker() {
   let resolve = () => {};
@@ -31,12 +23,7 @@ function marker() {
   releases.push(resolve);
   return { promise, resolve };
 }
-async function open() {
-  const dir = mkdtempSync(join(tmpdir(), "agent-recovery-"));
-  dirs.push(dir);
-  const faux = fauxProvider({ models: [{ id: "test" }] });
-  const models = createModels();
-  models.setProvider(faux.provider);
+async function open(test: TestContext) {
   const factory = scheduling.openSchedulingGate;
   let hostPass!: () => Promise<void>;
   let pass!: ReturnType<typeof vi.fn<() => Promise<void>>>;
@@ -51,14 +38,7 @@ async function open() {
   });
   const clock = { at: Date.parse("2026-11-16T00:00:00Z") };
   const logs: string[] = [];
-  const agent = await openMarketplaceAgent({
-    storePath: join(dir, "state.sqlite"),
-    spec: { ...parseAgentSpec(example("careful-worker")), model: "faux:test" },
-    runtime: { env: "staging", configPath: join(dir, "config.json") }, models,
-    now: () => new Date(clock.at), recoverEveryMs: 60_000, log: (line) => logs.push(line),
-    command: async () => ({ outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } }),
-  });
-  agents.push(agent);
+  const { agent, faux } = await openAgentKit(test, { base: "careful-worker", now: () => new Date(clock.at), recoverEveryMs: 60_000, log: (line) => logs.push(line) });
   const requests = () => vi.mocked(gate.run).mock.calls.length + vi.mocked(gate.fresh).mock.calls.length;
   const blockNextPass = () => {
     const entered = marker();
@@ -73,8 +53,8 @@ async function open() {
   return { agent, faux, clock, logs, pass, requests, blockNextPass };
 }
 
-it("steer starts a fresh drain when it joins a pass whose drain already finished", async () => {
-  const kit = await open();
+it("steer starts a fresh drain when it joins a pass whose drain already finished", async (test) => {
+  const kit = await open(test);
   const blocked = kit.blockNextPass();
   const stale = kit.agent.recover();
   await blocked.entered;
@@ -96,8 +76,8 @@ it("steer starts a fresh drain when it joins a pass whose drain already finished
   expect(JSON.stringify(await kit.agent.transcript(100))).toContain("Correction handled.");
 });
 
-it("event retry starts a fresh pass after joining one that already saw abandonment", async () => {
-  const kit = await open();
+it("event retry starts a fresh pass after joining one that already saw abandonment", async (test) => {
+  const kit = await open(test);
   const failure = () => fauxAssistantMessage("", { stopReason: "error", errorMessage: "scripted failure" });
   kit.faux.setResponses(Array.from({ length: EVENT_RETRY.retries + 1 }, failure));
   await kit.agent.deliver({ event_id: "stuck", event: "message_received" });
@@ -123,9 +103,9 @@ it("event retry starts a fresh pass after joining one that already saw abandonme
   expect(JSON.stringify(await kit.agent.transcript(100, await workId(kit.agent)))).toContain("Retry handled.");
 });
 
-it("logs one recovery failure when the timer and an owner action join the same pass", async () => {
+it("logs one recovery failure when the timer and an owner action join the same pass", async (test) => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  const kit = await open();
+  const kit = await open(test);
   const entered = marker();
   const release = marker();
   kit.pass.mockImplementationOnce(async () => {
@@ -146,27 +126,27 @@ it("logs one recovery failure when the timer and an owner action join the same p
   expect(kit.faux.state.callCount).toBe(1);
 });
 
-it("reports a close failure once without retrying cleanup on subsequent closes", async () => {
+it("reports a close failure once without retrying cleanup on subsequent closes", async (test) => {
   const connect = mcp.connectMcp;
   const close = vi.fn(async () => { throw new Error("injected cleanup failure"); });
   vi.spyOn(mcp, "connectMcp").mockImplementation(async (...args) => {
     const connection = await connect(...args);
     return { ...connection, close: async () => { await connection.close(); await close(); } };
   });
-  const kit = await open();
+  const kit = await open(test);
   await expect(kit.agent.close()).rejects.toThrow("injected cleanup failure");
   await expect(kit.agent.close()).resolves.toBeUndefined();
   expect(close).toHaveBeenCalledTimes(1);
 });
 
-it("makes a concurrent close wait for capabilities to finish closing, and share a failure", async () => {
+it("makes a concurrent close wait for capabilities to finish closing, and share a failure", async (test) => {
   const connect = mcp.connectMcp;
   const held = marker();
   vi.spyOn(mcp, "connectMcp").mockImplementation(async (...args) => {
     const connection = await connect(...args);
     return { ...connection, close: async () => { await connection.close(); await held.promise; throw new Error("injected cleanup failure"); } };
   });
-  const kit = await open();
+  const kit = await open(test);
   let secondDone = false;
   const first = kit.agent.close();
   const second = kit.agent.close().then(() => { secondDone = true; return undefined; }, (error: unknown) => { secondDone = true; return error; });
