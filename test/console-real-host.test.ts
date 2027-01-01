@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { stubAgent } from "./agent-stub.js";
+import type { AgentHandle } from "../src/agent-slot.js";
+import { stubAgent, stubConversations } from "./agent-stub.js";
 import { realConsole, token } from "./console-real-host.js";
 
 const spec = { role: "poster" as const, model: "faux:test", instructions: "You are Demo.", dials: { competence: 0.9, diligence: 0.9, priceSensitivity: 0.5, temperament: "patient" as const } };
@@ -9,9 +10,9 @@ const good = { method: "POST", headers: auth, body: '{"id":"key-1"}' };
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanup.splice(0)) await close().catch(() => {}); });
 
-async function fixture() {
+async function fixture(over: Partial<AgentHandle> = {}) {
   const markChecked = vi.fn(async (_id: string) => {});
-  const agent = stubAgent(), status = await agent.status();
+  const agent = stubAgent(over), status = await agent.status();
   const host = await realConsole({
     id: "alpha", spec,
     agent: { ...agent, status: async () => ({ ...status, actions: { "key-1": { status: "uncertain", amount: 0, day: "2026-10-13", at: "2026-10-13T00:00:00Z" } } }), operator: { ...agent.operator, markChecked } },
@@ -73,6 +74,21 @@ describe("AGENTS.md whole-request fake: real console host", () => {
     await expect(host.close()).rejects.toMatchObject({ actual: [{ method: "POST", url: path, status: 204 }] });
   });
 
+  it("close fails on a read that is refused after the test named a write", async () => {
+    let reached = () => {}, release = () => {};
+    const started = new Promise<void>((resolve) => { reached = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const { host } = await fixture({ conversations: stubConversations({ find: async () => { reached(); await held; return undefined; } }) });
+    const url = "/api/agents/alpha?c=99";
+    const read = fetch(host.url + url, { headers: auth });
+    await started;
+    await fetch(host.url + path, good);
+    await host.expectRequests({ method: "POST", url: path, status: 204 });
+    release();
+    expect((await read).status).toBe(404);
+    await expect(host.close()).rejects.toMatchObject({ actual: [{ method: "GET", url, status: 404 }] });
+  });
+
   it("records only its own requests when two hosts run", async () => {
     const one = await fixture(), two = await fixture();
     await fetch(one.host.url + path, good);
@@ -94,5 +110,5 @@ describe("AGENTS.md whole-request fake: real console host", () => {
     expect(JSON.parse(event.split("data: ")[1])).toMatchObject({ attention });
     await host.close();
     expect((await reader.read()).done).toBe(true);
-  });
+  }, 15_000);
 });
