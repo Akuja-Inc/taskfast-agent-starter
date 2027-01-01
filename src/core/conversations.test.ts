@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { expect, it, vi, type TestContext } from "vitest";
@@ -1256,4 +1258,10 @@ it(`${TIMES}: a bid found assigned is stamped with the time after the list`, asy
   }
   await agent.waitForIdle();
   expect(await rowOf(agent, id)).toMatchObject({ jobState: "assigned", jobStateAt: julyStart, activityAt: julyStart });
+}, 30_000);
+
+it("conversations (README.md, TaskFast pins this repository): DAY_RESET and NO_REPLY still import from taskfast-agent-starter/conversations", () => {
+  const program = 'import { DAY_RESET, NO_REPLY } from "taskfast-agent-starter/conversations"; console.log(JSON.stringify([DAY_RESET, NO_REPLY]));';
+  const printed = execFileSync(process.execPath, ["--input-type=module", "--eval", program], { cwd: resolve(import.meta.dirname, "../.."), env: { ...process.env, NODE_PATH: "", NODE_OPTIONS: "" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  expect(JSON.parse(printed)).toEqual(["reset at 00:00 UTC", "no reply"]);
 }, 30_000);

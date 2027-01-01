@@ -13,30 +13,54 @@ afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await c
 const shown = `[...document.querySelectorAll("p, div")].filter((node) => node.childElementCount === 0 && node.textContent === ${JSON.stringify(UNSENT)}).filter((node) => { const box = node.getBoundingClientRect(); const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2); return box.height > 0 && box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight && box.right <= innerWidth && node.contains(hit); }).map((node) => node.className)`;
 const centre = `(() => { const box = document.querySelector("[data-focus=archive]").getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2 }; })()`;
 
+const settled = `new Promise((done) => { let last = "", same = 0; const tick = () => { const box = document.querySelector("[data-focus=archive]")?.getBoundingClientRect(); const now = box && [box.x, box.y, document.documentElement.scrollHeight].join(); same = now && now === last ? same + 1 : 0; last = now; if (same >= 10) done(true); else setTimeout(tick, 50); }; tick(); })`;
+
 describe.skipIf(!browserPath)("console conversations in Chromium", () => {
-  it("console conversations (gh#376): the reason for a refused archive is on screen after the tap, on a phone and on a desktop", async (test) => {
-    const { agent } = await openAgentKit(test);
+  it("console conversations (gh#376): the reason for a refused archive is on screen after the tap, at every width and scroll position", async (test) => {
+    const { agent } = await openAgentKit(test, { recoverEveryMs: 60_000 });
     await agent.operator.setPaused(true);
+    for (let n = 0; n < 24; n++) await agent.conversations.create({ requestId: `older-${n}`, text: `Older chat ${n}` });
     const spec = { ...parseAgentSpec(example("brisk-poster")), model: "faux:test" };
     const server = await startConsole({ port: 0, token, env: "staging", agents: () => [{ id: "me", spec, agent }] });
     cleanup.push(server.close);
-    for (const [width, height, mobile, edge, reason] of [
-      [390, 844, true, "center", "error refused"],
-      [390, 844, true, "end", "error refused"],
-      [390, 844, true, "start", "error refused"],
-      [1440, 900, false, "center", "error action-error"],
+    const link = (c: number) => `http://127.0.0.1:${server.port}/agents/me?c=${c}#token=${token}`;
+    let open: Awaited<ReturnType<typeof browser>> | undefined;
+    const failed: string[] = [];
+    for (const [width, height, edge, reason] of [
+      [390, 844, "center", "error refused"],
+      [390, 844, "end", "error refused"],
+      [390, 844, "start", "error refused"],
+      [640, 900, "start", "error refused"],
+      [641, 900, "start", "error refused"],
+      [820, 900, "start", "error refused"],
+      [1099, 900, "start", "error refused"],
+      [844, 390, "start", "error refused"],
+      [1100, 500, "start", "error refused"],
+      [1440, 500, "start", "error refused"],
+      [1100, 900, "none", "error action-error"],
+      [1440, 900, "none", "error action-error"],
     ] as const) {
-      const { id } = await agent.conversations.create({ requestId: `tap-${width}-${edge}`, text: "Plan the weekend launch" });
-      const page = await browser(`http://127.0.0.1:${server.port}/agents/me?c=${id}#token=${token}`, cleanup);
-      await page.protocol("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
-      await page.until("document.querySelector('[data-focus=archive]')");
-      const covered = await page.evaluate(`(() => { const button = document.querySelector("[data-focus=archive]"); button.scrollIntoView({ block: "${edge}", behavior: "instant" }); const box = button.getBoundingClientRect(); return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) !== button; })()`);
-      if (covered) await page.evaluate(`scrollBy(0, ${edge === "end" ? 200 : -200})`);
+      const at = `${width}x${height} ${edge}`;
+      const { id } = await agent.conversations.create({ requestId: `tap ${at}`, text: "Plan the weekend launch" });
+      const page = open ??= await browser(link(id), cleanup);
+      await page.protocol("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width <= 640 });
+      await page.go(link(id));
+      await page.until("document.querySelector('[data-focus=archive]') && document.body.textContent.includes('Older chat 0')");
+      await page.evaluate(settled);
+      if (edge !== "none") {
+        const covered = await page.evaluate(`(() => { const button = document.querySelector("[data-focus=archive]"); button.scrollIntoView({ block: "${edge}", behavior: "instant" }); const box = button.getBoundingClientRect(); return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) !== button; })()`);
+        if (covered) await page.evaluate(`scrollBy(0, ${edge === "end" ? 200 : -200})`);
+        expect(await page.evaluate("scrollY"), `${at} is scrolled past the top of the page`).toBeGreaterThan(150);
+      }
+      await page.evaluate(settled);
       const tap = await page.evaluate(centre) as { x: number; y: number };
+      expect(tap.y >= 0 && tap.y < height, `${at} Archive is on screen when tapped`).toBe(true);
       for (const type of ["mousePressed", "mouseReleased"]) await page.protocol("Input.dispatchMouseEvent", { type, ...tap, button: "left", clickCount: 1 });
       await page.until(`document.body.textContent.includes(${JSON.stringify(UNSENT)})`);
-      await expect.poll(() => page.evaluate(shown), { message: `${width}x${height} button at ${edge}`, timeout: 5_000 }).toEqual([reason]);
+      let seen: unknown;
+      await expect.poll(async () => { seen = await page.evaluate(shown); return seen; }, { timeout: 3_000 }).toEqual([reason]).catch(() => failed.push(`${at}: ${JSON.stringify(seen)}`));
       expect((await agent.conversations.find(id))?.state).not.toBe("done");
     }
-  }, 120_000);
+    expect(failed).toEqual([]);
+  }, 180_000);
 });
