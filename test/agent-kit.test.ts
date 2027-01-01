@@ -52,6 +52,15 @@ describe("AGENTS.md: a fake matches the whole request and records each unexpecte
     expect(cli.unexpected).toEqual([]);
   });
 
+  it("refuses and records a bare `me` when the listed `me` has a file", async () => {
+    const files = [{ path: "a.txt", bytes: Buffer.from("a") }];
+    const cli = strictCli(runtime, [[["me"], () => ({ outcome: "ok" }), files]]);
+    expect(await cli.command(runtime, ["me"], files)).toEqual({ outcome: "ok" });
+    expect(cli.unexpected).toEqual([]);
+    expect(await cli.command(runtime, ["me"])).toEqual({ outcome: "failed", error: "unexpected CLI request" });
+    expect(cli.unexpected).toEqual([{ runtime, args: ["me"], files: undefined }]);
+  });
+
   it.each([
     ["another environment", { ...runtime, env: "local" as const }, taskGet, undefined],
     ["another config path", { ...runtime, configPath: "/other/config.json" }, taskGet, undefined],
