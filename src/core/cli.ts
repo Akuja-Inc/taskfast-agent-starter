@@ -179,7 +179,7 @@ function verifyPayoutReply(envelope: Envelope | null, invocation: Invocation, fa
 }
 
 // One finished command's stdout as an outcome. `failure` is set when the process
-// did not exit 0 (or never ran); only a known refusal or proof of no send becomes `failed`.
+// did not exit 0 (or never ran).
 export function cliOutcome(stdout: string, failure: string | undefined, stderr = "", invocation?: Invocation): CliResult {
   let envelope: Envelope | null = null;
   try { envelope = JSON.parse(stdout); } catch {}

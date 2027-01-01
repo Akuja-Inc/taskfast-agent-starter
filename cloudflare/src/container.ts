@@ -26,8 +26,8 @@ export function containerCommand(o: { ready(): Promise<boolean>; call(body: Cont
     const signing = signs(args);
     if (signing && !secrets.wallet && !OPTIONAL_SIGNING.has(name)) return refusedBeforeRun(args, "keystore: the WALLET_KEYSTORE and WALLET_PASSWORD secrets are not set");
     const files = suppliedFiles?.map(({ path, bytes }) => ({ path, base64: bytes.toString("base64") }));
-    // A cold or failing Container is found before the command leaves the DO, so it
-    // stays a known refusal. The library retries only this readiness, never a request.
+    // A cold or failing Container is found before the command leaves the DO.
+    // The library retries only this readiness, never a request.
     let ready = false;
     try { ready = await o.ready(); } catch { ready = false; }
     if (!ready) return refusedBeforeRun(args, "unavailable: the CLI Container did not start");
