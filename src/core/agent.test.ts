@@ -12,7 +12,8 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import { createSession, defineDoc, LiveDoc } from "@earendil-works/pi-durable";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, type TestContext } from "vitest";
+import { openAgentKit, removeUnowned, type Reply } from "../../test/agent-kit.js";
 import { failingStorage } from "../../test/failing-storage.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import { Route } from "./policy.js";
@@ -59,6 +60,17 @@ async function open({ contextWindow, dir, ...options }: Partial<Parameters<typeo
   opened.push(agent);
   return { agent, calls, ...selected, dir };
 }
+async function openKit(test: TestContext, { contextWindow, calls = [], replies = [], ...options }: Parameters<typeof openAgentKit>[1] & { contextWindow?: number; calls?: string[][] } = {}) {
+  const kit = await openAgentKit(test, {
+    faux: testModels(contextWindow).faux, spec: { limits: spec().limits }, ...options,
+    replies: [...replies, [["me"], () => me] satisfies Reply].map(([args, answer, files]) => [args, () => { calls.push(args); return answer(); }, files]),
+  });
+  return { ...kit, calls };
+}
+const accepted = (): CliResult => ({ outcome: "ok", data: { accepted: true } });
+const feeReply: Reply = [["platform", "config"], () => ({ outcome: "ok", data: { config: { submission_fee: "3.00" } } })];
+const postArgs = (title = post.title) => ["post", `--title=${title}`, `--description=${post.description}`, "--budget=10.00", "--pickup-deadline-hours=24", "--yes"];
+const posting = (answer: Reply[1] = accepted): Reply[] => [feeReply, [postArgs(), answer]];
 async function run(agent: MarketplaceAgent) { await agent.ping(); await agent.waitForIdle(); }
 // A plain operator message to the root conversation, which only the operator talks to now.
 let chats = 0;
@@ -93,20 +105,16 @@ it("distinguishes failed opening cleanup while the real store remains owned", as
   } finally { await release?.(); }
 });
 
-it("moves a stopped agent folder without losing notes, spend or completed business keys", async () => {
+it("moves a stopped agent folder without losing notes, spend or completed business keys", async (test) => {
   const root = mkdtempSync(join(tmpdir(), "marketplace-move-"));
-  dirs.push(root);
+  test.onTestFinished(() => void removeUnowned(root, join(root, existsSync(join(root, "relocated")) ? "relocated" : "original")));
   const home = join(root, "original");
   mkdirSync(home);
-  const configPath = join(home, "simulated-account.json");
+  const configPath = join(home, "config.json");
   writeFileSync(configPath, JSON.stringify({ profile: { id: agentId } }));
   const calls: string[][] = [];
-  const kit = await open({ storePath: join(home, "state.sqlite"), runtime: { env: "staging", configPath }, command: async (runtime, args) => {
-    calls.push(args);
-    if (args[0] === "me") return { outcome: "ok", data: JSON.parse(readFileSync(runtime.configPath, "utf8")) };
-    if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
-    return { outcome: "ok", data: { accepted: true } };
-  } });
+  const account = (dir: string): Reply => [["me"], () => ({ outcome: "ok", data: JSON.parse(readFileSync(join(dir, "config.json"), "utf8")) })];
+  const kit = await openKit(test, { dir: home, calls, replies: [account(home), ...posting()] });
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("remember", { note: "Keep the guide concise." }), fauxToolCall("post_task", post)], { stopReason: "toolUse" }),
     fauxAssistantMessage("Done"),
@@ -122,14 +130,9 @@ it("moves a stopped agent folder without losing notes, spend or completed busine
   await kit.agent.close();
   const moved = join(root, "relocated");
   renameSync(home, moved);
-  const fresh = testModels();
+  const fresh = await openKit(test, { dir: moved, calls, replies: [account(moved)] });
+  const reopened = fresh.agent;
   fresh.faux.setResponses([fauxAssistantMessage([fauxToolCall("post_task", post, { id: "new-call-id" })], { stopReason: "toolUse" }), fauxAssistantMessage("Skipped")]);
-  const reopened = await openMarketplaceAgent({ storePath: join(moved, "state.sqlite"), spec: spec(), runtime: { env: "staging", configPath: join(moved, "simulated-account.json") }, models: fresh.models, command: async (runtime, args) => {
-    calls.push(args);
-    if (args[0] === "me") return { outcome: "ok", data: JSON.parse(readFileSync(runtime.configPath, "utf8")) };
-    return { outcome: "ok" };
-  } });
-  opened.push(reopened);
   await run(reopened);
   expect(fresh.faux.state.callCount).toBe(2);
   expect(JSON.stringify((await (await workOf(reopened)).context(context)).messages)).toContain("already done");
@@ -206,10 +209,10 @@ it("refuses version 1 policy stores without migrating or resetting their permane
   finally { await untouched.close(context); }
 });
 
-it("wakes a poster for its configured role and instructions rather than worker-only discovery", async () => {
+it("wakes a poster for its configured role and instructions rather than worker-only discovery", async (test) => {
   const requested = spec();
   requested.instructions = "You are Ada, who runs Ada's Shop.\n\nWhat you want right now: Hire one copy editor for the two-line setup note.\n";
-  const kit = await open({ spec: requested });
+  const kit = await openKit(test, { spec: requested });
   let prompt = "";
   let wake = "";
   kit.faux.setResponses([(input) => {
@@ -237,20 +240,16 @@ it("keeps the host unlock path available at the command boundary", async () => {
   expect(Object.values((await kit.agent.status()).actions).map((action) => action.status)).toEqual(["done"]);
 });
 
-it("does not reserve or dispatch a money tool aborted during its server read", async () => {
+it("does not reserve or dispatch a money tool aborted during its server read", async (test) => {
   let startRead = () => {};
   let releaseRead = () => {};
   const started = new Promise<void>((resolve) => { startRead = resolve; });
   const gate = new Promise<void>((resolve) => { releaseRead = resolve; });
   const writes: string[][] = [];
-  const kit = await open({ command: async (_rt, args) => {
-    if (args[0] === "me") return me;
-    if (args[0] === "platform") {
-      startRead(); await gate;
-      return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
-    }
-    writes.push(args); return { outcome: "ok" };
-  } });
+  const kit = await openKit(test, { replies: [
+    [feeReply[0], async () => { startRead(); await gate; return feeReply[1](); }],
+    [postArgs(), () => { writes.push(postArgs()); return { outcome: "ok" }; }],
+  ] });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("post_task", post)], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
   await kit.agent.ping();
   await started;
@@ -266,17 +265,13 @@ it("does not reserve or dispatch a money tool aborted during its server read", a
   expect((await kit.agent.status()).spend).toEqual({});
 });
 
-it("keeps a dispatched write committed when its Pi tool is aborted", async () => {
+it("keeps a dispatched write committed when its Pi tool is aborted", async (test) => {
   let entered = () => {};
   let release = () => {};
   const started = new Promise<void>((resolve) => { entered = resolve; });
   const gate = new Promise<void>((resolve) => { release = resolve; });
   let writes = 0;
-  const kit = await open({ command: async (_rt, args) => {
-    if (args[0] === "me") return me;
-    if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
-    writes++; entered(); await gate; return { outcome: "ok" };
-  } });
+  const kit = await openKit(test, { replies: posting(async () => { writes++; entered(); await gate; return { outcome: "ok" }; }) });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("post_task", post)], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
   await kit.agent.ping(); await started;
   const work = await workOf(kit.agent);
@@ -292,8 +287,8 @@ it("keeps a dispatched write committed when its Pi tool is aborted", async () =>
   expect(writes).toBe(1);
 });
 
-it("serializes a multi-tool money round against its shared daily limit", async () => {
-  const kit = await open();
+it("serializes a multi-tool money round against its shared daily limit", async (test) => {
+  const kit = await openKit(test, { replies: posting() });
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("post_task", post), fauxToolCall("post_task", { ...post, title: "Edit another guide" })], { stopReason: "toolUse" }),
     fauxAssistantMessage("Done"),
@@ -305,14 +300,10 @@ it("serializes a multi-tool money round against its shared daily limit", async (
   expect(JSON.stringify(messages.messages)).toContain("more than your $5 a day");
 });
 
-it("refunds a proven refusal and permits a fresh attempt, but charges uncertainty", async () => {
+it("refunds a proven refusal and permits a fresh attempt, but charges uncertainty", async (test) => {
   let outcome: CliResult = { outcome: "failed", error: "validation: refused" };
   const writes: string[][] = [];
-  const kit = await open({ command: async (_rt, args) => {
-    if (args[0] === "me") return me;
-    if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
-    writes.push(args); return outcome;
-  } });
+  const kit = await openKit(test, { replies: posting(() => { writes.push(postArgs()); return outcome; }) });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("post_task", post)], { stopReason: "toolUse" }), fauxAssistantMessage("Refused")]);
   await run(kit.agent);
   expect(Object.values((await kit.agent.status()).spend)).toEqual([0]);
@@ -326,25 +317,23 @@ it("refunds a proven refusal and permits a fresh attempt, but charges uncertaint
   expect(Object.values((await kit.agent.status()).spend)).toEqual([3]);
 });
 
-it("pins the reserved base-unit amount and token on the paid bond post, so a raised quote cannot spend more", async () => {
+it("pins the reserved base-unit amount and token on the paid bond post, so a raised quote cannot spend more", async (test) => {
   const token = "0x20c0000000000000000000000000000000000000";
   let freshQuote = 2500000;
   const paid: string[][] = [];
   let spentUnits = 0;
-  const kit = await open({ command: async (_rt, args): Promise<CliResult> => {
-    if (args[0] === "me") return me;
-    if (args[0] === "cast") return { outcome: "ok", data: { decoded: ["6"] } };
-    if (args.includes("--dry-run")) {
-      const quote: CliResult = { outcome: "ok", data: { action: "would_post_bond", amount: freshQuote, token } };
-      freshQuote = 5000000;
-      return quote;
-    }
+  const args = bondArgs(2500000);
+  const kit = await openKit(test, { replies: [decimalsReply, [quoteArgs, () => {
+    const quote: CliResult = { outcome: "ok", data: { action: "would_post_bond", amount: freshQuote, token } };
+    freshQuote = 5000000;
+    return quote;
+  }], [args, () => {
     paid.push(args);
     const amount = Number(args.find((arg) => arg.startsWith("--amount="))?.slice("--amount=".length) ?? freshQuote);
     if (amount < freshQuote) return cliOutcome(JSON.stringify({ ok: false, error: { code: "usage", message: "--amount below quoted required_amount; smaller bond never verifies" } }), "exit 2", "", { env: "staging", args });
     spentUnits = amount;
     return { outcome: "ok", data: { action: "posted" } };
-  } });
+  }]] });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("bond_post", { task_id: task })], { stopReason: "toolUse" }), fauxAssistantMessage("Refused")]);
   await run(kit.agent);
   expect(paid).toEqual([["bond", "post", "--amount=2500000", `--token=${token}`, "--", task]]);
@@ -353,21 +342,15 @@ it("pins the reserved base-unit amount and token on the paid bond post, so a rai
   expect(status.actions[`bond:${task}`]).toMatchObject({ status: "uncertain", amount: 2.5 });
 });
 
-it("lets a stake-tier claim run again once the bond lands", async () => {
+it("lets a stake-tier claim run again once the bond lands", async (test) => {
   const token = "0x20c0000000000000000000000000000000000000";
   const commands: string[][] = [];
   let claims = 0;
-  const kit = await open({ command: async (_rt, args): Promise<CliResult> => {
-    commands.push(args);
-    if (args[0] === "me") return me;
-    if (args[0] === "bond") return { outcome: "ok", data: { action: "would_post_bond", amount: 2500000, token } };
-    if (args[0] === "cast") return { outcome: "ok", data: { decoded: ["6"] } };
-    if (args[0] === "task" && args[1] === "claim") {
-      claims += 1;
-      return claims === 1 ? { outcome: "failed", error: "validation [bond_pending]: bond not posted" } : { outcome: "ok", data: { status: "in_progress" } };
-    }
-    return { outcome: "ok", data: { accepted: true } };
-  } });
+  const bond = (): CliResult => ({ outcome: "ok", data: { action: "would_post_bond", amount: 2500000, token } });
+  const kit = await openKit(test, { calls: commands, replies: [decimalsReply, [quoteArgs, bond], [bondArgs(2500000), bond], [["task", "claim", "--", task], () => {
+    claims += 1;
+    return claims === 1 ? { outcome: "failed", error: "validation [bond_pending]: bond not posted" } : { outcome: "ok", data: { status: "in_progress" } };
+  }]] });
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("task_claim", { task_id: task })], { stopReason: "toolUse" }),
     fauxAssistantMessage([fauxToolCall("bond_post", { task_id: task })], { stopReason: "toolUse" }),
@@ -384,20 +367,15 @@ it("lets a stake-tier claim run again once the bond lands", async () => {
   expect(Object.values(status.spend)).toEqual([2.5]);
 });
 
-it("counts a bond post that failed after its preflight as uncertain, and never repeats it", async () => {
+it("counts a bond post that failed after its preflight as uncertain, and never repeats it", async (test) => {
   const token = "0x20c0000000000000000000000000000000000000";
   let posts = 0;
-  const kit = await open({ command: async (_rt, args): Promise<CliResult> => {
-    if (args[0] === "me") return me;
-    if (args[0] === "bond") {
-      if (args.includes("--dry-run")) return { outcome: "ok", data: { action: "would_post_bond", amount: 2500000, token } };
-      posts += 1;
-      // What the CLI prints when the report is refused after the on-chain post confirmed.
-      return cliOutcome(JSON.stringify({ ok: false, error: { code: "validation", message: "posting_disabled: report refused" } }), "exit 7", "", { env: "staging", args });
-    }
-    if (args[0] === "cast") return { outcome: "ok", data: { decoded: ["6"] } };
-    return { outcome: "ok", data: { accepted: true } };
-  } });
+  const args = bondArgs(2500000);
+  const kit = await openKit(test, { replies: [decimalsReply, [quoteArgs, () => ({ outcome: "ok", data: { action: "would_post_bond", amount: 2500000, token } })], [args, () => {
+    posts += 1;
+    // What the CLI prints when the report is refused after the on-chain post confirmed.
+    return cliOutcome(JSON.stringify({ ok: false, error: { code: "validation", message: "posting_disabled: report refused" } }), "exit 7", "", { env: "staging", args });
+  }]] });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("bond_post", { task_id: task })], { stopReason: "toolUse" }), fauxAssistantMessage("Failed")]);
   await run(kit.agent);
   expect(posts).toBe(1);
@@ -416,25 +394,22 @@ it("counts a bond post that failed after its preflight as uncertain, and never r
 
 // A bond post reads its quote with a dry run, counts that quote, and then posts.
 const bondToken = "0x20c0000000000000000000000000000000000000";
-function bonding(units: number, post: () => CliResult | Promise<CliResult>, quote: CliResult = { outcome: "ok", data: { action: "would_post_bond", amount: units, token: bondToken } }) {
+const quoteArgs = ["bond", "post", "--dry-run", "--", task];
+const bondArgs = (units: number) => ["bond", "post", `--amount=${units}`, `--token=${bondToken}`, "--", task];
+const decimalsReply: Reply = [["cast", "call", "--", bondToken, "decimals()(uint8)"], () => ({ outcome: "ok", data: { decoded: ["6"] } })];
+function bonding(units: number, post: Reply[1], quote: CliResult = { outcome: "ok", data: { action: "would_post_bond", amount: units, token: bondToken } }) {
   const posts: string[][] = [];
-  const command = async (_rt: unknown, args: string[]): Promise<CliResult> => {
-    if (args[0] === "me") return me;
-    if (args[0] === "bond" && args.includes("--dry-run")) return quote;
-    if (args[0] === "bond") { posts.push(args); return post(); }
-    if (args[0] === "cast") return { outcome: "ok", data: { decoded: ["6"] } };
-    return { outcome: "ok", data: {} };
-  };
-  return { posts, command };
+  const replies: Reply[] = [[quoteArgs, () => quote], decimalsReply, [bondArgs(units), () => { posts.push(bondArgs(units)); return post(); }]];
+  return { posts, replies };
 }
 const bondCall = (id = "bond") => fauxAssistantMessage([fauxToolCall("bond_post", { task_id: task }, { id })], { stopReason: "toolUse" });
 
-it.each([
+it.for<[string, CliResult, RegExp]>([
   ["the quote cannot be read", { outcome: "failed", error: "validation [not_operator_of_record]" } satisfies CliResult, /could not read the bond quote/],
   ["the quote is over the per-job limit", { outcome: "ok", data: { action: "would_post_bond", amount: 5000000, token: bondToken } } satisfies CliResult, /over your limit/],
-])("refuses a bond post before reserving anything when %s", async (_n, quote, why) => {
-  const { posts, command } = bonding(0, () => ({ outcome: "ok", data: {} }), quote);
-  const kit = await open({ command });
+])("refuses a bond post before reserving anything when %s", async ([_n, quote, why], test) => {
+  const { posts, replies } = bonding(5000000, () => ({ outcome: "ok", data: {} }), quote);
+  const kit = await openKit(test, { replies });
   kit.faux.setResponses([bondCall(), fauxAssistantMessage("Refused")]);
   await run(kit.agent);
   expect(posts).toEqual([]);
@@ -442,13 +417,13 @@ it.each([
   expect(await toolResults(kit.agent)).toEqual([expect.stringMatching(why)]);
 });
 
-it("keeps an uncertain bond post spent and never repeats it, across a store reopen", async () => {
-  const { posts, command } = bonding(2500000, () => ({ outcome: "uncertain", error: "connection lost" }));
-  const kit = await open({ command });
+it("keeps an uncertain bond post spent and never repeats it, across a store reopen", async (test) => {
+  const { posts, replies } = bonding(2500000, () => ({ outcome: "uncertain", error: "connection lost" }));
+  const kit = await openKit(test, { replies });
   kit.faux.setResponses([bondCall(), fauxAssistantMessage("Unknown")]);
   await run(kit.agent);
   await kit.agent.close();
-  const reopened = await open({ dir: kit.dir, command });
+  const reopened = await openKit(test, { dir: kit.dir, replies });
   reopened.faux.setResponses([bondCall("after-reopen"), fauxAssistantMessage("Skipped")]);
   await run(reopened.agent);
   expect(posts).toHaveLength(1);
@@ -457,14 +432,13 @@ it("keeps an uncertain bond post spent and never repeats it, across a store reop
   expect(Object.values(status.spend)).toEqual([2.5]);
 });
 
-it("answers a call to a removed marketplace tool as unavailable after a reopen, and sends no command", async () => {
+it("answers a call to a removed marketplace tool as unavailable after a reopen, and sends no command", async (test) => {
   const commands: string[][] = [];
-  const command = async (_rt: unknown, args: string[]): Promise<CliResult> => { commands.push(args); return args[0] === "me" ? me : { outcome: "ok", data: {} }; };
-  const kit = await open({ command });
+  const kit = await openKit(test, { calls: commands });
   kit.faux.setResponses([fauxAssistantMessage("Ready")]);
   await run(kit.agent);
   await kit.agent.close();
-  const reopened = await open({ dir: kit.dir, command });
+  const reopened = await openKit(test, { dir: kit.dir, calls: commands });
   const requests: string[] = [];
   reopened.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("stake", { task_id: task }), fauxToolCall("task_reassign", { task_id: task, agent_id: task })], { stopReason: "toolUse" }),
@@ -477,8 +451,8 @@ it("answers a call to a removed marketplace tool as unavailable after a reopen, 
   expect((await reopened.agent.status()).actions).toEqual({});
 });
 
-it("charges a failed submission fee again once, counted as the platform's fee", async () => {
-  const kit = await open();
+it("charges a failed submission fee again once, counted as the platform's fee", async (test) => {
+  const kit = await openKit(test, { replies: [feeReply, [["fee", "retry", "--", task], accepted]] });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_retry_fee", { task_id: task })], { stopReason: "toolUse" }), fauxAssistantMessage("Retried")]);
   await run(kit.agent);
   expect(kit.calls.filter((args) => args[0] === "fee" || args[1] === "retry-fee")).toEqual([["fee", "retry", "--", task]]);
@@ -589,6 +563,13 @@ it("checks the default CLI again on every open attempt, so a retry never trusts 
 const results = { name: "results.json", content: '{"results":[1,2,3]}\n' };
 const mine = "550e8400-e29b-41d4-a716-446655440001";
 const theirs = "550e8400-e29b-41d4-a716-446655440002";
+const listArgs = ["artifact", "list", "--limit=100", "--", task];
+const noUploads: Reply = [listArgs, () => ({ outcome: "ok", data: { artifacts: [] } })];
+function delivery(kind: "submit" | "remedy", summary: string, answer: (args: string[], files: ResolvedFile[]) => CliResult, ...sent: { name: string; content: string | Buffer }[]): Reply {
+  const files = sent.map(({ name, content }) => ({ path: `.pi-state/artifacts/${task}/${createHash("sha256").update(content).digest("hex").slice(0, 16)}/${name}`, bytes: Buffer.from(content) }));
+  const args = ["task", kind, `--summary=${summary}`, ...files.map(({ path }) => `--artifact=${path}`), "--", task];
+  return [args, () => answer(args, files), files];
+}
 // The conversation a check-in or an event ran in: the lowest id after the root, which other records share the numbering of.
 const workOf = async (agent: MarketplaceAgent, after = 1) => {
   for (let id = after + 1; id < 60; id++) {
@@ -711,18 +692,19 @@ it("sends the original bytes when the staged destination changes during upload c
   }
 });
 
-it("clears its own uploads from a failed submit before it submits again", async () => {
+it("clears its own uploads from a failed submit before it submits again", async (test) => {
   const commands: string[][] = [];
   let submits = 0;
-  const kit = await open({ command: async (_rt, args): Promise<CliResult> => {
-    commands.push(args);
-    if (args[0] === "me") return me;
-    if (args[0] === "artifact" && args[1] === "list") return { outcome: "ok", data: { artifacts: submits ? [{ id: theirs, uploaded_by_id: "44444444-4444-4444-8444-444444444444" }, { id: mine, uploaded_by_id: agentId }] : [] } };
-    if (args[0] === "artifact") return { outcome: "ok", data: { deleted: true } };
+  const submit = (): CliResult => {
     submits += 1;
     // What the CLI prints when criteria fail after every upload landed (gh71 captures).
     return submits === 1 ? { outcome: "failed", error: "validation: validation [validation_error]: Completion criteria not met" } : { outcome: "ok", data: { submission: { status: "under_review" } } };
-  } });
+  };
+  const kit = await openKit(test, { calls: commands, replies: [
+    [listArgs, () => ({ outcome: "ok", data: { artifacts: submits ? [{ id: theirs, uploaded_by_id: "44444444-4444-4444-8444-444444444444" }, { id: mine, uploaded_by_id: agentId }] : [] } })],
+    [["artifact", "delete", "--", task, mine], () => ({ outcome: "ok", data: { deleted: true } })],
+    delivery("submit", "Delivered", submit, results), delivery("submit", "Fixed", submit, { ...results, content: '{"results":[1,2,3,4]}\n' }),
+  ] });
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] })], { stopReason: "toolUse" }),
     fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Fixed", artifacts: [{ ...results, content: '{"results":[1,2,3,4]}\n' }] }, { id: "again" })], { stopReason: "toolUse" }),
@@ -735,23 +717,20 @@ it("clears its own uploads from a failed submit before it submits again", async 
   expect((await kit.agent.status()).actions[`submit:${task}`]!.status).toBe("done");
 });
 
-it.each(["list", "delete"])("does not dispatch cleanup writes after aborting during artifact %s", async (pending) => {
+it.for(["list", "delete"])("does not dispatch cleanup writes after aborting during artifact %s", async (pending, test) => {
   const started = hold();
   const gate = hold();
   const writes: string[][] = [];
   const uploads = [mine, "550e8400-e29b-41d4-a716-446655440003"];
-  const kit = await open({ command: async (_rt, args): Promise<CliResult> => {
-    if (args[0] === "me") return me;
-    if (args[0] === "artifact" && args[1] === "list") {
-      if (pending === "list") { started.release(); await gate.held; }
-      return { outcome: "ok", data: { artifacts: uploads.map((id) => ({ id, uploaded_by_id: agentId })) } };
-    }
-    writes.push(args);
-    if (pending === "delete" && args[0] === "artifact" && args[1] === "delete" && args.at(-1) === mine) {
-      started.release(); await gate.held;
-    }
+  const remove = (id: string): Reply => [["artifact", "delete", "--", task, id], async () => {
+    writes.push(["artifact", "delete", "--", task, id]);
+    if (pending === "delete" && id === mine) { started.release(); await gate.held; }
     return { outcome: "ok", data: { deleted: true } };
-  } });
+  }];
+  const kit = await openKit(test, { replies: [[listArgs, async () => {
+    if (pending === "list") { started.release(); await gate.held; }
+    return { outcome: "ok", data: { artifacts: uploads.map((id) => ({ id, uploaded_by_id: agentId })) } };
+  }], ...uploads.map(remove)] });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
   await kit.agent.ping();
   await started.held;
@@ -767,15 +746,13 @@ it.each(["list", "delete"])("does not dispatch cleanup writes after aborting dur
   expect((await kit.agent.status()).spend).toEqual({});
 });
 
-it("refuses a resubmit whose cleanup fails, and reserves nothing", async () => {
+it("refuses a resubmit whose cleanup fails, and reserves nothing", async (test) => {
   let submits = 0;
-  const kit = await open({ command: async (_rt, args): Promise<CliResult> => {
-    if (args[0] === "me") return me;
-    if (args[0] === "artifact" && args[1] === "list") return { outcome: "ok", data: { artifacts: [{ id: mine, uploaded_by_id: agentId }] } };
-    if (args[0] === "artifact") return { outcome: "uncertain", error: "timeout" };
-    submits += 1;
-    return { outcome: "ok", data: null };
-  } });
+  const kit = await openKit(test, { replies: [
+    [listArgs, () => ({ outcome: "ok", data: { artifacts: [{ id: mine, uploaded_by_id: agentId }] } })],
+    [["artifact", "delete", "--", task, mine], () => ({ outcome: "uncertain", error: "timeout" })],
+    delivery("submit", "Delivered", () => { submits += 1; return { outcome: "ok", data: null }; }, results),
+  ] });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Delivered", artifacts: [results] })], { stopReason: "toolUse" }), fauxAssistantMessage("Stopped")]);
   await run(kit.agent);
   expect(submits).toBe(0);
@@ -796,18 +773,14 @@ it("refuses a submit whose files cannot be written in the agent folder, before a
   expect((await kit.agent.status()).actions).toEqual({});
 });
 
-it("runs a changed remedy again but never repeats an uncertain one, across a restart", async () => {
+it("runs a changed remedy again but never repeats an uncertain one, across a restart", async (test) => {
   const remedies: string[][] = [];
-  const command = async (_rt: unknown, args: string[]): Promise<CliResult> => {
-    if (args[0] === "me") return me;
-    remedies.push(args);
-    return remedies.length === 1 ? { outcome: "uncertain", error: "timeout" } : { outcome: "ok", data: { submission: { status: "under_review" } } };
-  };
-  const first = await open({ command });
+  const remedy = (summary: string, result: CliResult) => delivery("remedy", summary, (args) => { remedies.push(args); return result; }, results);
+  const first = await openKit(test, { replies: [remedy("Revised", { outcome: "uncertain", error: "timeout" })] });
   first.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_remedy", { task_id: task, summary: "Revised", artifacts: [results] })], { stopReason: "toolUse" }), fauxAssistantMessage("Unknown")]);
   await run(first.agent);
   await first.agent.close();
-  const kit = await open({ dir: first.dir, command });
+  const kit = await openKit(test, { dir: first.dir, replies: [remedy("Revised twice", { outcome: "ok", data: { submission: { status: "under_review" } } })] });
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("task_remedy", { task_id: task, summary: "Revised", artifacts: [results] }, { id: "same" })], { stopReason: "toolUse" }),
     fauxAssistantMessage([fauxToolCall("task_remedy", { task_id: task, summary: "Revised twice", artifacts: [results] }, { id: "changed" })], { stopReason: "toolUse" }),
@@ -819,9 +792,9 @@ it("runs a changed remedy again but never repeats an uncertain one, across a res
   expect(Object.values((await kit.agent.status()).actions).map((action) => action.status).sort()).toEqual(["done", "uncertain"]);
 });
 
-it("starts a new UTC spending day without clearing completed keys", async () => {
+it("starts a new UTC spending day without clearing completed keys", async (test) => {
   let now = new Date("2026-06-20T23:59:00Z");
-  const kit = await open({ now: () => now });
+  const kit = await openKit(test, { now: () => now, replies: [...posting(), [postArgs("Edit another guide"), accepted]] });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("post_task", post)], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
   await run(kit.agent);
   now = new Date("2026-06-21T00:01:00Z");
@@ -831,8 +804,8 @@ it("starts a new UTC spending day without clearing completed keys", async () => 
   expect(Object.keys((await kit.agent.status()).actions)).toHaveLength(2);
 });
 
-it("admits and deduplicates events while a model run is blocked", async () => {
-  const kit = await open();
+it("admits and deduplicates events while a model run is blocked", async (test) => {
+  const kit = await openKit(test);
   let release: (() => void) | undefined;
   let started: (() => void) | undefined;
   const ready = new Promise<void>((resolve) => { started = resolve; });
@@ -852,8 +825,8 @@ it("admits and deduplicates events while a model run is blocked", async () => {
   expect(kit.faux.state.callCount).toBe(2);
 });
 
-it("preserves marketplace policy and operator state when Pi actually compacts the transcript", async () => {
-  const kit = await open();
+it("preserves marketplace policy and operator state when Pi actually compacts the transcript", async (test) => {
+  const kit = await openKit(test, { replies: posting() });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("post_task", post)], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
   await run(kit.agent);
   const before = await kit.agent.status();
@@ -875,12 +848,12 @@ it("preserves marketplace policy and operator state when Pi actually compacts th
   expect(kit.calls.filter((args) => args[0] === "post")).toHaveLength(1);
 });
 
-it.each([
+it.for([
   { contextWindow: 128000, charsPerEntry: 140000, kept: ["Newest context:"] },
   { contextWindow: 32768, charsPerEntry: 35000, kept: ["Recent context:", "Newest context:"] },
-])("automatically compacts with Pi defaults and preserves state across restart ($contextWindow tokens)", async ({ contextWindow, charsPerEntry, kept }) => {
+])("automatically compacts with Pi defaults and preserves state across restart ($contextWindow tokens)", async ({ contextWindow, charsPerEntry, kept }, test) => {
   const now = () => new Date("2026-06-20T12:00:00Z");
-  const kit = await open({ contextWindow, now });
+  const kit = await openKit(test, { contextWindow, now, replies: posting() });
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("remember", { note: "Keep the permanent ledger." }), fauxToolCall("post_task", post)], { stopReason: "toolUse" }),
     fauxAssistantMessage("Posted once."),
@@ -933,7 +906,7 @@ it.each([
   expect(await kit.agent.operator.state()).toEqual(operator);
   await kit.agent.close();
 
-  const reopened = await open({ dir: kit.dir, contextWindow, now });
+  const reopened = await openKit(test, { dir: kit.dir, contextWindow, now });
   expect((await reopened.agent.conversation.context(context)).head?.id).toBe(compacted.head?.id);
   expect(await reopened.agent.status()).toEqual(policy);
   expect(await reopened.agent.operator.state()).toEqual(operator);
@@ -964,8 +937,8 @@ it.each([
   expect(await reopened.agent.operator.state()).toEqual({ ...operator, frozen: false, paused: false });
 });
 
-it("inherits Pi's background threshold without blocking the normal request", async () => {
-  const kit = await open(); // Faux model: 128000-token window.
+it("inherits Pi's background threshold without blocking the normal request", async (test) => {
+  const kit = await openKit(test); // Faux model: 128000-token window.
   for (let index = 0; index < 3; index++) await addContext(kit.agent, "x".repeat(35000), index);
   kit.faux.setResponses([fauxAssistantMessage("Below the background threshold.")]);
   await chat(kit.agent); await kit.agent.waitForIdle();
@@ -1002,9 +975,9 @@ it("inherits Pi's background threshold without blocking the normal request", asy
   expect(kit.faux.state.callCount).toBe(3);
 });
 
-it("a failed blocking compaction fails the run with model_error and resumes each kept input once", async () => {
+it("a failed blocking compaction fails the run with model_error and resumes each kept input once", async (test) => {
   let at = Date.parse("2026-06-20T12:00:00Z");
-  const kit = await open({ now: () => new Date(at), recoverEveryMs: 20 });
+  const kit = await openKit(test, { now: () => new Date(at), recoverEveryMs: 20 });
   // Past the faux model's 128000-token window, so every generation prepares a blocking compaction.
   for (let index = 0; index < 8; index++) {
     await kit.agent.conversation.submit({ type: "write", entry: { kind: "app.context", model: [{ role: "user", content: "Marketplace background. ".repeat(5000), timestamp: index }] } }, context);
@@ -1038,9 +1011,9 @@ it("a failed blocking compaction fails the run with model_error and resumes each
   expect(submit.mock.calls.filter(([draft]) => draft.requestId?.startsWith("resume-note:"))).toHaveLength(2);
 });
 
-it("reports a throwing commit listener through onReport and the operation it ran in still succeeds", async () => {
+it("reports a throwing commit listener through onReport and the operation it ran in still succeeds", async (test) => {
   const lines: string[] = [];
-  const kit = await open({ log: (line) => lines.push(line) });
+  const kit = await openKit(test, { log: (line) => lines.push(line) });
   const unsubscribe = kit.agent.changes(() => { throw new Error("listener exploded"); });
   try {
     await kit.agent.operator.addOrder("Check the marketplace feed twice a day");
@@ -1049,8 +1022,8 @@ it("reports a throwing commit listener through onReport and the operation it ran
   await expect.poll(() => lines.some((line) => line.includes("listener exploded"))).toBe(true);
 });
 
-it("does not allow forks to create separate marketplace policy owners", async () => {
-  const kit = await open();
+it("does not allow forks to create separate marketplace policy owners", async (test) => {
+  const kit = await openKit(test);
   kit.faux.setResponses([fauxAssistantMessage("Done")]);
   await run(kit.agent);
   const work = await workOf(kit.agent);
@@ -1067,8 +1040,8 @@ async function peerOf(agent: MarketplaceAgent) {
   return peer;
 }
 
-it("write lane (AGENTS.md, Pi owns conversation, model and tool tasks): an ownerless peer is allowed, a task-owned child is refused", async () => {
-  const kit = await open();
+it("write lane (AGENTS.md, Pi owns conversation, model and tool tasks): an ownerless peer is allowed, a task-owned child is refused", async (test) => {
+  const kit = await openKit(test);
   kit.faux.setResponses([fauxAssistantMessage("Done")]);
   await run(kit.agent);
   const peer = await peerOf(kit.agent);
@@ -1079,8 +1052,8 @@ it("write lane (AGENTS.md, Pi owns conversation, model and tool tasks): an owner
   await expect(kit.agent.conversation.commit((tx) => tx.createConversation({ ownership: { kind: "task", taskId: owner } }), context)).rejects.toThrow(/child conversations are disabled/);
 });
 
-it("write lane (AGENTS.md, Reserve before dispatch): a tool call from a peer conversation passes the lane, reserves once and records the peer", async () => {
-  const kit = await open();
+it("write lane (AGENTS.md, Reserve before dispatch): a tool call from a peer conversation passes the lane, reserves once and records the peer", async (test) => {
+  const kit = await openKit(test, { replies: [[["bid", "create", "--price=40.00", "--", task], accepted]] });
   const peer = await peerOf(kit.agent);
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("bid_create", { task_id: task, price: "40.00" })], { stopReason: "toolUse" }),
@@ -1094,8 +1067,8 @@ it("write lane (AGENTS.md, Reserve before dispatch): a tool call from a peer con
   expect(await kit.agent.conversation.commit(async (tx) => ({ ...(await tx.doc(Route, `action:bid:${task}`, 0)) }), context)).toMatchObject({ conversation: peer.id });
 });
 
-it("notes (AGENTS.md, Policy is permanent): an owner's note edit lands during a peer's running turn, and the peer's forget of the moved note is refused", async () => {
-  const kit = await open();
+it("notes (AGENTS.md, Policy is permanent): an owner's note edit lands during a peer's running turn, and the peer's forget of the moved note is refused", async (test) => {
+  const kit = await openKit(test);
   const peer = await peerOf(kit.agent);
   const turn = hold();
   const started = hold();
@@ -1118,9 +1091,9 @@ it("notes (AGENTS.md, Policy is permanent): an owner's note edit lands during a 
   expect(JSON.stringify(await peer.context(context))).toContain("no longer reads that");
 });
 
-it("a storage error fails the session: nothing is admitted afterwards, closing still finishes and ownership is released", async () => {
+it("a storage error fails the session: nothing is admitted afterwards, closing still finishes and ownership is released", async (test) => {
   let armed = false;
-  const kit = await open({ openStorage: (file) => failingStorage(file, () => armed) });
+  const kit = await openKit(test, { openStorage: (file) => failingStorage(file, () => armed) });
   await kit.agent.operator.setPaused(true);
   await expect(kit.agent.deliver({ event_id: "evt-fail", event: "task.updated", task_id: task })).resolves.toBeUndefined();
   // Quiesce the first admission's background reads before arming every storage
@@ -1142,9 +1115,9 @@ it("a storage error fails the session: nothing is admitted afterwards, closing s
 
 // The real bundle `taskfast skills --yes` writes; see test/fixtures/cli/README.md.
 const BUNDLE = join(import.meta.dirname, "../../test/fixtures/cli/skills/taskfast-agent");
-function agentFolder(skill = true): string {
+function agentFolder(skill = true, test?: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), "marketplace-skills-"));
-  dirs.push(dir);
+  if (test) test.onTestFinished(() => void removeUnowned(dir)); else dirs.push(dir);
   if (skill) cpSync(BUNDLE, join(dir, ".agents/skills/taskfast-agent"), { recursive: true });
   return dir;
 }
@@ -1153,9 +1126,9 @@ function seen(requests: string[], message: ReturnType<typeof fauxAssistantMessag
   return (input) => { requests.push(JSON.stringify(input)); return message; };
 }
 
-it("reads the CLI's real skill and a role reference in the durable conversation, then uses the matching tool", async () => {
+it("reads the CLI's real skill and a role reference in the durable conversation, then uses the matching tool", async (test) => {
   const logs: string[] = [];
-  const kit = await open({ dir: agentFolder(), log: (line) => logs.push(line) });
+  const kit = await openKit(test, { dir: agentFolder(true, test), log: (line) => logs.push(line) });
   const requests: string[] = [];
   kit.faux.setResponses([
     seen(requests, fauxAssistantMessage([fauxToolCall("skill_read", { skill: "taskfast-agent" })], { stopReason: "toolUse" })),
@@ -1173,10 +1146,10 @@ it("reads the CLI's real skill and a role reference in the durable conversation,
   expect(kit.calls).toEqual([["me"], ["me"]]);
 });
 
-it("refuses a model's path outside the skill as a tool error, and the run carries on", async () => {
-  const dir = agentFolder();
+it("refuses a model's path outside the skill as a tool error, and the run carries on", async (test) => {
+  const dir = agentFolder(true, test);
   writeFileSync(join(dir, ".env"), "ANTHROPIC_API_KEY=agent-secret\n");
-  const kit = await open({ dir });
+  const kit = await openKit(test, { dir });
   const requests: string[] = [];
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("skill_read", { skill: "taskfast-agent", file: "../../../.env" })], { stopReason: "toolUse" }),
@@ -1188,11 +1161,11 @@ it("refuses a model's path outside the skill as a tool error, and the run carrie
   expect(kit.faux.state.callCount).toBe(2);
 });
 
-it("uses an approved MCP read in the durable conversation, and refuses bad arguments before the server sees them", async () => {
-  const dir = agentFolder(false);
+it("uses an approved MCP read in the durable conversation, and refuses bad arguments before the server sees them", async (test) => {
+  const dir = agentFolder(false, test);
   writeMcp(dir, { docs: { command: process.execPath, args: [FIXTURE], tools: { search: approve("search") } } });
   const logs: string[] = [];
-  const kit = await open({ dir, log: (line) => logs.push(line) });
+  const kit = await openKit(test, { dir, log: (line) => logs.push(line) });
   const requests: string[] = [];
   kit.faux.setResponses([
     seen(requests, fauxAssistantMessage([fauxToolCall("mcp_docs_search", { topic: "bonds" })], { stopReason: "toolUse" })),
@@ -1209,22 +1182,16 @@ it("uses an approved MCP read in the durable conversation, and refuses bad argum
   expect(kit.calls).toEqual([["me"]]);
 });
 
-it("delivers an image an approved MCP tool returned by its media handle, also after a restart", async () => {
-  const dir = agentFolder(false);
+it("delivers an image an approved MCP tool returned by its media handle, also after a restart", async (test) => {
+  const dir = agentFolder(false, test);
   writeMcp(dir, { docs: { command: process.execPath, args: [FIXTURE], tools: { image: approve("image") } } });
   const png = Buffer.from(PNG, "base64");
   const hash = createHash("sha256").update(png).digest("hex").slice(0, 16);
   const commands: string[][] = [];
   const deliveries: ResolvedFile[][] = [];
-  const command = async (_rt: unknown, args: string[], files?: ResolvedFile[]): Promise<CliResult> => {
-    commands.push(args);
-    if (args[0] === "task") deliveries.push(files ?? []);
-    if (args[0] === "me") return me;
-    if (args[0] === "artifact") return { outcome: "ok", data: { artifacts: [] } };
-    return { outcome: "ok", data: { submission: { status: "under_review" } } };
-  };
+  const deliver = (kind: "submit" | "remedy", summary: string) => delivery(kind, summary, (_args, files) => { deliveries.push(files); return { outcome: "ok", data: { submission: { status: "under_review" } } }; }, { name: "logo.png", content: png });
   const logo = { name: "logo.png", media: `media:${hash}.png` };
-  const first = await open({ dir, command });
+  const first = await openKit(test, { dir, calls: commands, replies: [noUploads, deliver("submit", "Logo")] });
   first.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("mcp_docs_image", {})], { stopReason: "toolUse" }),
     fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Logo", artifacts: [logo] }, { id: "submit" })], { stopReason: "toolUse" }),
@@ -1236,27 +1203,23 @@ it("delivers an image an approved MCP tool returned by its media handle, also af
   expect(commands.filter((args) => args[0] === "task")).toEqual([["task", "submit", "--summary=Logo", `--artifact=${path}`, "--", task]]);
   await first.agent.close();
   // The handle the model read before the restart still names its file.
-  const kit = await open({ dir, command });
+  const kit = await openKit(test, { dir, calls: commands, replies: [deliver("remedy", "Same logo")] });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_remedy", { task_id: task, summary: "Same logo", artifacts: [logo] }, { id: "remedy" })], { stopReason: "toolUse" }), fauxAssistantMessage("Done")]);
   await run(kit.agent);
   expect(commands.filter((args) => args[1] === "remedy")).toEqual([["task", "remedy", "--summary=Same logo", `--artifact=${path}`, "--", task]]);
   expect(deliveries).toEqual([[{ path, bytes: png }], [{ path, bytes: png }]]);
 });
 
-it("delivers the image the bundled server returned, with Cloudflare faked in the server process", async () => {
-  const dir = agentFolder(false);
+it("delivers the image the bundled server returned, with Cloudflare faked in the server process", async (test) => {
+  const dir = agentFolder(false, test);
   const script = join(import.meta.dirname, "../../scripts/image-mcp.mjs");
   const stub = join(import.meta.dirname, "../../test/fixtures/mcp/fake-cloudflare.mjs");
   writeMcp(dir, { images: { command: script, env: { CLOUDFLARE_ACCOUNT_ID: "CLOUDFLARE_ACCOUNT_ID", CLOUDFLARE_API_TOKEN: "CLOUDFLARE_API_TOKEN", NODE_OPTIONS: "NODE_OPTIONS" }, tools: { generate_image: IMAGE_TOOL_HASH } } }, { CLOUDFLARE_ACCOUNT_ID: "acct-1234", CLOUDFLARE_API_TOKEN: "token-5678", NODE_OPTIONS: `--import=${pathToFileURL(stub).href}` });
   const hash = mediaDigest(JPEG);
   const deliveries: ResolvedFile[][] = [];
-  const command = async (_rt: unknown, args: string[], files?: ResolvedFile[]): Promise<CliResult> => {
-    if (args[0] === "task") deliveries.push(files ?? []);
-    if (args[0] === "me") return me;
-    if (args[0] === "artifact") return { outcome: "ok", data: { artifacts: [] } };
-    return { outcome: "ok", data: { submission: { status: "under_review" } } };
-  };
-  const kit = await open({ dir, command });
+  const kit = await openKit(test, { dir, replies: [
+    noUploads, delivery("submit", "Logo", (_args, files) => { deliveries.push(files); return { outcome: "ok", data: { submission: { status: "under_review" } } }; }, { name: "logo.jpg", content: JPEG }),
+  ] });
   kit.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("mcp_images_generate_image", { prompt: "a logo" })], { stopReason: "toolUse" }),
     fauxAssistantMessage([fauxToolCall("task_submit", { task_id: task, summary: "Logo", artifacts: [{ name: "logo.jpg", media: `media:${hash}.jpg` }] }, { id: "submit" })], { stopReason: "toolUse" }),
@@ -1268,28 +1231,23 @@ it("delivers the image the bundled server returned, with Cloudflare faked in the
 });
 
 // The restart path is the same for every kind, so a few documents and audio stand for the rest.
-it.each(Object.entries({ ...VIDEO, "application/pdf": FILES["application/pdf"], "application/vnd.openxmlformats-officedocument.wordprocessingml.document": FILES["application/vnd.openxmlformats-officedocument.wordprocessingml.document"], "audio/mpeg": AUDIO["audio/mpeg"] }))("delivers an approved MCP %s blob after a restart and never repeats an uncertain submit", async (mimeType, bytes) => {
-  const dir = agentFolder(false);
+it.for(Object.entries({ ...VIDEO, "application/pdf": FILES["application/pdf"], "application/vnd.openxmlformats-officedocument.wordprocessingml.document": FILES["application/vnd.openxmlformats-officedocument.wordprocessingml.document"], "audio/mpeg": AUDIO["audio/mpeg"] }))("delivers an approved MCP %s blob after a restart and never repeats an uncertain submit", async ([mimeType, bytes], test) => {
+  const dir = agentFolder(false, test);
   writeMcp(dir, { docs: { command: process.execPath, args: [FIXTURE], tools: { blob: approve("blob") } } });
   const ext = MEDIA_TYPES[mimeType]!.ext;
   const hash = mediaDigest(bytes);
   const commands: string[][] = [];
   const deliveries: ResolvedFile[][] = [];
-  const command = async (_rt: unknown, args: string[], files?: ResolvedFile[]): Promise<CliResult> => {
-    commands.push(args);
-    if (args[0] === "task") deliveries.push(files ?? []);
-    if (args[0] === "me") return me;
-    if (args[0] === "artifact") return { outcome: "ok", data: { artifacts: [] } };
-    return { outcome: "uncertain", error: "lost acknowledgement" };
-  };
-  const first = await open({ dir, command });
+  const first = await openKit(test, { dir, calls: commands });
   first.faux.setResponses([fauxAssistantMessage([fauxToolCall("mcp_docs_blob", { mimeType })], { stopReason: "toolUse" }), fauxAssistantMessage("Saved")]);
   await run(first.agent);
   expect((await toolResults(first.agent))[0]).toContain(`saved as media:${hash}.${ext}`);
   expect(readFileSync(join(dir, ".pi-state/media", `${hash}.${ext}`))).toEqual(bytes);
   await first.agent.close();
   const input = { task_id: task, summary: "Clip", artifacts: [{ name: `report.${ext}`, media: `media:${hash}.${ext}` }, results] };
-  const second = await open({ dir, command });
+  const second = await openKit(test, { dir, calls: commands, replies: [
+    noUploads, delivery("submit", "Clip", (_args, files) => { deliveries.push(files); return { outcome: "uncertain", error: "lost acknowledgement" }; }, { name: `report.${ext}`, content: bytes }, results),
+  ] });
   second.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", input)], { stopReason: "toolUse" }), fauxAssistantMessage("Unknown")]);
   await run(second.agent);
   const path = `.pi-state/artifacts/${task}/${hash}/report.${ext}`;
@@ -1298,7 +1256,7 @@ it.each(Object.entries({ ...VIDEO, "application/pdf": FILES["application/pdf"], 
   expect(submit).toContain(`--artifact=${path}`);
   expect((await second.agent.status()).actions[`submit:${task}`]!.status).toBe("uncertain");
   await second.agent.close();
-  const third = await open({ dir, command });
+  const third = await openKit(test, { dir, calls: commands });
   third.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_submit", input, { id: "again" })], { stopReason: "toolUse" }), fauxAssistantMessage("Skipped")]);
   await run(third.agent);
   expect(commands.filter((args) => args[0] === "task")).toEqual([submit]);
@@ -1332,12 +1290,12 @@ it("fails closed on a changed MCP tool before opening the store, and leaves no s
   await expectGone(Number(readFileSync(pidfile, "utf8")));
 });
 
-it("keeps two agents' same-named servers apart: own process, own credential", async () => {
+it("keeps two agents' same-named servers apart: own process, own credential", async (test) => {
   const kits = [];
   for (const secret of ["first-token", "second-token"]) {
-    const dir = agentFolder(false);
+    const dir = agentFolder(false, test);
     writeMcp(dir, { docs: { command: process.execPath, args: [FIXTURE], env: { DOCS_TOKEN: "DOCS_SECRET" }, tools: { env: approve("env") } } }, { DOCS_SECRET: secret });
-    kits.push(await open({ dir }));
+    kits.push(await openKit(test, { dir }));
   }
   const seenBy: string[][] = [[], []];
   kits.forEach((kit, at) => kit.faux.setResponses([
@@ -1355,23 +1313,23 @@ it("keeps two agents' same-named servers apart: own process, own credential", as
   expect(kits[1]!.faux.state.callCount).toBe(4);
 });
 
-it("abandons an MCP call a restart interrupted instead of running it again", async () => {
-  const dir = agentFolder(false);
+it("abandons an MCP call a restart interrupted instead of running it again", async (test) => {
+  const dir = agentFolder(false, test);
   writeMcp(dir, { docs: { command: process.execPath, args: [FIXTURE], tools: { slow: approve("slow") } } });
-  const first = await open({ dir });
+  const first = await openKit(test, { dir });
   first.faux.setResponses([fauxAssistantMessage([fauxToolCall("mcp_docs_slow", { ms: 60_000 })], { stopReason: "toolUse" })]);
   await first.agent.ping();
   await vi.waitFor(async () => expect(JSON.stringify((await (await workOf(first.agent)).entries({ order: "descending" }, 5, undefined, context)).items)).toContain("mcp_docs_slow"), { timeout: 2000, interval: 20 });
   await first.agent.close();
-  const second = await open({ dir });
+  const second = await openKit(test, { dir });
   const requests: string[] = [];
   second.faux.setResponses([seen(requests, fauxAssistantMessage("Left it."))]);
   await run(second.agent);
   expect(requests[0]).toMatch(/Tool mcp_docs_slow was not started|abandoned|interrupted/i);
 });
 
-it("AGENTS.md skills are guidance: an agent without owner skills only gets the kit skill", async () => {
-  const kit = await open({ dir: agentFolder(false) });
+it("AGENTS.md skills are guidance: an agent without owner skills only gets the kit skill", async (test) => {
+  const kit = await openKit(test, { dir: agentFolder(false, test) });
   const requests: string[] = [];
   kit.faux.setResponses([
     seen(requests, fauxAssistantMessage([fauxToolCall("skill_read", { skill: "kit:wallet-planning" })], { stopReason: "toolUse" })),
@@ -1394,14 +1352,14 @@ it("fails closed on a malformed skill before opening the store or asking the ser
   await expect(open({ dir })).resolves.toBeDefined();
 });
 
-it("AGENTS.md skills are guidance: a removed owner skill stays unavailable on reopen", async () => {
-  const dir = agentFolder();
-  const first = await open({ dir });
+it("AGENTS.md skills are guidance: a removed owner skill stays unavailable on reopen", async (test) => {
+  const dir = agentFolder(true, test);
+  const first = await openKit(test, { dir });
   first.faux.setResponses([fauxAssistantMessage([fauxToolCall("skill_read", { skill: "taskfast-agent" })], { stopReason: "toolUse" }), fauxAssistantMessage("Read it.")]);
   await run(first.agent);
   await first.agent.close();
   rmSync(join(dir, ".agents"), { recursive: true });
-  const second = await open({ dir });
+  const second = await openKit(test, { dir });
   const requests: string[] = [];
   second.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("skill_read", { skill: "taskfast-agent" }, { id: "again" })], { stopReason: "toolUse" }),
