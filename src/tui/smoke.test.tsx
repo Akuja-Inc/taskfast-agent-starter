@@ -3011,7 +3011,8 @@ test("at 80x24 two held warnings leave the timeline and the reply box on screen,
   const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
   const [first, second] = [["aaaa1111-1111-4111-8111-111111111111", `0x${"ab".repeat(32)}`], ["bbbb2222-2222-4222-8222-222222222222", `0x${"cd".repeat(32)}`]] as const;
   const needs = { kind: "uncertain" as const, text: `${heldRefund(...first)}\n${heldRefund(...second)}`, at: new Date().toISOString() };
-  const view: ConsoleView = { ...base, selected: { ...base.selected!, state: "needs-you", needs }, timeline: [{ id: "held", kind: "operator", at: Date.now(), text: "Get both deposits back.", replies: [{ text: "Latest reply stays visible.", calls: [], tasks: [] }] }] };
+  const attention: ConsoleView["attention"] = [first, second].map(([task]) => ({ kind: "uncertain", id: `refund:${task}:1`, at: new Date().toISOString(), amount: 0, conversation: 1 }));
+  const view: ConsoleView = { ...base, attention, selected: { ...base.selected!, state: "needs-you", needs }, timeline: [{ id: "held", kind: "operator", at: Date.now(), text: "Get both deposits back.", replies: [{ text: "Latest reply stays visible.", calls: [], tasks: [] }] }] };
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     const path = new URL(req.url).pathname;
     if (req.method !== "GET") return new Response(null, { status: 204 });
@@ -3047,5 +3048,9 @@ test("at 80x24 two held warnings leave the timeline and the reply box on screen,
     await until((frame) => shows(frame, "End of bbbb.") && onScreen(frame));
     keys.pressKey("g");
     await until((frame) => shows(frame, "This call may have sent a transaction") && onScreen(frame));
+    // The alerts the narrow screen folds away take rows too: the warning gives some up and is still read whole.
+    keys.pressKey("a");
+    await until((frame) => frame.includes("Needs attention") && onScreen(frame) && frame.split("\n").some((line) => line.startsWith("│") && line.includes("Latest reply stays visible.")));
+    await read("j", "End of bbbb.");
   } finally { setup.renderer.destroy(); server.stop(true); }
 }, 30_000);

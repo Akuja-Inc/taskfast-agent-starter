@@ -9,7 +9,7 @@ import { chips, clean, listing, projection, screen, stops, taskLink, visibleIds,
 export interface Ui {
   tab: "timeline" | "settings";
   agent: number;
-  panel: "list" | "timeline" | "attention" | "queue" | "orders" | "fields";
+  panel: "list" | "timeline" | "note" | "attention" | "queue" | "orders" | "fields";
   // Never fall back to an index when a selected message leaves during a refresh.
   queuedRequestId?: string;
   // Selected timeline item (a reply, or a turn without one) and alert.
@@ -60,6 +60,8 @@ export type Effect =
   | { kind: "answer"; id: number; text: string; revision: number }
   | { kind: "startup"; intent: StartupAction }
   | { kind: "retry" }
+  // Scrolls what waits on the operator, when it is taller than its place: a page up or down, or an end.
+  | { kind: "note"; by: number }
   | { kind: "quit" };
 export type OrderRow = { index: number; expect: string; revision: number };
 export const initialUi = (agent = 0): Ui => ({ agent, tab: "timeline", panel: "timeline", reply: 0, alert: 0, open: [], raw: [], help: false, sidebar: false, listOpen: false, alerts: false, q: "", state: "", folds: { today: false, earlier: false }, order: { index: 0, revision: -1 }, field: 0, messageText: "", newText: "" });
@@ -111,11 +113,12 @@ const PANELS: Ui["panel"][] = ["timeline", "attention", "queue"];
 // The offered answer a digit picks on the answer line: only while the line is empty and an option has that number; any other digit is typed text.
 export const answerPick = (ui: Ui, key: string): string | undefined => (ui.editing === "answer" && ui.answer && /^[1-9]$/.test(key) && !ui.answer.text ? ui.answer.options[Number(key) - 1] : undefined);
 // What `press` also needs to know: whether the terminal is narrow, and the list pages the app has loaded.
-export type Context = { narrow?: boolean; pages?: Pages; now?: Date };
+// `noteMore`: what waits on the operator is taller than its place, so Tab reaches it.
+export type Context = { narrow?: boolean; pages?: Pages; now?: Date; noteMore?: boolean };
 // The stop key of the first row drawn for a conversation.
 const stopOf = (items: ListItem[], id: number | undefined) => items.flatMap((item) => (item.kind === "row" && item.id === id ? [item.key] : []))[0];
 // A conversation's own state starts over: its replies, raw events and queued selection belong to the one left.
-const fresh = (ui: Ui, id: number, items: ListItem[]): Ui => ({ ...ui, conversation: id, cursor: stopOf(items, id) ?? ui.cursor, reply: 0, open: [], raw: [], queuedRequestId: undefined, editing: undefined, panel: ui.panel === "queue" ? "timeline" : ui.panel });
+const fresh = (ui: Ui, id: number, items: ListItem[]): Ui => ({ ...ui, conversation: id, cursor: stopOf(items, id) ?? ui.cursor, reply: 0, open: [], raw: [], queuedRequestId: undefined, editing: undefined, panel: ui.panel === "queue" || ui.panel === "note" ? "timeline" : ui.panel });
 
 export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents: number, lifecycle?: AgentRosterEntry, busy = false, ctx: Context = {}): { ui: Ui; effect?: Effect } {
   if (!view) {
@@ -190,6 +193,7 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
     : ui.panel === "list" ? moveList(by)
     : ui.panel === "queue" ? moveQueue(by)
     : ui.panel === "attention" ? { ...ui, alert: clamp(ui.alert + by, drawn.attention.length) } : { ...ui, reply: clamp(ui.reply + by, items.length) });
+  const step = (by: number): { ui: Ui; effect?: Effect } => (ui.tab === "timeline" && ui.panel === "note" && ctx.noteMore ? { ui, effect: { kind: "note", by } } : { ui: move(by) });
   switch (key) {
     case "q": return { ui, effect: { kind: "quit" } };
     case "?": return { ui: { ...ui, help: true } };
@@ -201,13 +205,14 @@ export function press(ui: Ui, key: string, view: ConsoleView | undefined, agents
     }
     case "tab": {
       if (ui.tab === "settings") return { ui: ui.panel === "orders" ? { ...ui, panel: "fields" } : { ...ui, panel: "orders", order: { ...ui.order, revision: view.operator.orderRevision } } };
-      const panel = PANELS[(PANELS.indexOf(ui.panel) + 1) % PANELS.length];
+      const order: Ui["panel"][] = ctx.noteMore ? ["timeline", "note", "attention", "queue"] : PANELS;
+      const panel = order[(order.indexOf(ui.panel) + 1) % order.length];
       return { ui: { ...ui, panel, ...(panel === "queue" ? { sidebar: true, queuedRequestId: ui.queuedRequestId ?? queue[0]?.requestId } : {}) } };
     }
-    case "j": case "down": return { ui: move(1) };
-    case "k": case "up": return { ui: move(-1) };
-    case "g": return { ui: move(-Infinity) };
-    case "G": return { ui: move(Infinity) };
+    case "j": case "down": return step(1);
+    case "k": case "up": return step(-1);
+    case "g": return step(-Infinity);
+    case "G": return step(Infinity);
     case "p": return { ui, effect: call("POST", "paused", { value: !view.operator.paused }) };
     case "f": return view.operator.frozen ? { ui, effect: call("POST", "frozen", { value: false }) } : { ui: { ...ui, confirm: { kind: "freeze" } } };
     // No conversation on screen (one the host did not list, or still loading): a draft here would follow the operator to another one.

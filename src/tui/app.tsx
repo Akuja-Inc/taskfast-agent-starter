@@ -3,7 +3,7 @@
 import type { KeyEvent } from "@opentui/core";
 import type { ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard, useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid";
-import { createEffect, createMemo, createSignal, For, Index, Match, onCleanup, Show, Switch, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Index, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
 import type { ConsoleView } from "../console.js";
 import type { ListPage } from "../core/conversations.js";
 import { consoleDrafts, type DraftOutcome } from "../console-drafts.js";
@@ -25,8 +25,8 @@ const SELECTED = "#1f2937";
 const CODE = { fg: "#e9e7dc", bg: "#2a2d31" };
 const LABEL: Record<Field, string> = { temperament: "Temperament", perJobUsd: "Per job limit ($)", dailyUsd: "Daily limit ($)", competence: "Competence", diligence: "Diligence", priceSensitivity: "Price sensitivity" };
 export const HELP: [string, string][] = [
-  ["1 / 2", "Timeline / Settings"], ["j / k", "next / previous reply, alert, queued message, order or field"], ["g / G", "top / bottom"],
-  ["tab", "next panel (Timeline / alerts / queued messages; opens narrow sidebar)"], ["< / >", "previous / next agent"], ["enter", "show tool calls (Settings: edit the field or order)"],
+  ["1 / 2", "Timeline / Settings"], ["j / k", "next / previous reply, alert, queued message, order or field; scroll a long warning"], ["g / G", "top / bottom"],
+  ["tab", "next panel (Timeline / a long warning / alerts / queued messages; opens narrow sidebar)"], ["< / >", "previous / next agent"], ["enter", "show tool calls (Settings: edit the field or order)"],
   ["r", "raw event"], ["o", "open the task"], ["m", "write a message: Enter follow-up / Ctrl+S steer after this tool round"], ["s", "steer the selected queued follow-up (Tab to focus the queue)"], ["w", "withdraw the selected queued follow-up or steer"], ["p", "pause / resume"],
   ["f", "freeze spending (asks y/n) / unfreeze"], ["c", "mark the alert checked"], ["R", "ready: run an abandoned event again; stopped: retry startup"], ["x", "starting: cancel startup (not a running agent)"],
   ["a", "show alerts (Settings: add a standing order)"], ["d", "Settings: delete the standing order"], ["e", "Settings: use the kept order edit on the selected order"],
@@ -281,6 +281,8 @@ export function App(p: AppProps) {
 
   async function run(effect: Effect) {
     if (effect.kind === "notice") return setNotice(effect.text);
+    // One line of the page before stays, so nothing falls between two pages.
+    if (effect.kind === "note") return noteScroll && (Number.isFinite(effect.by) ? noteScroll.scrollBy(effect.by * Math.max(1, noteScroll.viewport.height - 1)) : noteScroll.scrollTo(effect.by < 0 ? 0 : noteScroll.scrollHeight));
     if (effect.kind === "draft" || effect.kind === "carry") return;
     if (effect.kind === "message") return sendMessage(effect.text, effect.mode);
     if (effect.kind === "create") return createChat(effect.text);
@@ -547,11 +549,11 @@ export function App(p: AppProps) {
         // Global listeners run before focused renderables. Consume the shortcut so
         // OpenTUI neither swallows Ctrl+S nor inserts its control byte into the draft.
         event.preventDefault();
-        const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy(), { narrow: narrow(), pages: pages() });
+        const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy(), { narrow: narrow(), pages: pages(), noteMore: noteMore() });
         if (next.effect) void run(next.effect);
       } else if ((ui().editing === "new" || ui().editing === "search" || ui().editing === "answer") && view() && (key === "enter" || key === "escape" || answerPick(ui(), key) !== undefined)) {
         event.preventDefault();
-        const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy(), { narrow: narrow(), pages: pages() });
+        const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy(), { narrow: narrow(), pages: pages(), noteMore: noteMore() });
         setUi(next.ui);
         if (next.effect) void run(next.effect);
       } else if (key === "ctrl+r" && ui().editing === "order") {
@@ -568,7 +570,7 @@ export function App(p: AppProps) {
       return;
     }
     if (key === "escape" && ui().tab === "settings" && !ui().confirm && !ui().help && kept()) { writes.cancel(kept()!.id); touch(); return; }
-    const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy(), { narrow: narrow(), pages: pages() });
+    const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy(), { narrow: narrow(), pages: pages(), noteMore: noteMore() });
     if (next.effect?.kind === "draft" && !openDraft(next.effect.row)) return;
     if (next.effect?.kind === "carry") {
       event.preventDefault();
@@ -595,6 +597,14 @@ export function App(p: AppProps) {
   const selected = () => items()[Math.max(0, Math.min(ui().reply, items().length - 1))];
   let scroll: ScrollBoxRenderable | undefined;
   let sidebarScroll: ScrollBoxRenderable | undefined;
+  // What waits on the operator takes at most a third of the screen and scrolls, so the timeline and the reply box
+  // stay. Only the drawn layout knows whether some of it is below the fold.
+  let noteScroll: ScrollBoxRenderable | undefined;
+  const [noteMore, setNoteMore] = createSignal(false);
+  const measureNote = () => { setNoteMore(Boolean(head().note && noteScroll && noteScroll.scrollHeight > noteScroll.viewport.height)); };
+  renderer.addPostProcessFn(measureNote);
+  onCleanup(() => renderer.removePostProcessFn(measureNote));
+  createEffect(on(() => view()?.selected?.id, () => noteScroll?.scrollTo(0)));
   let settingsScroll: ScrollBoxRenderable | undefined;
   createEffect(() => { const key = selected(); if (key && scroll) scroll.scrollChildIntoView(key); });
   createEffect(() => {
@@ -752,7 +762,11 @@ export function App(p: AppProps) {
                   </Show>
                   <box flexDirection="column" flexGrow={1} border borderColor={ui().panel === "timeline" ? ACCENT : MUTED} title={` ${head().title} `}>
                     <Show when={head().facts.length || head().note}>
-                      <box flexShrink={0} flexDirection="column" paddingX={1}><For each={head().facts}>{(line) => <text wrapMode="none" truncate fg={MUTED}>{line}</text>}</For><Show when={head().note}><text fg={WARN}>{head().note}</text></Show></box>
+                      <box flexShrink={0} flexDirection="column" paddingX={1}><For each={head().facts}>{(line) => <text wrapMode="none" truncate fg={MUTED}>{line}</text>}</For></box>
+                    </Show>
+                    <Show when={head().note}>
+                      <scrollbox ref={(box: ScrollBoxRenderable) => { noteScroll = box; }} flexShrink={0} maxHeight={Math.max(3, Math.floor(dims().height / (narrow() && ui().alerts && s().attention.length ? 8 : 4)))} paddingX={1}><text fg={WARN}>{head().note}</text></scrollbox>
+                      <Show when={noteMore()}><text flexShrink={0} paddingX={1} wrapMode="none" truncate fg={ui().panel === "note" ? ACCENT : MUTED}>{ui().panel === "note" ? "▶ j/k scroll · g/G ends · Tab leaves" : "▼ more · Tab, then j/k"}</text></Show>
                     </Show>
                   <scrollbox ref={(box: ScrollBoxRenderable) => { scroll = box; }} flexGrow={1} stickyScroll stickyStart="bottom">
                     <For each={s().turns}>{(turn) => (

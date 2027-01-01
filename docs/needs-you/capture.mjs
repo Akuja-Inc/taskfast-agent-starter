@@ -1,13 +1,15 @@
 // Captures the "Needs you" note of a held refund after the operator answers a question: the console at 1440 and
 // 390 px, and the terminal UI in tmux. A real agent on a temporary store, a scripted model, a fake CLI, made-up data.
-// Usage: PLAYWRIGHT=<playwright/index.mjs> node capture.mjs <built checkout> <before|after> <output dir>
+// Usage: PLAYWRIGHT=<playwright/index.mjs> node capture.mjs <built checkout> <before|after> <output dir> [two-held]
+// `two-held` holds two refunds and captures only the terminal, at 80x24: as it opens, then after Tab and G.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [checkout, label, out] = process.argv.slice(2).map((arg, n) => (n === 1 ? arg : resolve(arg)));
+const [checkout, label, out] = process.argv.slice(2, 5).map((arg, n) => (n === 1 ? arg : resolve(arg)));
+const two = process.argv[5] === "two-held";
 const load = (path) => import(pathToFileURL(join(checkout, path)).href);
 const { openMarketplaceAgent } = await load("dist/src/core/agent.js");
 const { parseAgentSpec } = await load("dist/src/core/spec.js");
@@ -42,19 +44,20 @@ const tmux = (...args) => execFileSync("tmux", ["-L", socket, "-f", "/dev/null",
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 let browser;
 try {
+  const first = two ? fauxToolCall("escrow_refund", { task_id: "22222222-2222-4222-8222-222222222222", attempt: 1 }) : fauxToolCall("ask_operator", { question: "The edit job is cancelled. Take the deposit back now?", options: "Yes | Wait" });
   faux.setResponses([
-    fauxAssistantMessage([fauxToolCall("ask_operator", { question: "The edit job is cancelled. Take the deposit back now?", options: "Yes | Wait" }), fauxToolCall("escrow_refund", { task_id: task, attempt: 1 })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([first, fauxToolCall("escrow_refund", { task_id: task, attempt: 1 })], { stopReason: "toolUse" }),
     fauxAssistantMessage("I asked you, and I started the refund."),
     fauxAssistantMessage("Thanks. I will check the refund later."),
   ]);
   const { id } = await agent.conversations.create({ requestId: "refund", text: "Get the deposit of the cancelled edit job back.", title: "Refund the cancelled edit job" });
   await agent.waitForIdle();
-  await agent.conversations.answer(id, { requestId: "answer", text: "Yes" });
+  if (!two) await agent.conversations.answer(id, { requestId: "answer", text: "Yes" });
   await agent.waitForIdle();
 
   mkdirSync(out, { recursive: true });
   browser = await firefox.launch();
-  for (const [device, width, height] of [["desktop", 1440, 1000], ["phone", 390, 844]]) {
+  for (const [device, width, height] of two ? [] : [["desktop", 1440, 1000], ["phone", 390, 844]]) {
     const page = await browser.newPage({ viewport: { width, height } });
     await page.goto(origin + "/agents/demo?c=" + id + "#token=" + token);
     await page.waitForFunction(() => document.body.innerText.includes("uncertain and never retried") || document.body.innerText.includes("This call may have sent"));
@@ -66,13 +69,24 @@ try {
     await page.close();
   }
 
-  tmux("new-session", "-d", "-s", "tui", "-x", "140", "-y", "36", "-c", checkout, "-e", "COLORTERM=truecolor", "node scripts/tui.mjs '" + origin + "/#token=" + token + "'");
+  const size = two ? ["80", "24"] : ["140", "36"];
+  tmux("new-session", "-d", "-s", "tui", "-x", size[0], "-y", size[1], "-c", checkout, "-e", "COLORTERM=truecolor", "node scripts/tui.mjs '" + origin + "/#token=" + token + "'");
   let shown = "";
   for (let n = 0; n < 120 && !/uncertain and never|This call may/.test(shown); n++) { await sleep(500); shown = tmux("capture-pane", "-p", "-t", "tui"); }
   await sleep(1500);
   const page = await browser.newPage({ viewport: { width: 1200, height: 700 } });
-  await page.setContent(html(tmux("capture-pane", "-e", "-p", "-t", "tui")));
-  await page.locator("pre").screenshot({ path: join(out, "tui-" + label + ".png") });
+  const shoot = async (name) => {
+    await page.setContent(html(tmux("capture-pane", "-e", "-p", "-t", "tui")));
+    await page.locator("pre").screenshot({ path: join(out, name) });
+  };
+  await shoot((two ? "tui-80x24-" : "tui-") + label + ".png");
+  if (two) {
+    tmux("send-keys", "-t", "tui", "Tab");
+    await sleep(500);
+    tmux("send-keys", "-t", "tui", "G");
+    await sleep(1500);
+    await shoot("tui-80x24-end-" + label + ".png");
+  }
   console.log(label, (await agent.conversations.list()).find((row) => row.id === id).needs.text);
 } finally {
   try { tmux("kill-server"); } catch { /* it never started */ }
