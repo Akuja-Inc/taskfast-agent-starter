@@ -18,6 +18,10 @@ import type { Limits, MarketEvent } from "./types.js";
 // first input a new conversation has not received yet. Session-scoped, so reset and
 // compaction keep it, and bounded by open work: a finished conversation moves to `Done`.
 export const EARLIER = "Earlier conversation";
+// A conversation the list does not name or the store does not hold. The console answers it by name, not by these words.
+export class NoConversation extends Error {
+  constructor(id: ConversationId) { super(`no conversation ${String(id)}`); }
+}
 const TITLE_MAX = 120;
 export const FIRST_MAX = 20_000;
 
