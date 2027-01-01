@@ -1,23 +1,13 @@
 import { defineDoc, defineDocFamily, type ConversationId, type Tx } from "@earendil-works/pi-durable";
-import type { Reverted } from "./refund.js";
 
 // The conversation list document and its row types, apart from conversations.ts so the run cap can read it.
 export type ConversationKind = "operator" | "job" | "event" | "background";
 export type JobStart = { taskId: string; side: "work" | "hire"; state: string; title?: string; line: string };
 // What kind of work waits for a model run; the waiting line serves operator work first (run-cap.ts).
 export type RunClass = ConversationKind;
-// What was true of a held key when it was held, beyond what the ledger keeps: enough to write its line again.
-export type HeldFact = {
-  tool?: string;
-  task?: string;
-  chainId?: number;
-  preview?: boolean;
-  refund?: { tool: "task_cancel" | "escrow_refund"; task: string; cancelled?: boolean; reverted?: Reverted };
-  event?: { name: string; runs: number };
-};
-// `keys` are the `operator.checked` keys the note stands for (a ledger action key, or `event:<id>`), and `held` has
-// one fact for each. A note saved before facts were kept has keys and no `held`. Only needs-you.ts writes a note.
-export type Needs = { kind: "question" | "refused" | "uncertain" | "abandoned"; text: string; options?: string[]; at: string; keys?: string[]; held?: Record<string, HeldFact> };
+// `keys` are the `operator.checked` keys the note stands for (a ledger action key, or `event:<id>`): checking the
+// row marks them all checked, and checking one of them from the agent-level list clears the row.
+export type Needs = { kind: "question" | "refused" | "uncertain" | "abandoned"; text: string; options?: string[]; at: string; keys?: string[] };
 export type ConversationRow = {
   kind: ConversationKind;
   title: string;
@@ -70,6 +60,38 @@ export const Retention = defineDoc<{ through: string; ranOn: string; keep: numbe
   kind: "taskfast.retention", version: 1, scope: "session", checkpointWhen: () => false,
   initial: () => ({ through: "", ranOn: "", keep: 0 }),
 });
+
+// Records what waits on the operator, in the caller's commit. A conversation the list does not name
+// has nobody to show it to, so nothing is written and the caller hears false.
+export async function setNeeds(tx: Tx, conversation: ConversationId, needs: Needs): Promise<boolean> {
+  const index = await tx.doc(Conversations);
+  const row = index.open[String(conversation)];
+  if (!row) return false;
+  // A note it replaces keeps its keys, so checking the row still checks what the earlier note stood for.
+  const keys = [...new Set([...(row.needs?.keys ?? []), ...(needs.keys ?? [])])];
+  // One slot: an unanswered question stays until the operator answers it, so a later note or question never replaces it.
+  // The later note's keys wait on the question, and the answer puts them back as an uncertain note.
+  if (row.needs?.kind === "question") {
+    if (keys.length > (row.needs.keys?.length ?? 0)) { row.needs.keys = keys; index.revision++; }
+    return true;
+  }
+  row.needs = { ...needs, ...(keys.length ? { keys } : {}) };
+  row.activityAt = needs.at;
+  index.revision++;
+  return true;
+}
+
+// Removes a key that no longer waits on anyone. An uncertain note with no other key goes with it; a question stays.
+export async function resolveNeed(tx: Tx, conversation: ConversationId, key: string): Promise<void> {
+  const index = await tx.doc(Conversations);
+  const row = index.open[String(conversation)];
+  if (!row?.needs?.keys?.includes(key)) return;
+  const keys = row.needs.keys.filter((other) => other !== key);
+  if (keys.length) row.needs.keys = keys;
+  else if (row.needs.kind === "uncertain") delete row.needs;
+  else delete row.needs.keys;
+  index.revision++;
+}
 
 export async function stampBackground(tx: Tx, conversation: ConversationId, at: string): Promise<void> {
   const index = await tx.doc(Conversations);

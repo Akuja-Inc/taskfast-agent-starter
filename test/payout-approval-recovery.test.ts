@@ -233,8 +233,7 @@ it("AGENTS.md payout failure keeps its correction in the timeline", async () => 
     expect.objectContaining({ id: expect.stringMatching(/^payout-approval:/), amount: 0 }),
     expect.objectContaining({ id: `approve:${T}`, amount: 0 }),
   ]);
-  const approveLine = "task_approve: the command may have reached the server. Counted, never retried.";
-  expect(restored.selected?.needs).toMatchObject({ kind: "uncertain", text: `${NAME}: ${uncertain}\n${approveLine}` });
+  expect(restored.selected?.needs).toMatchObject({ kind: "uncertain", text: `${uncertain}\nOther held writes are uncertain and never retried.` });
   expect(Object.values(restored.spend)).toEqual([0]);
 
   kit.faux.setResponses([tool("ask_operator", { question }, "mixed-question"), fauxAssistantMessage("I asked the operator.")]);
@@ -247,7 +246,7 @@ it("AGENTS.md payout failure keeps its correction in the timeline", async () => 
   expect(await kit.agent.conversations.answer(other, { requestId: "answer-both", text: "Check both requests.", revision: mixed.conversations.revision })).toBe("done");
   await kit.agent.waitForIdle();
   const both = await kit.console(other);
-  expect(both.selected?.needs).toMatchObject({ kind: "uncertain", text: `${NAME}: ${uncertain}\n${approveLine}\npost_task: the command may have reached the server. Counted, never retried.` });
+  expect(both.selected?.needs).toMatchObject({ kind: "uncertain", text: `${uncertain}\nOther held writes are counted as spent and never retried.` });
   expect(Object.values(both.spend)).toEqual([3]);
   kit.exactRequests();
 }, 30_000);

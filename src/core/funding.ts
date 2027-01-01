@@ -3,6 +3,7 @@
 // be sent; anything short of that keeps the action as it is.
 import type { CliResult } from "./cli.js";
 import type { Action } from "./money.js";
+import { payoutTaskFromKey, payoutUncertain } from "./payout-approval.js";
 import type { BidTarget } from "./wallet-quote.js";
 
 export const MAX_TRIES = 5;
@@ -39,9 +40,34 @@ export function fundingNote(action: Action, now: Date): string {
 
 export const FUNDING_UNCERTAIN = "the escrow funding may have reached the server. It stays counted. escrow_sign checks before it sends again, and never sends a second deposit.";
 
-// The ledger key of an escrow holds its bid and not its task, so a note with no saved task names only the bid.
+// The ledger key of an escrow holds its bid and not its task, so a note rebuilt from the key names the bid.
 export const stuckText = ({ task, bid }: { task?: string; bid: string }): string =>
   `Escrow funding for ${task ? `task ${task}, ` : ""}bid ${bid} is not confirmed after ${MAX_TRIES} tries, so the kit sends no more. ${task ? "" : "Find the task of this bid, "}${task ? "Run" : "run"} \`taskfast task get -- ${task ?? "<task>"}\` in the agent folder and read data.task.settlement.`;
 
-export const escrowText = (key: string, action: Action | undefined, task?: string): string =>
-  (action?.funding?.tries ?? 1) >= MAX_TRIES ? stuckText({ task, bid: key.slice("escrow:".length) }) : FUNDING_UNCERTAIN;
+export const escrowText = (key: string, action: Action | undefined): string =>
+  (action?.funding?.tries ?? 1) >= MAX_TRIES ? stuckText({ bid: key.slice("escrow:".length) }) : FUNDING_UNCERTAIN;
+
+const HELD = "A write in this conversation is uncertain. It is counted as spent and never retried.";
+const HELD_NO_SPEND = "A write in this conversation is uncertain and never retried.";
+// An `event:` key is an abandoned event and not a write. A note that holds nothing else is not uncertain.
+export function heldNotice(keys: readonly string[], actions: Readonly<Record<string, Action>>): { kind: "uncertain" | "abandoned"; text: string } {
+  const payouts = new Set<string>();
+  const escrow = new Set<string>();
+  const events: string[] = [];
+  let other = false, spent = false;
+  for (const key of keys) {
+    if (key.startsWith("event:")) { events.push(`Event ${key.slice("event:".length)} failed its model runs and was abandoned.`); continue; }
+    const task = payoutTaskFromKey(key);
+    if (key.startsWith("escrow:")) { escrow.add(escrowText(key, actions[key])); continue; }
+    if (task) payouts.add(task);
+    else other = true;
+    if ((actions[key]?.amount ?? 0) > 0) spent = true;
+  }
+  const notes = [...payouts].map(payoutUncertain);
+  notes.unshift(...[...escrow].map((text) => text === FUNDING_UNCERTAIN ? `A write in this conversation is uncertain: ${text}` : text));
+  if (!payouts.size) {
+    if (other) notes.push(spent ? HELD : HELD_NO_SPEND);
+  } else if (spent) notes.push("Other held writes are counted as spent and never retried.");
+  else if (other) notes.push("Other held writes are uncertain and never retried.");
+  return { kind: notes.length ? "uncertain" : "abandoned", text: [...notes, ...events].join("\n") };
+}

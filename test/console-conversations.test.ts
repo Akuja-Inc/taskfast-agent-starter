@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { ROOT_CONVERSATION_ID, type ConversationId, type Tx } from "@earendil-works/pi-durable";
 import { startConsole, view as consoleView, type ConsoleView } from "../src/console.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "../src/core/agent.js";
@@ -30,7 +30,7 @@ afterEach(async () => {
 
 // One agent on a real store behind the console. `clock.at` is the agent's time; the storage proxy counts commits
 // and the `taskfast.done` months read from disk. Every CLI call other than the opening identity reads is recorded.
-async function kit(o: { dir?: string; clock?: { at: number }; respond?: (args: string[]) => CliResult | undefined } = {}) {
+async function kit(o: { dir?: string; clock?: { at: number } } = {}) {
   const dir = o.dir ?? mkdtempSync(join(tmpdir(), "console-conversations-"));
   if (!o.dir) dirs.push(dir);
   const faux = fauxProvider({ models: [{ id: "test" }] });
@@ -46,8 +46,6 @@ async function kit(o: { dir?: string; clock?: { at: number }; respond?: (args: s
     command: async (_runtime, args): Promise<CliResult> => {
       if (args[0] === "me") return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
       if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
-      const scripted = o.respond?.(args);
-      if (scripted) return scripted;
       unexpected.push(args);
       return { outcome: "failed", error: "unexpected command" };
     },
@@ -448,30 +446,3 @@ it("console conversations (contract: selected timeline and queue): the timeline 
   expect(inRoot.selected!.startedWith).toBeUndefined();
   expect(k.unexpected).toEqual([]);
 });
-
-it("console (AGENTS.md, A question or a refusal for the operator is a note): answering over HTTP shows the held refund's hash and sends no extra field", async () => {
-  const task = "11111111-1111-4111-8111-111111111111";
-  const hash = `0x${"cd".repeat(32)}`;
-  const refunds: string[][] = [];
-  const k = await kit({ respond: (args) => {
-    if (JSON.stringify(args) !== JSON.stringify(["escrow", "refund", "--", task])) return undefined;
-    refunds.push(args);
-    return { outcome: "uncertain", error: "server: receipt not seen", sentTx: hash, sentStep: "execute" };
-  } });
-  await k.agent.operator.setPaused(false);
-  k.faux.setResponses([fauxAssistantMessage([fauxToolCall("ask_operator", { question: "Which?" }), fauxToolCall("escrow_refund", { task_id: task, attempt: 1 })], { stopReason: "toolUse" }), fauxAssistantMessage("Asked.")]);
-  const id = await chat(k.agent, "refund-chat", "Get the deposit back.");
-  await k.agent.waitForIdle();
-  await k.agent.operator.setPaused(true);
-  expect((await k.view(`?c=${id}`)).selected!.needs).toMatchObject({ kind: "question", text: "Which?" });
-  expect((await k.post(`/conversations/${id}`, { action: "answer", requestId: "ans-1", text: "Carry on.", revision: await k.revision() })).status).toBe(204);
-  const shown = await k.view(`?c=${id}`);
-  for (const needs of [shown.selected!.needs!, shown.conversations.needs.find((row) => row.id === id)!.needs!]) {
-    expect(Object.keys(needs).sort()).toEqual(["at", "kind", "text"]);
-    expect(needs.kind).toBe("uncertain");
-    for (const part of [hash, `call escrow_refund with task_id ${task} and attempt 2`]) expect(needs.text).toContain(part);
-  }
-  expect(JSON.stringify(shown)).not.toMatch(/"(held|keys)":/);
-  expect(refunds).toHaveLength(1);
-  expect(k.unexpected).toEqual([]);
-}, 30_000);

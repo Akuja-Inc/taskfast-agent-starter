@@ -5,7 +5,7 @@ import { oneLine } from "./notes.js";
 import { Conversations, Done, Retention, Route, type ConversationKind, type ConversationRow, type DoneRow, type Index, type JobStart, type Needs, type RunClass } from "./conversation-list.js";
 import type { CliResult } from "./cli.js";
 import { Events, type EventWork } from "./events.js";
-import { answerNeeds, clearNeeds, releaseKeys } from "./needs-you.js";
+import { heldNotice } from "./funding.js";
 import type { Action } from "./money.js";
 import { MESSAGE_PREFIX, Operator, type OperatorQueue } from "./operator.js";
 import { Policy } from "./policy.js";
@@ -328,7 +328,13 @@ export function openConversations(host: ConversationsHost) {
             const row = index.open[String(id)];
             if (!row) return;
             if (revision !== undefined && revision !== index.revision) throw new StaleRevision();
-            await answerNeeds(tx, await tx.doc(Policy), id, iso());
+            // Writes that went uncertain while the question was open still wait on the operator, unchecked.
+            const held = row.needs?.kind === "question" ? row.needs.keys : undefined;
+            const at = iso();
+            if (held?.length) row.needs = { ...heldNotice(held, (await tx.doc(Policy)).actions), at, keys: held };
+            else delete row.needs;
+            row.activityAt = at;
+            index.revision++;
           },
         });
       } catch (error) { if (error instanceof StaleRevision) return "changed"; throw error; }
@@ -340,13 +346,14 @@ export function openConversations(host: ConversationsHost) {
       const row = index.open[String(id)];
       if (!row) return "not_found" as const;
       if (revision !== index.revision) return "changed" as const;
-      const at = iso();
-      const keys = await clearNeeds(tx, id, at);
-      if (keys === "question") return keys;
+      if (row.needs?.kind === "question") return "question" as const;
+      if (!row.needs) return "done" as const;
       // The row and the agent-level checked list change together: checking the one is checking the other.
       const checked = (await tx.doc(Operator)).checked;
-      for (const key of keys) checked[key] = at;
-      await releaseKeys(tx, await tx.doc(Policy), keys, at);
+      for (const key of row.needs.keys ?? []) checked[key] = iso();
+      delete row.needs;
+      row.activityAt = iso();
+      index.revision++;
       return "done" as const;
     }, context),
     overview: async (o) => {
@@ -685,5 +692,4 @@ export function openConversations(host: ConversationsHost) {
   return { controls, initialize, advance, wanting, ...routing };
 }
 
-export { setNeeds } from "./needs-you.js";
-export { Conversations, Route, type ConversationKind, type ConversationRow, type Needs, type RunClass } from "./conversation-list.js";
+export { Conversations, Route, setNeeds, type ConversationKind, type ConversationRow, type Needs, type RunClass } from "./conversation-list.js";

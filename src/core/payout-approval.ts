@@ -11,10 +11,6 @@ export function payoutUncertain(task: string): string {
   return `Could not confirm whether the payout approval was saved. Do not repeat this call. Wait for a fresh approval request before trying again. ${payoutPaymentCheck(task)} If task_get fails, ask the operator to check connectivity.`;
 }
 
-export function payoutPreview(task: string): string {
-  return `Do not repeat this call. Ask the operator to check why the CLI returned a preview. ${payoutPaymentCheck(task)}`;
-}
-
 function refusal(task: string, result: CliResult): string {
   switch (result.errorCode ?? /^(config|keystore|unavailable): /.exec(result.error ?? "")?.[1]) {
     case "validation": {
@@ -55,15 +51,15 @@ function refusal(task: string, result: CliResult): string {
 type PayoutResult =
   | { outcome: "ok"; body: PayoutData & { note: string } }
   | { outcome: "failed"; body: { failed: string; note: string } }
-  | { outcome: "uncertain"; body: { uncertain: string; note: string }; preview?: true };
+  | { outcome: "uncertain"; body: { uncertain: string; note: string } };
 
 export function payoutResult(task: string, result: CliResult): PayoutResult {
   if (result.outcome === "failed") return { outcome: "failed", body: { failed: "The CLI refused to record the payout approval.", note: refusal(task, result) } };
   const accepted = result.outcome === "ok" ? payoutData(task, result.data) : undefined;
   const check = payoutPaymentCheck(task);
-  if (result.dryRun || accepted === "preview") return { outcome: "uncertain", preview: true, body: {
+  if (result.dryRun || accepted === "preview") return { outcome: "uncertain", body: {
     uncertain: "The CLI returned a preview, not a saved payout approval.",
-    note: payoutPreview(task),
+    note: `Do not repeat this call. Ask the operator to check why the CLI returned a preview. ${check}`,
   } };
   if (accepted) {
     const note = accepted.action === "not_needed" ? "No new payout approval was saved."
