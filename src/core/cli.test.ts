@@ -418,6 +418,22 @@ it("marks a failed sample upload as not sent only for a structured CLI error tha
   expect(cliOutcome(JSON.stringify({ ok: true, data: null }), undefined, "", { env: "local", args: bid })).toEqual({ outcome: "ok", data: null });
 });
 
+it("AGENTS.md, Only a refusal is retried: a local sample bid is released only for an error envelope with a CLI code", async () => {
+  const runtime = commandFixture();
+  const bid = ["bid", "create", "--price=1.00", "--sample=a.png", "--", TASK];
+  const reply = (stdout: string, exit: number) => {
+    writeFileSync(process.env.TASKFAST_BIN!, `#!${process.execPath}\nprocess.stderr.write("warning: odd");process.stdout.write(${JSON.stringify(stdout)});process.exitCode = ${exit};\n`);
+    return runCli(runtime, bid);
+  };
+  const envelope = (error: object) => JSON.stringify({ ok: false, error });
+  for (const [stdout, exit] of [["", 0], ["not json", 0], ["", 6], ["not json", 6], [envelope({ message: "warning: odd" }), 6], [envelope({ code: "warning", message: "odd" }), 6]] as const) {
+    const result = await reply(stdout, exit);
+    expect.soft(result.outcome, `exit ${exit} ${stdout}`).toBe("uncertain");
+    expect.soft(result, `exit ${exit} ${stdout}`).not.toHaveProperty("notSent");
+  }
+  expect(await reply(envelope({ code: "network", message: "sample upload did not finish" }), 6)).toEqual({ outcome: "failed", error: "network: sample upload did not finish", noSend: true, notSent: true });
+}, 60_000);
+
 it("escrow sign recovery (AGENTS.md, Only a refusal is retried): an approval partial is not sent, a finalize partial is uncertain, and other commands are unchanged", () => {
   const hash = `0x${"ab".repeat(32)}`;
   const reply = (code: string, operation: string, args: string[]) => cliOutcome(JSON.stringify({ ok: false, environment: "local", dry_run: false, error: { code, message: "offline", partial: { operation, state: "open_not_sent", signed_tx_hash: hash } } }), "exit 1", "", { env: "local", args });

@@ -416,6 +416,21 @@ it("AGENTS.md, Only a refusal is retried: an unfinished upload releases the subm
   }
 });
 
+it("AGENTS.md, Only a refusal is retried: a sample bid with an unreadable reply is sent once and stays uncertain", async () => {
+  const bytes = Buffer.from("%PDF-test sample");
+  const input = { task_id: task, price: "40.00", samples: [{ name: "one.pdf", media: `media:${mediaDigest(bytes)}.pdf` }] };
+  const kit = await open({ respond: (args): CliResult => (args[0] === "bid" ? cliOutcome("", undefined, "warning: odd", { env: "staging", args }) : { outcome: "ok", data: {} }) });
+  saveMedia(kit.dir, "application/pdf", bytes.toString("base64"));
+  await kit.policy.initialize();
+  expect(await kit.run("bid_create", input)).toEqual({ uncertain: "warning: odd" });
+  expect(await kit.run("bid_create", input)).toMatchObject({ skipped: "outcome unknown; read the current state" });
+  expect(await kit.run("bid_create", { task_id: task, price: "40.00" })).toMatchObject({ skipped: "outcome unknown; read the current state" });
+  expect(kit.calls.filter((args) => args[0] === "bid" && args[1] === "create")).toHaveLength(1);
+  const state = await kit.policy.snapshot();
+  expect(Object.values(state.actions).map((action) => [action.status, action.amount])).toEqual([["uncertain", 0]]);
+  expect(Object.values(state.spend)).toEqual([0]);
+});
+
 it("turns a reserved action into uncertain on reopen, keeps its spend and never repeats it", async () => {
   let release = () => {};
   const held = new Promise<void>((resolve) => { release = resolve; });
