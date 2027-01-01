@@ -1,8 +1,8 @@
-import { existsSync, mkdtempSync, readdirSync, rmdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi, type TestContext } from "vitest";
+import { afterAll, describe, expect, it, onTestFinished, vi, type TestContext } from "vitest";
 import { openAgentKit, strictCli, type Reply } from "./agent-kit.js";
 
 // Most cases open a real store, which is slow on a busy host.
@@ -12,8 +12,8 @@ const task = "11111111-1111-4111-8111-111111111111";
 const taskGet = ["task", "get", "--", task];
 const found: Reply = [taskGet, () => ({ outcome: "ok", data: { task: { id: task, status: "open" } } })];
 const runtime = { env: "staging", configPath: "/kit/config.json" } as const;
-async function readTask(replies?: Reply[]) {
-  const kit = await openAgentKit({ replies });
+async function readTask(context: TestContext, replies?: Reply[]) {
+  const kit = await openAgentKit(context, { replies });
   kit.faux.setResponses([fauxAssistantMessage([fauxToolCall("task_get", { task_id: task })], { stopReason: "toolUse" }), fauxAssistantMessage("Read.")]);
   await kit.agent.operator.message({ requestId: "read", text: "Read the task." });
   await kit.agent.waitForIdle();
@@ -59,18 +59,18 @@ describe("AGENTS.md: a fake matches the whole request and records each unexpecte
   });
 
   // A passing body that forgets the check still goes red. `it.fails` passes for any failure, so the next case pins which.
-  it.fails("a test that forgets the check", async () => {
-    const kit = await readTask();
+  it.fails("a test that forgets the check", async (context) => {
+    const kit = await readTask(context);
     expect(kit.transcript).toContain("unexpected CLI request");
   });
 
   it("fails a test that forgets the check, and names the request", async (context) => {
-    const kit = await readTask();
+    const kit = await readTask(context);
     await expect(endKit(context)).rejects.toHaveProperty("message", `unexpected CLI requests: ${JSON.stringify([{ runtime: { env: "staging", configPath: `${kit.dir}/config.json` }, args: taskGet }])}`);
   });
 
-  it("passes a run that sends only listed requests", async () => {
-    const kit = await readTask([found]);
+  it("passes a run that sends only listed requests", async (context) => {
+    const kit = await readTask(context, [found]);
     expect(kit.transcript).toContain('\\"status\\":\\"open\\"');
   });
 });
@@ -84,20 +84,20 @@ afterAll(async () => {
   expect(existsSync(dir)).toBe(false);
   await expect(agent.closed).resolves.toEqual({ kind: "closed" });
 });
-it.fails("closes the agent and removes the folder when the test ends, also after a failure", async () => {
-  opening = openAgentKit();
+it.fails("closes the agent and removes the folder when the test ends, also after a failure", async (context) => {
+  opening = openAgentKit(context);
   await opening;
   throw new Error("the body throws");
 });
 
-it("closes the agent and removes the folder after a body that passes", async () => {
+it("closes the agent and removes the folder after a body that passes", async (context) => {
   let kit: Awaited<ReturnType<typeof openAgentKit>>;
   // Registered before the kit's teardown, so Vitest runs it after.
   onTestFinished(async () => {
     expect(existsSync(kit.dir)).toBe(false);
     await expect(kit.agent.closed).resolves.toEqual({ kind: "closed" });
   });
-  kit = await openAgentKit();
+  kit = await openAgentKit(context);
   expect(existsSync(kit.dir)).toBe(true);
 });
 
@@ -109,7 +109,7 @@ it("closes an agent that finishes opening after its test body ended, so the stor
   const asked = new Promise<void>((resolve) => { reached = resolve; });
   let release = () => {};
   const held = new Promise<void>((resolve) => { release = resolve; });
-  const opening = openAgentKit({ dir, replies: [[["me"], async () => {
+  const opening = openAgentKit(context, { dir, replies: [[["me"], async () => {
     reached();
     await held;
     return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
@@ -119,70 +119,66 @@ it("closes an agent that finishes opening after its test body ended, so the stor
   const ending = endKit(context);
   release();
   const [{ agent }] = await Promise.all([opening, ending]);
-  await expect(openAgentKit({ dir })).resolves.toHaveProperty("agent");
+  await expect(openAgentKit(context, { dir })).resolves.toHaveProperty("agent");
   await expect(agent.closed).resolves.toEqual({ kind: "closed" });
 });
 
 it("removes the folder and reports the error when close fails", async (context) => {
-  const kit = await openAgentKit();
+  const kit = await openAgentKit(context);
   const { close } = kit.agent;
   kit.agent.close = async () => { await close(); throw new Error("close failed"); };
   await expect(endKit(context)).rejects.toThrow("close failed");
   expect(existsSync(kit.dir)).toBe(false);
 });
 
-it("rejects a second open of a live store, and leaves the folder to the kit that made it", async () => {
-  const first = await openAgentKit();
+it("rejects a second open of a live store, and leaves the folder to the kit that made it", async (context) => {
+  const first = await openAgentKit(context);
   // Runs after the second kit's teardown and before the first's.
   onTestFinished(() => { expect(existsSync(first.dir)).toBe(true); });
-  await expect(openAgentKit({ dir: first.dir })).rejects.toThrow("already owned");
+  await expect(openAgentKit(context, { dir: first.dir })).rejects.toThrow("already owned");
 });
 
-it("reopens the same store from the folder of an earlier kit", async () => {
-  const first = await openAgentKit();
+it("reopens the same store from the folder of an earlier kit", async (context) => {
+  const first = await openAgentKit(context);
   await first.agent.operator.addOrder("Keep bids low.");
   await first.agent.close();
-  const second = await openAgentKit({ dir: first.dir });
+  const second = await openAgentKit(context, { dir: first.dir });
   expect((await second.agent.operator.state()).orders).toEqual(["Keep bids low."]);
 });
 
-const refusal = "openAgentKit refuses a concurrent test";
+const ended = "openAgentKit refuses a test that has ended.";
+const outcome = (opening: Promise<unknown>) => opening.then(() => "opened", (error: Error) => error.message);
 
-describe("refuses a concurrent test, whose teardown Vitest can give to another test", () => {
-  let arrived = 0;
-  let go = () => {};
-  const together = new Promise<void>((resolve) => { go = resolve; });
-  for (const name of ["first", "second"]) {
-    it.concurrent(`refuses the ${name} of two tests that run together`, async ({ task, expect }) => {
-      // Count only the siblings that run, so that one selected alone with `-t` does not wait for the other.
-      if (++arrived === task.suite?.tasks.filter((sibling) => sibling.mode === "run").length) go();
-      await together;
-      await expect(openAgentKit()).rejects.toThrow(refusal);
-    });
-  }
-});
-
-describe.concurrent("under a concurrent suite", () => {
-  describe.sequential("in a sequential block", () => {
-    it("refuses the test, which still runs beside others", async ({ expect }) => {
-      await expect(openAgentKit()).rejects.toThrow(refusal);
-    });
+// Each group has an `afterAll` for its check, so it also runs when one case is selected alone with `-t`.
+describe("a timed-out case that resumes during the next case", () => {
+  let atAbort: Promise<string> | undefined;
+  let late: Promise<string> | undefined;
+  let resumed = () => {};
+  const done = new Promise<void>((resolve) => { resumed = resolve; });
+  // At the abort the test is not yet finished, so only the signal shows that it has ended. `atAbort` is set when the
+  // case ran, also when it is selected alone, and then the hook waits for the late call.
+  afterAll(async () => {
+    if (!atAbort) return;
+    await done;
+    expect([await atAbort, await late]).toEqual([ended, ended]);
+  });
+  it.fails("times out before it opens its kit", async (context) => {
+    await new Promise<void>((resolve) => context.signal.addEventListener("abort", () => { atAbort = outcome(openAgentKit(context)); resolve(); }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    late = outcome(openAgentKit(context));
+    resumed();
+  }, 50);
+  it("leaves the next case alone", async ({ task }) => {
+    if (task.suite?.tasks[0]?.mode === "run") await done;
+    expect(task.result?.errors).toBeUndefined();
   });
 });
 
-describe("outside a test", () => {
-  let message = "";
-  let made: string[] = [];
-  beforeAll(async () => {
-    const temp = mkdtempSync(join(tmpdir(), "kit-refusal-"));
-    vi.stubEnv("TMPDIR", temp);
-    message = await openAgentKit().then(() => "opened", (error: Error) => error.message);
-    vi.unstubAllEnvs();
-    made = readdirSync(temp);
-    if (!made.length) rmdirSync(temp);
-  });
-  it("refuses the call before it makes a folder or opens a store", () => {
-    expect(message).toContain(refusal);
-    expect(made).toEqual([]);
+describe("a branch that is still running after its case ended", () => {
+  let late: Promise<string> | undefined;
+  afterAll(async () => { expect(await late).toBe(ended); });
+  it.fails("fails while the branch waits", async (context) => {
+    late = new Promise<void>((resolve) => setTimeout(resolve, 50)).then(() => outcome(openAgentKit(context)));
+    throw new Error("the body throws");
   });
 });

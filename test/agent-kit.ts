@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { onTestFinished, TestRunner, type RunnerTask } from "vitest";
+import type { TestContext } from "vitest";
 import { openMarketplaceAgent, type AgentOptions, type MarketplaceAgent } from "../src/core/agent.js";
 import type { CliResult, Command } from "../src/core/cli.js";
 import { parseAgentSpec } from "../src/core/spec.js";
@@ -28,24 +28,20 @@ export function strictCli(runtime: Runtime, replies: Reply[] = []) {
   return { command, unexpected };
 }
 
-// Opens an agent on a real store with a scripted model and the strict CLI. When the test ends, the kit closes the agent
-// and fails the test for any unexpected request, because a catch in the code under test can hide a thrown error.
-// Pass `dir` of an earlier kit to reopen its store. The kit that made the folder removes it.
-export async function openAgentKit(options: {
+// Opens an agent on a real store with a scripted model and the strict CLI. When the test of `context` ends, the kit
+// closes the agent and fails that test for any unexpected request, because a catch in the code under test can hide a
+// thrown error. Pass `dir` of an earlier kit to reopen its store. The kit that made the folder removes it.
+export async function openAgentKit(context: TestContext, options: {
   dir?: string; faux?: ReturnType<typeof fauxProvider>; spec?: Partial<AgentSpec>; replies?: Reply[];
 } & Pick<AgentOptions, "log" | "recoverEveryMs"> = {}) {
-  // Vitest has one current-test pointer, and `onTestFinished` follows it. Under concurrency it names a sibling or
-  // nothing. Two tests only run together below a `concurrent` task, so the whole parent chain is checked.
-  const current = TestRunner.getCurrentTest();
-  let refused = !current;
-  for (let task: RunnerTask | undefined = current; task; task = task.suite) refused ||= !!task.concurrent;
-  if (refused) throw new Error("openAgentKit refuses a concurrent test, and a call outside a test: Vitest can give its teardown to another test.");
+  // A test that timed out or ended can still have code running. Vitest would keep its hook and never run it.
+  if (context.signal.aborted || context.task.result?.duration !== undefined) throw new Error("openAgentKit refuses a test that has ended.");
   const { faux = fauxProvider({ models: [{ id: "test" }] }), spec, replies, dir = mkdtempSync(join(tmpdir(), "agent-kit-")), ...rest } = options;
   const runtime: Runtime = { env: "staging", configPath: join(dir, "config.json") };
   const cli = strictCli(runtime, replies);
   // The teardown holds the promise, not the handle: a body can fail while the agent is still opening.
   let opening: Promise<MarketplaceAgent> | undefined;
-  onTestFinished(async () => {
+  context.onTestFinished(async () => {
     // A failed open closes itself and reaches the caller, so only an agent is left to close here.
     try { await opening?.then((agent) => agent.close(), () => {}); }
     finally {

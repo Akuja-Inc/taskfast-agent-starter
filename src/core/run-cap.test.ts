@@ -1,7 +1,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { InboxDoc } from "@earendil-works/pi-durable";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi, type TestContext } from "vitest";
 
 vi.setConfig({ testTimeout: 30_000 });
 import { openAgentKit } from "../../test/agent-kit.js";
@@ -33,18 +33,18 @@ function heldModel() {
   }));
   return { faux, started, release: (name: string) => { gateOf(name); gates.get(name)?.(); } };
 }
-async function kit(options: { dir?: string; running?: number; held?: ReturnType<typeof heldModel>; log?: (line: string) => void } = {}) {
+async function kit(test: TestContext, options: { dir?: string; running?: number; held?: ReturnType<typeof heldModel>; log?: (line: string) => void } = {}) {
   const held = options.held ?? heldModel();
   const spec = options.running ? { conversations: { running: options.running } } : undefined;
-  const { agent, dir } = await openAgentKit({ dir: options.dir, faux: held.faux, spec, log: options.log, recoverEveryMs: 60_000 });
+  const { agent, dir } = await openAgentKit(test, { dir: options.dir, faux: held.faux, spec, log: options.log, recoverEveryMs: 60_000 });
   return { agent, dir, held };
 }
 const stateOf = async (agent: MarketplaceAgent, id: number) => (await agent.conversations.list()).find((row) => row.id === id)?.state;
 const chat = async (agent: MarketplaceAgent, name: string) => (await agent.conversations.create({ requestId: `req-${name}`, text: name })).id;
 const poll = (check: () => unknown) => expect.poll(async () => check(), { timeout: 8000 });
 
-it("run cap (plan 7.6): with two slots and three chats the third waits, and starts when one run ends", async () => {
-  const { agent, held } = await kit({ running: 2 });
+it("run cap (plan 7.6): with two slots and three chats the third waits, and starts when one run ends", async (test) => {
+  const { agent, held } = await kit(test, { running: 2 });
   const [a, b, c] = [await chat(agent, "chat A"), await chat(agent, "chat B"), await chat(agent, "chat C")];
   await poll(() => held.started.length).toBe(2);
   expect(held.started).toEqual(["chat A", "chat B"]);
@@ -59,8 +59,8 @@ it("run cap (plan 7.6): with two slots and three chats the third waits, and star
   expect(held.started).toEqual(["chat A", "chat B", "chat C"]);
 });
 
-it("run cap (plan 7.6): operator work jumps the line ahead of an event that was waiting longer", async () => {
-  const { agent, held } = await kit({ running: 1 });
+it("run cap (plan 7.6): operator work jumps the line ahead of an event that was waiting longer", async (test) => {
+  const { agent, held } = await kit(test, { running: 1 });
   await chat(agent, "chat A");
   await poll(() => held.started.length).toBe(1);
   await agent.deliver({ event_id: "evt-1", event: "message_received" });
@@ -74,8 +74,8 @@ it("run cap (plan 7.6): operator work jumps the line ahead of an event that was 
   expect(held.started[2]).toBe("Marketplace event");
 });
 
-it("run cap (plan 7.6): a message to a running chat is never held, and one to a held chat goes when its turn comes", async () => {
-  const { agent, held } = await kit({ running: 1 });
+it("run cap (plan 7.6): a message to a running chat is never held, and one to a held chat goes when its turn comes", async (test) => {
+  const { agent, held } = await kit(test, { running: 1 });
   const a = await chat(agent, "chat A");
   const b = await chat(agent, "chat B");
   await poll(() => held.started.length).toBe(1);
@@ -91,9 +91,9 @@ it("run cap (plan 7.6): a message to a running chat is never held, and one to a 
   expect(await agent.operator.queued()).toEqual([]);
 });
 
-it("run cap (plan 7.6): after a restart that resumes three interrupted runs with two slots, nothing new starts until fewer than two run", async () => {
+it("run cap (plan 7.6): after a restart that resumes three interrupted runs with two slots, nothing new starts until fewer than two run", async (test) => {
   const lines: string[] = [];
-  const first = await kit({ running: 3 });
+  const first = await kit(test, { running: 3 });
   await chat(first.agent, "chat A"); await chat(first.agent, "chat B"); await chat(first.agent, "chat C");
   await poll(() => first.held.started.length).toBe(3);
   // The close interrupts the held runs; Pi restarts all three when the store opens again.
@@ -101,7 +101,7 @@ it("run cap (plan 7.6): after a restart that resumes three interrupted runs with
   first.held.release("chat A"); first.held.release("chat B"); first.held.release("chat C");
   await closing.catch(() => {});
   const held = heldModel();
-  const second = await kit({ dir: first.dir, running: 2, held, log: (line) => lines.push(line) });
+  const second = await kit(test, { dir: first.dir, running: 2, held, log: (line) => lines.push(line) });
   await poll(() => held.started.length).toBe(3);
   const d = await chat(second.agent, "chat D");
   expect(await stateOf(second.agent, d)).toBe("waiting");
@@ -114,16 +114,16 @@ it("run cap (plan 7.6): after a restart that resumes three interrupted runs with
   expect(lines.some((line) => /over the limit of 2/.test(line))).toBe(true);
 });
 
-it("run cap (plan 7.9): a check-in is not skipped while a peer chat runs", async () => {
-  const { agent, held } = await kit({ running: 3 });
+it("run cap (plan 7.9): a check-in is not skipped while a peer chat runs", async (test) => {
+  const { agent, held } = await kit(test, { running: 3 });
   await chat(agent, "chat A");
   await poll(() => held.started.length).toBe(1);
   await agent.ping();
   await poll(() => held.started).toEqual(["chat A", "Check your marketplace"]);
 });
 
-it("run cap (plan 7.9): quiesce waits for a peer chat's run, and holds new starts meanwhile", async () => {
-  const { agent, held } = await kit({ running: 3 });
+it("run cap (plan 7.9): quiesce waits for a peer chat's run, and holds new starts meanwhile", async (test) => {
+  const { agent, held } = await kit(test, { running: 3 });
   await chat(agent, "chat A");
   await poll(() => held.started.length).toBe(1);
   let quiet = false;
@@ -142,8 +142,8 @@ it("run cap (plan 7.9): quiesce waits for a peer chat's run, and holds new start
   await agent.waitForIdle();
 });
 
-it("run cap (plan 7.9): waitForIdle waits for a peer chat's run", async () => {
-  const { agent, held } = await kit({ running: 3 });
+it("run cap (plan 7.9): waitForIdle waits for a peer chat's run", async (test) => {
+  const { agent, held } = await kit(test, { running: 3 });
   await chat(agent, "chat A");
   await poll(() => held.started.length).toBe(1);
   let idle = false;
@@ -155,13 +155,13 @@ it("run cap (plan 7.9): waitForIdle waits for a peer chat's run", async () => {
   expect(idle).toBe(true);
 });
 
-it("run cap (plan 7.9): a model change in agent.json reaches every open chat when the store opens", async () => {
-  const first = await kit();
+it("run cap (plan 7.9): a model change in agent.json reaches every open chat when the store opens", async (test) => {
+  const first = await kit(test);
   const a = await chat(first.agent, "chat A");
   first.held.release("chat A");
   await first.agent.waitForIdle();
   await first.agent.close();
-  const { agent: second } = await openAgentKit({ dir: first.dir, faux: fauxProvider({ models: [{ id: "other" }] }), recoverEveryMs: 60_000 });
+  const { agent: second } = await openAgentKit(test, { dir: first.dir, faux: fauxProvider({ models: [{ id: "other" }] }), recoverEveryMs: 60_000 });
   const peer = await second.conversations.open(a as never);
   expect((await peer!.agent(await import("@earendil-works/chord/context").then((m) => m.BACKGROUND_CONTEXT))).model).toEqual({ provider: "faux", modelId: "other" });
 });
@@ -189,8 +189,8 @@ it("run cap (plan 7.6): a job waiting 10 minutes beats new event work, and never
   expect(ids([{ id: 7 as never, class: "event", since: at(11) }, { id: 9 as never, class: "operator", since: at(0) }])).toEqual([9, 7]);
 });
 
-it("run cap (plan 7.9): a chat that stalls repeatedly still reaches every queued message, and its resume lands in that chat", async () => {
-  const { agent, faux } = await openAgentKit({ recoverEveryMs: 20 });
+it("run cap (plan 7.9): a chat that stalls repeatedly still reaches every queued message, and its resume lands in that chat", async (test) => {
+  const { agent, faux } = await openAgentKit(test, { recoverEveryMs: 20 });
   const seen: string[] = [];
   const outage = (ctx: { messages: unknown }) => { seen.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage("", { stopReason: "error", errorMessage: "model unavailable" }); };
   const recovered = (ctx: { messages: unknown }) => { seen.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage("Handled."); };
