@@ -68,6 +68,9 @@ export function parseWalletPasswordFile(value: unknown): string {
   return value;
 }
 
+// An adapter returns the settled verdict and policy acts on it as it is. `cliOutcome`
+// with the invocation gives that verdict, and `refusedBeforeRun` gives it when the CLI
+// did not run. A hand-made `failed` for a paid bond releases its spend.
 export type Command = ((runtime: Runtime, args: string[], files?: ResolvedFile[]) => Promise<CliResult>) & { bytesOnly?: true };
 
 const leadingWords = (args: string[]): string[] => {
