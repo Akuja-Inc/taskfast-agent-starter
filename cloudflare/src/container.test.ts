@@ -194,19 +194,21 @@ describe("containerCommand", () => {
       [sample, "", { outcome: "uncertain", error: failed(sample) }, `process.kill(process.pid, "SIGKILL")`],
       [sample, "not json", { outcome: "uncertain", error: failed(sample) }],
       [submit, envelope("validation", "refused"), { outcome: "failed", error: "validation: refused", noSend: true }],
+      [sample, envelope("validation", "refused"), { outcome: "failed", error: "validation: refused", noSend: true }],
       [submit, JSON.stringify({ ok: true, data: { id: "s1" } }), { outcome: "ok", data: { id: "s1" } }, ""],
     ]);
   });
   it("AGENTS.md, Only a refusal is retried: a bond post refused before the Container runs is uncertain, and a post is failed", async () => {
-    const refusals: Array<[Parameters<typeof command>[1], string]> = [
+    const refusals: Array<[Parameters<typeof command>[1], string, ...string[]]> = [
       [{ secrets: null }, "config: the agent's secrets are not loaded"],
       [{ wallet: null }, "keystore: the WALLET_KEYSTORE and WALLET_PASSWORD secrets are not set"],
       [{ ready: async () => false }, "unavailable: the CLI Container did not start"],
+      [{}, "unsupported: invalid command header", "extra"],
     ];
-    for (const [options, error] of refusals) {
-      for (const [outcome, ...head] of [["uncertain", "bond", "post"], ["failed", "post", "--title=Edit"]]) {
+    for (const [options, error, ...extra] of refusals) {
+      for (const [outcome, ...head] of [["uncertain", "bond", "post"], ["failed", "post"]]) {
         const { sent, run } = command(ok, options);
-        expect(await run(runtime, [...head, "--", TASK]), error).toEqual({ outcome, error });
+        expect(await run(runtime, [...head, ...extra, "--", TASK]), error).toEqual({ outcome, error });
         expect(sent).toEqual([]);
       }
     }
