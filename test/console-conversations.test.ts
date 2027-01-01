@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, expect, it, type TestContext } from "vitest";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -497,22 +497,34 @@ it("console refusals (AGENTS.md, Every console refusal has a name): an unlisted 
   expect(k.unexpected).toEqual([]);
 });
 
-describe("conversations (AGENTS.md, The console API selects a conversation and never writes on a read; Every console refusal has a name)", () => {
-  it("console conversations (gh#376): an archive of a chat whose first message is not sent answers 409 with a reason, and the chat stays", async (test) => {
-    const { agent } = await openAgentKit(test, { recoverEveryMs: 60_000 });
-    await agent.operator.setPaused(true);
-    const spec = { ...parseAgentSpec(example("brisk-poster")), model: "faux:test" };
-    const server = await startConsole({ port: 0, token, env: "staging", agents: () => [{ id: "me", spec, agent }] });
-    closers.push(server.close);
-    const call = async (path: string, body?: unknown) => fetch(`http://127.0.0.1:${server.port}/api/agents/me${path}`, { headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, ...(body ? { method: "POST", body: JSON.stringify(body) } : {}) });
-    const id = await chat(agent, "unsent-chat", "Not sent yet.");
-    const revision = async () => (await (await call("")).json() as ConsoleView).conversations.revision;
-    const shown = await revision();
-    const refused = await call(`/conversations/${id}`, { action: "archive", revision: shown });
-    expect(refused.status).toBe(409);
-    expect([refused.headers.get("x-console-refusal"), await refused.json()]).toEqual(["not_archivable", { error: "The first message of this chat is not sent yet. Archive the chat after the agent gets the message." }]);
-    expect(await revision()).toBe(shown);
-    expect((await (await call(`?c=${id}`)).json() as ConsoleView).selected).toMatchObject({ id, archivable: true });
-    expect((await (await call("/conversations?section=done")).json() as ListPage).rows).toEqual([]);
-  });
+const UNSENT = "The first message of this chat is not sent yet. Archive the chat after the agent gets the message.";
+async function unsentChat(test: TestContext) {
+  const { agent } = await openAgentKit(test, { recoverEveryMs: 60_000 });
+  await agent.operator.setPaused(true);
+  const spec = { ...parseAgentSpec(example("brisk-poster")), model: "faux:test" };
+  const server = await startConsole({ port: 0, token, env: "staging", agents: () => [{ id: "me", spec, agent }] });
+  closers.push(server.close);
+  const call = (path: string, body?: unknown) => fetch(`http://127.0.0.1:${server.port}/api/agents/me${path}`, { headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, ...(body ? { method: "POST", body: JSON.stringify(body) } : {}) });
+  const read = async <T,>(path: string) => (await call(path)).json() as Promise<T>;
+  const id = await chat(agent, "unsent-chat", "Not sent yet.");
+  const revision = async () => (await read<ConsoleView>("")).conversations.revision;
+  const archive = async (at: number) => {
+    const refused = await call(`/conversations/${id}`, { action: "archive", revision: at });
+    return [refused.status, refused.headers.get("x-console-refusal"), await refused.json()];
+  };
+  return { id, read, revision, archive };
+}
+
+it("console conversations (gh#376): an archive of a chat whose first message is not sent answers 409 with a reason, and the chat stays", async (test) => {
+  const k = await unsentChat(test);
+  const shown = await k.revision();
+  expect(await k.archive(shown)).toEqual([409, "not_archivable", { error: UNSENT }]);
+  expect(await k.revision()).toBe(shown);
+  expect((await k.read<ConsoleView>(`?c=${k.id}`)).selected).toMatchObject({ id: k.id, archivable: true });
+  expect((await k.read<ListPage>("/conversations?section=done")).rows).toEqual([]);
+});
+
+it("console refusals (AGENTS.md, The console API selects a conversation; Every console refusal has a name): an archive of a chat with an unsent first message is named not_archivable", async (test) => {
+  const k = await unsentChat(test);
+  expect(await k.archive(await k.revision())).toEqual([409, "not_archivable", { error: UNSENT }]);
 });
