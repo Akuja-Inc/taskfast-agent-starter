@@ -1,10 +1,11 @@
-import { createServer } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
-import { PAGE } from "../src/console-page.js";
+import { CapabilityError } from "../src/capabilities.js";
 import { readCapabilityFolder } from "../src/console-capabilities-page.js";
 import type { CapabilityPreset, CapabilityServer, CapabilityView } from "../src/capability-types.js";
+import type { AgentRosterEntry } from "../src/console-lifecycle.js";
+import { stubAgent, stubCapabilities } from "./agent-stub.js";
 import { browser as openBrowser, browserPath } from "./browser.js";
-import { roster } from "./roster.js";
+import { realConsoleWith, token } from "./console-real-host.js";
 
 const text = "---\nname: research\ndescription: Read source material.\n---\n<img src=https://invalid.test/x onerror=alert(1)>\n";
 const file = (path = "research/SKILL.md", content = text, size = Buffer.byteLength(content)) => ({
@@ -52,66 +53,45 @@ async function browser(url: string, ready = "document.querySelector('nav') !== n
   return page;
 }
 
-async function tokenConsole(token: string) {
-  const requests: (string | undefined)[] = [];
-  const server = createServer((req, res) => {
-    if (req.url === '/') { res.setHeader('content-type', 'text/html'); res.end(PAGE); return; }
-    if (req.url !== '/api/agents') { res.writeHead(404); res.end(); return; }
-    requests.push(req.headers.authorization);
-    res.setHeader('content-type', 'application/json');
-    if (req.headers.authorization !== 'Bearer ' + token) { res.writeHead(401); res.end(JSON.stringify({ error: 'Unauthorized' })); return; }
-    res.end(JSON.stringify({ env: 'local', agents: [] }));
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  cleanup.push(async () => { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
-  const address = server.address(); if (!address || typeof address === 'string') throw new Error('No HTTP address');
-  return { url: 'http://127.0.0.1:' + address.port + '/', requests };
+const stopped = (id: string): AgentRosterEntry => ({ id, state: "stopped", reason: "held", generation: 1 });
+const commands = (...sent: [agent: string, action: string, status?: number][]) => sent.map(([agent, action, status = 200]) => ({ method: "POST", url: "/api/agents/" + agent + "/capabilities/" + action, status }));
+
+async function capabilityConsole(views: Record<string, CapabilityView>, act?: Parameters<typeof stubCapabilities>[1], path = "/") {
+  const { calls, capabilities } = stubCapabilities(views, act);
+  const host = await realConsoleWith({ roster: () => Object.keys(views).map(stopped), capabilities });
+  cleanup.push(host.close);
+  return { host, calls, page: await browser(host.url + path + "#token=" + token) };
 }
 
 it.skipIf(!browserPath)("authenticates a token link opened in an already-open Chromium tab", async () => {
-  const token = 'a'.repeat(64);
-  const fixture = await tokenConsole(token);
-  const page = await browser(fixture.url, "document.querySelector('input[type=password]') !== null");
-  await page.protocol('Page.navigate', { url: fixture.url + '#token=' + token });
+  let reads = 0;
+  const host = await realConsoleWith({ roster: () => { reads++; return []; } });
+  cleanup.push(host.close);
+  const page = await browser(host.url + "/", "document.querySelector('input[type=password]') !== null");
+  expect(reads).toBe(0);
+  await page.protocol('Page.navigate', { url: host.url + '/#token=' + token });
   await page.until("sessionStorage.getItem('token') === " + JSON.stringify(token) + " && location.hash === '' && document.querySelector('nav') !== null");
-  expect(fixture.requests).toContain('Bearer ' + token);
+  await expect.poll(() => reads).toBeGreaterThan(0);
 }, 30_000);
 
 const initial = (id: string): CapabilityView => ({ agentDir: "/fixture/agents/" + id, revision: "rev-1", activeRevision: "rev-1", skills: [], servers: [], credentials: [], presets: [], activeSkills: [], activeServers: [], credentialChanges: [], pending: false, apply: { state: "idle" } });
 
 it.skipIf(!browserPath)("exercises real browser consent, read approvals, apply status, stale edits and agent isolation", async () => {
-  const requests: { agent: string; action: string; body: Record<string, unknown> }[] = [];
   const views: Record<string, CapabilityView> = { alpha: initial("alpha"), beta: initial("beta") };
   let rejectSave = false, holdTest = false;
   let releaseTest: (() => void) | undefined;
-  const server = createServer(async (req, res) => {
-    res.setHeader("content-type", "application/json");
-    if (req.url === "/") { res.setHeader("content-type", "text/html"); res.end(PAGE); return; }
-    if (req.url === "/api/agents") { res.end(JSON.stringify(roster({ id: "alpha", state: "stopped", reason: "held", generation: 1 }, { id: "beta", state: "stopped", reason: "held", generation: 1 }))); return; }
-    const route = /^\/api\/agents\/(alpha|beta)\/capabilities(?:\/([a-z-]+))?$/.exec(req.url || "");
-    if (!route) { res.writeHead(404); res.end("{}"); return; }
-    const id = route[1]!, action = route[2] || "", view = views[id]!;
-    if (req.method === "POST") {
-      let raw = ""; for await (const chunk of req) raw += String(chunk);
-      const body: Record<string, unknown> = JSON.parse(raw);
-      requests.push({ agent: id, action, body });
-      if (body.revision !== view.revision || (action === "server" && rejectSave)) { res.writeHead(409); res.end(JSON.stringify({ error: "stale" })); return; }
-      if (action === "test") view.test = { testId: "test-alpha", name: String(body.name), tools: [
-        { name: "search", description: "<img src=x> Read source records.", inputSchema: { type: "object", properties: { q: { type: "string" } } }, hash: "read-hash", blocked: false, annotations: { readOnlyHint: true } },
-        { name: "delete", description: "Delete a record.", inputSchema: { type: "object" }, hash: "write-hash", blocked: true },
-      ] };
-      if (action === "test" && holdTest) await new Promise<void>((resolve) => { releaseTest = resolve; });
-      if (action === "stage-skill") { view.skills = [{ name: "research", description: "Read source material.", enabled: body.enabled === true, files: [{ path: "SKILL.md", text }] }]; view.pending = true; view.revision = "rev-import"; }
-      if (action === "server") { view.pending = true; view.revision = "rev-2"; }
-      if (action === "apply") view.apply = { state: "waiting", requestId: String(body.requestId) };
-      if (action === "cancel") view.apply = { state: "cancelled", requestId: String(body.requestId) };
-    }
-    res.end(JSON.stringify(view));
+  const { host, page, calls: requests } = await capabilityConsole(views, async ({ action, body }, view) => {
+    if (action === "server" && rejectSave) throw new CapabilityError("Configuration changed; review the current revision", 409);
+    if (action === "test") view.test = { testId: "test-alpha", name: String(body.name), tools: [
+      { name: "search", description: "<img src=x> Read source records.", inputSchema: { type: "object", properties: { q: { type: "string" } } }, hash: "read-hash", blocked: false, annotations: { readOnlyHint: true } },
+      { name: "delete", description: "Delete a record.", inputSchema: { type: "object" }, hash: "write-hash", blocked: true },
+    ] };
+    if (action === "test" && holdTest) await new Promise<void>((resolve) => { releaseTest = resolve; });
+    if (action === "stage-skill") { view.skills = [{ name: "research", description: "Read source material.", enabled: body.enabled === true, files: [{ path: "SKILL.md", text }] }]; view.pending = true; view.revision = "rev-import"; }
+    if (action === "server") { view.pending = true; view.revision = "rev-2"; }
+    if (action === "apply") view.apply = { state: "waiting", requestId: String(body.requestId) };
+    if (action === "cancel") view.apply = { state: "cancelled", requestId: String(body.requestId) };
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  cleanup.push(async () => { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
-  const address = server.address(); if (!address || typeof address === "string") throw new Error("No HTTP address");
-  const page = await browser("http://127.0.0.1:" + address.port + "/#token=" + "a".repeat(64));
   // All controls are operated through the shipped page, not a success-shaped fixture.
   await page.evaluate(`window.click = text => { const node = [...document.querySelectorAll('button,a')].find(node => node.textContent === text); if (!node) throw Error('Missing: '+text); node.click(); }; window.input = (label,value) => { const input = [...document.querySelectorAll('label')].find(node => node.firstChild.textContent === label)?.querySelector('input'); if (!input) throw Error('Missing field: '+label); input.value = value; input.dispatchEvent(new Event('input',{bubbles:true})); }; click('Capabilities');`);
   await page.until("document.body.innerText.includes('No skills installed')");
@@ -159,12 +139,15 @@ it.skipIf(!browserPath)("exercises real browser consent, read approvals, apply s
   expect(requests.at(-1)?.agent).toBe("beta");
   // A late discovery result must not populate a different agent or a new editor session.
   rejectSave = false; holdTest = true;
+  await page.evaluate("{ const send = window.fetch; window.fetch = async (...args) => { const response = await send(...args); if (String(args[0]).endsWith('/beta/capabilities/test')) { const read = response.json.bind(response); response.json = async () => { const data = await read(); window.lateReplyRead = true; return data; }; } return response; }; }");
   await page.evaluate("click('Back to capabilities'); click('Add MCP server'); input('Server name','beta-late'); input('Remote URL','https://beta.invalid/mcp'); click('Continue to test and review tools'); document.querySelector('.cap-check input').click(); click('Test connection');");
   await page.until("document.body.innerText.includes('Testing connection and discovering tools')");
   await page.evaluate("{ const selector=document.querySelector('select[aria-label=Agent]'); selector.value='alpha'; selector.dispatchEvent(new Event('change',{bubbles:true})); }");
   await page.until("document.body.innerText.includes('Capabilities · alpha')");
   expect(requests.filter((entry) => entry.action === "test").at(-1)?.agent).toBe("beta");
-  releaseTest?.();
+  releaseTest!();
+  await page.until("window.lateReplyRead === true");
+  expect(await page.evaluate("document.body.innerText.includes('Test passed; not active')")).toBe(false);
   await page.evaluate("click('Import folder'); const transfer=new DataTransfer(); const file=new File([" + JSON.stringify(text) + "],'SKILL.md',{type:'text/plain'}); Object.defineProperty(file,'webkitRelativePath',{value:'research/SKILL.md'}); transfer.items.add(file); const picker=document.querySelector('input[type=file]'); picker.files=transfer.files; picker.dispatchEvent(new Event('change',{bubbles:true}));");
   await page.until("document.body.innerText.includes('Folder validated locally.')");
   expect(await page.evaluate("document.querySelector('img')===null")).toBe(true);
@@ -189,6 +172,8 @@ it.skipIf(!browserPath)("exercises real browser consent, read approvals, apply s
   views.alpha!.activeRevision = "a".repeat(64); views.alpha!.revision = "b".repeat(64);
   await page.until("document.querySelector('.cap-pending').textContent.includes('a'.repeat(64))");
   expect(await page.evaluate("document.documentElement.scrollWidth<=window.innerWidth")).toBe(true);
+  expect(requests.filter((entry) => entry.body.revision !== entry.shown)).toEqual([]);
+  await host.expectRequests(...commands(["alpha", "test"], ["alpha", "server"], ["alpha", "apply"], ["alpha", "cancel"], ["beta", "server", 409], ["beta", "test"], ["alpha", "stage-skill"]));
 }, 60_000);
 
 it.skipIf(!browserPath)("previews exact CLI bundles, reviews item and credential deltas, discards individual changes and disables without testing", async () => {
@@ -198,47 +183,26 @@ it.skipIf(!browserPath)("previews exact CLI bundles, reviews item and credential
   const oldServer = { name: "catalog", config: { url: "https://catalog.invalid/mcp", headers: { Authorization: "OLD_TOKEN" } }, enabled: true, credentials: ["OLD_TOKEN"], approved: [{ name: "read", hash: "old-read-hash" }, { name: "gone", hash: "removed-tool-hash" }] };
   const nextServer = { ...structuredClone(oldServer), config: { url: "https://catalog.invalid/mcp", headers: { Authorization: "ROTATE_TOKEN" } }, credentials: ["ROTATE_TOKEN"], approved: [{ name: "read", hash: "new-read-hash" }, { name: "new", hash: "added-tool-hash" }] };
   const views: Record<string, CapabilityView> = { alpha: initial("alpha"), beta: { ...initial("beta"), pending: true, activeSkills: [ownerCopy, removedSkill], skills: [structuredClone(ownerCopy)], activeServers: [oldServer], servers: [nextServer], credentials: ["NEW_TOKEN", "ROTATE_TOKEN"], credentialChanges: [{ name: "NEW_TOKEN", change: "added" }, { name: "ROTATE_TOKEN", change: "replaced" }, { name: "OLD_TOKEN", change: "removed" }], connections: [{ name: "catalog", state: "connected" }] } };
-  const requests: { agent: string; action: string; body: Record<string, unknown> }[] = [];
   let serial = 0, rejectImport = false;
-  const server = createServer(async (req, res) => {
-    res.setHeader("content-type", "application/json");
-    if (req.url === "/") { res.setHeader("content-type", "text/html"); res.end(PAGE); return; }
-    if (req.url === "/api/agents") { res.end(JSON.stringify(roster({ id: "alpha", state: "stopped", reason: "held", generation: 1 }, { id: "beta", state: "stopped", reason: "held", generation: 1 }))); return; }
-    const route = /^\/api\/agents\/(alpha|beta)\/capabilities(?:\/([a-z-]+))?$/.exec(req.url || "");
-    if (!route) { res.writeHead(404); res.end("{}"); return; }
-    const id = route[1]!, action = route[2] || "", view = views[id]!;
-    if (req.method === "POST") {
-      let raw = ""; for await (const chunk of req) raw += String(chunk);
-      const body: Record<string, unknown> = JSON.parse(raw);
-      requests.push({ agent: id, action, body });
-      if (body.revision !== view.revision) { res.writeHead(409); res.end(JSON.stringify({ error: "Review the current public revision" })); return; }
-      if (action === "preview-taskfast") view.skillPreview = { previewId: "preview-" + id + "-" + serial, skill: structuredClone(taskfast) };
-      else if (action === "taskfast-skill") {
-        const preview = view.skillPreview;
-        if (!preview || body.previewId !== preview.previewId || body.replace !== view.skills.some((skill) => skill.name === "taskfast-agent")) { res.writeHead(400); res.end(JSON.stringify({ error: "Explicit replacement of the exact preview is required" })); return; }
-        view.skills = [...view.skills.filter((skill) => skill.name !== "taskfast-agent"), { ...structuredClone(preview.skill), enabled: body.enabled === true }];
-        view.pending = true; view.revision = "staged-" + ++serial;
-      } else if (action === "discard-item") {
-        const name = String(body.name);
-        if (body.kind === "server" && view.credentialChanges.some((item) => item.name === "OLD_TOKEN" && item.change === "removed")) { res.writeHead(400); res.end(JSON.stringify({ error: "catalog: restore credential OLD_TOKEN before discarding this connection change" })); return; }
-        if (body.kind === "skill") view.skills = [...view.skills.filter((skill) => skill.name !== name), ...view.activeSkills.filter((skill) => skill.name === name).map((skill) => structuredClone(skill))];
-        if (body.kind === "server") view.servers = view.activeServers.map((entry) => structuredClone(entry));
-        if (body.kind === "credential") { view.credentialChanges = view.credentialChanges.filter((item) => item.name !== name); if (name === "OLD_TOKEN") view.credentials.push(name); }
-        view.revision = "discarded-" + ++serial;
-        view.pending = id === "beta" || !!view.skills.length;
-      } else if (action === "server") {
-        if (body.enabled !== false || body.testId !== undefined) { res.writeHead(400); res.end(JSON.stringify({ error: "Only the untested disable path is expected in this fixture" })); return; }
-        view.servers = view.servers.map((entry) => entry.name === body.name ? { ...entry, enabled: false, approved: [] } : entry);
-        view.revision = "disabled-" + ++serial;
-      } else if (action === "stage-skill" && rejectImport) { res.writeHead(400); res.end(JSON.stringify({ error: "research/reference/notes.txt: destination path is unsafe" })); return; }
-      else { res.writeHead(400); res.end(JSON.stringify({ error: "Unexpected fixture operation" })); return; }
-    }
-    res.end(JSON.stringify(view));
+  const { host, page, calls: requests } = await capabilityConsole(views, ({ agent: id, action, body }, view) => {
+    if (action === "preview-taskfast") view.skillPreview = { previewId: "preview-" + id + "-" + serial, skill: structuredClone(taskfast) };
+    else if (action === "taskfast-skill") {
+      view.skills = [...view.skills.filter((skill) => skill.name !== "taskfast-agent"), { ...structuredClone(view.skillPreview!.skill), enabled: body.enabled === true }];
+      view.pending = true; view.revision = "staged-" + ++serial;
+    } else if (action === "discard-item") {
+      const name = String(body.name);
+      if (body.kind === "server" && view.credentialChanges.some((item) => item.name === "OLD_TOKEN" && item.change === "removed")) throw new CapabilityError("catalog: restore credential OLD_TOKEN before discarding this connection change");
+      if (body.kind === "skill") view.skills = [...view.skills.filter((skill) => skill.name !== name), ...view.activeSkills.filter((skill) => skill.name === name).map((skill) => structuredClone(skill))];
+      if (body.kind === "server") view.servers = view.activeServers.map((entry) => structuredClone(entry));
+      if (body.kind === "credential") { view.credentialChanges = view.credentialChanges.filter((item) => item.name !== name); if (name === "OLD_TOKEN") view.credentials.push(name); }
+      view.revision = "discarded-" + ++serial;
+      view.pending = id === "beta" || !!view.skills.length;
+    } else if (action === "server") {
+      view.servers = view.servers.map((entry) => entry.name === body.name ? { ...entry, enabled: false, approved: [] } : entry);
+      view.revision = "disabled-" + ++serial;
+    } else if (action === "stage-skill" && rejectImport) throw new CapabilityError("research/reference/notes.txt: destination path is unsafe");
+    else throw new Error("unexpected capability command " + action);
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  cleanup.push(async () => { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
-  const address = server.address(); if (!address || typeof address === "string") throw new Error("No HTTP address");
-  const page = await browser("http://127.0.0.1:" + address.port + "/#token=" + "b".repeat(64));
   await page.evaluate(`window.confirm=()=>true; window.click = text => { const node = [...document.querySelectorAll('button,a')].find(node=>node.textContent===text); if(!node)throw Error('Missing: '+text); node.click(); }; window.byLabel = name => { const node=[...document.querySelectorAll('button')].find(node=>node.getAttribute('aria-label')===name); if(!node)throw Error('Missing label: '+name); node.click(); }; window.switchAgent=id=>{const selector=document.querySelector('select[aria-label=Agent]');selector.value=id;selector.dispatchEvent(new Event('change',{bubbles:true}));}; click('Capabilities');`);
   await page.until("document.body.innerText.includes('No skills installed')");
   await page.evaluate("click('Add TaskFast skill');");
@@ -257,7 +221,7 @@ it.skipIf(!browserPath)("previews exact CLI bundles, reviews item and credential
   await page.until("document.body.innerText.includes('Preview ready.')");
   await page.evaluate("click('Add disabled');");
   await page.until("document.querySelector('[data-cap-name=taskfast-agent]')!==null");
-  expect(requests.filter((entry) => entry.action === "taskfast-skill").at(-1)!.body.enabled).toBe(false);
+  expect(requests.filter((entry) => entry.action === "taskfast-skill").at(-1)!.body).toEqual({ revision: "discarded-2", previewId: "preview-alpha-2", replace: false, enabled: false });
   await page.evaluate("switchAgent('beta');");
   await page.until("document.body.innerText.includes('Capabilities · beta') && document.querySelector('[data-cap-name=catalog]')!==null");
   expect(await page.evaluate("document.querySelector('.cap-health').textContent")).toBe("Connection: Connected");
@@ -300,27 +264,21 @@ it.skipIf(!browserPath)("previews exact CLI bundles, reviews item and credential
   await page.evaluate("document.querySelector('.cap-check input').click(); click('Stage explicit replacement');");
   await page.until("document.body.innerText.includes('research/reference/notes.txt: destination path is unsafe')");
   expect(await page.evaluate("document.querySelector('input[type=file]').getAttribute('aria-invalid')==='true' && document.querySelector('input[type=file]').getAttribute('aria-describedby')==='capability-field-error'")).toBe(true);
+  expect(requests.filter((entry) => entry.body.revision !== entry.shown)).toEqual([]);
+  await host.expectRequests(...commands(
+    ["alpha", "preview-taskfast"], ["alpha", "taskfast-skill"], ["alpha", "discard-item"], ["alpha", "preview-taskfast"], ["alpha", "taskfast-skill"],
+    ["beta", "preview-taskfast"], ["beta", "taskfast-skill"], ["beta", "discard-item", 400], ["beta", "discard-item"], ["beta", "discard-item"], ["beta", "discard-item"], ["beta", "server"], ["beta", "stage-skill", 400],
+  ));
 }, 60_000);
 
 it.skipIf(!browserPath)("keeps an open Capabilities tab from offering changes while the roster is invalid, and restores its draft after a valid roster", async () => {
   const view: CapabilityView = { ...initial("alpha"), pending: true };
-  const writes: string[] = [];
   let valid = true;
-  const server = createServer(async (req, res) => {
-    res.setHeader("content-type", "application/json");
-    const pathname = new URL(req.url || "/", "http://console").pathname;
-    if (req.method === "GET" && (pathname === "/" || pathname === "/agents/alpha")) { res.setHeader("content-type", "text/html"); res.end(PAGE); return; }
-    if (req.url === "/api/agents") { res.end(JSON.stringify(valid ? roster({ id: "alpha", state: "ready", generation: 1 }) : { env: "local", agents: [{ id: "alpha", state: "ready" }] })); return; }
-    if (req.method === "GET" && req.url === "/api/agents/alpha/stream") { res.writeHead(200, { "content-type": "text/event-stream" }); return; }
-    const route = /^\/api\/agents\/alpha\/capabilities(?:\/([a-z-]+))?$/.exec(req.url || "");
-    if (!route) { res.writeHead(404); res.end("{}"); return; }
-    if (req.method === "POST") writes.push(route[1] ?? "");
-    res.end(JSON.stringify(view));
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  cleanup.push(async () => { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
-  const address = server.address(); if (!address || typeof address === "string") throw new Error("No HTTP address");
-  const page = await browser("http://127.0.0.1:" + address.port + "/#token=" + "d".repeat(64));
+  const { calls: writes, capabilities } = stubCapabilities({ alpha: view });
+  const spec = { role: "poster" as const, model: "faux:test", instructions: "You are Demo.", dials: { competence: 0.9, diligence: 0.9, priceSensitivity: 0.5, temperament: "patient" as const } };
+  const host = await realConsoleWith({ roster: () => [valid ? { id: "alpha", state: "ready", generation: 1 } : { id: "alpha", state: "ready" } as AgentRosterEntry], capabilities }, { id: "alpha", spec, agent: stubAgent() });
+  cleanup.push(host.close);
+  const page = await browser(host.url + "/#token=" + token);
   const click = "window.click=text=>{const node=[...document.querySelectorAll('button,a')].find(node=>node.textContent===text);if(!node)throw Error('Missing: '+text);node.click();};";
   await page.evaluate(click + "click('Capabilities');");
   await page.until("document.body.innerText.includes('Discard pending changes')");
@@ -342,35 +300,16 @@ it.skipIf(!browserPath)("keeps stopped-agent removals reviewable after reload an
   const savedSkill = { name: "research", description: "Read source material.", enabled: true, files: [{ path: "SKILL.md", text }] };
   const savedServer = { name: "archive", config: { url: "https://archive.invalid/mcp" }, enabled: true, credentials: [], approved: [{ name: "lookup", hash: "saved-lookup-hash" }] };
   const view: CapabilityView = { ...initial("stopped"), activeRevision: null, savedSkills: [savedSkill], savedServers: [savedServer], skills: [structuredClone(savedSkill)], servers: [structuredClone(savedServer)] };
-  const requests: { action: string; body: Record<string, unknown> }[] = [];
   let revision = 1;
-  const server = createServer(async (req, res) => {
-    res.setHeader("content-type", "application/json");
-    // Match the real host's shell route when the browser reloads its canonical agent URL.
-    const pathname = new URL(req.url || "/", "http://console").pathname;
-    if (req.method === "GET" && (pathname === "/" || pathname === "/agents/stopped")) { res.setHeader("content-type", "text/html"); res.end(PAGE); return; }
-    if (req.url === "/api/agents") { res.end(JSON.stringify(roster({ id: "stopped", state: "stopped", reason: "held", generation: 1 }))); return; }
-    const route = /^\/api\/agents\/stopped\/capabilities(?:\/([a-z-]+))?$/.exec(req.url || "");
-    if (!route) { res.writeHead(404); res.end("{}"); return; }
-    if (req.method === "POST") {
-      let raw = ""; for await (const chunk of req) raw += String(chunk);
-      const body: Record<string, unknown> = JSON.parse(raw), action = route[1] || "";
-      requests.push({ action, body });
-      if (body.revision !== view.revision) { res.writeHead(409); res.end(JSON.stringify({ error: "Review the current revision" })); return; }
-      if (action === "skill" && body.operation === "remove") view.skills = [];
-      else if (action === "remove-server") view.servers = [];
-      else if (action === "discard-item" && body.kind === "skill") view.skills = structuredClone(view.savedSkills!);
-      else if (action === "discard-item" && body.kind === "server") view.servers = structuredClone(view.savedServers!);
-      else { res.writeHead(400); res.end(JSON.stringify({ error: "Unexpected fixture operation" })); return; }
-      view.revision = "rev-" + ++revision;
-      view.pending = !view.skills.length || !view.servers.length;
-    }
-    res.end(JSON.stringify(view));
+  const { host, page, calls: requests } = await capabilityConsole({ stopped: view }, ({ action, body }) => {
+    if (action === "skill" && body.operation === "remove") view.skills = [];
+    else if (action === "remove-server") view.servers = [];
+    else if (action === "discard-item" && body.kind === "skill") view.skills = structuredClone(view.savedSkills!);
+    else if (action === "discard-item" && body.kind === "server") view.servers = structuredClone(view.savedServers!);
+    else throw new Error("unexpected capability command " + action);
+    view.revision = "rev-" + ++revision;
+    view.pending = !view.skills.length || !view.servers.length;
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  cleanup.push(async () => { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
-  const address = server.address(); if (!address || typeof address === "string") throw new Error("No HTTP address");
-  const page = await browser("http://127.0.0.1:" + address.port + "/#token=" + "c".repeat(64));
   const helpers = `window.confirm=()=>true;window.click=text=>{const node=[...document.querySelectorAll('button,a')].find(node=>node.textContent===text);if(!node)throw Error('Missing: '+text);node.click();};window.byLabel=name=>{const node=[...document.querySelectorAll('button')].find(node=>node.getAttribute('aria-label')===name);if(!node)throw Error('Missing label: '+name);node.click();};`;
   await page.evaluate(helpers + "click('Capabilities');");
   await page.until("document.querySelector('[data-cap-name=research]')!==null");
@@ -401,25 +340,13 @@ it.skipIf(!browserPath)("keeps stopped-agent removals reviewable after reload an
   expect(requests.filter((entry) => entry.action === "discard-item").map((entry) => entry.body)).toEqual([{ revision: "rev-3", kind: "skill", name: "research" }, { revision: "rev-4", kind: "server", name: "archive" }]);
   expect(await page.evaluate("document.querySelector('[data-review-name=archive]').innerText.includes('Active now: Not loaded') && document.querySelector('[data-review-name=archive]').innerText.includes('Saved hash: saved-lookup-hash') && document.querySelector('[data-review-name=archive]').innerText.includes('After apply hash: saved-lookup-hash')")).toBe(true);
   expect(view.activeRevision).toBeNull();
+  expect(requests.filter((entry) => entry.body.revision !== entry.shown)).toEqual([]);
+  await host.expectRequests(...commands(["stopped", "skill"], ["stopped", "remove-server"], ["stopped", "discard-item"], ["stopped", "discard-item"]));
 }, 60_000);
 
 const imagePreset: CapabilityPreset = { name: "images", config: { command: "/kit/scripts/image-mcp.mjs", args: [], cwd: ".", env: { CLOUDFLARE_ACCOUNT_ID: "CLOUDFLARE_ACCOUNT_ID", CLOUDFLARE_API_TOKEN: "CLOUDFLARE_API_TOKEN" } } };
 const customImages: CapabilityServer = { name: "images", config: { url: "https://custom.invalid/mcp" }, enabled: true, approved: [], credentials: [] };
-async function presetConsole(view: CapabilityView, path = "") {
-  const server = createServer((req, res) => {
-    res.setHeader("content-type", "application/json");
-    if (!req.url?.startsWith("/api/")) { res.setHeader("content-type", "text/html"); res.end(PAGE); return; }
-    if (req.url === "/api/agents") { res.end(JSON.stringify(roster({ id: "alpha", state: "stopped", reason: "held", generation: 1 }, { id: "beta", state: "stopped", reason: "held", generation: 1 }))); return; }
-    if (!/^\/api\/agents\/alpha\/capabilities$/.test(req.url || "")) { res.writeHead(404); res.end("{}"); return; }
-    res.end(JSON.stringify(view));
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  cleanup.push(async () => { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
-  const address = server.address(); if (!address || typeof address === "string") throw new Error("No HTTP address");
-  const base = "http://127.0.0.1:" + address.port;
-  const page = await browser(base + path + "#token=" + "a".repeat(64));
-  return page;
-}
+const presetConsole = async (view: CapabilityView, path?: string) => (await capabilityConsole({ alpha: view }, undefined, path)).page;
 const openCapabilities = (page: Awaited<ReturnType<typeof presetConsole>>) => page.evaluate("[...document.querySelectorAll('button,a')].find(n=>n.textContent==='Capabilities')?.click()");
 const hasPresetButton = "[...document.querySelectorAll('button')].some(n=>n.textContent==='Add image generation (Cloudflare Workers AI)')";
 
@@ -428,13 +355,13 @@ it.skipIf(!browserPath)("hides the image preset while a saved server named image
   await openCapabilities(page);
   await page.until("document.body.innerText.includes('MCP servers')");
   expect(await page.evaluate(hasPresetButton)).toBe(false);
-});
+}, 30_000);
 
 it.skipIf(!browserPath)("keeps the old address of a removed server named images unavailable", async () => {
   const page = await presetConsole({ ...initial("alpha"), presets: [imagePreset] }, "/agents/alpha?tab=capabilities&screen=server&item=images");
   await page.until("document.body.innerText.includes('Destination unavailable')");
   expect(await page.evaluate(hasPresetButton)).toBe(false);
-});
+}, 30_000);
 
 it.skipIf(!browserPath)("opens the image preset prefilled with empty masked values and the name note", async () => {
   const view: CapabilityView = initial("alpha");
@@ -473,7 +400,7 @@ it.skipIf(!browserPath)("draws the capability controls when the host response ha
   await page.until("document.body.innerText.includes('No skills installed')");
   expect(await page.evaluate("[...document.querySelectorAll('button')].some(n=>n.textContent==='Add MCP server')")).toBe(true);
   expect(await page.evaluate(hasPresetButton)).toBe(false);
-});
+}, 30_000);
 
 it.skipIf(!browserPath)("restarts a preset link at step 0 of the same preset, prefilled", async () => {
   const page = await presetConsole({ ...initial("alpha"), presets: [imagePreset] }, "/agents/alpha?tab=capabilities&screen=preset&item=images&step=1");
@@ -484,7 +411,7 @@ it.skipIf(!browserPath)("restarts a preset link at step 0 of the same preset, pr
   expect(await page.evaluate(field("Server name"))).toBe("images");
   expect(await page.evaluate(field("Installed executable (absolute path)"))).toBe("/kit/scripts/image-mcp.mjs");
   expect(await page.path()).toBe("/agents/alpha?tab=capabilities&screen=preset&item=images");
-});
+}, 30_000);
 
 it.skipIf(!browserPath)("restarts a generic server link at step 0 with a blank form", async () => {
   const page = await presetConsole({ ...initial("alpha"), presets: [imagePreset] }, "/agents/alpha?tab=capabilities&screen=server&step=1");
@@ -493,32 +420,18 @@ it.skipIf(!browserPath)("restarts a generic server link at step 0 with a blank f
   await page.until("[...document.querySelectorAll('label')].some(n=>n.firstChild.textContent==='Server name')");
   expect(await page.evaluate("[...document.querySelectorAll('label')].find(n=>n.firstChild.textContent==='Server name').querySelector('input').value")).toBe("");
   expect(await page.evaluate("document.body.innerText.includes('Keep the name')")).toBe(false);
-});
+}, 30_000);
 
 // A 1x1 PNG, so the canvas path decodes real bytes.
 const PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 it.skipIf(!browserPath)("AGENTS.md owner approves an MCP tool: the Generate test image button follows the approval checkbox at once, sends the approval, and draws one preview", async () => {
   const view: CapabilityView = { ...initial("alpha"), presets: [imagePreset] };
-  const posts: { action: string; body: Record<string, unknown> }[] = [];
   let failHeld: Promise<void> | undefined;
-  const server = createServer(async (req, res) => {
-    res.setHeader("content-type", "application/json");
-    if (!req.url?.startsWith("/api/")) { res.setHeader("content-type", "text/html"); res.end(PAGE); return; }
-    if (req.url === "/api/agents") { res.end(JSON.stringify(roster({ id: "alpha", state: "stopped", reason: "held", generation: 1 }))); return; }
-    const route = /^\/api\/agents\/alpha\/capabilities(?:\/([a-z-]+))?$/.exec(req.url);
-    if (!route) { res.writeHead(404); res.end("{}"); return; }
-    if (req.method === "POST") {
-      let raw = ""; for await (const chunk of req) raw += String(chunk);
-      const body = JSON.parse(raw) as Record<string, unknown>; posts.push({ action: route[1]!, body });
-      if (route[1] === "generate-test" && failHeld) { const held = failHeld; failHeld = undefined; await held; res.writeHead(500); res.end(JSON.stringify({ error: "Test image failed" })); return; }
-      const tools = [{ name: "generate_image", description: "Generate one image.", inputSchema: { type: "object" }, hash: "image-hash", blocked: false }];
-      view.test = { testId: "test-image", name: "images", tools, ...(route[1] === "generate-test" ? { preview: { mimeType: "image/png", data: PNG_1X1 } } : {}) };
-    }
-    res.end(JSON.stringify(view));
+  const { host, page, calls: posts } = await capabilityConsole({ alpha: view }, async ({ action }) => {
+    if (action === "generate-test" && failHeld) { const held = failHeld; failHeld = undefined; await held; throw new CapabilityError("Test image failed; verify credentials and Cloudflare usage limits"); }
+    const tools = [{ name: "generate_image", description: "Generate one image.", inputSchema: { type: "object" }, hash: "image-hash", blocked: false }];
+    view.test = { testId: "test-image", name: "images", tools, ...(action === "generate-test" ? { preview: { mimeType: "image/png", data: PNG_1X1 } } : {}) };
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  cleanup.push(async () => { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
-  const page = await browser("http://127.0.0.1:" + (server.address() as { port: number }).port + "/#token=" + "a".repeat(64));
   const generate = "[...document.querySelectorAll('button')].find(n=>n.textContent==='Generate test image')";
   await openCapabilities(page);
   await page.until("[...document.querySelectorAll('button')].some(n=>n.textContent==='Add image generation (Cloudflare Workers AI)')");
@@ -552,4 +465,6 @@ it.skipIf(!browserPath)("AGENTS.md owner approves an MCP tool: the Generate test
   expect(posts.map((post) => post.action)).toEqual(["test", "generate-test", "generate-test"]);
   expect(posts[2]!.body).toMatchObject({ consent: true, testId: "test-image", approved: { name: "generate_image", hash: "image-hash", read: true } });
   expect(await page.evaluate("document.body.innerText.includes('sentinel-value')")).toBe(false);
+  expect(posts.filter((entry) => entry.body.revision !== entry.shown)).toEqual([]);
+  await host.expectRequests(...commands(["alpha", "test"], ["alpha", "generate-test", 400], ["alpha", "generate-test"]));
 }, 60_000);

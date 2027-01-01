@@ -2,14 +2,18 @@ import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { expect } from "vitest";
-import { startConsole, type ConsoleAgent } from "../src/console.js";
+import { startConsole, type ConsoleAgent, type ConsoleOptions } from "../src/console.js";
 
 export const token = "a".repeat(64);
 export interface NamedRequest { method: string; url: string; status: number }
 type Exchange = { request: IncomingMessage; response: ServerResponse };
 
-export async function realConsole(...agents: ConsoleAgent[]) {
-  const server = await startConsole({ port: 0, token, env: "local", agents: () => agents });
+export function realConsole(...agents: ConsoleAgent[]) {
+  return realConsoleWith({}, ...agents);
+}
+
+export async function realConsoleWith(options: Pick<ConsoleOptions, "roster" | "capabilities">, ...agents: ConsoleAgent[]) {
+  const server = await startConsole({ ...options, port: 0, token, env: "local", agents: () => agents });
   const seen = new Set<Exchange>();
   const record = (message: unknown) => {
     const exchange = message as Exchange;

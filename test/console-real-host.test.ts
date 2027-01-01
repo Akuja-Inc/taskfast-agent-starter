@@ -2,8 +2,11 @@ import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { connect, type Socket } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentHandle } from "../src/agent-slot.js";
-import { stubAgent, stubConversations } from "./agent-stub.js";
-import { realConsole, token } from "./console-real-host.js";
+import { CapabilityError } from "../src/capabilities.js";
+import type { CapabilityView } from "../src/capability-types.js";
+import { stubAgent, stubCapabilities, stubConversations } from "./agent-stub.js";
+import { realConsole, realConsoleWith, token } from "./console-real-host.js";
+import { roster } from "./roster.js";
 
 const spec = { role: "poster" as const, model: "faux:test", instructions: "You are Demo.", dials: { competence: 0.9, diligence: 0.9, priceSensitivity: 0.5, temperament: "patient" as const } };
 const path = "/api/agents/alpha/checked";
@@ -138,5 +141,78 @@ describe("AGENTS.md whole-request fake: real console host", () => {
     expect(JSON.parse(event.split("data: ")[1])).toMatchObject({ attention });
     await host.close();
     expect((await reader.read()).done).toBe(true);
+  }, 15_000);
+});
+
+describe("AGENTS.md whole-request fake: capability managers and roster on the real console host", () => {
+  const base = "/api/agents/alpha/capabilities";
+  const stopped = roster({ id: "alpha", state: "stopped", reason: "held", generation: 1 });
+  const initial = (): CapabilityView => ({ agentDir: "/fixture/agents/alpha", revision: "rev-1", activeRevision: "rev-1", skills: [], servers: [], credentials: [], presets: [], activeSkills: [], activeServers: [], credentialChanges: [], pending: false, apply: { state: "idle" } });
+  const command = (method = "POST") => ({ method, headers: auth, body: '{"revision":"rev-1"}' });
+
+  async function serve(act?: Parameters<typeof stubCapabilities>[1], view = initial()) {
+    const stub = stubCapabilities({ alpha: view }, act);
+    const host = await realConsoleWith({ roster: () => stopped.agents, capabilities: stub.capabilities });
+    cleanup.push(host.close);
+    return { host, calls: stub.calls, view };
+  }
+
+  it("serves a stopped agent's roster row and capability view, and hands a command to the stub with the revision it showed", async () => {
+    const { host, calls, view } = await serve((_call, shown) => { shown.revision = "rev-2"; });
+    expect(await (await fetch(host.url + "/api/agents", { headers: auth })).json()).toEqual(stopped);
+    expect(await (await fetch(host.url + base, { headers: auth })).json()).toEqual(view);
+    expect(await (await fetch(host.url + base + "/apply", command())).json()).toMatchObject({ revision: "rev-2" });
+    expect(calls).toEqual([{ agent: "alpha", action: "apply", body: { revision: "rev-1" }, shown: "rev-1" }]);
+    await host.expectRequests({ method: "POST", url: base + "/apply", status: 200 });
+    await host.close();
+  }, 15_000);
+
+  it("close fails on a capability command the stub refused that the test did not name", async () => {
+    const { host } = await serve(() => { throw new CapabilityError("stale", 409); });
+    const response = await fetch(host.url + base + "/apply", command());
+    expect([response.status, response.headers.get("x-console-refusal"), await response.json()]).toEqual([409, "capability_refused", { error: "stale" }]);
+    await expect(host.close()).rejects.toMatchObject({ actual: [{ method: "POST", url: base + "/apply", status: 409 }] });
+  }, 15_000);
+
+  it("close fails on a capability command sent with the wrong method, and the stub sees no call", async () => {
+    const { host, calls } = await serve();
+    expect((await fetch(host.url + base + "/apply", command("PUT"))).status).toBe(404);
+    expect(calls).toEqual([]);
+    await expect(host.close()).rejects.toMatchObject({ actual: [{ method: "PUT", url: base + "/apply", status: 404 }] });
+  }, 15_000);
+
+  it("answers 500 to a command the stub has no script for, and close fails on it", async () => {
+    const { host, calls } = await serve();
+    expect((await fetch(host.url + base + "/apply", command())).status).toBe(500);
+    expect(calls.map((call) => call.action)).toEqual(["apply"]);
+    await expect(host.close()).rejects.toMatchObject({ actual: [{ method: "POST", url: base + "/apply", status: 500 }] });
+  }, 15_000);
+
+  it("close fails on a command that is still held, with no status", async () => {
+    const { host, calls } = await serve(() => new Promise<void>(() => {}));
+    const dropped = expect(fetch(host.url + base + "/apply", command())).rejects.toThrow();
+    await expect.poll(() => calls.length).toBe(1);
+    await expect(host.close()).rejects.toMatchObject({ actual: [{ method: "POST", url: base + "/apply", status: undefined }] });
+    await dropped;
+  }, 15_000);
+
+  it("sends a roster row with no generation and a capability view with no presets unchanged", async () => {
+    const { presets: _omitted, ...older } = initial();
+    const stub = stubCapabilities({ alpha: older as CapabilityView });
+    const row = { id: "alpha", state: "ready" };
+    const host = await realConsoleWith({ roster: () => [row as never], capabilities: stub.capabilities });
+    cleanup.push(host.close);
+    expect(await (await fetch(host.url + "/api/agents", { headers: auth })).json()).toStrictEqual({ env: "local", agents: [row] });
+    expect(await (await fetch(host.url + base, { headers: auth })).json()).not.toHaveProperty("presets");
+    await host.close();
+  }, 15_000);
+
+  it("refuses capabilities when the test gives no manager", async () => {
+    const host = await realConsole({ id: "alpha", spec, agent: stubAgent() });
+    cleanup.push(host.close);
+    const response = await fetch(host.url + base, { headers: auth });
+    expect([response.status, response.headers.get("x-console-refusal")]).toEqual([404, "capabilities_unavailable"]);
+    await host.expectRequests({ method: "GET", url: base, status: 404 });
+    await host.close();
   }, 15_000);
 });
