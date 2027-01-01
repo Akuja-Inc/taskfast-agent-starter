@@ -83,15 +83,34 @@ describe("AGENTS.md: a fake matches the whole request and records each unexpecte
   });
 
   it.each([
-    ["no files", undefined],
-    ["an empty file list", []],
-    ["other bytes", [{ ...report, bytes: Buffer.from("b") }]],
-    ["another path", [{ ...report, path: "b.txt" }]],
-    ["an extra file", [report, { ...report, path: "b.txt" }]],
-  ])("refuses and records a request that lists a file but sends %s", async (_name, files) => {
+    ["no files", undefined, undefined],
+    ["an empty file list", [], []],
+    ["other bytes", [{ ...report, bytes: Buffer.from("b") }], ["a.txt (bytes differ)"]],
+    ["no bytes", [{ ...report, bytes: undefined as unknown as Buffer }], ["a.txt (bytes differ)"]],
+    ["another path", [{ ...report, path: "b.txt" }], ["b.txt"]],
+    ["an extra file", [report, { ...report, path: "b.txt" }], ["a.txt", "b.txt"]],
+  ])("refuses and records a request that lists a file but sends %s", async (_name, files, recorded) => {
     const cli = strictCli(runtime, [delivery]);
     expect(await cli.command(runtime, ["task", "submit"], files)).toEqual({ outcome: "failed", error: "unexpected CLI request" });
-    expect(cli.unexpected).toEqual([{ runtime, args: ["task", "submit"], files: files?.map((file) => file.path) }]);
+    expect(cli.unexpected).toEqual([{ runtime, args: ["task", "submit"], files: recorded }]);
+  });
+
+  it("marks only the sent file whose bytes match no listed file at its path", async () => {
+    const second = { path: "b.txt", bytes: Buffer.from("b") };
+    const other: Reply = [["task", "submit"], () => ({ outcome: "ok" }), [{ ...report, bytes: Buffer.from("c") }, second]];
+    const cli = strictCli(runtime, [delivery, other]);
+    expect(await cli.command(runtime, ["task", "submit"], [report, { ...second, bytes: Buffer.from("secret") }])).toEqual({ outcome: "failed", error: "unexpected CLI request" });
+    expect(cli.unexpected).toEqual([{ runtime, args: ["task", "submit"], files: ["a.txt", "b.txt (bytes differ)"] }]);
+  });
+
+  it.each([
+    ["marks bytes that only another command lists at the path", delivery, "b", "a.txt (bytes differ)"],
+    ["shows the plain path that only another command lists", [["task", "submit"], () => ({ outcome: "ok" })] as Reply, "a", "a.txt"],
+  ])("compares only with replies for the same request: %s", async (_name, own, theirs, recorded) => {
+    const other: Reply = [["task", "remedy"], () => ({ outcome: "ok" }), [{ ...report, bytes: Buffer.from(theirs) }]];
+    const cli = strictCli(runtime, [own, other]);
+    expect(await cli.command(runtime, ["task", "submit"], [{ ...report, bytes: Buffer.from("b") }])).toEqual({ outcome: "failed", error: "unexpected CLI request" });
+    expect(cli.unexpected).toEqual([{ runtime, args: ["task", "submit"], files: [recorded] }]);
   });
 
   // A passing body that forgets the check still goes red. `it.fails` passes for any failure, so the next case pins which.

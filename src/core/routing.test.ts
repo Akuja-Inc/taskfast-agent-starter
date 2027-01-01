@@ -42,7 +42,7 @@ async function kit(test: TestContext, options: { dir?: string; running?: number;
   const opened = await openAgentKit(test, {
     dir: options.dir, spec, recoverEveryMs: 60_000,
     ...(options.clock ? { now: () => new Date(options.clock!.at) } : {}),
-    replies: [me, ...(options.replies ?? [])].map(([args, answer]) => [args, () => { calls.push(args); return answer(); }]),
+    replies: [me, ...(options.replies ?? [])].map(([args, answer, files]) => [args, () => { calls.push(args); return answer(); }, files]),
   });
   return { ...opened, calls, spec };
 }
