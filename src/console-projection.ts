@@ -1,3 +1,4 @@
+import type { ListPage, ListRow, Overview } from "./core/conversations.js";
 import type { AgentSpec, Role } from "./core/types.js";
 
 type Env = "local" | "staging" | "prod";
@@ -12,6 +13,14 @@ export interface ProjectionView {
   host?: { wallet?: unknown; unlockFile?: boolean; stream?: string; tasks: Record<string, unknown> };
   timeline: readonly { replies: readonly { tasks: readonly TaskRef[]; calls: readonly TaskCall[] }[] }[];
 }
+
+export type ListPages = { needs?: ListPage; active?: ListPage; done?: ListPage };
+// What a row or heading shows as its status: what waits on the operator, that it finished, or the job state.
+export type RowStatus = { from: "needs" | "done" | "state" };
+export type SectionRow = { row: ListRow; running: boolean; place?: number; at: string; status?: RowStatus };
+// No rows means the section's page is still loading. No count means there is none to show.
+export type ListSection = { key: "needs" | "slots" | "line" | "active" | "today" | "earlier"; count?: number; rows?: SectionRow[]; more: boolean };
+export type ConversationList = { chips: { key: string; n: number }[]; sections: ListSection[] };
 
 export function consoleProjection() {
   const MONEY_LABELS: Record<string, string> = { post_task: "posting", escrow_sign: "escrow funding", bond_post: "bond posting", task_retry_fee: "submission-fee retries" };
@@ -137,10 +146,46 @@ export function consoleProjection() {
     both: ["Skip jobs that need a phone call", "Post at most two jobs a day", "Bid only on jobs you can finish within a day"],
   };
 
+  // Chips keep a job's life order whatever order the counts arrive in; a state not named here goes last.
+  const STATE_ORDER = ["bid placed", "bid accepted", "assigned", "working", "delivered", "in review", "settling", "disputed", "paid", "posted", "closed", "chats"];
+  const stateRank = (key: string) => (STATE_ORDER.includes(key) ? STATE_ORDER.indexOf(key) : STATE_ORDER.length);
+  const DAY_MS = 24 * 3600_000;
+  // A list row leads with what waits on the operator. The selected heading leads with the job state.
+  const rowStatus = (row: ListRow): RowStatus | undefined => (row.needs ? { from: "needs" } : row.state === "done" ? { from: "done" } : row.jobState ? { from: "state" } : undefined);
+  const headingStatus = (row: ListRow): RowStatus | undefined => (row.jobState ? { from: "state" } : row.needs ? { from: "needs" } : row.state === "done" ? { from: "done" } : undefined);
+  // The conversation list as both clients draw it: the chips, then the sections in drawn order.
+  function conversationList(c: Overview, { pages, filtered, now }: { pages: ListPages; filtered: boolean; now: number }): ConversationList {
+    const { needs, active, done } = pages;
+    // The live slots and waiting line win over a page fetched earlier.
+    const entry = (row: ListRow, slot: boolean): SectionRow => {
+      const running = slot || c.slots.running.some((r) => r.id === row.id);
+      const queued = c.line.rows.find((r) => r.id === row.id);
+      const place = running ? undefined : queued ? queued.place : row.state === "waiting" ? row.place : undefined;
+      return { row, running, place, at: row.done?.at ?? row.activityAt, status: rowStatus(row) };
+    };
+    const section = (key: ListSection["key"], rows: ListRow[] | undefined, count?: number, more = false): ListSection =>
+      ({ key, count: filtered ? undefined : count, rows: rows?.map((row) => entry(row, key === "slots")), more });
+    const doneRows = (today: boolean) => done?.rows.filter((row) => (Date.parse(row.done?.at ?? row.activityAt) >= now - DAY_MS) === today);
+    // Any loaded page carries the same overview counts, so Done earlier shows its number without opening.
+    const doneEarlier = [done, active, needs].map((page) => page?.counts?.doneEarlier).find((n) => n !== undefined);
+    const states = Object.entries(c.byState).filter(([, n]) => n > 0).sort(([a], [b]) => stateRank(a) - stateRank(b) || (a < b ? -1 : 1));
+    return {
+      chips: [{ key: "", n: c.counts.needs + c.counts.active }, ...states.map(([key, n]) => ({ key, n }))],
+      sections: [
+        section("needs", filtered ? needs?.rows : c.needs, c.counts.needs),
+        ...(!filtered && c.line.total >= c.slots.limit ? [section("slots", c.slots.running), section("line", c.line.rows, c.line.total)] : []),
+        section("active", active?.rows, c.counts.active, !!active?.next),
+        section("today", doneRows(true), c.counts.doneToday, !!done?.next),
+        section("earlier", doneRows(false), doneEarlier, !!done?.next),
+      ],
+    };
+  }
+
   return {
     MONEY_TOOLS, MONEY_LABELS, frozen, TASK_GROUPS, UNGROUPED, ORDER_SAMPLES,
     banner: (env: Env) => BANNER[env],
     taskLink: (env: Env, id: string) => `${WEB[env]}/tasks/${encodeURIComponent(id)}`,
     money, usdc, waiting, spend, readiness, payoutApprovalAlert, taskGroups, taskParts, taskUuid, callTaskIds, turnKey, replyKey, rowKey, specBody, mentionsMoney,
+    conversationList, rowStatus, headingStatus,
   };
 }
