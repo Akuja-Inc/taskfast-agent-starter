@@ -2,12 +2,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import type { TestContext } from "vitest";
 import { openMarketplaceAgent, type AgentOptions, type MarketplaceAgent } from "../src/core/agent.js";
 import type { CliResult, Command } from "../src/core/cli.js";
 import { parseAgentSpec } from "../src/core/spec.js";
+import { openAgentStorage } from "../src/core/storage.js";
 import type { AgentSpec, Runtime } from "../src/core/types.js";
 import { example } from "./example.js";
 
@@ -34,8 +36,10 @@ export function strictCli(runtime: Runtime, replies: Reply[] = []) {
 export async function openAgentKit(context: TestContext, options: {
   dir?: string; faux?: ReturnType<typeof fauxProvider>; spec?: Partial<AgentSpec>; replies?: Reply[];
 } & Pick<AgentOptions, "log" | "recoverEveryMs" | "openStorage"> = {}) {
-  // Refused: a late call from a test that timed out or whose body ended, as Vitest would never run its hook. Vitest
-  // does not set `state` back to `run` for a repeat, so a repeat after the first is refused too.
+  for (const setting of ["repeats", "retry"] as const) {
+    if (context.task[setting]) throw new Error(`openAgentKit refuses a test that sets \`${setting}\`.`);
+  }
+  // Refused: a late call from a test that timed out or whose body ended, as Vitest would never run its hook.
   if (context.signal.aborted || context.task.result?.state !== "run") throw new Error("openAgentKit refuses a test that has ended.");
   const { faux = fauxProvider({ models: [{ id: "test" }] }), spec, replies, dir = mkdtempSync(join(tmpdir(), "agent-kit-")), ...rest } = options;
   const runtime: Runtime = { env: "staging", configPath: join(dir, "config.json") };
@@ -46,8 +50,11 @@ export async function openAgentKit(context: TestContext, options: {
     // A failed open closes itself and reaches the caller, so only an agent is left to close here.
     try {
       await opening?.then((agent) => agent.close(), () => {});
-      // After a failed close the store can still be live, so its folder stays.
-      if (!options.dir) rmSync(dir, { recursive: true, force: true });
+      if (!options.dir) {
+        // A later kit or a caught close error can leave the store live. Taking its lock fails then, so the folder stays.
+        await (await openAgentStorage(join(dir, "state.sqlite"))).close(BACKGROUND_CONTEXT);
+        rmSync(dir, { recursive: true, force: true });
+      }
     } finally {
       if (cli.unexpected.length) throw new Error(`unexpected CLI requests: ${JSON.stringify(cli.unexpected)}`);
     }
