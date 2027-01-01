@@ -35,10 +35,13 @@ async function startHost() {
     });
     host.once("exit", (code) => reject(new Error(`tui-host exited with ${code}`)));
   });
-  const ready = async () => (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${link.hash.slice("#token=".length)}` } })).ok;
-  for (let tries = 0; !(await ready()); tries++) {
-    if (tries === 400) throw new Error("tui-host never had a ready agent");
-    await Bun.sleep(25);
+  const signal = AbortSignal.timeout(10_000);
+  const ready = async () => (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${link.hash.slice("#token=".length)}` }, signal })).ok;
+  try {
+    while (!(await ready())) await Bun.sleep(25);
+  } catch (error) {
+    host.kill("SIGTERM");
+    throw new Error("tui-host never had a ready agent", { cause: error });
   }
   return { host, link };
 }
