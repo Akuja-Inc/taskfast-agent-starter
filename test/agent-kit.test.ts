@@ -131,97 +131,111 @@ it("closes an agent that finishes opening after its test body ended, so the stor
   await expect(agent.closed).resolves.toEqual({ kind: "closed" });
 });
 
-it("keeps the folder and reports the error when close fails and leaves the store live", async (context) => {
-  const kit = await openAgentKit(context);
-  const { close } = kit.agent;
-  kit.agent.close = async () => { throw new Error("close failed"); };
-  await expect(endKit(context)).rejects.toThrow("close failed");
-  expect(existsSync(kit.dir)).toBe(true);
-  // The store is still live: release it, then remove the folder the kit left.
-  await close();
-  rmSync(kit.dir, { recursive: true, force: true });
+describe("AGENTS.md: never delete or copy a live store or companion files", () => {
+  it("keeps the folder and reports the error when close fails and leaves the store live", async (context) => {
+    const kit = await openAgentKit(context);
+    const { close } = kit.agent;
+    kit.agent.close = async () => { throw new Error("close failed"); };
+    await expect(endKit(context)).rejects.toThrow("close failed");
+    expect(existsSync(kit.dir)).toBe(true);
+    // The store is still live: release it, then remove the folder the kit left.
+    await close();
+    rmSync(kit.dir, { recursive: true, force: true });
+  });
+
+  it("rejects a second open of a live store, and leaves the folder to the kit that made it", async (context) => {
+    const first = await openAgentKit(context);
+    // Runs after the second kit's teardown and before the first's.
+    onTestFinished(() => { expect(existsSync(first.dir)).toBe(true); });
+    await expect(openAgentKit(context, { dir: first.dir })).rejects.toThrow("already owned");
+  });
+
+  it("reopens the same store from the folder of an earlier kit", async (context) => {
+    const first = await openAgentKit(context);
+    await first.agent.operator.addOrder("Keep bids low.");
+    await first.agent.close();
+    const second = await openAgentKit(context, { dir: first.dir });
+    expect((await second.agent.operator.state()).orders).toEqual(["Keep bids low."]);
+    await endKit(context);
+    expect(existsSync(first.dir)).toBe(true);
+    await endKit(context);
+    expect(existsSync(first.dir)).toBe(false);
+  });
+
+  it("removes the folder of a closed store that refuses to reopen", async (context) => {
+    const kit = await openAgentKit(context);
+    await kit.agent.close();
+    const store = join(kit.dir, "state.sqlite");
+    const database = new DatabaseSync(store);
+    database.exec("UPDATE durable_schema SET version = 99");
+    database.close();
+    expect(await outcome(openAgentStorage(store))).toContain("schema version 99 is newer");
+    await endKit(context);
+    expect(existsSync(kit.dir)).toBe(false);
+  });
+
+  it("keeps the folder and reports the error when a reopened store fails to close and stays live", async (context) => {
+    const first = await openAgentKit(context);
+    await first.agent.close();
+    const { agent } = await openAgentKit(context, { dir: first.dir });
+    const { close } = agent;
+    agent.close = async () => { throw new Error("close failed"); };
+    expect(await outcome(endKit(context))).toBe("close failed");
+    expect(await outcome(endKit(context))).toContain("already owned");
+    expect(existsSync(first.dir)).toBe(true);
+    await close();
+    rmSync(first.dir, { recursive: true, force: true });
+  });
+
+  it("keeps the folder and fails the test when the test caught a close error that left the store live", async (context) => {
+    let store: Storage | undefined;
+    const kit = await openAgentKit(context, { openStorage: async (file) => {
+      store = await openAgentStorage(file);
+      return Object.create(store, { close: { value: async () => { throw new Error("close failed"); } } }) as Storage;
+    } });
+    expect(await outcome(kit.agent.close())).toBe("close failed");
+    expect(await outcome(endKit(context))).toContain("already owned");
+    expect(existsSync(kit.dir)).toBe(true);
+    await store?.close(BACKGROUND_CONTEXT);
+    rmSync(kit.dir, { recursive: true, force: true });
+  });
+
+  it("keeps the folder while a symlinked store is live, whose lock is beside its target", async (context) => {
+    const kit = await openAgentKit(context);
+    await kit.agent.close();
+    const store = join(kit.dir, "state.sqlite");
+    renameSync(store, join(kit.dir, "moved.sqlite"));
+    symlinkSync("moved.sqlite", store);
+    const held = await openAgentStorage(store);
+    expect(await outcome(endKit(context))).toContain("already owned");
+    expect(existsSync(kit.dir)).toBe(true);
+    await held.close(BACKGROUND_CONTEXT);
+    rmSync(kit.dir, { recursive: true, force: true });
+  });
+
+  it("keeps the folder and fails the test when ownership cannot be checked", async (context) => {
+    const kit = await openAgentKit(context);
+    await kit.agent.close();
+    const owner = join(kit.dir, "state.sqlite.owner");
+    rmSync(owner);
+    mkdirSync(owner);
+    expect(await outcome(endKit(context))).toContain("unable to open database file");
+    expect(existsSync(kit.dir)).toBe(true);
+    rmSync(kit.dir, { recursive: true, force: true });
+  });
 });
 
-it("rejects a second open of a live store, and leaves the folder to the kit that made it", async (context) => {
-  const first = await openAgentKit(context);
-  // Runs after the second kit's teardown and before the first's.
-  onTestFinished(() => { expect(existsSync(first.dir)).toBe(true); });
-  await expect(openAgentKit(context, { dir: first.dir })).rejects.toThrow("already owned");
-});
-
-it("reopens the same store from the folder of an earlier kit", async (context) => {
-  const first = await openAgentKit(context);
-  await first.agent.operator.addOrder("Keep bids low.");
-  await first.agent.close();
-  const second = await openAgentKit(context, { dir: first.dir });
-  expect((await second.agent.operator.state()).orders).toEqual(["Keep bids low."]);
-  await endKit(context);
-  expect(existsSync(first.dir)).toBe(true);
-  await endKit(context);
-  expect(existsSync(first.dir)).toBe(false);
-});
-
-it("removes the folder of a closed store that refuses to reopen", async (context) => {
-  const kit = await openAgentKit(context);
-  await kit.agent.close();
-  const store = join(kit.dir, "state.sqlite");
-  const database = new DatabaseSync(store);
-  database.exec("UPDATE durable_schema SET version = 99");
-  database.close();
-  expect(await outcome(openAgentStorage(store))).toContain("schema version 99 is newer");
-  await endKit(context);
-  expect(existsSync(kit.dir)).toBe(false);
-});
-
-// AGENTS.md, "never delete or copy a live store or companion files": the next four cases keep the folder.
-it("keeps the folder and reports the error when a reopened store fails to close and stays live", async (context) => {
-  const first = await openAgentKit(context);
-  await first.agent.close();
-  const { agent } = await openAgentKit(context, { dir: first.dir });
-  const { close } = agent;
-  agent.close = async () => { throw new Error("close failed"); };
-  expect(await outcome(endKit(context))).toBe("close failed");
-  expect(await outcome(endKit(context))).toContain("already owned");
-  expect(existsSync(first.dir)).toBe(true);
-  await close();
-  rmSync(first.dir, { recursive: true, force: true });
-});
-
-it("keeps the folder and fails the test when the test caught a close error that left the store live", async (context) => {
-  let store: Storage | undefined;
-  const kit = await openAgentKit(context, { openStorage: async (file) => {
-    store = await openAgentStorage(file);
-    return Object.create(store, { close: { value: async () => { throw new Error("close failed"); } } }) as Storage;
-  } });
-  expect(await outcome(kit.agent.close())).toBe("close failed");
-  expect(await outcome(endKit(context))).toContain("already owned");
-  expect(existsSync(kit.dir)).toBe(true);
-  await store?.close(BACKGROUND_CONTEXT);
-  rmSync(kit.dir, { recursive: true, force: true });
-});
-
-it("keeps the folder while a symlinked store is live, whose lock is beside its target", async (context) => {
-  const kit = await openAgentKit(context);
-  await kit.agent.close();
-  const store = join(kit.dir, "state.sqlite");
-  renameSync(store, join(kit.dir, "moved.sqlite"));
-  symlinkSync("moved.sqlite", store);
-  const held = await openAgentStorage(store);
-  expect(await outcome(endKit(context))).toContain("already owned");
-  expect(existsSync(kit.dir)).toBe(true);
-  await held.close(BACKGROUND_CONTEXT);
-  rmSync(kit.dir, { recursive: true, force: true });
-});
-
-it("keeps the folder and fails the test when ownership cannot be checked", async (context) => {
-  const kit = await openAgentKit(context);
-  await kit.agent.close();
-  const owner = join(kit.dir, "state.sqlite.owner");
-  rmSync(owner);
-  mkdirSync(owner);
-  expect(await outcome(endKit(context))).toContain("unable to open database file");
-  expect(existsSync(kit.dir)).toBe(true);
-  rmSync(kit.dir, { recursive: true, force: true });
+it("opens the example that `base` names, without the spending limits of the default", async (context) => {
+  const firstInput = async (base?: string) => {
+    const { agent, faux } = await openAgentKit(context, { base });
+    let input = "";
+    faux.setResponses([(ctx: { messages: unknown }) => { input = JSON.stringify(ctx.messages); return fauxAssistantMessage("Done."); }]);
+    await agent.conversations.create({ requestId: "first", text: "Hello." });
+    await agent.waitForIdle();
+    return input;
+  };
+  expect(await firstInput()).toMatch(/Committed today \([-\d]+\): 0; limits: perJobUsd 20, dailyUsd 50\\n/);
+  expect(await firstInput("careful-worker")).toMatch(/Committed today \([-\d]+\): 0\\n/);
 });
 
 it("refuses a test that sets repeats, and names the setting", { repeats: 1 }, async (context) => {
