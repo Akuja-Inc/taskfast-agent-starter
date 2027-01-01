@@ -94,9 +94,10 @@ const INVALID = { id: "shop", role: "poster", state: "ready" } as AgentRosterEnt
 const MESSAGES = { method: "POST", url: "/api/agents/shop/messages", status: 204 };
 const messaged = (text: string, steer?: true) => ({ requestId: expect.any(String), text, conversation: ROOT_CONVERSATION, ...(steer ? { steer } : {}) });
 const closing: (() => Promise<void>)[] = [];
+const viewReads = ({ sent }: ReturnType<typeof spyFetch>) => sent.filter((request) => request.url.endsWith("/api/agents/shop?c=1")).length;
 afterEach(async () => { for (const close of closing.splice(0)) await close().catch(() => {}); });
 async function messageHost(spec = STUB_SPEC, over: Partial<AgentHandle> = {}) {
-  const agent = stubAgent({ transcript: async () => [{ role: "user", content: "A new bid arrived.", timestamp: 1 }], ...over }), sent: MessageBody[] = [], saved: AgentSpec[] = [];
+  const agent = stubAgent({ transcript: async () => [{ role: "user", content: "A new bid arrived.", timestamp: 1 }], ...over }), sent: MessageBody[] = [], saved: AgentSpec[] = [], holds: (() => void)[] = [];
   const state = { roster: [READY], spec, held: Promise.resolve(), queued: [] as Awaited<ReturnType<AgentHandle["operator"]["queued"]>>, operator: initialOperator() };
   const entry = (id: string) => ({
     id, get spec() { return state.spec; },
@@ -118,13 +119,15 @@ async function messageHost(spec = STUB_SPEC, over: Partial<AgentHandle> = {}) {
   });
   const reads = new Set(["/api/agents", ...["", "/stream"].map((path) => `/api/agents/shop${path}?c=1`), "/api/agents/shop/conversations?section=active"]);
   const host = await realConsoleWith({ reads, roster: () => state.roster }, entry("shop"), entry("other"));
-  closing.push(host.close);
+  const close = () => { for (const release of holds) release(); return host.close(); };
+  closing.push(close);
   return {
-    ...host, state, sent, saved, reads,
+    ...host, close, state, sent, saved, reads,
     hold(refusal?: Error) {
       let release = () => {};
       state.held = new Promise<void>((resolve, reject) => { release = () => refusal ? reject(refusal) : resolve(); });
       state.held.catch(() => {});
+      holds.push(release);
       return release;
     },
   };
@@ -1109,6 +1112,7 @@ test("at 80x24, paused and frozen, the discard warning, the wrapped send result 
 test("a later send of the same text shows its own error after the earlier message was withdrawn", async () => {
   const host = await messageHost();
   host.hold(new Error("Reply lost."))();
+  const requests = spyFetch();
   const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline"));
@@ -1121,6 +1125,7 @@ test("a later send of the same text shows its own error after the earlier messag
     host.hold(new Error("Still disconnected."))();
     host.state.queued = [{ requestId: host.sent[0].requestId, text: "Same text", mode: "followUp" }];
     host.state.roster = [{ ...READY, generation: 2 }];
+    await until(() => viewReads(requests) === 2);
     await until((frame) => frame.includes("Queued messages · 1"));
     for (let i = 0; i < 4 && !setup.captureCharFrame().includes("▶ Follow-up"); i++) { keys.pressTab(); await setup.renderOnce(); }
     keys.pressKey("w");
@@ -1135,7 +1140,7 @@ test("a later send of the same text shows its own error after the earlier messag
     expect(setup.captureCharFrame()).toContain("Still disconnected.");
     expect(host.sent).toEqual([messaged("Same text"), messaged("Same text")]);
     await host.expectRequests({ ...MESSAGES, status: 500 }, { ...MESSAGES, method: "DELETE", url: `${MESSAGES.url}/${host.sent[0].requestId}` }, { ...MESSAGES, status: 500 });
-  } finally { setup.renderer.destroy(); }
+  } finally { requests.restore(); setup.renderer.destroy(); }
   await host.close();
 }, 30_000);
 test("at 80x24, paused and frozen, Settings keeps its key hints and send result with five orders", async () => {
@@ -1669,6 +1674,7 @@ test("clears the sent settings draft when the reopen arrives before the save is 
     host.state.spec = host.saved[0];
     host.state.operator = { ...host.state.operator, orders: ["Reopened."] };
     host.state.roster = [{ ...READY, generation: 2 }];
+    await until(() => viewReads(requests) === 2);
     await until((frame) => frame.includes("Reopened."));
     release();
     await until((frame) => frame.includes("Saved. Only this agent reopened."));
