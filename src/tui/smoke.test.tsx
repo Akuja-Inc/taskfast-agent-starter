@@ -3122,6 +3122,13 @@ async function refusal(run: Promise<void>) {
   try { await run; } catch (error) { return (error as Error).message; }
   return "passed";
 }
+function wire(url: string, bytes: string) {
+  return new Promise<string>((resolve) => {
+    let text = "";
+    const socket = connect(Number(new URL(url).port), "127.0.0.1", () => socket.write(bytes));
+    socket.on("data", (chunk) => { text += chunk; }).on("error", () => {}).on("close", () => resolve(text));
+  });
+}
 
 describe("AGENTS.md whole-request fake: the real console host under bun test", () => {
   test("passes a write the test named and a listed read", async () => {
@@ -3156,12 +3163,18 @@ describe("AGENTS.md whole-request fake: the real console host under bun test", (
 
   test("close fails on a request the HTTP parser refused", async () => {
     const host = await probeHost();
-    const reply = await new Promise<string>((resolve) => {
-      let text = "";
-      const socket = connect(Number(new URL(host.url).port), "127.0.0.1", () => socket.write(`GET / HTTP/1.1\r\nhost: x\r\nx: ${"a".repeat(200_000)}\r\n\r\n`));
-      socket.on("data", (chunk) => { text += chunk; }).on("error", () => {}).on("close", () => resolve(text));
-    });
+    const reply = await wire(host.url, `GET / HTTP/1.1\r\nhost: x\r\nx: ${"a".repeat(200_000)}\r\n\r\n`);
     expect(reply).toStartWith("HTTP/1.1 431 ");
     expect(await refusal(host.close())).toContain('"parserRefused": "HPE_HEADER_OVERFLOW"');
+  }, 15_000);
+
+  test("close fails once on a listed read the server refuses with 417 before the handler", async () => {
+    const host = await probeHost();
+    const reply = await wire(host.url, `GET /api/agents HTTP/1.1\r\nhost: ${new URL(host.url).host}\r\nauthorization: Bearer ${stubToken}\r\nexpect: x\r\nconnection: close\r\n\r\n`);
+    expect(reply).toStartWith("HTTP/1.1 417 ");
+    const message = await refusal(host.close());
+    expect(message.split('"url": ')).toHaveLength(2);
+    expect(message).toContain('"url": "/api/agents"');
+    expect(message).toContain('"status": 417');
   }, 15_000);
 });
