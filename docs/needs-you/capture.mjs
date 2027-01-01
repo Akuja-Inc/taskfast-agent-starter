@@ -2,6 +2,8 @@
 // 390 px, and the terminal UI in tmux. A real agent on a temporary store, a scripted model, a fake CLI, made-up data.
 // Usage: PLAYWRIGHT=<playwright/index.mjs> node capture.mjs <built checkout> <before|after> <output dir> [two-held]
 // `two-held` holds two refunds and captures only the terminal, at 80x24: as it opens, then after Tab and G.
+// `panel` does the same with a question answered while paused, then opens the agent panel (i, i), writes (m), and
+// reads on with Escape, Tab and j until the second hash shows.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +12,8 @@ import { pathToFileURL } from "node:url";
 
 const [checkout, label, out] = process.argv.slice(2, 5).map((arg, n) => (n === 1 ? arg : resolve(arg)));
 const two = process.argv[5] === "two-held";
+const panel = process.argv[5] === "panel";
+const [taskA, taskB] = ["aaaa1111-1111-4111-8111-111111111111", "bbbb2222-2222-4222-8222-222222222222"];
 const load = (path) => import(pathToFileURL(join(checkout, path)).href);
 const { openMarketplaceAgent } = await load("dist/src/core/agent.js");
 const { parseAgentSpec } = await load("dist/src/core/spec.js");
@@ -33,7 +37,7 @@ const agent = await openMarketplaceAgent({
   command: async (_runtime, args) => {
     if (args[0] === "me") return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
     if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
-    if (args[0] === "escrow") return { outcome: "uncertain", error: "server: receipt not seen", sentTx: hash, sentStep: "execute" };
+    if (args[0] === "escrow") return { outcome: "uncertain", error: "server: receipt not seen", sentTx: args.at(-1) === taskA ? "0x" + "ab".repeat(32) : hash, sentStep: "execute" };
     return { outcome: "failed", error: "not part of this capture" };
   },
 });
@@ -45,19 +49,21 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 let browser;
 try {
   const first = two ? fauxToolCall("escrow_refund", { task_id: "22222222-2222-4222-8222-222222222222", attempt: 1 }) : fauxToolCall("ask_operator", { question: "The edit job is cancelled. Take the deposit back now?", options: "Yes | Wait" });
+  const refunds = panel ? [first, fauxToolCall("escrow_refund", { task_id: taskA, attempt: 1 }), fauxToolCall("escrow_refund", { task_id: taskB, attempt: 1 })] : [first, fauxToolCall("escrow_refund", { task_id: task, attempt: 1 })];
   faux.setResponses([
-    fauxAssistantMessage([first, fauxToolCall("escrow_refund", { task_id: task, attempt: 1 })], { stopReason: "toolUse" }),
+    fauxAssistantMessage(refunds, { stopReason: "toolUse" }),
     fauxAssistantMessage("I asked you, and I started the refund."),
     fauxAssistantMessage("Thanks. I will check the refund later."),
   ]);
   const { id } = await agent.conversations.create({ requestId: "refund", text: "Get the deposit of the cancelled edit job back.", title: "Refund the cancelled edit job" });
   await agent.waitForIdle();
+  if (panel) await agent.operator.setPaused(true);
   if (!two) await agent.conversations.answer(id, { requestId: "answer", text: "Yes" });
   await agent.waitForIdle();
 
   mkdirSync(out, { recursive: true });
   browser = await firefox.launch();
-  for (const [device, width, height] of two ? [] : [["desktop", 1440, 1000], ["phone", 390, 844]]) {
+  for (const [device, width, height] of two || panel ? [] : [["desktop", 1440, 1000], ["phone", 390, 844]]) {
     const page = await browser.newPage({ viewport: { width, height } });
     await page.goto(origin + "/agents/demo?c=" + id + "#token=" + token);
     await page.waitForFunction(() => document.body.innerText.includes("uncertain and never retried") || document.body.innerText.includes("This call may have sent"));
@@ -69,7 +75,7 @@ try {
     await page.close();
   }
 
-  const size = two ? ["80", "24"] : ["140", "36"];
+  const size = two || panel ? ["80", "24"] : ["140", "36"];
   tmux("new-session", "-d", "-s", "tui", "-x", size[0], "-y", size[1], "-c", checkout, "-e", "COLORTERM=truecolor", "node scripts/tui.mjs '" + origin + "/#token=" + token + "'");
   let shown = "";
   for (let n = 0; n < 120 && !/uncertain and never|This call may/.test(shown); n++) { await sleep(500); shown = tmux("capture-pane", "-p", "-t", "tui"); }
@@ -79,7 +85,16 @@ try {
     await page.setContent(html(tmux("capture-pane", "-e", "-p", "-t", "tui")));
     await page.locator("pre").screenshot({ path: join(out, name) });
   };
-  await shoot((two ? "tui-80x24-" : "tui-") + label + ".png");
+  if (panel) {
+    const press = async (key) => { tmux("send-keys", "-t", "tui", key); await sleep(700); };
+    for (const key of ["i", "i", "m"]) await press(key);
+    await shoot("tui-80x24-panel-" + label + ".png");
+    await press("Escape");
+    await press("Tab");
+    const second = () => tmux("capture-pane", "-p", "-t", "tui").includes("cdcdcdcdcdcdcdcdcdcd");
+    for (let n = 0; n < 60 && !second(); n++) await press("j");
+    await shoot("tui-80x24-panel-read-" + label + ".png");
+  } else await shoot((two ? "tui-80x24-" : "tui-") + label + ".png");
   if (two) {
     tmux("send-keys", "-t", "tui", "Tab");
     await sleep(500);
