@@ -103,10 +103,17 @@ const MESSAGES = { method: "POST", url: "/api/agents/shop/messages", status: 204
 const messaged = (text: string, steer?: true) => ({ requestId: expect.any(String), text, conversation: ROOT_CONVERSATION, ...(steer ? { steer } : {}) });
 const closing: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of closing.splice(0)) await close().catch(() => {}); });
-async function messageHost(spec = STUB_SPEC, over: Partial<AgentHandle> = {}) {
+async function messageHost(spec = STUB_SPEC, over: Partial<AgentHandle> = {}, coalesceMs?: number) {
   const agent = stubAgent({ transcript: async () => [{ role: "user", content: "A new bid arrived.", timestamp: 1 }], ...over }), sent: MessageBody[] = [], saved: AgentSpec[] = [], holds: (() => void)[] = [], listeners = new Set<() => void>();
-  const state = { roster: [READY], spec, held: Promise.resolve(), queued: [] as Awaited<ReturnType<AgentHandle["operator"]["queued"]>>, operator: initialOperator() };
-  const entry = (id: string) => ({
+  const state = { roster: [READY], spec, held: Promise.resolve(), queued: [] as Awaited<ReturnType<AgentHandle["operator"]["queued"]>>, operator: initialOperator(), other: initialOperator(), down: undefined as Error | undefined, received: 0 };
+  const write = async (at: "operator" | "other", edit: (orders: string[]) => void, index?: number, expected?: string, revision?: number) => {
+    const now = state[at], stale = index !== undefined && (now.orders[index] !== expected || now.orderRevision !== revision);
+    if (!stale) { const orders = [...now.orders]; edit(orders); state[at] = { ...now, orders, orderRevision: now.orderRevision + 1 }; }
+    state.received++;
+    await state.held;
+    return stale ? "changed" as const : "done" as const;
+  };
+  const entry = (id: string, at: "operator" | "other") => ({
     id, get spec() { return state.spec; },
     saveSpec: async (next: AgentSpec) => { saved.push(next); await state.held; },
     agent: {
@@ -114,7 +121,10 @@ async function messageHost(spec = STUB_SPEC, over: Partial<AgentHandle> = {}) {
       changes: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
       operator: {
         ...agent.operator,
-        state: async () => state.operator,
+        state: async () => { if (state.down) throw state.down; return state[at]; },
+        addOrder: async (text: string) => { await write(at, (orders) => { orders.push(text); }); },
+        replaceOrder: async (index: number, expected: string, text: string, { revision }: { revision: number }) => write(at, (orders) => { orders[index] = text; }, index, expected, revision),
+        removeOrder: async (index: number, expected: string, { revision }: { revision: number }) => write(at, (orders) => { orders.splice(index, 1); }, index, expected, revision),
         queued: async () => state.queued,
         withdraw: async (requestId: string) => {
           const kept = state.queued.filter((row) => row.requestId !== requestId), found = kept.length < state.queued.length;
@@ -126,7 +136,7 @@ async function messageHost(spec = STUB_SPEC, over: Partial<AgentHandle> = {}) {
     },
   });
   const reads = new Set(["/api/agents", ...["", "/stream"].map((path) => `/api/agents/shop${path}?c=1`), "/api/agents/shop/conversations?section=active"]);
-  const host = await realConsoleWith({ reads, roster: () => state.roster }, entry("shop"), entry("other"));
+  const host = await realConsoleWith({ reads, coalesceMs, roster: () => state.roster }, entry("shop", "operator"), entry("other", "other"));
   const close = () => { for (const release of holds) release(); return host.close(); };
   closing.push(close);
   return {
@@ -1051,7 +1061,6 @@ test("at 80 columns the discard warning and a full send result are both readable
   } finally { setup.renderer.destroy(); }
   await host.close();
 }, 30_000);
-const stream = () => new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
 for (const status of [204, 500]) test(`a send reply (${status}) that arrives after its message was withdrawn leaves Message withdrawn`, async () => {
   const host = await messageHost();
   const release = host.hold(status === 500 ? new Error("Could not queue.") : undefined);
@@ -1156,16 +1165,9 @@ test("a later send of the same text shows its own error after the earlier messag
   await host.close();
 }, 30_000);
 test("at 80x24, paused and frozen, Settings keeps its key hints and send result with five orders", async () => {
-  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
-  const view = { ...base, operator: { ...base.operator, paused: true, frozen: true, orders: ["Order one.", "Order two.", "Order three.", "Order four.", "Order five."] } };
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (req.method !== "GET") return new Response(null, { status: 204 });
-    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
-    if (path.endsWith("/stream")) return stream();
-    return Response.json(view);
-  } });
-  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  const host = await messageHost(SHOP_SPEC);
+  host.state.operator = { ...host.state.operator, paused: true, frozen: true, orders: ["Order one.", "Order two.", "Order three.", "Order four.", "Order five."] };
+  const { setup, until, keys } = await draw(80, 24, host.url, stubToken);
   try {
     await until((frame) => frame.includes("SPENDING FROZEN"));
     keys.pressKey("m");
@@ -1187,7 +1189,10 @@ test("at 80x24, paused and frozen, Settings keeps its key hints and send result 
     await until(() => setup.renderer.currentFocusedEditor !== null);
     await keys.typeText("7");
     await until((frame) => /Per job limit \(\$\)\s+207/.test(frame));
-  } finally { setup.renderer.destroy(); server.stop(true); }
+    expect(host.sent).toEqual([messaged("Check the bids please", true)]);
+    await host.expectRequests(MESSAGES);
+  } finally { setup.renderer.destroy(); }
+  await host.close();
 }, 30_000);
 test("at 80x24 a much longer prompt leaves all five standing orders, the key hints and the send result on screen", async () => {
   const host = await messageHost({ ...STUB_SPEC, instructions: Array.from({ length: 400 }, (_, at) => `Prompt line ${at + 1}.`).join("\n") });
