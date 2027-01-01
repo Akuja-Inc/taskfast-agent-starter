@@ -43,6 +43,12 @@ export function openText(o: { task: string; open: Unresolved; env: Env; attempt:
   return `${lead} The refund of task ${task} has ${hash}, so the kit cannot check it. Do not call escrow_refund or task_cancel for this task again. Operator: run ${read(task, env)}. No data.refund means no refund is waiting, and next_step wait or execute means it is requested: nothing to do. If next_step is request, look on the explorer for a transaction from the agent's wallet. ${SUPPORT}`;
 }
 
+// A later check found no refund waiting, which settles nothing. The ledger drops the transaction so that calls go on as
+// before, and this line keeps it for the operator.
+export function notPendingText({ task, tx, step }: { task: string; tx: string; step: "request" | "execute" }, env: Env, chainId?: unknown): string {
+  return `An earlier call may have sent a transaction. The refund ${step === "execute" ? "execution" : "request"} for task ${task} was not confirmed: transaction ${tx}${explorer(chainId, tx)}. A later check found no refund waiting for this task, which does not confirm that this transaction paid it. Do not call escrow_refund or task_cancel for this task again. Operator: run ${read(task, env)}, and look up the transaction on the explorer. Do not send it again by hand; if the deposit has not come back, report the task and hash to TaskFast support.`;
+}
+
 export function noteFor(o: { tool: "task_cancel" | "escrow_refund"; task: string; attempt: number; next: number; outcome: "ok" | "failed" | "uncertain"; data?: unknown; error?: string; reverted?: Reverted; env: Env; chainId?: unknown }): string | undefined {
   const { task, next } = o;
   const cancel = o.tool === "task_cancel";

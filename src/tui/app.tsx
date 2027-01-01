@@ -1,9 +1,9 @@
 // The terminal UI: one console client drawn with OpenTUI. It reads and acts only through
 // the host's console API; what to draw comes from screen.ts and what keys do from keys.ts.
 import type { KeyEvent } from "@opentui/core";
-import type { ScrollBoxRenderable } from "@opentui/core";
+import type { BoxRenderable, ScrollBoxRenderable, TextRenderable } from "@opentui/core";
 import { useKeyboard, useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid";
-import { createEffect, createMemo, createSignal, For, Index, Match, onCleanup, Show, Switch, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Index, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
 import type { ConsoleView } from "../console.js";
 import type { ListPage } from "../core/conversations.js";
 import { consoleDrafts, type DraftOutcome } from "../console-drafts.js";
@@ -25,8 +25,8 @@ const SELECTED = "#1f2937";
 const CODE = { fg: "#e9e7dc", bg: "#2a2d31" };
 const LABEL: Record<Field, string> = { temperament: "Temperament", perJobUsd: "Per job limit ($)", dailyUsd: "Daily limit ($)", competence: "Competence", diligence: "Diligence", priceSensitivity: "Price sensitivity" };
 export const HELP: [string, string][] = [
-  ["1 / 2", "Timeline / Settings"], ["j / k", "next / previous reply, alert, queued message, order or field"], ["g / G", "top / bottom"],
-  ["tab", "next panel (Timeline / alerts / queued messages; opens narrow sidebar)"], ["< / >", "previous / next agent"], ["enter", "show tool calls (Settings: edit the field or order)"],
+  ["1 / 2", "Timeline / Settings"], ["j / k", "next / previous reply, alert, queued message, order or field; scroll a long warning"], ["g / G", "top / bottom"],
+  ["tab", "next panel (Timeline / a long warning / alerts / queued messages; opens narrow sidebar)"], ["< / >", "previous / next agent"], ["enter", "show tool calls (Settings: edit the field or order)"],
   ["r", "raw event"], ["o", "open the task"], ["m", "write a message: Enter follow-up / Ctrl+S steer after this tool round"], ["s", "steer the selected queued follow-up (Tab to focus the queue)"], ["w", "withdraw the selected queued follow-up or steer"], ["p", "pause / resume"],
   ["f", "freeze spending (asks y/n) / unfreeze"], ["c", "mark the alert checked"], ["R", "ready: run an abandoned event again; stopped: retry startup"], ["x", "starting: cancel startup (not a running agent)"],
   ["a", "show alerts (Settings: add a standing order)"], ["d", "Settings: delete the standing order"], ["e", "Settings: use the kept order edit on the selected order"],
@@ -281,6 +281,8 @@ export function App(p: AppProps) {
 
   async function run(effect: Effect) {
     if (effect.kind === "notice") return setNotice(effect.text);
+    // One line of the page before stays, so nothing falls between two pages.
+    if (effect.kind === "note") return noteScroll && (Number.isFinite(effect.by) ? noteScroll.scrollBy(effect.by * Math.max(1, noteScroll.viewport.height - 1)) : noteScroll.scrollTo(effect.by < 0 ? 0 : noteScroll.scrollHeight));
     if (effect.kind === "draft" || effect.kind === "carry") return;
     if (effect.kind === "message") return sendMessage(effect.text, effect.mode);
     if (effect.kind === "create") return createChat(effect.text);
@@ -547,11 +549,11 @@ export function App(p: AppProps) {
         // Global listeners run before focused renderables. Consume the shortcut so
         // OpenTUI neither swallows Ctrl+S nor inserts its control byte into the draft.
         event.preventDefault();
-        const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy(), { narrow: narrow(), pages: pages() });
+        const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy(), { narrow: narrow(), pages: pages(), noteMore: noteMore() });
         if (next.effect) void run(next.effect);
       } else if ((ui().editing === "new" || ui().editing === "search" || ui().editing === "answer") && view() && (key === "enter" || key === "escape" || answerPick(ui(), key) !== undefined)) {
         event.preventDefault();
-        const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy(), { narrow: narrow(), pages: pages() });
+        const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy(), { narrow: narrow(), pages: pages(), noteMore: noteMore() });
         setUi(next.ui);
         if (next.effect) void run(next.effect);
       } else if (key === "ctrl+r" && ui().editing === "order") {
@@ -568,7 +570,7 @@ export function App(p: AppProps) {
       return;
     }
     if (key === "escape" && ui().tab === "settings" && !ui().confirm && !ui().help && kept()) { writes.cancel(kept()!.id); touch(); return; }
-    const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy(), { narrow: narrow(), pages: pages() });
+    const next = press(ui(), key, view(), list()?.agents.length ?? 0, agent(), busy(), { narrow: narrow(), pages: pages(), noteMore: noteMore() });
     if (next.effect?.kind === "draft" && !openDraft(next.effect.row)) return;
     if (next.effect?.kind === "carry") {
       event.preventDefault();
@@ -595,6 +597,29 @@ export function App(p: AppProps) {
   const selected = () => items()[Math.max(0, Math.min(ui().reply, items().length - 1))];
   let scroll: ScrollBoxRenderable | undefined;
   let sidebarScroll: ScrollBoxRenderable | undefined;
+  // What waits on the operator takes the rows its text needs, at most half the screen less six, and scrolls past that.
+  // Panels share a narrow column, so the room is what the conversation's box was given, less its border, two rows for
+  // the latest reply and one for the hint. Under three rows, the facts fold away first. A scrollbox does not size
+  // itself to its content, and only the drawn text knows how many rows it wraps to.
+  let talkBox: BoxRenderable | undefined;
+  let noteScroll: ScrollBoxRenderable | undefined;
+  let noteText: TextRenderable | undefined;
+  const [talkRows, setTalkRows] = createSignal(0);
+  const [noteRows, setNoteRows] = createSignal(1);
+  const facts = () => (head().note && talkRows() - 5 - head().facts.length < 3 ? [] : head().facts);
+  const noteCap = () => Math.max(1, Math.min(Math.floor(dims().height / 2) - 6, talkRows() - 5 - facts().length));
+  const noteMore = () => Boolean(head().note) && noteRows() > noteCap();
+  // Not even a row for the note and one for the hint: the note's one row says how to read on, and the timeline, which
+  // has no row either, is left out so it does not draw over the reply box.
+  const noteBare = () => noteMore() && talkRows() - 2 < 2;
+  // Help and Settings unmount both, and a box that is not drawn reads 0 rows: the last drawn size stands until it is back.
+  const measureNote = () => {
+    if (talkBox?.height) setTalkRows(talkBox.height);
+    if (head().note && noteText?.height) setNoteRows(noteText.height);
+  };
+  renderer.addPostProcessFn(measureNote);
+  onCleanup(() => renderer.removePostProcessFn(measureNote));
+  createEffect(on(() => view()?.selected?.id, () => noteScroll?.scrollTo(0)));
   let settingsScroll: ScrollBoxRenderable | undefined;
   createEffect(() => { const key = selected(); if (key && scroll) scroll.scrollChildIntoView(key); });
   createEffect(() => {
@@ -750,11 +775,15 @@ export function App(p: AppProps) {
                       )}</For>
                     </box>
                   </Show>
-                  <box flexDirection="column" flexGrow={1} border borderColor={ui().panel === "timeline" ? ACCENT : MUTED} title={` ${head().title} `}>
-                    <Show when={head().facts.length || head().note}>
-                      <box flexShrink={0} flexDirection="column" paddingX={1}><For each={head().facts}>{(line) => <text wrapMode="none" truncate fg={MUTED}>{line}</text>}</For><Show when={head().note}><text fg={WARN}>{head().note}</text></Show></box>
+                  <box ref={(box: BoxRenderable) => { talkBox = box; }} flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} border borderColor={ui().panel === "timeline" ? ACCENT : MUTED} title={` ${head().title} `}>
+                    <Show when={facts().length}>
+                      <box flexShrink={0} flexDirection="column" paddingX={1}><For each={facts()}>{(line) => <text wrapMode="none" truncate fg={MUTED}>{line}</text>}</For></box>
                     </Show>
-                  <scrollbox ref={(box: ScrollBoxRenderable) => { scroll = box; }} flexGrow={1} stickyScroll stickyStart="bottom">
+                    <Show when={head().note}>
+                      <scrollbox ref={(box: ScrollBoxRenderable) => { noteScroll = box; }} flexGrow={0} flexShrink={0} height={Math.min(noteRows(), noteCap())} paddingX={1}><text ref={(text: TextRenderable) => { noteText = text; }} fg={WARN}>{noteBare() ? `▼ Tab, j/k · ${head().note}` : head().note}</text></scrollbox>
+                      <Show when={noteMore() && !noteBare()}><text flexShrink={0} paddingX={1} wrapMode="none" truncate fg={ui().panel === "note" ? ACCENT : MUTED}>{ui().panel === "note" ? "▶ j/k scroll · g/G ends · Tab leaves" : "▼ more · Tab, then j/k"}</text></Show>
+                    </Show>
+                  <scrollbox ref={(box: ScrollBoxRenderable) => { scroll = box; }} visible={!noteBare()} flexGrow={1} stickyScroll stickyStart="bottom">
                     <For each={s().turns}>{(turn) => (
                       <box flexDirection="column" paddingX={1} marginBottom={1}>
                         <text><Span fg={TAG[turn.tag]}><b>{turn.tag}</b></Span><Span fg={MUTED}>{`  ${time(turn.at)}  `}</Span><Show when={turn.link} fallback={turn.title}><a href={turn.link!}>{turn.title}</a></Show></text>

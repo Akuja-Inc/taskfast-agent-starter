@@ -3003,3 +3003,143 @@ test("gh#309 TUI: a start confirmed after an agent switch does not bring its wor
     expect(texts).toEqual(["Start once only"]);
   } finally { release(); spy.mockRestore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
 }, 60_000);
+
+// One held refund's warning as the host writes it, at about the length the note reaches.
+const heldRefund = (task: string, hash: string) => `escrow_refund: This call may have sent a transaction. The refund execution for task ${task} is not confirmed: transaction ${hash}. Next: later, call escrow_refund with task_id ${task} and attempt 2. The kit reads the chain first and sends nothing until the chain shows the refund paid, or shows that this transaction failed. Operator: if this repeats, run \`taskfast --env staging task get -- ${task}\` in the agent folder (it sends nothing) and read data.refund, and look up the transaction on the explorer. If it is pending, wait. If it failed, the next call reads its receipt and sends one new attempt. If it is not there, or it failed and the kit still sends nothing, do not send it again by hand; report the task and hash to TaskFast support. End of ${task.slice(0, 4)}.`;
+
+test("at 80x24 two held warnings leave the timeline and the reply box on screen, and Tab with j and k reads both whole", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const [first, second] = [["aaaa1111-1111-4111-8111-111111111111", `0x${"ab".repeat(32)}`], ["bbbb2222-2222-4222-8222-222222222222", `0x${"cd".repeat(32)}`]] as const;
+  const needs = { kind: "uncertain" as const, text: `${heldRefund(...first)}\n${heldRefund(...second)}`, at: new Date().toISOString() };
+  const attention: ConsoleView["attention"] = [first, second].map(([task]) => ({ kind: "uncertain", id: `refund:${task}:1`, at: new Date().toISOString(), amount: 0, conversation: 1 }));
+  const view: ConsoleView = { ...base, operator: { ...base.operator, paused: false, frozen: false }, attention, selected: { ...base.selected!, state: "needs-you", needs }, timeline: [{ id: "held", kind: "operator", at: Date.now(), text: "Get both deposits back.", replies: [{ text: "Latest reply stays visible.", calls: [], tasks: [] }] }] };
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") return new Response(null, { status: 204 });
+    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
+    if (path.endsWith("/stream")) return stream();
+    return Response.json(view);
+  } });
+  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  // The frame's words without its borders and line breaks, so a wrapped sentence or hash reads as one.
+  const words = (frame: string) => frame.replace(/[│┃█▀▄]/g, "").replace(/\s+/g, "");
+  const shows = (frame: string, text: string) => words(frame).includes(words(text));
+  const onScreen = (frame: string) => shows(frame, "Latest reply stays visible.") && frame.includes("Message · Enter follow-up") && frame.includes("m to write to");
+  // Presses `key` until `text` is on screen.
+  async function read(key: string, text: string) {
+    for (let step = 0; step < 60; step++) {
+      const frame = await until(() => true);
+      expect(onScreen(frame)).toBe(true);
+      if (shows(frame, text)) return;
+      keys.pressKey(key);
+      await setup.renderOnce();
+    }
+    await until((frame) => shows(frame, text));
+  }
+  try {
+    await until((frame) => onScreen(frame) && shows(frame, "This call may have sent a transaction") && frame.includes("Tab, then j/k"));
+    keys.pressTab();
+    await read("j", first[1]);
+    await read("j", "End of aaaa.");
+    await read("j", second[1]);
+    await read("j", "End of bbbb.");
+    await read("k", first[1]);
+    keys.pressKey("G");
+    await until((frame) => shows(frame, "End of bbbb.") && onScreen(frame));
+    keys.pressKey("g");
+    await until((frame) => shows(frame, "This call may have sent a transaction") && onScreen(frame));
+    // The alerts the narrow screen folds away take rows too: the warning gives some up and is still read whole.
+    keys.pressKey("a");
+    await until((frame) => frame.includes("Needs attention") && onScreen(frame) && frame.split("\n").some((line) => line.startsWith("│") && line.includes("Latest reply stays visible.")));
+    await read("j", "End of bbbb.");
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+
+test("a short warning takes only its own rows, so the timeline starts right under it", async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const needs = { kind: "refused" as const, text: "Over the daily limit.", at: new Date().toISOString() };
+  const view: ConsoleView = { ...base, selected: { ...base.selected!, state: "needs-you", needs }, timeline: [{ id: "short", kind: "operator", at: Date.now(), text: "Post the job.", replies: [{ text: "I could not.", calls: [], tasks: [] }] }] };
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") return new Response(null, { status: 204 });
+    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
+    if (path.endsWith("/stream")) return stream();
+    return Response.json(view);
+  } });
+  const { setup, until } = await draw(160, 40, server.url.origin);
+  try {
+    const frame = await until((shown) => shown.includes("Over the daily limit.") && shown.includes("I could not."));
+    const row = (text: string) => frame.split("\n").findIndex((line) => line.includes(text));
+    expect(row("Post the job.") - row("Over the daily limit.")).toBeLessThanOrEqual(2);
+    expect(frame).not.toContain("Tab, then j/k");
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);
+
+// Frozen spending, paused, is what an operator may well do beside unclear refunds: its banners take rows too. The
+// operator state is set here, because earlier tests leave the shared host paused or frozen.
+for (const held of [false, true]) test(`at 80x24 with the agent panel open${held ? ", paused and frozen" : ""}, two held warnings leave the latest reply and the focused reply box on screen, and both are read whole`, async () => {
+  const base = await (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).json() as ConsoleView;
+  const [first, second] = [["aaaa1111-1111-4111-8111-111111111111", `0x${"ab".repeat(32)}`], ["bbbb2222-2222-4222-8222-222222222222", `0x${"cd".repeat(32)}`]] as const;
+  const needs = { kind: "uncertain" as const, text: `${heldRefund(...first)}\n${heldRefund(...second)}`, at: new Date().toISOString() };
+  const attention: ConsoleView["attention"] = [first, second].map(([task]) => ({ kind: "uncertain", id: `refund:${task}:1`, at: needs.at, amount: 0, conversation: 1 }));
+  const view: ConsoleView = { ...base, operator: { ...base.operator, paused: held, frozen: held }, attention, selected: { ...base.selected!, state: "needs-you", needs, startedWith: { bytes: 100, max: 4096 } }, timeline: [{ id: "held", kind: "operator", at: Date.now(), text: "Get both deposits back.", replies: [{ text: "Latest reply stays visible.", calls: [], tasks: [] }] }] };
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "GET") return new Response(null, { status: 204 });
+    if (path === "/api/agents") return Response.json({ env: "local", agents: [{ id: "shop", role: "poster", generation: 1, state: "ready" }] });
+    if (path.endsWith("/stream")) return stream();
+    return Response.json(view);
+  } });
+  const { setup, until, keys } = await draw(80, 24, server.url.origin);
+  const words = (frame: string) => frame.replace(/[│┃█▀▄]/g, "").replace(/\s+/g, "");
+  const shows = (frame: string, text: string) => words(frame).includes(words(text));
+  // The latest reply on a row of its own inside the conversation box, then that box's whole bottom border, then the
+  // reply box with its whole title. A warning that runs over any of them breaks one of these rows.
+  const clean = (frame: string) => {
+    const lines = frame.split("\n").map((line) => line.trimEnd());
+    const reply = lines.findIndex((line) => line.startsWith("│") && line.includes("▶ shop — Latest reply stays visible."));
+    const composer = lines.findIndex((line) => line.startsWith("┌─ Message · Enter follow-up · Ctrl+S steer ──"));
+    return reply >= 0 && composer > reply && /^└─+┘$/.test(lines[composer - 1]!);
+  };
+  const panel = (frame: string) => frame.includes("Queued messages");
+  async function read(key: string, text: string) {
+    for (let step = 0; step < 80; step++) {
+      const frame = await until(() => true);
+      expect(clean(frame) && panel(frame)).toBe(true);
+      if (shows(frame, text)) return;
+      keys.pressKey(key);
+      await setup.renderOnce();
+    }
+    await until((frame) => shows(frame, text));
+  }
+  try {
+    await until((frame) => clean(frame));
+    // Narrow `i`: the list, then the agent panel.
+    keys.pressKey("i");
+    await until((frame) => frame.includes("Conversations · n new") && clean(frame));
+    keys.pressKey("i");
+    await until((frame) => panel(frame) && clean(frame));
+    keys.pressKey("m");
+    await until((frame) => setup.renderer.currentFocusedEditor !== null && frame.includes("Your message to the agent") && panel(frame) && clean(frame));
+    keys.pressEscape();
+    await until((frame) => setup.renderer.currentFocusedEditor === null && frame.includes("Tab, then j/k"));
+    keys.pressTab();
+    await read("j", first[1]);
+    await read("j", second[1]);
+    await read("j", "End of bbbb.");
+    keys.pressKey("g");
+    await until((frame) => shows(frame, "This call may have sent a transaction") && clean(frame) && panel(frame));
+    // With the banners there is no screen left for the alerts as well, here or before this note existed.
+    if (held) return;
+    // The alerts too: the conversation has no room left. The reply box stays whole and the warning says how to read it.
+    keys.pressKey("a");
+    const whole = (frame: string) => frame.includes("┌─ Message · Enter follow-up · Ctrl+S steer ──");
+    // The one row is drawn over the box's border, which shows through its spaces.
+    const over = (frame: string) => frame.replace(/─/g, " ");
+    await until((frame) => frame.includes("Needs attention") && panel(over(frame)) && over(frame).includes("▼ Tab, j/k · UNCERTAIN") && whole(frame));
+    for (const text of [first[1], second[1]]) {
+      for (let step = 0; step < 80 && !shows(over(await until(whole)), text); step++) { keys.pressKey("j"); await setup.renderOnce(); }
+      await until((frame) => shows(over(frame), text) && whole(frame));
+    }
+  } finally { setup.renderer.destroy(); server.stop(true); }
+}, 30_000);

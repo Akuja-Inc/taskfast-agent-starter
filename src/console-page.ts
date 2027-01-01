@@ -71,6 +71,7 @@ aside { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; ga
 .card.attn { border-color: var(--warn); }
 .attn-head { display: flex; gap: 10px; align-items: center; }
 .attn-head strong { min-width: 0; overflow-wrap: anywhere; }
+.attn-head + div { overflow-wrap: anywhere; }
 /* A phone gives a long action key its own row, so the two controls stay at the tag row's right end. */
 @media (max-width: 640px) { .attn-head:has(> strong.mono) { flex-wrap: wrap; } .attn-head > strong.mono { order: 1; flex-basis: 100%; } }
 .attn-actions { flex: none; margin-left: auto; display: inline-flex; gap: 8px; }

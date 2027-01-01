@@ -13,6 +13,7 @@ import { example } from "../../test/example.js";
 import { parseAgentSpec } from "./spec.js";
 import { Conversations } from "./conversations.js";
 import type { Needs } from "./conversation-list.js";
+import { answerNeeds } from "./needs-you.js";
 import { openWorkSummary } from "./summary.js";
 import { FROZEN, Operator } from "./operator.js";
 import { marketplacePolicy, Policy, READ_LIMIT, Route } from "./policy.js";
@@ -1206,7 +1207,7 @@ it("needs (plan 7.12: uncertain): an action settled uncertain after dispatch sho
   outcome = { outcome: "uncertain", error: "connection lost" };
   expect(await kit.run("message_send", { task_id: task, content: "Lost" })).toEqual({ uncertain: "connection lost" });
   const [key] = Object.entries((await kit.policy.snapshot()).actions).filter(([, action]) => action.status === "uncertain").map(([name]) => name);
-  expect(await needsOf(kit)).toEqual({ kind: "uncertain", text: "message_send: the command may have reached the server. Counted, never retried.", at: DAY1.replace("Z", ".000Z"), keys: [key] });
+  expect(await needsOf(kit)).toEqual({ kind: "uncertain", text: "message_send: the command may have reached the server. Counted, never retried.", at: DAY1.replace("Z", ".000Z"), keys: [key], held: { [key!]: { tool: "message_send" } } });
   // An unlisted peer has nobody to show it to: no row appears.
   const peer = await kit.peer();
   expect(await peer.run("message_send", { task_id: task, content: "Lost too" })).toEqual({ uncertain: "connection lost" });
@@ -2048,7 +2049,7 @@ it("escrow_sign (AGENTS.md, Only a refusal is retried): funding clears its own u
     await kit.fund();
     if (!needs) expect(await needsOf(kit)).toBeUndefined();
     else if (needs.kind === "question") expect(await needsOf(kit)).toEqual({ kind: "question", text: "Which one?", at: at(1) });
-    else expect(await needsOf(kit)).toEqual({ ...needs, keys: ["bond:other"], at: at(1) });
+    else expect(await needsOf(kit)).toEqual({ ...needs, text: "A write in this conversation is uncertain and never retried.", keys: ["bond:other"], at: at(1) });
     kit.checked();
   }
 }, 60_000);
@@ -2249,6 +2250,41 @@ it("gh#282: the reply and the operator note name the reverted transaction and th
   refused.done();
 });
 
+it("needs (AGENTS.md, A question or a refusal for the operator is a note): a mined revert found behind an open question shows after the answer", async () => {
+  const calls: Array<[string[], CliResult]> = [[refundArgs, unclear("execute")], ...revertReads("waiting"), [refundArgs, { outcome: "failed", error: "keystore: locked", noSend: true }]];
+  const argv = calls.map(([args]) => args);
+  const market = ledger(calls);
+  const kit = await open({ respond: market.respond });
+  await kit.policy.initialize();
+  await listRow(kit);
+  await attempt(kit, 1);
+  await kit.run("ask_operator", { question: "Which one?" });
+  await attempt(kit, 2);
+  expect(await needsOf(kit)).toMatchObject({ kind: "question", text: "Which one?" });
+  await kit.commit(async (tx) => { await answerNeeds(tx, await tx.doc(Policy), kit.conversation.id, DAY1); });
+  const needs = (await needsOf(kit))!;
+  for (const part of [`was sent and reverted: ${firstTx}`, `call escrow_refund with task_id ${task} and attempt 2`]) expect(needs.text).toContain(part);
+  expect(needs.text).not.toContain("is not confirmed");
+  expect(kit.calls).toEqual([["me"], ...argv]);
+  expect(market.unexpected).toEqual([]);
+  expect(market.expected).toEqual([]);
+});
+
+it("needs (AGENTS.md, A question or a refusal for the operator is a note): a payout preview says on the note that the CLI returned a preview", async () => {
+  const unexpected: unknown[] = [];
+  const dir = mkdtempSync(join(tmpdir(), "marketplace-policy-"));
+  const preview = { task_id: payoutTask, escrow_id: `0x${"ab".repeat(32)}`, from: `0x${"12".repeat(20)}`, deadline: 1800129600, action: "would_record_payout_approval" };
+  // The reply is read against the request, the environment and the exit of this one call.
+  const kit = await open({ dir, command: payoutCli(dir, unexpected, () => cliOutcome(JSON.stringify({ ok: true, environment: "staging", dry_run: true, data: preview }), undefined, "", { env: "staging", args: payoutArgs, exitCode: 0 })) });
+  await kit.policy.initialize();
+  await listRow(kit);
+  await runPayout(kit, 7);
+  expect(unexpected).toEqual([]);
+  expect(kit.calls).toEqual([["me"], payoutArgs]);
+  expect(Object.values((await kit.policy.snapshot()).spend).reduce((sum, value) => sum + value, 0)).toBe(0);
+  expect((await needsOf(kit))!.text).toContain("escrow_payout_approval: Do not repeat this call. Ask the operator to check why the CLI returned a preview.");
+});
+
 it("gh#284: a later call that confirms the refund settles the earlier write and clears its note in every conversation", async () => {
   const cancelled: CliResult = { outcome: "uncertain", error: "cancelled_refund_not_requested: x", noSend: true };
   const cases: Array<[tool: "task_cancel" | "escrow_refund", sent: CliResult, later: Array<[string[], CliResult]>, next: number]> = [
@@ -2334,10 +2370,49 @@ it("gh#284: confirming one task's refund keeps the hash and next step of another
     expect(needs.keys).toEqual([`refund:${otherTask}:1`]);
     for (const part of [secondTx, `call escrow_refund with task_id ${otherTask} and attempt 2`]) expect(needs.text).toContain(part);
     expect(needs.text).not.toContain(firstTx);
-    if (order[0] === task) expect(needs.text).toBe(before);
+    // The line the other refund had while both were held is the one left.
+    expect(before.split("\n")).toContain(needs.text);
     expect(market.unexpected).toEqual([]);
     expect(market.expected).toEqual([]);
   }
+});
+
+it("needs (CONTEXT.md, uncertain writes never repeat): a refund found not pending keeps its hash on the note after another task's refund is confirmed", async () => {
+  const otherState = ["escrow", "refund", "--dry-run", "--", otherTask];
+  const calls: Array<[string[], CliResult]> = [
+    [["escrow", "refund", "--", otherTask], unclear("execute", secondTx)],
+    [refundArgs, unclear("execute")],
+    [stateArgs, escrowState("refund_not_pending")], [refundArgs, sentRefund("refund_not_pending")],
+    [otherState, escrowState("already_refunded")], [["escrow", "refund", "--", otherTask], sentRefund("already_refunded")],
+  ];
+  const argv = calls.map(([args]) => args);
+  const market = ledger(calls);
+  const kit = await open({ respond: market.respond });
+  await kit.policy.initialize();
+  await listRow(kit);
+  await kit.run("escrow_refund", { task_id: otherTask, attempt: 1 });
+  await attempt(kit, 1);
+  await attempt(kit, 2);
+  const found = (await needsOf(kit))!;
+  await kit.run("escrow_refund", { task_id: otherTask, attempt: 2 });
+  const needs = (await needsOf(kit))!;
+
+  // What runs and what the ledger records.
+  expect(kit.calls).toEqual([["me"], ...argv]);
+  expect(market.unexpected).toEqual([]);
+  expect(market.expected).toEqual([]);
+  const { actions, spend } = await kit.policy.snapshot();
+  expect(Object.fromEntries(Object.entries(actions).map(([key, action]) => [key, [action.status, action.unresolved]]))).toEqual({
+    [`refund:${otherTask}:1`]: ["done", undefined], [`refund:${task}:1`]: ["uncertain", undefined],
+    [`refund:${task}:2`]: ["done", undefined], [`refund:${otherTask}:2`]: ["done", undefined],
+  });
+  expect(Object.values(spend).reduce((sum, value) => sum + value, 0)).toBe(0);
+
+  // What the operator reads: the observation as soon as it is made, and still after the other refund settles.
+  const line = `escrow_refund: An earlier call may have sent a transaction. The refund execution for task ${task} was not confirmed: transaction ${firstTx} (https://explore.testnet.tempo.xyz/tx/${firstTx}). A later check found no refund waiting for this task, which does not confirm that this transaction paid it. Do not call escrow_refund or task_cancel for this task again. Operator: run \`taskfast --env staging task get -- ${task}\` in the agent folder (it sends nothing) and read data.refund, and look up the transaction on the explorer. Do not send it again by hand; if the deposit has not come back, report the task and hash to TaskFast support.`;
+  expect(found.keys).toEqual([`refund:${otherTask}:1`, `refund:${task}:1`]);
+  expect(found.text.split("\n")).toContain(line);
+  expect(needs).toMatchObject({ kind: "uncertain", keys: [`refund:${task}:1`], text: line });
 });
 
 it("AGENTS.md, a limit or freeze refusal is a note on the calling conversation: a confirmed refund leaves it as it is", async () => {
@@ -2353,7 +2428,7 @@ it("AGENTS.md, a limit or freeze refusal is a note on the calling conversation: 
   const refused = (await needsOf(kit))!;
   expect(refused.kind).toBe("refused");
   await attempt(kit, 2);
-  expect(await needsOf(kit)).toEqual({ ...refused, keys: [`approve:${task}`] });
+  expect(await needsOf(kit)).toEqual({ ...refused, keys: [`approve:${task}`], held: { [`approve:${task}`]: { tool: "task_approve" } } });
   expect(market.unexpected).toEqual([]);
   expect(market.expected).toEqual([]);
 });
@@ -2367,7 +2442,7 @@ async function twoHeldWrites(aStep: "request" | "execute", later: Array<[string[
   await kit.policy.initialize();
   await listRow(kit);
   await kit.run("escrow_refund", { task_id: otherTask, attempt: 1 });
-  const otherNote = (await needsOf(kit))!.text.replace(/^escrow_refund: /, "");
+  const otherNote = (await needsOf(kit))!.text;
   await kit.run("task_cancel", { task_id: task });
   await attempt(kit, 1);
   const done = () => { expect(market.unexpected).toEqual([]); expect(market.expected).toEqual([]); };
@@ -2398,18 +2473,18 @@ it("escrow_refund (AGENTS.md, Only a refusal is retried): a note only about an a
   done();
 });
 
-it("escrow_refund (AGENTS.md, Only a refusal is retried): a confirmed refund leaves the fuller text of another held write as it is", async () => {
+it("escrow_refund (AGENTS.md, Only a refusal is retried): a confirmed refund rewrites an older note from the keys left on it", async () => {
   const { kit, done } = await refundAfterReopen([[refundArgs, unclear("execute")], [stateArgs, escrowState("already_refunded")], [refundArgs, sentRefund("already_refunded")]]);
   const peer = await kit.peer();
   const bond = "bond_post: The bond transaction may have been sent. Read the bond state before anything else.";
   await listRow(kit, peer.conversation.id, { kind: "uncertain", text: bond, at: DAY1, keys: [`refund:${task}:1`, "bond:x"] });
   await kit.commit(async (tx) => { (await tx.doc(Policy)).actions["bond:x"] = { status: "uncertain", at: DAY1, amount: 0, day: "2026-06-20" }; });
   await attempt(kit, 2);
-  expect(await needsOf(kit, peer.conversation)).toMatchObject({ kind: "uncertain", text: bond, keys: ["bond:x"] });
+  expect(await needsOf(kit, peer.conversation)).toMatchObject({ kind: "uncertain", text: "A write in this conversation is uncertain and never retried.", keys: ["bond:x"] });
   done();
 });
 
-it("escrow_refund (AGENTS.md, Only a refusal is retried): a payout approval warning loses its general line when the last refund write is confirmed", { timeout: 60_000 }, async () => {
+it("escrow_refund (AGENTS.md, Only a refusal is retried): a payout approval warning loses the other write's line when the last refund write is confirmed", { timeout: 60_000 }, async () => {
   const market = ledger([
     [payoutArgs, { outcome: "uncertain", error: "timed out" }], [cancelArgs, cancelledNoSend], [refundArgs, unclear("request")],
     [stateArgs, escrowState("waiting")], [refundArgs, sentRefund("waiting")], [refundArgs, sentRefund("execute_refund_submitted")],
@@ -2423,9 +2498,9 @@ it("escrow_refund (AGENTS.md, Only a refusal is retried): a payout approval warn
   const warning = `Could not confirm whether the payout approval was saved. Do not repeat this call. Wait for a fresh approval request before trying again. Call task_get with task_id ${payoutTask} and check task.settlement.payment_status. Only disbursed confirms payment. If pending, wait. Report settled without disbursed or a persistently missing or conflicting payment status to the operator. If task_get fails, ask the operator to check connectivity.`;
   const payout = `payout-approval:${payoutTask}:7`;
   await attempt(kit, 2);
-  expect(await needsOf(kit)).toMatchObject({ kind: "uncertain", keys: [payout, `cancel:${task}`], text: `${warning}\nOther held writes are uncertain and never retried.` });
+  expect(await needsOf(kit)).toMatchObject({ kind: "uncertain", keys: [payout, `cancel:${task}`], text: `escrow_payout_approval: ${warning}\ntask_cancel: Task ${task} IS cancelled. No refund transaction was sent. Do not call task_cancel again. Next: call escrow_refund with task_id ${task} and attempt 2.` });
   await attempt(kit, 2);
-  expect(await needsOf(kit)).toMatchObject({ kind: "uncertain", keys: [payout], text: warning });
+  expect(await needsOf(kit)).toMatchObject({ kind: "uncertain", keys: [payout], text: `escrow_payout_approval: ${warning}` });
   expect(market.unexpected).toEqual([]);
   expect(market.expected).toEqual([]);
 });
