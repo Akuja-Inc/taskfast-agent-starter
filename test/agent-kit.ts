@@ -7,21 +7,23 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import type { TestContext } from "vitest";
 import { openMarketplaceAgent, type AgentOptions, type MarketplaceAgent } from "../src/core/agent.js";
+import type { ResolvedFile } from "../src/core/artifacts.js";
 import type { CliResult, Command } from "../src/core/cli.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import type { AgentSpec, Runtime } from "../src/core/types.js";
 import { example } from "./example.js";
 
-// One request the fake CLI answers, matched on its whole argv.
-export type Reply = [args: string[], answer: () => CliResult | Promise<CliResult>];
+// One request the fake CLI answers, matched on its whole argv and on the path and bytes of each file sent with it. A
+// reply that lists no files matches only a request without files.
+export type Reply = [args: string[], answer: () => CliResult | Promise<CliResult>, files?: ResolvedFile[]];
 const me: Reply = [["me"], () => ({ outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } })];
 
-// Answers the listed requests, and `me` unless it is listed, for this runtime with no files. It refuses and records
-// any other request.
+// Answers the listed requests, and `me` unless it is listed, for this runtime. It refuses and records any other request.
 export function strictCli(runtime: Runtime, replies: Reply[] = []) {
   const unexpected: unknown[] = [];
   const command: Command = async (rt, args, files) => {
-    const reply = [...replies, me].find(([argv]) => isDeepStrictEqual([rt, args, files], [runtime, argv, undefined]));
+    const answers = replies.some(([argv]) => isDeepStrictEqual(argv, ["me"])) ? replies : [...replies, me];
+    const reply = answers.find(([argv, , sent]) => isDeepStrictEqual([rt, args, files], [runtime, argv, sent]));
     if (reply) return reply[1]();
     unexpected.push({ runtime: rt, args, files: files?.map((file) => file.path) });
     return { outcome: "failed", error: "unexpected CLI request" };
