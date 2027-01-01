@@ -87,7 +87,7 @@ afterEach(async () => { for (const close of closing.splice(0)) await close().cat
 async function messageHost() {
   const agent = stubAgent(), sent: unknown[] = [];
   const state = { roster: [READY], held: Promise.resolve() };
-  const shop = (id: string) => ({
+  const entry = (id: string) => ({
     id, spec: STUB_SPEC,
     agent: {
       ...agent,
@@ -96,7 +96,7 @@ async function messageHost() {
     },
   });
   const reads = new Set(["/api/agents", ...["", "/stream"].map((path) => `/api/agents/shop${path}?c=1`), "/api/agents/shop/conversations?section=active"]);
-  const host = await realConsoleWith({ reads, roster: () => state.roster }, shop("shop"), shop("other"));
+  const host = await realConsoleWith({ reads, roster: () => state.roster }, entry("shop"), entry("other"));
   closing.push(host.close);
   return {
     ...host, state, sent, reads,
