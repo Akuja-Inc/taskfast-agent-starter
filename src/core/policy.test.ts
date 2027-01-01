@@ -13,6 +13,7 @@ import { example } from "../../test/example.js";
 import { parseAgentSpec } from "./spec.js";
 import { Conversations } from "./conversations.js";
 import type { Needs } from "./conversation-list.js";
+import { answerNeeds } from "./needs-you.js";
 import { openWorkSummary } from "./summary.js";
 import { FROZEN, Operator } from "./operator.js";
 import { marketplacePolicy, Policy, READ_LIMIT, Route } from "./policy.js";
@@ -2247,6 +2248,23 @@ it("gh#282: the reply and the operator note name the reverted transaction and th
   for (const part of [sentence, `call escrow_refund with task_id ${task} and attempt 2`, "report the task and hash to TaskFast support"]) expect(needs.text).toContain(part);
   expect(needs.text).not.toContain("is not confirmed");
   refused.done();
+});
+
+it("needs (AGENTS.md, A question or a refusal for the operator is a note): a mined revert found behind an open question shows after the answer", async () => {
+  const market = ledger([[refundArgs, unclear("execute")], ...revertReads("waiting"), [refundArgs, { outcome: "failed", error: "keystore: locked", noSend: true }]]);
+  const kit = await open({ respond: market.respond });
+  await kit.policy.initialize();
+  await listRow(kit);
+  await attempt(kit, 1);
+  await kit.run("ask_operator", { question: "Which one?" });
+  await attempt(kit, 2);
+  expect(await needsOf(kit)).toMatchObject({ kind: "question", text: "Which one?" });
+  await kit.commit(async (tx) => { await answerNeeds(tx, await tx.doc(Policy), kit.conversation.id, DAY1); });
+  const needs = (await needsOf(kit))!;
+  for (const part of [`was sent and reverted: ${firstTx}`, `call escrow_refund with task_id ${task} and attempt 2`]) expect(needs.text).toContain(part);
+  expect(needs.text).not.toContain("is not confirmed");
+  expect(market.unexpected).toEqual([]);
+  expect(market.expected).toEqual([]);
 });
 
 it("gh#284: a later call that confirms the refund settles the earlier write and clears its note in every conversation", async () => {

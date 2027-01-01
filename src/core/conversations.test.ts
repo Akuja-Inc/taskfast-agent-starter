@@ -798,3 +798,50 @@ it(`${NOTE}: a refusal stays when a key behind it is checked`, async () => {
   expect(needs).toMatchObject({ kind: "refused", text: refused.text });
   expect(needs?.keys).toBeUndefined();
 }, 30_000);
+
+// An earlier version saved a note as words and keys, with no fact for a key.
+it(`${NOTE}: a note saved without facts shows its text after a reopen and is rebuilt from its keys when one leaves`, async () => {
+  const first = await kit();
+  await first.agent.operator.setPaused(true);
+  const seeds = (["question", "refused", "uncertain", "abandoned"] as const).map((kind) => {
+    const keys = kind === "abandoned" ? ["event:gone", "event:stays"] : [`bond:${kind}`, `submit:${kind}`];
+    return { kind, gone: keys[0]!, stays: keys[1]!, needs: { kind, text: `Old ${kind} words about ${keys[0]} and ${keys[1]}.`, at: seenAt, keys } };
+  });
+  const ids: number[] = [];
+  for (const { kind } of seeds) ids.push((await first.agent.conversations.create({ requestId: kind, text: "Look." })).id);
+  await first.agent.conversation.commit(async (tx) => {
+    const index = await tx.doc(Conversations);
+    seeds.forEach(({ needs }, n) => { index.open[String(ids[n])]!.needs = needs; });
+    index.revision++;
+  }, context);
+  await first.agent.close();
+  const k = await kit({ dir: first.dir });
+  expect(Conversations.definition.version).toBe(1);
+  for (const [n, { needs }] of seeds.entries()) expect((await rowOf(k.agent, ids[n]!))?.needs).toEqual(needs);
+  for (const { gone } of seeds) await k.agent.operator.markChecked(gone);
+  const after = await Promise.all(ids.map(async (id) => (await rowOf(k.agent, id))?.needs));
+  const held = { kind: "uncertain", text: "A write in this conversation is uncertain and never retried.", at: seenAt, keys: ["submit:uncertain"] };
+  expect(after).toEqual([
+    { ...seeds[0]!.needs, keys: ["submit:question"] },
+    { ...seeds[1]!.needs, keys: ["submit:refused"] },
+    held,
+    { kind: "abandoned", text: "Event stays failed its model runs and was abandoned.", at: seenAt, keys: ["event:stays"] },
+  ]);
+}, 30_000);
+
+it(`${NOTE}: answering a refusal keeps the key it holds, and checking that row takes the key off another`, async () => {
+  const { agent } = await kit();
+  await agent.operator.setPaused(true);
+  const { id: refused } = await agent.conversations.create({ requestId: "one", text: "Look." });
+  const { id: other } = await agent.conversations.create({ requestId: "two", text: "Look." });
+  await agent.conversation.commit(async (tx) => {
+    const ledger = await tx.doc(Policy);
+    const held = { kind: "held" as const, key: `submit:${TASK}`, fact: { tool: "task_submit" } };
+    for (const id of [refused, other]) await setNeeds(tx, ledger, id, held, seenAt);
+    await setNeeds(tx, ledger, refused, { kind: "refused", text: "Over the limit." }, seenAt);
+  }, context);
+  expect(await agent.conversations.answer(refused, { requestId: "ans", text: "Fine." })).toBe("done");
+  expect((await rowOf(agent, refused))?.needs).toMatchObject({ kind: "uncertain", text: SUBMIT_LINE, keys: [`submit:${TASK}`] });
+  expect(await agent.conversations.clear(refused, { revision: await revisionOf(agent) })).toBe("done");
+  expect((await rowOf(agent, other))?.needs).toBeUndefined();
+}, 30_000);

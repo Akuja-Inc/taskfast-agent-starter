@@ -8,6 +8,7 @@ import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { afterEach, expect, it } from "vitest";
 import { Conversations, type Needs } from "./conversation-list.js";
 import { EVENT_RETRY, Events, openEventWork, type EventWorkHost } from "./events.js";
+import { setNeeds } from "./needs-you.js";
 import { openAgentStorage } from "./storage.js";
 
 // The event machine against real Pi submissions and persistent SQLite, not a marketplace agent.
@@ -263,4 +264,22 @@ it("needs (AGENTS.md, A question or a refusal for the operator is a note): retry
   }
   // A note saved without facts has only its keys to be written from.
   expect(await retried({ kind: "uncertain", text: "submit_work: check the task.", keys: ["event:stuck", WRITE] })).toMatchObject({ kind: "uncertain", text: WRITE_LINE, keys: [WRITE] });
+});
+
+it("needs (AGENTS.md, A question or a refusal for the operator is a note): retry of an event leaves the line of a write held beside it", async () => {
+  const kit = await open();
+  const at = "2026-06-20T12:00:00.000Z";
+  const submitLine = "task_submit: the command may have reached the server. Counted, never retried.";
+  await kit.conversation.commit(async (tx) => {
+    (await tx.doc(Events)).events["event:stuck"] = { kind: "abandoned", event: event("stuck"), attempt: EVENT_RETRY.retries, conversation: 7 as never, submission: 1 as never };
+    (await tx.doc(Conversations)).open["7"] = { kind: "operator", title: "Chat", createdAt: at, activityAt: at };
+    const ledger = { identity: null, actions: {} };
+    await setNeeds(tx, ledger, 7 as never, { kind: "held", key: WRITE, fact: { tool: "task_submit" } }, at);
+    await setNeeds(tx, ledger, 7 as never, { kind: "held", key: "event:stuck", fact: { event: { name: "message_received", runs: 6 } } }, at);
+  }, context);
+  const needs = async () => (await kit.harness.snapshot(Conversations, context))!.open["7"]!.needs;
+  expect(await needs()).toMatchObject({ kind: "uncertain", keys: [WRITE, "event:stuck"], text: `${submitLine}\nEvent message_received failed 6 model runs and was abandoned.` });
+  await kit.work.retry("stuck");
+  expect(await needs()).toEqual({ kind: "uncertain", text: submitLine, at, keys: [WRITE], held: { [WRITE]: { tool: "task_submit" } } });
+  expect((await kit.work.read())["event:stuck"]).toMatchObject({ kind: "admitted", attempt: EVENT_RETRY.retries + 1 });
 });
