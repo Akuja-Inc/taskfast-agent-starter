@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ConversationId, LiveState } from "@earendil-works/pi-durable";
+import { replyCodes } from "./cli.js";
 import { RUNNING } from "./spec.js";
 import type { Json } from "./types.js";
 
@@ -92,7 +93,7 @@ export function openReadLoop() {
       loop.round.seen++;
       const body = object(result);
       if (name === "task_claim" && task) {
-        if (typeof body?.failed === "string" && body.failed.startsWith("validation: validation [bond_pending]: ")) {
+        if (body && "failed" in body && replyCodes.get(body) === "bond_pending") {
           if (!loop.pending.has(task)) loop.pending.set(task, CLAIM_READS);
         } else loop.pending.delete(task);
       } else if (name === "task_refuse" && task && (!body || (!hasError(body) && !("skipped" in body)))) {

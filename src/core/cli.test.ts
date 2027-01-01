@@ -92,7 +92,7 @@ it("leaves unsigned reads and unconfigured signing commands unchanged", async ()
 it.each(["relative.pw", "/tmp/invalid\0.pw"])("refuses invalid host file paths before spawning: %j", async (file) => {
   const runtime = { ...commandFixture(), walletPasswordFile: file };
   vi.stubEnv("TASKFAST_BIN", "/missing/taskfast");
-  expect(await runCli(runtime, ["post", "--title=Guide"])).toEqual({ outcome: "failed", error: "config: wallet password file must be an absolute path without NUL" });
+  expect(await runCli(runtime, ["post", "--title=Guide"])).toEqual({ outcome: "failed", error: "config: wallet password file must be an absolute path without NUL", errorCode: "config" });
 });
 
 it("delivers exact bytes through a real child, including repeated writes", async () => {
@@ -376,8 +376,8 @@ it("keeps a cancel whose refund was not requested uncertain and passes on the CL
   const notRequested = `task ${TASK} IS cancelled (the server accepted it), but the refund was NOT requested: keystore: locked. Do not cancel again. Retry only this step: ${command} (safe to run more than once)`;
   const unconfirmed = `task ${TASK} IS cancelled (the server accepted it), but the refund request is UNCONFIRMED: a transaction was signed. Do not cancel again; check that transaction before any retry of ${command}`;
   const envelope = (message: string, partial?: unknown) => JSON.stringify({ ok: false, error: { code: "cancelled_refund_not_requested", message, partial } });
-  expect(cliOutcome(envelope(notRequested), "exit 10")).toEqual({ outcome: "uncertain", error: `cancelled_refund_not_requested: ${notRequested}`, noSend: true });
-  expect(cliOutcome(envelope(unconfirmed, { signed_tx_hash: hash }), "exit 10")).toEqual({ outcome: "uncertain", error: `cancelled_refund_not_requested: ${unconfirmed} (signed_tx_hash: ${hash})`, signedTxHash: hash, sentTx: hash });
+  expect(cliOutcome(envelope(notRequested), "exit 10")).toEqual({ outcome: "uncertain", error: `cancelled_refund_not_requested: ${notRequested}`, errorCode: "cancelled_refund_not_requested", noSend: true });
+  expect(cliOutcome(envelope(unconfirmed, { signed_tx_hash: hash }), "exit 10")).toEqual({ outcome: "uncertain", error: `cancelled_refund_not_requested: ${unconfirmed} (signed_tx_hash: ${hash})`, errorCode: "cancelled_refund_not_requested", signedTxHash: hash, sentTx: hash });
   expect(cliOutcome(JSON.stringify({ ok: false, error: { code: "server", message: "receipt not seen", partial: { operation: "refund", signed_tx_hash: hash } } }), "exit 4")).toEqual({ outcome: "uncertain", error: "server: receipt not seen", sentTx: hash, sentStep: "request" });
   expect(cliOutcome("", "killed").noSend).toBeUndefined();
 });
@@ -448,12 +448,46 @@ it("escrow sign recovery (AGENTS.md, Only a refusal is retried): an approval par
   }
 });
 
+it("gives the server's code and the cancel code as fields, and no code for text that only looks like one", () => {
+  const captured = readFileSync(join(import.meta.dirname, "../../test/fixtures/cli/gh70/claim-bond-pending.json"), "utf8");
+  expect(cliOutcome(captured, "exit 7")).toEqual({ outcome: "failed", error: "validation: validation [bond_pending]: claim refused: bond_pending", noSend: true, serverCode: "bond_pending" });
+  const envelope = (code: string | undefined, message: string) => JSON.stringify({ ok: false, error: { code, message } });
+  expect(cliOutcome(envelope("cancelled_refund_not_requested", "refund not requested"), "exit 10"))
+    .toEqual({ outcome: "uncertain", error: "cancelled_refund_not_requested: refund not requested", noSend: true, errorCode: "cancelled_refund_not_requested" });
+  const bond = "validation [bond_pending]: claim refused: bond_pending";
+  const cancelled = "cancelled_refund_not_requested: x";
+  const lookalikes = [
+    envelope("validation", `claim refused: ${bond}`),
+    envelope("validation", "claim refused: bond_pending"),
+    envelope("auth", bond),
+    envelope(undefined, bond),
+    envelope("server", cancelled),
+    envelope(undefined, cancelled),
+  ];
+  for (const result of [...lookalikes.map((stdout) => cliOutcome(stdout, "exit 7")), cliOutcome("", undefined, `validation: ${bond}`)]) {
+    expect(result).not.toHaveProperty("serverCode");
+    expect(result).not.toHaveProperty("errorCode");
+  }
+});
+
+it("AGENTS.md, Only a refusal is retried: no server code comes from stderr or the process failure", () => {
+  const stdout = JSON.stringify({ ok: false, environment: "local", dry_run: false, error: { code: "validation" } });
+  const invocation = (command: string) => ({ env: "local" as const, args: [...command.split(" "), "--", TASK], exitCode: 7 });
+  for (const [command, label] of [["task claim", "bond_pending"], ["review create", "review_cooldown"]] as const) {
+    const line = `validation [${label}]: diagnostic only`;
+    const expected = { outcome: "failed", error: `validation: ${line}`, noSend: true };
+    expect(cliOutcome(stdout, undefined, line, invocation(command)), `${command}, stderr`).toEqual(expected);
+    expect(cliOutcome(stdout, line, "", invocation(command)), `${command}, failure`).toEqual(expected);
+  }
+  expect(cliOutcome(stdout, "validation [task_not_approved]: diagnostic only", "", invocation("escrow payout-approval"))).toEqual({ outcome: "uncertain" });
+});
+
 it("AGENTS.md, Only a refusal is retried: a bond post refusal is uncertain before and after the CLI runs, and its dry run and other money commands stay failed", async () => {
   const runtime = { ...commandFixture(), walletPasswordFile: "relative.pw" };
   const refusal = JSON.stringify({ ok: false, error: { code: "validation", message: "refused" } });
   for (const [outcome, ...head] of [["uncertain", "bond", "post"], ["failed", "bond", "post", "--dry-run"], ["failed", "post", "--title=Guide"], ["failed", "escrow", "sign"]]) {
     const args = [...head, "--", TASK];
-    expect(await runCli(runtime, args), head.join(" ")).toEqual({ outcome, error: "config: wallet password file must be an absolute path without NUL" });
+    expect(await runCli(runtime, args), head.join(" ")).toEqual({ outcome, error: "config: wallet password file must be an absolute path without NUL", errorCode: "config" });
     expect(cliOutcome(refusal, "exit 7", "", { env: "local", args, exitCode: 7 }), head.join(" ")).toEqual({ outcome, error: "validation: refused", noSend: true });
   }
 });
