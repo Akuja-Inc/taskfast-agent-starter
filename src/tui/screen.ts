@@ -171,7 +171,7 @@ function row(band: string, { row: item, running, place, at, status }: SectionRow
   const title = fit(clean(item.title), room);
   const kind = KIND[item.kind] ?? "EVENT";
   const state = status?.from === "done" ? "DONE" : status?.from === "state" ? item.jobState?.toUpperCase() : undefined;
-  const sub = item.needs
+  const sub = status?.from === "needs" && item.needs
     ? `${needsOf(item.needs)[0]} · ${item.needs.text}`
     : [kind, state, item.taskId ? `task ${shortTask(item.taskId)}` : undefined, item.done?.reason].filter(Boolean).join(" · ");
   return { kind: "row", key, id: item.id, open: item.id === input.open, cursor, lead, bang, needs: item.needs?.kind, options: item.needs?.options, title, gap: " ".repeat(Math.max(1, room - title.length + 1)), right, live: running, sub: fit(`  ${clean(sub)}`, inner) };

@@ -774,6 +774,8 @@ function searchFor(text) {
   searchTimer = setTimeout(() => { if (convList.q === text.trim()) return; convList.q = text.trim(); filterChanged(); }, 250);
 }
 function filterChanged() {
+  // Drop replies still on their way for the old filter. Not every section is asked again.
+  for (const section in convList.seq) convList.seq[section]++;
   convList.needs = convList.active = convList.done = null;
   reloadList();
   patchList();
