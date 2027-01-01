@@ -3817,15 +3817,25 @@ describe("console page with many conversations", () => {
   // Review round 2: a switch to another agent and back clears the search, so what was asked before belongs to no list.
   it.each([["needs", "reply"], ["done", "reply"], ["needs", "failure"]])("starter#356: a filtered %s %s from before an agent switch does not reach the fresh list", async (section, outcome) => {
     const held = new Map<string, (response: Response) => void>();
-    const urls = [LIST + "active", LIST + "active&q=crm", LIST + "needs&q=crm", LIST + "done&q=crm"];
     const counted = (doneEarlier: number) => json({ ...page50, rows: [], counts: { ...page50.counts, doneEarlier } });
-    const fake = host((req) => req.method === "GET" && urls.includes(req.path) ? new Promise<Response>((resolve) => held.set(req.path, resolve)) : undefined,
-      { "": listView(crm, { conversations: overview({ default: 21 }) }) });
-    const inner = fake.fetch;
-    // A second agent, whose view never arrives.
-    fake.fetch = async (path, init) => String(path) === "/api/agents" ? json({ env: "local", agents: ["shop", "other"].map((id) => ({ id, role: "worker", state: "ready", generation: 0 })) })
-      : String(path).startsWith("/api/agents/other") ? new Promise<Response>(() => {}) : inner(path, init);
-    const page = boot(fake);
+    // Every request the case expects, by whole URL. Each is a GET with no body and only the console token; any other is recorded and fails the case.
+    const routes: Record<string, () => Response | Promise<Response>> = {
+      "/api/agents": () => json({ env: "local", agents: ["shop", "other"].map((id) => ({ id, role: "worker", state: "ready", generation: 0 })) }),
+      "/api/agents/shop": () => json(listView(crm, { conversations: overview({ default: 21 }) })),
+      "/api/agents/shop/stream": () => new Response(null, { status: 503 }),
+      // The second agent's view never arrives.
+      "/api/agents/other": () => new Promise<Response>(() => {}),
+      "/api/agents/other/stream": () => new Response(null, { status: 503 }),
+    };
+    for (const url of [LIST + "active", LIST + "active&q=crm", LIST + "needs&q=crm", LIST + "done&q=crm"]) routes[url] = () => new Promise<Response>((resolve) => held.set(url, resolve));
+    const unexpected: unknown[] = [], token = "a".repeat(64);
+    const fetch = async (path: unknown, init?: unknown) => {
+      const { method = "GET", body, headers } = (init ?? {}) as { method?: string; body?: string; headers?: Record<string, string> };
+      if (method === "GET" && body === undefined && JSON.stringify(headers) === JSON.stringify({ authorization: "Bearer " + token }) && Object.hasOwn(routes, String(path))) return routes[String(path)]();
+      unexpected.push({ method, path: String(path), body, headers });
+      return json({ error: "unexpected request" }, 500);
+    };
+    const page = bootPage(fetch, "/agents/shop", { token });
     await settle(); await settle();
     const earlier = () => page.app.querySelectorAll("details.fold summary").map(text)[1];
     held.get(LIST + "active")!(counted(2914));
@@ -3844,7 +3854,7 @@ describe("console page with many conversations", () => {
     held.get(LIST + "active")!(counted(2914));
     await settle();
     expect(earlier()).toBe("Done earliersearch to find" + (2914).toLocaleString());
-    expect(fake.unexpected).toEqual([]);
+    expect(unexpected).toEqual([]);
   });
 
   // Finding 2 of review round 1: the words come from the projected status, in both clients.
