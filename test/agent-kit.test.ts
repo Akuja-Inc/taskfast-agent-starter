@@ -65,6 +65,26 @@ describe("AGENTS.md: a fake matches the whole request and records each unexpecte
     expect(cli.unexpected).toEqual([{ runtime: rt, args, files: files?.map((file) => file.path) }]);
   });
 
+  const report = { path: "a.txt", bytes: Buffer.from("a") };
+  const delivery: Reply = [["task", "submit"], () => ({ outcome: "ok" }), [report]];
+  it("answers a listed request that sends the listed files", async () => {
+    const cli = strictCli(runtime, [delivery]);
+    expect(await cli.command(runtime, ["task", "submit"], [{ path: "a.txt", bytes: Buffer.from("a") }])).toEqual({ outcome: "ok" });
+    expect(cli.unexpected).toEqual([]);
+  });
+
+  it.each([
+    ["no files", undefined],
+    ["an empty file list", []],
+    ["other bytes", [{ ...report, bytes: Buffer.from("b") }]],
+    ["another path", [{ ...report, path: "b.txt" }]],
+    ["an extra file", [report, { ...report, path: "b.txt" }]],
+  ])("refuses and records a request that lists a file but sends %s", async (_name, files) => {
+    const cli = strictCli(runtime, [delivery]);
+    expect(await cli.command(runtime, ["task", "submit"], files)).toEqual({ outcome: "failed", error: "unexpected CLI request" });
+    expect(cli.unexpected).toEqual([{ runtime, args: ["task", "submit"], files: files?.map((file) => file.path) }]);
+  });
+
   // A passing body that forgets the check still goes red. `it.fails` passes for any failure, so the next case pins which.
   it.fails("a test that forgets the check", async (context) => {
     const kit = await readTask(context);
