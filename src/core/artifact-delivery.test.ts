@@ -19,23 +19,23 @@ it.for(["submit", "remedy"] as const)("dispatches the pre-reservation bytes for 
   const input = { task_id: task, summary: "Done", artifacts: [{ name: "report.pdf", media }] };
   const plan = artifacts(input.artifacts, task);
   let agent: MarketplaceAgent | undefined;
-  const steps: string[] = [];
+  const steps: [request: string, actions: string[]][] = [];
+  const record = async (request: string) => {
+    steps.push([request, Object.values((await agent!.status()).actions).map((action) => action.status)]);
+  };
   const kit = await openAgentKit(test, { base: "careful-worker", replies: [
     discover,
     [["artifact", "list", "--limit=100", "--", task], async () => {
-      expect(Object.keys((await agent!.status()).actions)).toEqual([]);
-      steps.push("list");
+      await record("list");
       writeFileSync(join(kit.dir, ".pi-state/media", `${mediaDigest(bytes)}.pdf`), "changed source");
       return { outcome: "ok", data: { artifacts: [{ id: uploadId, uploaded_by_id: agentId }] } };
     }],
     [["artifact", "delete", "--", task, uploadId], async () => {
-      expect(Object.keys((await agent!.status()).actions)).toEqual([]);
-      steps.push("delete");
+      await record("delete");
       return { outcome: "ok" };
     }],
     [["task", kind, "--summary=Done", `--artifact=${plan[0]!.path}`, "--", task], async () => {
-      steps.push(kind);
-      expect(Object.values((await agent!.status()).actions).map((action) => action.status)).toEqual(["reserved"]);
+      await record(kind);
       return { outcome: "ok", data: { accepted: true } };
     }, [{ path: plan[0]!.path, bytes }]],
   ] });
@@ -47,7 +47,7 @@ it.for(["submit", "remedy"] as const)("dispatches the pre-reservation bytes for 
   ]);
   await agent.ping();
   await agent.waitForIdle();
-  expect(steps).toEqual(kind === "submit" ? ["list", "delete", "submit"] : ["remedy"]);
+  expect(steps).toEqual(kind === "submit" ? [["list", []], ["delete", []], ["submit", ["reserved"]]] : [["remedy", ["reserved"]]]);
   expect(Object.values((await agent.status()).actions).map((action) => action.status)).toEqual(["done"]);
 });
 
