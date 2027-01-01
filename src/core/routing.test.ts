@@ -117,9 +117,12 @@ function exactJobCli(read = unassigned, claim = false) {
 
 function staleJobCli(reading: string[]) {
   const unexpected: string[][] = [];
+  const bids = reading.map((taskId) => JSON.stringify(["bid", "create", "--price=40.00", "--", taskId]));
+  const gets = reading.map((taskId) => JSON.stringify(["task", "get", "--", taskId]));
   const command = async (args: string[]): Promise<CliResult> => {
-    if (args[0] === "bid") return { outcome: "ok", data: {} };
-    if (args[0] === "task" && reading.includes(args[3]!)) return unassigned();
+    const argv = JSON.stringify(args);
+    if (bids.includes(argv)) return { outcome: "ok", data: {} };
+    if (gets.includes(argv)) return unassigned();
     unexpected.push(args);
     return { outcome: "failed", error: "unexpected fake CLI call" };
   };
@@ -1327,8 +1330,9 @@ describe("a bid nobody answers closes after 7 days (plan 7.1)", () => {
     clock.at += 8 * DAY;
     await quietPing(k);
     expect(k.calls).toEqual([["me"], bidCreate, taskGet, ...tasks.map((taskId) => ["bid", "create", "--price=40.00", "--", taskId]), ...tasks.slice(0, 5).map(read)]);
+    const before = k.calls.length;
     await quietPing(k);
-    expect(k.calls.slice(k.calls.length - 1)).toEqual([read(tasks[5]!)]);
+    expect(k.calls.slice(before)).toEqual([read(tasks[5]!)]);
     expect(await jobRow(k)).toMatchObject({ id: job.id, side: "work", jobState: "bid placed", jobStateAt: job.jobStateAt });
     expect(unexpected).toEqual([]);
   }, 60_000);

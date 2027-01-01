@@ -60,8 +60,8 @@ async function kit(options: { dir?: string; limits?: Limits; command?: (args: st
     command: async (runtime, args): Promise<CliResult> => {
       runtimes.push({ env: runtime.env, configPath: runtime.configPath });
       calls.push(args);
-      if (args[0] === "me") return { outcome: "ok", data: { profile: { id: agentId } } };
-      if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
+      if (JSON.stringify(args) === '["me"]') return { outcome: "ok", data: { profile: { id: agentId } } };
+      if (JSON.stringify(args) === '["platform","config"]') return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
       return options.command ? options.command(args) : { outcome: "ok" };
     },
   });
@@ -266,7 +266,7 @@ it("conversations (AGENTS.md, An event belongs to one conversation): a failed st
   expect(unexpected).toEqual([]);
 }, 20_000);
 
-it("conversations (AGENTS.md, An event belongs to one conversation): a delayed first poll cannot close a bid that another poll closed and a notice reopened", async () => {
+async function delayedFirstPoll(first: { status: string; worker_agent_id: string | null }) {
   let at = seenAt;
   const now = () => new Date(at);
   const read = ["task", "get", "--", TASK];
@@ -278,8 +278,9 @@ it("conversations (AGENTS.md, An event belongs to one conversation): a delayed f
   const command = async (args: string[]): Promise<CliResult> => {
     if (JSON.stringify(args) === JSON.stringify(bid)) return { outcome: "ok", data: {} };
     if (JSON.stringify(args) === JSON.stringify(read)) {
-      if (gets.push(args) === 1) await held;
-      return { outcome: "ok", data: { task: { status: "open", worker_agent_id: null } } };
+      const task = gets.push(args) === 1 ? first : { status: "open", worker_agent_id: null };
+      if (gets.length === 1) await held;
+      return { outcome: "ok", data: { task } };
     }
     unexpected.push(args);
     return { outcome: "failed", error: "unexpected fake CLI call" };
@@ -327,7 +328,11 @@ it("conversations (AGENTS.md, An event belongs to one conversation): a delayed f
   expect(gets).toEqual([read, read]);
   expect(k.calls).toEqual([["me"], bid, read, read]);
   expect(unexpected).toEqual([]);
-}, 30_000);
+}
+
+it("conversations (AGENTS.md, An event belongs to one conversation): a delayed first poll cannot close a bid that another poll closed and a notice reopened", () => delayedFirstPoll({ status: "open", worker_agent_id: null }), 30_000);
+
+it("conversations (AGENTS.md, An event belongs to one conversation): a delayed first poll cannot mark assigned a bid that another poll closed and a notice reopened", () => delayedFirstPoll({ status: "assigned", worker_agent_id: agentId }), 30_000);
 
 it("conversations (plan 7.10): a chat created while paused gets its opening input once, after a reopen, and never again", async () => {
   const first = await kit();
@@ -878,5 +883,100 @@ it(`${NOTE}: answering a refusal keeps the key it holds, and checking that row t
   expect((await rowOf(agent, refused))?.needs).toMatchObject({ kind: "uncertain", text: SUBMIT_LINE, keys: [`submit:${TASK}`] });
   expect(await agent.conversations.clear(refused, { revision: await revisionOf(agent) })).toBe("done");
   expect((await rowOf(agent, other))?.needs).toBeUndefined();
+  expect(calls).toEqual([["me"]]);
+}, 30_000);
+
+const sentAt = "2026-06-09T12:00:01.000Z";
+const saidTo = async (agent: MarketplaceAgent, id: number) => userText(await agent.transcript(50, id as never));
+const idleReplies = () => Array.from({ length: 6 }, () => fauxAssistantMessage("Nothing to do."));
+async function pollingUnansweredBid() {
+  const clock = { at: seenAt };
+  const read = ["task", "get", "--", TASK];
+  const bid = ["bid", "create", "--price=40.00", "--", TASK];
+  const gets: string[][] = [];
+  const unexpected: string[][] = [];
+  let respond = () => {};
+  const held = new Promise<void>((resolve) => { respond = resolve; });
+  const k = await kit({ now: () => new Date(clock.at), command: async (args): Promise<CliResult> => {
+    if (JSON.stringify(args) === JSON.stringify(bid)) return { outcome: "ok", data: {} };
+    if (JSON.stringify(args) === JSON.stringify(read)) {
+      gets.push(args);
+      await held;
+      return { outcome: "ok", data: { task: { status: "open", worker_agent_id: null } } };
+    }
+    unexpected.push(args);
+    return { outcome: "failed", error: "unexpected fake CLI call" };
+  } });
+  k.faux.setResponses([fauxAssistantMessage([fauxToolCall("bid_create", { task_id: TASK, price: "40.00" })], { stopReason: "toolUse" }), fauxAssistantMessage("Bid sent."), fauxAssistantMessage("Seen.")]);
+  await k.agent.conversations.create({ requestId: "bid", text: "Bid on it." });
+  await k.agent.waitForIdle();
+  const id = (await k.agent.conversations.list()).find((row) => row.taskId === TASK)!.id as number;
+  clock.at = closedAt;
+  k.faux.setResponses(idleReplies());
+  const done = k.agent.ping();
+  await vi.waitFor(() => expect(gets).toEqual([read]), { timeout: 10_000 });
+  return { ...k, id, clock, done, respond, unexpected };
+}
+function holdNextWrite(agent: MarketplaceAgent) {
+  const commit = agent.conversation.commit.bind(agent.conversation);
+  let release = () => {};
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  const spy = vi.spyOn(agent.conversation, "commit").mockImplementationOnce((async (work: never, ctx: never) => { await released; return commit(work, ctx); }) as never);
+  return { reached: () => vi.waitFor(() => expect(spy).toHaveBeenCalled(), { timeout: 10_000 }), release };
+}
+
+it("conversations (gh#323): an answer is refused and nothing is queued when its job closes between the check and the write", async () => {
+  const { agent, id, done, respond, unexpected } = await pollingUnansweredBid();
+  const write = holdNextWrite(agent);
+  const answered = agent.conversations.answer(id as never, { requestId: "late", text: "Are you still there?" });
+  try {
+    await write.reached();
+    respond();
+    await vi.waitFor(async () => expect(await rowOf(agent, id)).toBeUndefined(), { timeout: 10_000 });
+  } finally {
+    respond();
+    write.release();
+  }
+  const result = await answered;
+  await done;
+  await agent.waitForIdle();
+  expect(result).toBe("not_found");
+  expect((await agent.operator.state()).messages).toEqual([]);
+  expect(await saidTo(agent, id)).not.toContain("Are you still there?");
+  expect(await agent.conversations.find(id as never)).toMatchObject({ state: "done", done: { reason: "no reply" } });
+  expect(unexpected).toEqual([]);
+}, 30_000);
+
+it("conversations (gh#323): a job stays open when the answer commits before the poll closes it", async () => {
+  const { agent, id, clock, done, respond, unexpected } = await pollingUnansweredBid();
+  clock.at = sentAt;
+  expect(await agent.conversations.answer(id as never, { requestId: "first", text: "Wait for the client." })).toBe("done");
+  respond();
+  await done;
+  await agent.waitForIdle();
+  expect(await rowOf(agent, id)).toMatchObject({ jobState: "bid placed", activityAt: sentAt });
+  expect((await agent.conversations.page({ section: "done" })).rows).toEqual([]);
+  expect((await saidTo(agent, id)).split("Wait for the client.")).toHaveLength(2);
+  expect(unexpected).toEqual([]);
+}, 30_000);
+
+it("conversations (gh#323): an answer to a question is refused when the chat is archived between the check and the write", async () => {
+  const { agent, faux, calls } = await kit();
+  faux.setResponses([ask("Which?"), fauxAssistantMessage("Waiting."), ...idleReplies()]);
+  const id = (await agent.conversations.create({ requestId: "chat", text: "Look." })).id as number;
+  await agent.waitForIdle();
+  expect((await rowOf(agent, id))?.needs).toMatchObject({ kind: "question", text: "Which?" });
+  const write = holdNextWrite(agent);
+  const answered = agent.conversations.answer(id as never, { requestId: "late", text: "The first one." });
+  try {
+    await write.reached();
+    expect(await agent.conversations.archive(id as never)).toBe("done");
+  } finally {
+    write.release();
+  }
+  expect(await answered).toBe("not_found");
+  await agent.waitForIdle();
+  expect((await agent.operator.state()).messages).toEqual([]);
+  expect(await saidTo(agent, id)).not.toContain("The first one.");
   expect(calls).toEqual([["me"]]);
 }, 30_000);

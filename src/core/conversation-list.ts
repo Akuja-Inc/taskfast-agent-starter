@@ -73,10 +73,12 @@ export const Retention = defineDoc<{ through: string; ranOn: string; keep: numbe
   initial: () => ({ through: "", ranOn: "", keep: 0 }),
 });
 
-export async function stampBackground(tx: Tx, conversation: ConversationId, at: string): Promise<void> {
+const stamp = (kind: ConversationKind) => async (tx: Tx, conversation: ConversationId, at: string): Promise<void> => {
   const index = await tx.doc(Conversations);
   const row = index.open[String(conversation)];
-  if (row?.kind !== "background") return;
+  if (row?.kind !== kind) return;
   row.activityAt = at;
   index.revision++;
-}
+};
+export const stampBackground = stamp("background");
+export const stampJob = stamp("job");
