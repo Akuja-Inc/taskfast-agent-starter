@@ -182,3 +182,29 @@ describe("a branch that is still running after its case ended", () => {
     throw new Error("the body throws");
   });
 });
+
+describe("two cases that run together", () => {
+  let started = () => {};
+  const siblingStarted = new Promise<void>((resolve) => { started = resolve; });
+  let opened = () => {};
+  const kitOpen = new Promise<void>((resolve) => { opened = resolve; });
+  let finished = () => {};
+  const siblingEnded = new Promise<void>((resolve) => { finished = resolve; });
+  // False when one case is selected alone with `-t`, so that it does not wait for the other.
+  const paired = (context: TestContext) => context.task.suite?.tasks.every((sibling) => sibling.mode === "run");
+
+  it.concurrent("keeps its kit when a sibling ends first", async (context) => {
+    if (paired(context)) await siblingStarted;
+    const kit = await openAgentKit(context);
+    opened();
+    if (paired(context)) await siblingEnded;
+    context.expect(existsSync(kit.dir)).toBe(true);
+  });
+  it.concurrent("ends while the sibling still holds its kit", async (context) => {
+    // Registered before the sibling opens its kit, so it runs after any teardown that lands on this case.
+    context.onTestFinished(() => { finished(); });
+    started();
+    if (paired(context)) await kitOpen;
+    context.expect(context.task.result?.errors).toBeUndefined();
+  });
+});
