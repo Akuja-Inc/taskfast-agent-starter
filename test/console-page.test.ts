@@ -5,6 +5,7 @@ import { payoutGroupingCases, payoutGroupingLayouts, payoutPostedFixture, payout
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { view, type ConsoleView } from "../src/console.js";
@@ -637,7 +638,8 @@ function draftHost(asks = false, initial = 1, link = "/agents/shop", starting = 
   const roster = { env: "local", agents: [{ id: "shop", role: "worker", generation: 0, ...(starting ? { state: "starting", phase: "opening" } : { state: "ready" }) }, { id: "slow", role: "worker", state: "starting", phase: "opening", generation: 1 }] };
   const posts: { path: string; body: Record<string, unknown>; finish: (response: Response) => void }[] = [], unexpected: string[] = [];
   type Destination = { conversation: number | null };
-  let fault = 0, held: Promise<void> | undefined;
+  let fault = 0, held: Promise<void> | undefined, reply99: (() => Response) | undefined;
+  const answer99 = (reply: () => Response) => { reply99 = reply; };
   const setFault = (status: number) => { fault = status; };
   const hold99 = () => { let release!: () => void; held = new Promise((resolve) => { release = resolve; }); return () => release(); };
   const page = bootPage((path, options) => {
@@ -646,6 +648,7 @@ function draftHost(asks = false, initial = 1, link = "/agents/shop", starting = 
     if (url === "/api/agents") return Promise.resolve(json(roster));
     if (url.includes("/stream")) return Promise.resolve(new Response(null, { status: 503 }));
     const shown = /^\/api\/agents\/(?:shop|slow)(?:\?c=(\d+))?$/.exec(url);
+    if (shown?.[1] === "99" && reply99) return Promise.resolve(reply99());
     if (shown?.[1] === "99" && fault) return Promise.resolve(json({ error: "offline" }, fault));
     if (shown?.[1] === "99" && held) return held.then(() => json({ error: "no conversation 99" }, 404));
     if (shown) return Promise.resolve(rows[Number(shown[1] ?? 1)] ? json(view(Number(shown[1] ?? 1))) : json({ error: "no conversation " + shown[1] }, 404));
@@ -663,7 +666,7 @@ function draftHost(asks = false, initial = 1, link = "/agents/shop", starting = 
   // The shop agent starts (no view, the startup composer) or becomes ready.
   const shop = async (state: "starting" | "ready") => { roster.agents[0] = { id: "shop", role: "worker", state, generation: roster.agents[0].generation + 1, ...(state === "starting" ? { phase: "opening" } : {}) }; await ready(); };
   const slowReady = async () => { roster.agents[1] = { id: "slow", role: "worker", state: "ready", generation: 2 }; await ready(); };
-  return { slowReady, page, posts, unexpected, open, agent, box, ready, setDefault, shop, rows, setFault, hold99 };
+  return { slowReady, page, posts, unexpected, open, agent, box, ready, setDefault, shop, rows, setFault, hold99, answer99 };
 }
 
 it("gh#308: a message sent from a chosen conversation does not come back as a draft after an agent switch", async () => {
@@ -921,6 +924,28 @@ it("gh#308: words typed in a shown conversation stay with it when it leaves the 
   expect(h.unexpected).toEqual([]);
 });
 
+
+// A refusal as the host sends it: the name in a header, the sentence in the body.
+const refusedBy = (status: number, name: string, error = "reworded") => new Response(JSON.stringify({ error }), { status, headers: { "content-type": "application/json", "x-console-refusal": name } });
+
+it("console refusals (AGENTS.md, Every console refusal has a name): a named 500 for a missing transcript opens the missing notice and an unnamed 500 with the same words does not", async () => {
+  for (const named of [true, false]) {
+    for (const away of [false, true]) {
+      const h = draftHost(false, 1, "/agents/shop?c=99", true); await h.ready();
+      h.answer99(() => named ? refusedBy(500, "no_conversation", "no conversation 99") : new Response(JSON.stringify({ error: "no conversation 99" }), { status: 500 }));
+      h.page.ui.draft = "Still reachable";
+      if (away) { await h.agent("slow"); await h.shop("ready"); await h.agent("shop"); }
+      else {
+        await h.shop("ready");
+        expect(h.page.app.textContent.includes("Open this agent's default conversation")).toBe(named);
+        expect((h.page.ui as unknown as { error: string }).error).toBe(named ? "" : "no conversation 99");
+        await h.open(null);
+      }
+      expect(h.page.ui.draft).toBe(named ? "Still reachable" : "");
+      expect(h.unexpected).toEqual([]);
+    }
+  }
+});
 
 const newChatForm = (h: ReturnType<typeof draftHost>) => {
   const click = (name: string) => nodes(h.page.app).find((node) => node.tagName === "BUTTON" && node.textContent === name)!.listeners.click[0]({});
@@ -2674,6 +2699,91 @@ it("draws the refused save's warning in place when the instructions field has fo
   expect(page.ui.specDraft).toMatchObject({ instructions: 'New words' });
 });
 
+// A host that answers the roster and one action, each matched whole, and records every other request.
+const oneAction = (method: string, url: string, body: unknown, reply: () => Response) => {
+  const unexpected: unknown[] = [], actions: unknown[] = [];
+  const fetch = async (path?: unknown, init?: unknown) => {
+    const request = init as RequestInit;
+    const sent = { method: request.method, url: String(path), authorization: (request.headers as Record<string, string>).authorization, body: request.body === undefined ? undefined : JSON.parse(String(request.body)) as unknown };
+    if (isDeepStrictEqual(sent, { method, url, authorization: 'Bearer test', body })) { actions.push(sent); return reply(); }
+    if (isDeepStrictEqual(sent, { method: 'GET', url: '/api/agents', authorization: 'Bearer test', body: undefined })) return new Response(JSON.stringify(rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 })));
+    unexpected.push(sent);
+    return new Response(null, { status: 500 });
+  };
+  return { fetch, actions, unexpected };
+};
+
+const LIMITS_CHANGED_ELSEWHERE = 'Limits changed in another tab or the terminal UI. The card shows the current values; check the change and confirm again.';
+it.each([
+  ['a reworded limits_changed', () => refusedBy(409, 'limits_changed'), LIMITS_CHANGED_ELSEWHERE],
+  ["an older host's nameless limits conflict", () => new Response(JSON.stringify({ error: 'limits changed; refresh' }), { status: 409 }), LIMITS_CHANGED_ELSEWHERE],
+  ['lifecycle_changed', () => refusedBy(409, 'lifecycle_changed', 'agent lifecycle changed; refresh before trying again'), 'agent lifecycle changed; refresh before trying again'],
+  ['not_ready', () => refusedBy(409, 'not_ready', 'agent is not ready'), 'agent is not ready'],
+  ['an unknown name', () => refusedBy(409, 'future_name', 'a newer host says why'), 'a newer host says why'],
+] as const)("console refusals (AGENTS.md, Every console refusal has a name): the Limits card says the limits changed only for limits_changed: %s", async (_label, reply, shown) => {
+  const view = { ...demoView(), spec: { ...demoView().spec, limits: { perJobUsd: 20, dailyUsd: 50 } } };
+  const host = oneAction('PUT', '/api/agents/shop/spec', { ...view.spec, limits: { perJobUsd: 15, dailyUsd: 50 }, expectLimits: { perJobUsd: 20, dailyUsd: 50 } }, reply);
+  const page = bootPage(host.fetch);
+  page.setView(view); page.ui.tab = 'settings'; page.render();
+  const card = () => page.app.querySelector('aside')!;
+  card().querySelectorAll('button').find((button) => button.getAttribute('aria-label') === 'Edit per job limit')!.listeners.click[0]({});
+  page.app.querySelector('#limit-perJobUsd')!.listeners.input[0]({ target: { value: '15' } });
+  nodes(page.app).find((node) => node.tagName === 'BUTTON' && node.textContent === 'Confirm, save & reopen')!.listeners.click[0]({});
+  await settle();
+  expect(card().textContent).toContain(shown);
+  expect(card().textContent.includes(LIMITS_CHANGED_ELSEWHERE)).toBe(shown === LIMITS_CHANGED_ELSEWHERE);
+  // The edit stays open with the typed value, to confirm again.
+  expect(card().querySelector('#limit-perJobUsd')!.getAttribute('value')).toBe('15');
+  expect(card().querySelector('#limit-confirm')!.textContent).toContain('Per job limit $20.00 → $15.00');
+  expect(host.actions).toHaveLength(1);
+  expect(host.unexpected).toEqual([]);
+});
+
+it("console refusals (AGENTS.md, Every console refusal has a name): the page recovers by name when every sentence is reworded", async () => {
+  const orders = ordersPage(['Old'], () => refusedBy(409, "orders_changed"));
+  removeSquares(orders.page)[0].listeners.click[0]({});
+  await settle();
+  expect(orders.notice().textContent).toBe('Orders changed. The list now shows the current orders.');
+
+  const notes = notesPage(['Old'], async () => refusedBy(409, "notes_changed"));
+  notes.block().querySelectorAll('.row-actions button')[1].listeners.click[0]({});
+  await settle();
+  expect(notes.notice().textContent).toBe('Notes changed. The list now shows the current notes.');
+
+  const saved = { ...demoView().spec, instructions: 'New words', limits: { perJobUsd: 20, dailyUsd: 50 }, expectLimits: { perJobUsd: 20, dailyUsd: 50 } };
+  const specHost = oneAction('PUT', '/api/agents/shop/spec', saved, () => refusedBy(409, "limits_changed"));
+  const spec = bootPage(specHost.fetch);
+  spec.setView({ ...demoView(), spec: { ...demoView().spec, limits: { perJobUsd: 20, dailyUsd: 50 } } }); spec.ui.tab = 'settings'; spec.render();
+  spec.ui.specDraft = { ...demoView().spec, instructions: 'New words' }; spec.render();
+  nodes(spec.app).find((node) => node.tagName === 'BUTTON' && node.textContent === 'Save & reopen')!.listeners.click[0]({});
+  await settle();
+  expect(spec.app.textContent).toContain('Limits changed in another tab or the terminal UI');
+  expect(specHost.actions).toHaveLength(1);
+  expect(specHost.unexpected).toEqual([]);
+
+  const h = draftHost(); await h.ready();
+  h.rows[23] = { ...(h.rows[23] as object), kind: "operator", archivable: true };
+  await h.open(23);
+  nodes(h.page.app).find((node) => node.tagName === 'BUTTON' && node.textContent === 'Archive')!.listeners.click[0]({});
+  h.posts[0].finish(refusedBy(409, "conversations_changed")); await settle();
+  expect(h.page.app.textContent).toContain('The conversation list changed first');
+
+  const gone = draftHost(false, 1, "/agents/shop?c=99", true); await gone.ready();
+  gone.answer99(() => refusedBy(404, "no_conversation"));
+  await gone.shop("ready");
+  expect(gone.page.app.textContent).toContain("Open this agent's default conversation");
+
+  for (const [status, name] of [[404, "message_not_found"], [409, "message_placed"]] as const) {
+    const queueHost = oneAction('POST', '/api/agents/shop/steer/only', undefined, () => refusedBy(status, name));
+    const queue = bootPage(queueHost.fetch);
+    queue.setView({ ...demoView(), queuedMessages: [{ requestId: 'only', text: 'Only', mode: 'followUp' }] }); queue.render();
+    await queue.promoteMessage('only', 'shop');
+    expect(queue.app.querySelector('.queue-notice')?.textContent).toBe('The agent already has this message.');
+    expect(queueHost.actions).toHaveLength(1);
+    expect(queueHost.unexpected).toEqual([]);
+  }
+});
+
 const goneRoster = (agents: unknown[]) => ({ env: 'local', agents });
 const shopOnly = [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }];
 const badShop = [{ id: 'shop', role: 'poster', state: 'ready' }];
@@ -3508,7 +3618,7 @@ describe("console page with many conversations", () => {
       if (req.method === "GET" && req.path === "/api/agents") return json({ env: "local", agents: [{ id: "shop", role: "worker", state: "ready", generation: 0 }] });
       if (req.method === "GET" && /^\/api\/agents\/shop\/stream(\?c=\d+)?$/.test(req.path)) return new Response(null, { status: 503 });
       const view = req.method === "GET" ? /^\/api\/agents\/shop(\?c=\d+)?$/.exec(req.path) : null;
-      if (view) return (view[1] ?? "") in views ? json(views[view[1] ?? ""]) : json({ error: "no conversation" }, 404);
+      if (view) return (view[1] ?? "") in views ? json(views[view[1] ?? ""]) : json({ error: "no conversation " + view[1]?.slice(3) }, 404);
       const handled = await answer(req);
       if (handled) return handled;
       unexpected.push(req);

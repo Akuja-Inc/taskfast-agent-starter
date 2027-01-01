@@ -4,8 +4,9 @@ import type { AddressInfo } from "node:net";
 import { ROOT_CONVERSATION_ID, type ConversationId } from "@earendil-works/pi-durable";
 import { consoleNavigation } from "./console-navigation.js";
 import { PAGE } from "./console-page.js";
+import { consoleProtocol, type ChatBody, type ConversationBody, type ListBody, type MessageBody, type RefusalName, type StartupBody } from "./console-protocol.js";
 import type { MarketplaceAgent } from "./core/agent.js";
-import type { Section, Selected } from "./core/conversations.js";
+import { NoConversation, type Section, type Selected } from "./core/conversations.js";
 import type { EventWork } from "./core/events.js";
 import type { DeadLetter, StreamStatus } from "./core/listener.js";
 import type { Action } from "./core/money.js";
@@ -87,54 +88,55 @@ async function readJson(req: IncomingMessage, maximum = MAX_BODY): Promise<unkno
   }
   try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { return undefined; }
 }
-const field = (body: unknown, key: string): unknown => (typeof body === "object" && body !== null ? (body as Record<string, unknown>)[key] : undefined);
+// `B` is the request body the clients share, so a renamed key does not compile here.
+const field = <B = Record<string, unknown>>(body: unknown, key: keyof B & string): unknown => (typeof body === "object" && body !== null ? (body as Record<string, unknown>)[key] : undefined);
 const isRevision = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const words = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0 && value.length <= MAX_TEXT;
 
-// Validates one console action and hands it to the agent. Returns undefined when done,
-// a reason when the body is malformed, or null for an unknown action.
-async function act(controls: ConsoleAgent["agent"]["operator"], action: string | undefined, body: unknown): Promise<string | null | undefined> {
+// Validates one console action and hands it to the agent. Returns undefined when done, or the refusal.
+async function act(controls: ConsoleAgent["agent"]["operator"], action: string | undefined, body: unknown): Promise<ConsoleResponse | undefined> {
+  const invalid = (sentence: string) => refuse(400, "invalid_request", sentence);
   const value = field(body, "value");
   switch (action) {
     case "paused":
     case "frozen":
-      if (typeof value !== "boolean") return "value must be true or false";
+      if (typeof value !== "boolean") return invalid("value must be true or false");
       await (action === "paused" ? controls.setPaused(value) : controls.setFrozen(value));
       return undefined;
     case "messages": {
-      const requestId = field(body, "requestId");
-      const text = field(body, "text");
-      const steer = field(body, "steer");
-      if (!validRequestId(requestId)) return REQUEST_ID_PROBLEM;
-      if (!words(text)) return `text must be 1-${MAX_TEXT} characters`;
-      if (steer !== undefined && steer !== true) return "steer must be true or omitted";
-      const conversation = field(body, "conversation");
-      if (conversation !== undefined && (typeof conversation !== "number" || !Number.isSafeInteger(conversation) || conversation < 0)) return "conversation must be a conversation ID or omitted";
+      const requestId = field<MessageBody>(body, "requestId");
+      const text = field<MessageBody>(body, "text");
+      const steer = field<MessageBody>(body, "steer");
+      if (!validRequestId(requestId)) return invalid(REQUEST_ID_PROBLEM);
+      if (!words(text)) return invalid(`text must be 1-${MAX_TEXT} characters`);
+      if (steer !== undefined && steer !== true) return invalid("steer must be true or omitted");
+      const conversation = field<MessageBody>(body, "conversation");
+      if (conversation !== undefined && (typeof conversation !== "number" || !Number.isSafeInteger(conversation) || conversation < 0)) return invalid("conversation must be a conversation ID or omitted");
       // An ID the agent does not list is a refused request, not a server failure.
       try { await controls.message({ requestId, text, ...(steer === true ? { steer } : {}), ...(conversation === undefined ? {} : { conversation: conversation as ConversationId }) }); }
-      catch (error) { if (conversation !== undefined && error instanceof Error && error.message.startsWith("no conversation")) return `no conversation ${conversation}`; throw error; }
+      catch (error) { if (conversation !== undefined && error instanceof NoConversation) return refuse(400, "no_conversation", `no conversation ${conversation}`); throw error; }
       return undefined;
     }
     case "orders": {
-      const text = field(body, "text");
-      if (!words(text)) return `text must be 1-${MAX_TEXT} characters`;
+      const text = field<ListBody>(body, "text");
+      if (!words(text)) return invalid(`text must be 1-${MAX_TEXT} characters`);
       await controls.addOrder(text);
       return undefined;
     }
     case "checked": {
       const id = field(body, "id");
-      if (typeof id !== "string" || !id || id.length > 300) return "id is required";
+      if (typeof id !== "string" || !id || id.length > 300) return invalid("id is required");
       await controls.markChecked(id);
       return undefined;
     }
     case "retry": {
       const eventId = field(body, "eventId");
-      if (typeof eventId !== "string" || !eventId || eventId.length > 300) return "eventId is required";
+      if (typeof eventId !== "string" || !eventId || eventId.length > 300) return invalid("eventId is required");
       await controls.retryEvent(eventId);
       return undefined;
     }
     default:
-      return null;
+      return refuse(404, "not_found", "not found");
   }
 }
 
@@ -176,7 +178,7 @@ const { read: readDestination } = consoleNavigation();
 // The page may run only its own inline code and talk only to this server.
 export const PAGE_POLICY = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 export interface ConsoleResponse { status: number; headers: Record<string, string>; text: string }
-export function reply(status: number, body: unknown, type = "application/json"): ConsoleResponse {
+function respond(status: number, body: unknown, type = "application/json"): ConsoleResponse {
   return {
     status, text: type === "application/json" ? JSON.stringify(body) : String(body),
     headers: {
@@ -185,8 +187,18 @@ export function reply(status: number, body: unknown, type = "application/json"):
     },
   };
 }
-function send(res: ServerResponse, status: number, body: unknown, type?: string) {
-  const { headers, text } = reply(status, body, type);
+// Every reply but a refusal. A body with `error` does not compile, so a refusal cannot go out without a name.
+export function reply<B>(status: number, body: B extends { error: unknown } ? never : B, type?: string): ConsoleResponse {
+  return respond(status, body, type);
+}
+// The sentence is for the reader. The name, in a header, is what a client decides by: a fixed word, never input.
+const { HEADER } = consoleProtocol();
+export function refuse(status: number, name: RefusalName, error: string): ConsoleResponse {
+  const refused = respond(status, { error });
+  refused.headers[HEADER] = name;
+  return refused;
+}
+function send(res: ServerResponse, { status, headers, text }: ConsoleResponse) {
   res.writeHead(status, headers);
   res.end(text);
 }
@@ -215,8 +227,8 @@ export const searchOf = (url: string): string => { const at = url.indexOf("?"); 
 export const rawPathOf = (url: string): string => url.replace(/^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i, "").split(/[?#]/, 1)[0] || "/";
 
 export function tokenProblem(token: string, authorization: string | null | undefined): ConsoleResponse | undefined {
-  if (!token) return reply(500, { error: "console token secret is missing or malformed" });
-  if (!sameToken(authorization, token)) return reply(401, { error: "missing or wrong console token" });
+  if (!token) return refuse(500, "no_console_token", "console token secret is missing or malformed");
+  if (!sameToken(authorization, token)) return refuse(401, "unauthorized", "missing or wrong console token");
 }
 
 export function consoleRoute(rawPath: string): { roster?: true; id?: string; action?: string; arg?: string } | undefined {
@@ -234,45 +246,45 @@ export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleReques
   const route = consoleRoute(req.rawPath);
   const denied = tokenProblem(o.token, req.authorization);
   if (denied) return denied;
-  if (pathChanges(req.rawPath)) return reply(404, { error: "not found" });
+  if (pathChanges(req.rawPath)) return refuse(404, "not_found", "not found");
   if (req.method === "GET" && route?.roster) {
     return reply(200, { env: o.env, agents: o.roster?.() ?? o.agents().map(({ id, spec }) => ({ id, role: spec.role, state: "ready" as const, generation: 0 })) });
   }
   const id = route?.id;
   const item = id === undefined ? undefined : o.agents().find((candidate) => candidate.id === id);
   const entry = id === undefined ? undefined : o.roster?.().find((candidate) => candidate.id === id);
-  if (!item && !entry) return reply(404, { error: "not found" });
+  if (!item && !entry) return refuse(404, "not_found", "not found");
   const action = route?.action;
   const arg = route?.arg;
   if (req.method === "POST" && action === "startup" && (arg === "retry" || arg === "cancel") && o.startup && entry) {
-    const generation = field(await req.body(), "generation");
-    if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 0) return reply(400, { error: "generation must be a nonnegative safe integer" });
-    if (generation !== entry.generation || !o.startup({ id: entry.id, generation, action: arg })) return reply(409, { error: "agent startup changed; refresh before trying again" });
+    const generation = field<StartupBody>(await req.body(), "generation");
+    if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 0) return refuse(400, "invalid_request", "generation must be a nonnegative safe integer");
+    if (generation !== entry.generation || !o.startup({ id: entry.id, generation, action: arg })) return refuse(409, "startup_changed", "agent startup changed; refresh before trying again");
     return reply(202, { accepted: true });
   }
   if (action === "capabilities" && id !== undefined) {
     const manager = o.capabilities?.(id);
-    if (!manager) return reply(404, { error: "capability management is unavailable" });
+    if (!manager) return refuse(404, "capabilities_unavailable", "capability management is unavailable");
     try {
       if (req.method === "GET" && arg === undefined) return reply(200, await manager.view());
       if (req.method === "POST" && arg !== undefined) return reply(200, await manager.command(arg, await req.body(4 * 1024 * 1024)));
-      return reply(404, { error: "not found" });
+      return refuse(404, "not_found", "not found");
     } catch (error) {
-      if (error instanceof CapabilityError) return reply(error.status, { error: error.message });
+      if (error instanceof CapabilityError) return refuse(error.status, "capability_refused", error.message);
       // Filesystem and parser exceptions may contain private staging bytes.
-      return reply(500, { error: "Capability management failed. Check this agent's folder permissions and try again." });
+      return refuse(500, "internal", "Capability management failed. Check this agent's folder permissions and try again.");
     }
   }
-  if (!item || (entry && entry.state !== "ready")) return reply(409, { error: "agent is not ready" });
+  if (!item || (entry && entry.state !== "ready")) return refuse(409, "not_ready", "agent is not ready");
   // This one-shot read is not drained by closeStreams, so a fetch racing a spec-save
   // reopen can transiently 500; Pi's serialized queue keeps storage safe.
   // `c` selects the conversation a view and its stream show: a whole number the list or its archive names. Absent, the root.
   let at: Selected | undefined;
   const c = new URLSearchParams(req.search ?? "").get("c");
   if (req.method === "GET" && (!action || action === "stream") && arg === undefined && c !== null) {
-    if (!conversationNumber(c)) return reply(400, { error: "c must be a conversation number" });
+    if (!conversationNumber(c)) return refuse(400, "invalid_request", "c must be a conversation number");
     at = await item.agent.conversations.find(Number(c) as ConversationId);
-    if (!at) return reply(404, { error: `no conversation ${c}` });
+    if (!at) return refuse(404, "no_conversation", `no conversation ${c}`);
   }
   if (req.method === "GET" && !action) return reply(200, await view(o.env, item, at));
   const controls = item.agent.operator;
@@ -288,19 +300,19 @@ export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleReques
   if (req.method === "GET" && action === "conversations" && arg === undefined) {
     const query = new URLSearchParams(req.search ?? "");
     const section = query.get("section"), state = query.get("state") || undefined, q = query.get("q") || undefined, cursor = query.get("cursor") ?? undefined;
-    if (!SECTIONS.includes(section as Section)) return reply(400, { error: "section must be needs, active or done" });
-    if (state !== undefined && state.length > 40) return reply(400, { error: "state must be at most 40 characters" });
-    if (q !== undefined && q.length > 200) return reply(400, { error: "q must be at most 200 characters" });
+    if (!SECTIONS.includes(section as Section)) return refuse(400, "invalid_request", "section must be needs, active or done");
+    if (state !== undefined && state.length > 40) return refuse(400, "invalid_request", "state must be at most 40 characters");
+    if (q !== undefined && q.length > 200) return refuse(400, "invalid_request", "q must be at most 200 characters");
     try { return reply(200, await item.agent.conversations.page({ section: section as Section, ...(state ? { state } : {}), ...(q ? { q } : {}), ...(cursor === undefined ? {} : { cursor }) })); }
-    catch (error) { if (error instanceof RangeError) return reply(400, { error: error.message }); throw error; }
+    catch (error) { if (error instanceof RangeError) return refuse(400, "invalid_request", error.message); throw error; }
   }
   if (req.method === "DELETE" && action === "messages" && arg !== undefined) {
-    if (!validRequestId(arg)) return reply(400, { error: REQUEST_ID_PROBLEM });
+    if (!validRequestId(arg)) return refuse(400, "invalid_request", REQUEST_ID_PROBLEM);
     const result = await controls.withdraw(arg);
     switch (result) {
       case "withdrawn": return reply(204, "");
-      case "already_placed": return reply(409, { error: "The agent already has this message." });
-      case "not_found": return reply(404, { error: "Queued message not found." });
+      case "already_placed": return refuse(409, "message_placed", "The agent already has this message.");
+      case "not_found": return refuse(404, "message_not_found", "Queued message not found.");
       default: { const exhaustive: never = result; throw new Error(`unknown withdraw result: ${exhaustive}`); }
     }
   }
@@ -308,32 +320,32 @@ export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleReques
   // POST appends (Undo). Each commits at once against the revision the page rendered; the
   // agent's forget names the note's text too, so a moved numbering is refused, not misapplied.
   if (action === "notes" && (req.method === "POST" ? arg === undefined : (req.method === "PUT" || req.method === "DELETE") && arg !== undefined)) {
-    if (arg !== undefined && (!/^\d+$/.test(arg) || !Number.isSafeInteger(Number(arg)))) return reply(400, { error: "note index must be a whole number" });
+    if (arg !== undefined && (!/^\d+$/.test(arg) || !Number.isSafeInteger(Number(arg)))) return refuse(400, "invalid_request", "note index must be a whole number");
     const body = await req.body();
-    const expected = field(body, "expect"), text = field(body, "text");
-    if (arg !== undefined && typeof expected !== "string") return reply(400, { error: "expect must be the current note text" });
-    const noteRevision = field(body, "revision");
-    if (arg !== undefined && !isRevision(noteRevision)) return reply(400, { error: "revision must be the current notes revision" });
-    if (req.method !== "DELETE" && !words(text)) return reply(400, { error: `text must be 1-${MAX_TEXT} characters` });
-    if (!stillReady()) return reply(409, { error: "agent lifecycle changed; refresh before trying again" });
+    const expected = field<ListBody>(body, "expect"), text = field<ListBody>(body, "text");
+    if (arg !== undefined && typeof expected !== "string") return refuse(400, "invalid_request", "expect must be the current note text");
+    const noteRevision = field<ListBody>(body, "revision");
+    if (arg !== undefined && !isRevision(noteRevision)) return refuse(400, "invalid_request", "revision must be the current notes revision");
+    if (req.method !== "DELETE" && !words(text)) return refuse(400, "invalid_request", `text must be 1-${MAX_TEXT} characters`);
+    if (!stillReady()) return refuse(409, "lifecycle_changed", "agent lifecycle changed; refresh before trying again");
     const result = await controls.changeNote(arg === undefined ? null : { index: Number(arg), expect: expected as string, revision: noteRevision as number }, req.method === "DELETE" ? null : text as string, { signal: req.signal, ready: stillReady });
-    if (result === "not ready") return reply(409, { error: "agent lifecycle changed; refresh before trying again" });
-    return result === "done" ? reply(204, "") : reply(409, { error: "notes changed; refresh" });
+    if (result === "not ready") return refuse(409, "lifecycle_changed", "agent lifecycle changed; refresh before trying again");
+    return result === "done" ? reply(204, "") : refuse(409, "notes_changed", "notes changed; refresh");
   }
   // DELETE removes an order and PUT replaces its text in place.
   if ((req.method === "DELETE" || req.method === "PUT") && action === "orders" && arg !== undefined) {
-    if (!/^\d+$/.test(arg) || !Number.isSafeInteger(Number(arg))) return reply(400, { error: "order index must be a whole number" });
+    if (!/^\d+$/.test(arg) || !Number.isSafeInteger(Number(arg))) return refuse(400, "invalid_request", "order index must be a whole number");
     // The page sends the text it rendered, so a stale render cannot change the wrong order.
     const body = await req.body();
-    const expected = field(body, "expect"), text = field(body, "text");
-    if (typeof expected !== "string") return reply(400, { error: "expect must be the current order text" });
-    const orderRevision = field(body, "revision");
-    if (!isRevision(orderRevision)) return reply(400, { error: "revision must be the current orders revision" });
-    if (req.method === "PUT" && !words(text)) return reply(400, { error: `text must be 1-${MAX_TEXT} characters` });
-    if (!stillReady()) return reply(409, { error: "agent lifecycle changed; refresh before trying again" });
+    const expected = field<ListBody>(body, "expect"), text = field<ListBody>(body, "text");
+    if (typeof expected !== "string") return refuse(400, "invalid_request", "expect must be the current order text");
+    const orderRevision = field<ListBody>(body, "revision");
+    if (!isRevision(orderRevision)) return refuse(400, "invalid_request", "revision must be the current orders revision");
+    if (req.method === "PUT" && !words(text)) return refuse(400, "invalid_request", `text must be 1-${MAX_TEXT} characters`);
+    if (!stillReady()) return refuse(409, "lifecycle_changed", "agent lifecycle changed; refresh before trying again");
     const result = await (req.method === "PUT" ? controls.replaceOrder(Number(arg), expected, text as string, { ready: stillReady, revision: orderRevision }) : controls.removeOrder(Number(arg), expected, { ready: stillReady, revision: orderRevision }));
-    if (result === "not ready") return reply(409, { error: "agent lifecycle changed; refresh before trying again" });
-    return result === "done" ? reply(204, "") : reply(409, { error: "orders changed; refresh" });
+    if (result === "not ready") return refuse(409, "lifecycle_changed", "agent lifecycle changed; refresh before trying again");
+    return result === "done" ? reply(204, "") : refuse(409, "orders_changed", "orders changed; refresh");
   }
   if (req.method === "PUT" && action === "spec" && arg === undefined && item.saveSpec) {
     const body = await req.body();
@@ -341,66 +353,65 @@ export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleReques
     // from another tab or the TUI. Other callers omit it and save as before.
     const expectLimits = field(body, "expectLimits");
     if (expectLimits !== undefined) {
-      if (typeof expectLimits !== "object" || expectLimits === null) return reply(400, { error: "expectLimits must be an object" });
+      if (typeof expectLimits !== "object" || expectLimits === null) return refuse(400, "invalid_request", "expectLimits must be an object");
       delete (body as Record<string, unknown>).expectLimits;
     }
     let spec: AgentSpec;
     try { spec = parseAgentSpec(body); }
-    catch (error) { return reply(400, { error: error instanceof Error ? error.message : String(error) }); }
-    if (!stillReady()) return reply(409, { error: "agent lifecycle changed; refresh before trying again" });
+    catch (error) { return refuse(400, "invalid_request", error instanceof Error ? error.message : String(error)); }
+    if (!stillReady()) return refuse(409, "lifecycle_changed", "agent lifecycle changed; refresh before trying again");
     const limits = (value: unknown) => JSON.stringify([field(value, "perJobUsd") ?? null, field(value, "dailyUsd") ?? null]);
-    if (expectLimits !== undefined && limits(expectLimits) !== limits(item.spec.limits)) return reply(409, { error: "limits changed; refresh" });
+    if (expectLimits !== undefined && limits(expectLimits) !== limits(item.spec.limits)) return refuse(409, "limits_changed", "limits changed; refresh");
     await item.saveSpec(spec);
     return reply(204, "");
   }
-  if (req.method !== "POST") return reply(404, { error: "not found" });
+  if (req.method !== "POST") return refuse(404, "not_found", "not found");
   // A new operator chat, or a change to one conversation. Each change carries the list revision the page rendered.
   if (action === "conversations") {
-    if (arg !== undefined && !conversationNumber(arg)) return reply(400, { error: "conversation must be a whole number" });
+    if (arg !== undefined && !conversationNumber(arg)) return refuse(400, "invalid_request", "conversation must be a whole number");
     const body = await req.body();
-    if (!stillReady()) return reply(409, { error: "agent lifecycle changed; refresh before trying again" });
+    if (!stillReady()) return refuse(409, "lifecycle_changed", "agent lifecycle changed; refresh before trying again");
     const conversations = item.agent.conversations;
-    const requestId = field(body, "requestId"), text = field(body, "text");
+    const requestId = field<ConversationBody>(body, "requestId"), text = field<ConversationBody>(body, "text");
     if (arg === undefined) {
-      const title = field(body, "title");
-      if (!validRequestId(requestId)) return reply(400, { error: REQUEST_ID_PROBLEM });
-      if (!words(text)) return reply(400, { error: `text must be 1-${MAX_TEXT} characters` });
-      if (title !== undefined && (typeof title !== "string" || title.length > 200)) return reply(400, { error: "title must be at most 200 characters or omitted" });
+      const title = field<ChatBody>(body, "title");
+      if (!validRequestId(requestId)) return refuse(400, "invalid_request", REQUEST_ID_PROBLEM);
+      if (!words(text)) return refuse(400, "invalid_request", `text must be 1-${MAX_TEXT} characters`);
+      if (title !== undefined && (typeof title !== "string" || title.length > 200)) return refuse(400, "invalid_request", "title must be at most 200 characters or omitted");
       return reply(201, await conversations.create({ requestId, text, ...(title === undefined ? {} : { title }) }));
     }
     const id = Number(arg) as ConversationId;
-    const change = field(body, "action"), revision = field(body, "revision");
-    if (change !== "archive" && change !== "answer" && change !== "checked") return reply(400, { error: "action must be archive, answer or checked" });
-    if (!isRevision(revision)) return reply(400, { error: "revision must be the current list revision" });
-    if (change === "answer" && !validRequestId(requestId)) return reply(400, { error: REQUEST_ID_PROBLEM });
-    if (change === "answer" && !words(text)) return reply(400, { error: `text must be 1-${MAX_TEXT} characters` });
+    const change = field<ConversationBody>(body, "action"), revision = field<ConversationBody>(body, "revision");
+    if (change !== "archive" && change !== "answer" && change !== "checked") return refuse(400, "invalid_request", "action must be archive, answer or checked");
+    if (!isRevision(revision)) return refuse(400, "invalid_request", "revision must be the current list revision");
+    if (change === "answer" && !validRequestId(requestId)) return refuse(400, "invalid_request", REQUEST_ID_PROBLEM);
+    if (change === "answer" && !words(text)) return refuse(400, "invalid_request", `text must be 1-${MAX_TEXT} characters`);
     const result = change === "archive" ? await conversations.archive(id, { revision })
       : change === "answer" ? await conversations.answer(id, { requestId: requestId as string, text: text as string, revision })
       : await conversations.clear(id, { revision });
     switch (result) {
       case "done": return reply(204, "");
-      case "not_found": return reply(404, { error: `no conversation ${arg}` });
-      case "changed": return reply(409, { error: "conversations changed; refresh" });
-      case "not_archivable": return reply(409, { error: "this conversation cannot be archived" });
-      case "question": return reply(409, { error: "answer the question to clear it" });
+      case "not_found": return refuse(404, "no_conversation", `no conversation ${arg}`);
+      case "changed": return refuse(409, "conversations_changed", "conversations changed; refresh");
+      case "not_archivable": return refuse(409, "not_archivable", "this conversation cannot be archived");
+      case "question": return refuse(409, "question_open", "answer the question to clear it");
       default: { const exhaustive: never = result; throw new Error(`unknown conversation result: ${String(exhaustive)}`); }
     }
   }
   if (action === "steer" && arg !== undefined) {
-    if (!validRequestId(arg)) return reply(400, { error: REQUEST_ID_PROBLEM });
+    if (!validRequestId(arg)) return refuse(400, "invalid_request", REQUEST_ID_PROBLEM);
     const result = await controls.steer(arg);
     switch (result) {
       case "steered": return reply(204, "");
-      case "already_placed": return reply(409, { error: "The agent already has this message." });
-      case "not_found": return reply(404, { error: "Queued message not found." });
+      case "already_placed": return refuse(409, "message_placed", "The agent already has this message.");
+      case "not_found": return refuse(404, "message_not_found", "Queued message not found.");
       default: { const exhaustive: never = result; throw new Error(`unknown steer result: ${exhaustive}`); }
     }
   }
-  if (arg !== undefined) return reply(404, { error: "not found" });
+  if (arg !== undefined) return refuse(404, "not_found", "not found");
   const body = await req.body();
-  if (!stillReady()) return reply(409, { error: "agent lifecycle changed; refresh before trying again" });
-  const problem = await act(controls, action, body);
-  return problem === undefined ? reply(204, "") : reply(problem === null ? 404 : 400, { error: problem ?? "not found" });
+  if (!stillReady()) return refuse(409, "lifecycle_changed", "agent lifecycle changed; refresh before trying again");
+  return (await act(controls, action, body)) ?? reply(204, "");
 }
 
 // Listens on 127.0.0.1 at `port`, or the next free port above it, one at a time.
@@ -435,12 +446,12 @@ export async function startConsole(o: ConsoleOptions): Promise<{ url: string; po
   // A whole expanded transcript window can exceed Node's default 16 KiB request budget.
   // Keep a finite loopback-only bound while allowing those navigation URLs to reload.
   const server = createServer({ maxHeaderSize: 128 * 1024 }, (req, res) => {
-    void handle(req, res).catch((error: unknown) => send(res, 500, { error: error instanceof Error ? error.message : String(error) }));
+    void handle(req, res).catch((error: unknown) => send(res, refuse(500, error instanceof NoConversation ? "no_conversation" : "internal", error instanceof Error ? error.message : String(error))));
   });
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (!own().includes(req.headers.host ?? "")) return send(res, 403, { error: "unknown host" });
-    if (req.method === "OPTIONS") return send(res, 405, { error: "no cross-origin requests" });
-    if (req.headers.origin !== undefined && !own().some((host) => req.headers.origin === `http://${host}`)) return send(res, 403, { error: "unknown origin" });
+    if (!own().includes(req.headers.host ?? "")) return send(res, refuse(403, "unknown_host", "unknown host"));
+    if (req.method === "OPTIONS") return send(res, refuse(405, "cross_origin", "no cross-origin requests"));
+    if (req.headers.origin !== undefined && !own().some((host) => req.headers.origin === `http://${host}`)) return send(res, refuse(403, "cross_origin", "unknown origin"));
     const gone = new AbortController();
     res.on("close", () => gone.abort());
     const result = await handleConsole(o, {
@@ -448,16 +459,15 @@ export async function startConsole(o: ConsoleOptions): Promise<{ url: string; po
       body: (maximum) => readJson(req, maximum), signal: gone.signal,
     });
     if ("stream" in result) {
-      if (!result.ready()) return send(res, 409, { error: "agent lifecycle changed; refresh before trying again" });
+      if (!result.ready()) return send(res, refuse(409, "lifecycle_changed", "agent lifecycle changed; refresh before trying again"));
       return watch(result.stream, res, result.at);
     }
-    res.writeHead(result.status, result.headers);
-    res.end(result.text);
+    send(res, result);
   }
   // One live view: sent on connect, then once per window after any commit. The window
   // is fixed, not reset by each commit, so a model streaming partial answers can't starve it.
   function watch(item: ConsoleAgent, res: ServerResponse, at?: Selected): void {
-    if (open.size >= (o.maxStreams ?? MAX_STREAMS)) return send(res, 429, { error: "too many open streams" });
+    if (open.size >= (o.maxStreams ?? MAX_STREAMS)) return send(res, refuse(429, "too_many_streams", "too many open streams"));
     res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" });
     res.flushHeaders();
     let last = "";

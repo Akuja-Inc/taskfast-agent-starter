@@ -4,7 +4,7 @@ import { arr, num, obj, opt, str, type Schema } from "@earendil-works/pi-schema"
 import * as piDurable from "@earendil-works/pi-durable";
 import { parseWalletPasswordFile, taskfastBin } from "./cli.js";
 import { createRegistry, defineExtension, defineTool, LiveDoc, section, type Conversation, type ConversationId, type SessionEnd, type Storage, type SubmissionId, type ToolRegistration, type Tx } from "@earendil-works/pi-durable";
-import { Conversations, openConversations, type ConversationControls, type RunClass } from "./conversations.js";
+import { Conversations, NoConversation, openConversations, type ConversationControls, type RunClass } from "./conversations.js";
 import { releaseKeys } from "./needs-you.js";
 import { openEventWork, type EventWork } from "./events.js";
 import { openSchedulingGate } from "./gate.js";
@@ -341,7 +341,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         await gate.fresh();
       },
       message: async ({ requestId, text, steer, conversation: at }) => {
-        if (at !== undefined && at !== conversation.id && !(await owner.snapshot(Conversations, context))?.open[String(at)]) throw new Error(`no conversation ${String(at)}`);
+        if (at !== undefined && at !== conversation.id && !(await owner.snapshot(Conversations, context))?.open[String(at)]) throw new NoConversation(at);
         await operatorQueue.admit({ requestId, text, steer, conversation: at });
         await gate.fresh();
       },
@@ -400,7 +400,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
     // Stored entries, not the model's context, so turns from before a reset still show.
     async function transcript(limit: number, id: ConversationId = conversation.id): Promise<Message[]> {
       const target = id === conversation.id ? conversation : await owner.conversation(id, context);
-      if (!target) throw new Error(`no conversation ${String(id)}`);
+      if (!target) throw new NoConversation(id);
       const page = await target.entries({ order: "descending" }, limit, undefined, context);
       return [...page.items].reverse().flatMap((entry) => entry.model ?? []);
     }

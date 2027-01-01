@@ -475,3 +475,17 @@ it("console (AGENTS.md, A question or a refusal for the operator is a note): ans
   expect(refunds).toHaveLength(1);
   expect(k.unexpected).toEqual([]);
 }, 30_000);
+
+it("console refusals (AGENTS.md, Every console refusal has a name): an unlisted or transcript-less conversation is named no_conversation at 404, 400 and 500", async () => {
+  const k = await kit();
+  // Read before the broken row is planted: with it listed, the root's view fails too.
+  const revision = await k.revision();
+  await edit(k.agent, (index) => { index.open["100000"] = job(1, "working"); });
+  const seen = async (response: Response) => [response.status, response.headers.get("x-console-refusal"), await response.json()];
+  const missing = (status: number, id: number) => [status, "no_conversation", { error: `no conversation ${id}` }];
+  expect(await seen(await k.get("?c=424242"))).toEqual(missing(404, 424242));
+  expect(await seen(await k.post("/conversations/424242", { action: "checked", revision }))).toEqual(missing(404, 424242));
+  expect(await seen(await k.post("/messages", { requestId: "m-1", text: "Hello", conversation: 424242 }))).toEqual(missing(400, 424242));
+  expect(await seen(await k.get("?c=100000"))).toEqual(missing(500, 100000));
+  expect(k.unexpected).toEqual([]);
+});

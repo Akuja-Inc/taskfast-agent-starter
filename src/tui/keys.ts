@@ -2,6 +2,7 @@
 // most one effect for the app to carry out. Every change to an agent is a console API
 // call; the UI never sets an amount and quitting never touches the host.
 import type { AgentRosterEntry, StartupAction } from "../console-lifecycle.js";
+import { consoleProtocol, type RefusalName } from "../console-protocol.js";
 import type { ConsoleView } from "../console.js";
 import type { AgentSpec } from "../core/types.js";
 import { chips, clean, listing, projection, screen, stops, taskLink, visibleIds, type Folds, type ListItem, type Pages } from "./screen.js";
@@ -70,8 +71,8 @@ export type MessageMode = ConsoleView["queuedMessages"][number]["mode"];
 const ALREADY_PLACED = "The agent already has this message.";
 const LIMITS_CHANGED = "Limits changed elsewhere. Esc drops this draft and shows the current limits.";
 // The one refusal the TUI rewords: a save drafted against limits that changed elsewhere.
-export function specError(status: number | undefined, reason: string): string {
-  return status === 409 && reason === "limits changed; refresh" ? LIMITS_CHANGED : reason;
+export function specError(status: number | undefined, reason: string, refusal: RefusalName | undefined = consoleProtocol().older(status, reason)): string {
+  return refusal === "limits_changed" ? LIMITS_CHANGED : reason;
 }
 
 // The agent.json fields the settings page edits, in the order it lists them. INSTRUCTIONS.md is

@@ -4,6 +4,7 @@ import { consoleNavigation } from "./console-navigation.js";
 import { markdown } from "./console-markdown.js";
 import { consoleProjection } from "./console-projection.js";
 import { consoleDrafts } from "./console-drafts.js";
+import { consoleProtocol } from "./console-protocol.js";
 import { consoleSession } from "./console-session.js";
 import { foldPolls } from "./console-polling.js";
 import { KEEP_DAYS, MAX_INSTRUCTIONS, POLL_MINUTES, RUNNING } from "./core/spec.js";
@@ -14,6 +15,7 @@ const MARKDOWN = markdown.toString();
 const PROJECTION = consoleProjection.toString();
 const SESSION = consoleSession.toString();
 const DRAFTS = consoleDrafts.toString();
+const PROTOCOL = consoleProtocol.toString();
 const FOLD_POLLS = foldPolls.toString();
 
 // The console's single page. Kept as a module because the TypeScript build copies no
@@ -422,16 +424,11 @@ async function api(method, path, body, signal) {
   const res = await fetch(path, { method, signal, headers: { authorization: "Bearer " + token, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
   if (res.status === 401) { capabilities.clear(); token = null; store.drop("token"); render(); throw new Error("The console token was refused. Paste the link bun run agents printed."); }
   if (!res.ok) {
-    let message = res.statusText, safeCapability = false;
-    try {
-      const payload = await res.json();
-      if (payload && typeof payload.error === "string" && payload.error.length <= 4096) {
-        message = payload.error;
-        // This route returns only redacted CapabilityError details or a fixed generic error.
-        safeCapability = path.startsWith("/api/agents/") && path.split("/")[4] === "capabilities" && path.split("/").length <= 6 && (res.headers.get("content-type") || "").startsWith("application/json");
-      }
-    } catch {}
-    const error = new Error(message); error.status = res.status; error.safeCapability = safeCapability; throw error;
+    const refused = await protocol.read(res);
+    const error = new Error(refused.message ?? res.statusText); error.status = res.status; error.refusal = refused.refusal;
+    // This route returns only redacted CapabilityError details or a fixed generic error.
+    error.safeCapability = refused.message !== undefined && path.startsWith("/api/agents/") && path.split("/")[4] === "capabilities" && path.split("/").length <= 6 && (res.headers.get("content-type") || "").startsWith("application/json");
+    throw error;
   }
   return res.status === 204 ? null : res.json();
 }
@@ -446,8 +443,8 @@ async function act(method, action, body) {
   try { ui.error = ""; await api(method, "/api/agents/" + encodeURIComponent(ui.agent) + "/" + action, body); await refresh(); return true; }
   // A 409 says the operator acted on stale state (the orders changed): show the reason over fresh data.
   catch (error) {
-    ui.error = error.status === 409 && error.message === "limits changed; refresh" ? "Limits changed in another tab or the terminal UI. The form keeps your edits; review them and save again."
-      : error.status === 409 && error.message === "conversations changed; refresh" ? "The conversation list changed first, in this page's stream, another tab or the terminal UI. Nothing was changed. Check the current list and try again."
+    ui.error = error.refusal === "limits_changed" ? "Limits changed in another tab or the terminal UI. The form keeps your edits; review them and save again."
+      : error.refusal === "conversations_changed" ? "The conversation list changed first, in this page's stream, another tab or the terminal UI. Nothing was changed. Check the current list and try again."
       : error.message;
     render(); showError(); if (error.status === 409) await refresh();
     return false;
@@ -478,7 +475,7 @@ async function changeList(kind, method, action, body, done, draftId) {
   let outcome = { ok: true };
   pending.set(held, draftId);
   try { await api(method, "/api/agents/" + encodeURIComponent(sentTo) + "/" + action, body); }
-  catch (error) { outcome = { ok: false, status: error.status, message: error.message }; }
+  catch (error) { outcome = { ok: false, status: error.status, refusal: error.refusal, message: error.message }; }
   finally { pending.delete(held); }
   const ack = draftId ? writes.ack(draftId, outcome) : null;
   if (outcome.ok) {
@@ -500,6 +497,7 @@ async function changeList(kind, method, action, body, done, draftId) {
 ${LIVE}
 ${MARKDOWN}
 ${FOLD_POLLS}
+const protocol = (${PROTOCOL})();
 const projection = (${PROJECTION})();
 const writes = (${DRAFTS})({ id: () => crypto.randomUUID() });
 const session = (${SESSION})({ request: (method, path, body) => api(method, path, body), id: () => crypto.randomUUID(), changed: (scope) => { if (scope === "queue") render(); else updateMessageStatus(); } });
@@ -664,8 +662,8 @@ async function refreshDetail(again = true) {
     const next = await api("GET", "/api/agents/" + encodeURIComponent(ui.agent) + chosen(), undefined, controller.signal);
     if (!controller.signal.aborted && selectionKey() === key && following.key === key && !following.up) dropped = !takeView(next) || !writes.carryable("orders", revisionOf("orders")) || !writes.carryable("notes", revisionOf("notes"));
   } catch (error) {
-    // A conversation this agent's list does not name: say so, stop asking, and offer the default. Never show another one.
-    if (!controller.signal.aborted && selectionKey() === key && error.status === 404 && ui.conversation !== null && error.message.startsWith("no conversation")) {
+    // A conversation this agent cannot show: say so, stop asking, and offer the default. Never show another one.
+    if (!controller.signal.aborted && selectionKey() === key && ui.conversation !== null && error.refusal === "no_conversation") {
       // A conversation that no view ever showed cannot own words. They stay in the composer and follow the operator.
       if (!named.has(draftKey())) ui.draftFor = undefined;
       ui.missing = true; following.stop(); render(true);
@@ -707,7 +705,7 @@ async function reclaimDrafts(agent, home) {
     if (!key.startsWith(agent + " c") || named.has(key) || !drafts.get(key)?.length) continue;
     try { await api("GET", "/api/agents/" + encodeURIComponent(agent) + "?c=" + key.slice(agent.length + 2)); named.add(key); }
     catch (error) {
-      if (error.status !== 404 || !error.message.startsWith("no conversation")) continue;
+      if (error.refusal !== "no_conversation") continue;
       drafts.set(home, [...(drafts.get(key) || []), ...(drafts.get(home) || [])]);
       drafts.delete(key);
       if (draftKey() === home) { restoreDraft(); render(); }
@@ -1666,7 +1664,7 @@ function settingsTab() {
       ui.limitsNotice = "Saved. The card shows the new limits once the agent reopens.";
     } catch (error) {
       // The draft stays, so the confirm note now reads from the current values.
-      ui.limitsNotice = error.status === 409 ? "Limits changed in another tab or the terminal UI. The card shows the current values; check the change and confirm again." : error.message;
+      ui.limitsNotice = error.refusal === "limits_changed" ? "Limits changed in another tab or the terminal UI. The card shows the current values; check the change and confirm again." : error.message;
     }
     await refresh();
     render(true);

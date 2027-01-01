@@ -4,6 +4,7 @@
 // and drawing; the session owns attempt identity, the in-flight guards and the queue
 // tracking, and forgets a row once the view no longer lists it.
 import type { AgentRosterEntry, StartupAction } from "./console-lifecycle.js";
+import type { MessageBody, RefusalName } from "./console-protocol.js";
 
 export type SessionMode = "followUp" | "steer";
 export type Listing = { env: "local" | "staging" | "prod"; agents: AgentRosterEntry[] };
@@ -27,11 +28,12 @@ export function consoleSession(deps: SessionDeps) {
   // conversation the key is the agent's ID alone, the root's, as before; the NUL cannot occur in an agent ID.
   const scope = (agent: string, conversation?: number) => conversation === undefined ? agent : agent + "\u0000" + conversation;
   const reason = (error: unknown) => error instanceof Error ? error.message : String(error);
-  const statusOf = (error: unknown) => (error as { status?: number } | null)?.status;
   // Only the host's queue answers mean the agent already has the message or no longer
-  // queues it. A 409 for a lifecycle change or "agent is not ready" says nothing about the row.
-  const late = (error: unknown) => (statusOf(error) === 404 && reason(error) === "Queued message not found.")
-    || (statusOf(error) === 409 && reason(error) === "The agent already has this message.");
+  // queues it. A refusal for a lifecycle change or a busy agent says nothing about the row.
+  const late = (error: unknown) => {
+    const name = (error as { refusal?: RefusalName } | null)?.refusal;
+    return name === "message_not_found" || name === "message_placed";
+  };
 
   // A retry of the same trimmed text keeps its request ID and mode, whichever shortcut
   // sends it, because the host may have admitted the first attempt before the link failed.
@@ -50,7 +52,7 @@ export function consoleSession(deps: SessionDeps) {
     state.error = "";
     changed("composer", true);
     try {
-      await deps.request("POST", base(agent) + "/messages", { requestId: attempt.requestId, text: attempt.text, ...(attempt.mode === "steer" ? { steer: true } : {}), ...(conversation === undefined ? {} : { conversation }) });
+      await deps.request("POST", base(agent) + "/messages", { requestId: attempt.requestId, text: attempt.text, ...(attempt.mode === "steer" ? { steer: true as const } : {}), ...(conversation === undefined ? {} : { conversation }) } satisfies MessageBody);
       open.delete(trimmed);
       if (!open.size) { delete unresolved[at]; delete composer[at]; }
       else if (state.attempt === attempt) state.attempt = [...open.values()].pop();

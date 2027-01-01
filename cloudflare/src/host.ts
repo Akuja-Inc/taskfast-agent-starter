@@ -9,8 +9,8 @@ import { eventProblem } from "../../src/core/event.js";
 import type { Command } from "../../src/core/cli.js";
 import { POLL_MINUTES } from "../../src/core/spec.js";
 import { ENVS, type AgentSpec, type Env, type MarketEvent } from "../../src/core/types.js";
-import { consoleRoute, handleConsole, rawPathOf, searchOf, tokenProblem } from "../../src/console.js";
-import { reply, toResponse } from "./ingress.js";
+import { consoleRoute, handleConsole, rawPathOf, refuse, searchOf, tokenProblem } from "../../src/console.js";
+import { toResponse } from "./ingress.js";
 
 export interface HostOptions {
   id: string;
@@ -73,20 +73,20 @@ export function agentHost(o: HostOptions): AgentHost {
 
   return {
     async fetch(request) {
-      if (request.method !== "GET") return reply(405, { error: "this console is read-only for now" });
+      if (request.method !== "GET") return toResponse(refuse(405, "read_only", "this console is read-only for now"));
       const authorization = request.headers.get("authorization");
       const denied = tokenProblem(o.token, authorization);
       if (denied) return toResponse(denied);
       const route = consoleRoute(rawPathOf(request.url));
-      if (!route || route.action !== undefined || (route.id !== undefined && route.id !== o.id)) return reply(404, { error: "not found" });
+      if (!route || route.action !== undefined || (route.id !== undefined && route.id !== o.id)) return toResponse(refuse(404, "not_found", "not found"));
       await open().catch(() => {});
-      if (!o.env) return reply(503, { error: failure ?? INVALID_ENV });
+      if (!o.env) return toResponse(refuse(503, "host_unavailable", failure ?? INVALID_ENV));
       const opened = failure === undefined && opening ? await opening : undefined;
       const result = await handleConsole(
         { token: o.token, env: o.env, agents: () => opened ? [{ id: o.id, spec: opened.spec, agent: opened.agent }] : [], roster: () => [entry()] },
         { method: "GET", rawPath: rawPathOf(request.url), search: searchOf(request.url), authorization, body: async () => undefined, signal: request.signal },
       );
-      return "stream" in result ? reply(404, { error: "not found" }) : toResponse(result);
+      return toResponse("stream" in result ? refuse(404, "not_found", "not found") : result);
     },
     async alarm() {
       let opened: Awaited<ReturnType<typeof open>>;
