@@ -1,5 +1,5 @@
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
-import { Server, type IncomingMessage, type ServerResponse } from "node:http";
+import { Server, ServerResponse, type IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import { isDeepStrictEqual } from "node:util";
 import { expect } from "vitest";
@@ -14,6 +14,11 @@ Server.prototype.emit = function (this: Server, event: string | symbol, ...args:
   for (const watch of watchers) watch(event, args);
   return Reflect.apply(emit, this, [event, ...args]);
 };
+const end = ServerResponse.prototype.end;
+ServerResponse.prototype.end = function (this: ServerResponse, ...args: unknown[]) {
+  if (this.statusCode >= 400) for (const watch of watchers) watch("request", [this.req, this]);
+  return Reflect.apply(end, this, args);
+} as typeof end;
 
 export function realConsole(...agents: ConsoleAgent[]) {
   return realConsoleWith({}, ...agents);
