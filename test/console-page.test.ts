@@ -8,11 +8,12 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { view } from "../src/console.js";
+import { view, type ConsoleView } from "../src/console.js";
+import type { consoleProjection } from "../src/console-projection.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "../src/core/agent.js";
 import type { CliResult } from "../src/core/cli.js";
 import { parseAgentSpec } from "../src/core/spec.js";
-import { screen } from "../src/tui/screen.js";
+import { heading as terminalHeading, listing, projection as terminalProjection, screen, type Pages } from "../src/tui/screen.js";
 import { example } from "./example.js";
 
 // The page script expects a browser. A tiny fake DOM is enough to boot it and inspect
@@ -123,14 +124,14 @@ const bootPage = (fetch: (path?: unknown, init?: unknown) => Promise<unknown> = 
   const boot = new Function(
     "document", "Node", "sessionStorage", "localStorage", "location", "history",
     "addEventListener", "ResizeObserver", "fetch", "matchMedia", "setInterval", "confirm", "innerHeight", "scrollY", "scrollBy",
-    `${script}\nreturn { header, turnCard, replyBlock, lastSaid, timelineTab, showFrom, jumpTo, onScroll, render, refresh, selectAgent, selectTab, destination, navigate, openConversation, capabilities, location, history, setDiscard(value) { confirm = () => value; }, acceptView(next) { takeView(next); }, streamUp(up) { following.up = up; }, startupAction, ui, document, app, unlock, submitMessage, promoteMessage, withdrawMessage, viaLabel, setRoster(entries) { token = 'test'; list = { env: 'local', agents: entries }; if (!ui.agent) ui.agent = entries[0]?.id; syncSelection(); render(); }, setView(next) { token = 'test'; ui.agent = 'shop'; list = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] }; view = next; following.key = 'test shop 0'; following.up = true; }, setEnv(env) { list = { ...list, env }; } };`,
+    `${script}\nreturn { header, turnCard, replyBlock, lastSaid, timelineTab, showFrom, jumpTo, onScroll, render, refresh, selectAgent, selectTab, destination, navigate, openConversation, capabilities, location, history, setDiscard(value) { confirm = () => value; }, acceptView(next) { takeView(next); }, streamUp(up) { following.up = up; }, startupAction, ui, document, app, unlock, submitMessage, promoteMessage, withdrawMessage, viaLabel, projection, setRoster(entries) { token = 'test'; list = { env: 'local', agents: entries }; if (!ui.agent) ui.agent = entries[0]?.id; syncSelection(); render(); }, setView(next) { token = 'test'; ui.agent = 'shop'; list = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] }; view = next; following.key = 'test shop 0'; following.up = true; }, setEnv(env) { list = { ...list, env }; } };`,
   );
   return Object.assign(boot(
     fakeDocument, FakeNode, storage, storage,
     location, history,
     (name: string, listener: (event: unknown) => void) => { events.set(name, listener); }, class { observe() {} disconnect() {} },
     fetch, () => ({ matches: false }), (tick: () => void) => polls.push(tick), () => discard, 800, 0, (_x: number, y: number) => { fakeDocument.scrollMoves.push(y); },
-  ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; streamUp: (up: boolean) => void; refresh: () => Promise<void>; selectAgent: (id: string) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean; error: string }; viaLabel: (via: string | undefined) => string }, { events, values, tick: () => polls[0]() });
+  ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; streamUp: (up: boolean) => void; refresh: () => Promise<void>; selectAgent: (id: string) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean; error: string }; viaLabel: (via: string | undefined) => string; projection: ReturnType<typeof consoleProjection> }, { events, values, tick: () => polls[0]() });
 };
 
 async function withdrawDuringSend(reply: () => Promise<Response>) {
@@ -3720,6 +3721,172 @@ describe("console page with many conversations", () => {
     expect(page.location.search).toBe("?c=7");
     expect(heading(page.app)).toBe("Translate restaurant menu EN to ES");
     expect(fake.writes()).toEqual([]);
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  // A host that answers only the list URLs it is given, whole. Any other URL is recorded as unexpected.
+  const LIST = "/api/agents/shop/conversations?section=";
+  const sectioned = (pages: Record<string, Row[]>) => (req: Req) => req.method === "GET" && Object.hasOwn(pages, req.path) ? json({ ...page50, rows: pages[req.path] }) : undefined;
+  // Types into the search box and runs its 250 ms debounce on a controlled timer.
+  const search = async (page: ReturnType<typeof boot>, value: string) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      page.app.querySelector('input[type="search"]')!.listeners.input[0]({ target: { value } });
+      await vi.advanceTimersByTimeAsync(250);
+    } finally { vi.useRealTimers(); }
+    await settle();
+  };
+  const openFolds = async (page: ReturnType<typeof boot>) => {
+    for (const fold of page.app.querySelectorAll("details.fold")) fold.listeners.toggle[0]({ target: { open: true } });
+    await settle(); await settle();
+  };
+
+  it("starter#356: a finished row shows its finish time, not its last activity", async () => {
+    // Made up: today's host stores one time in both fields.
+    const finished = row(40, { state: "done", activityAt: at(60), done: { at: at(180), reason: "paid" } });
+    const fake = host(sectioned({ [LIST + "active"]: page50.rows, [LIST + "done"]: [finished] }), { "?c=21": listView(crm) });
+    const page = boot(fake, "/agents/shop?c=21");
+    await settle(); await settle();
+    await openFolds(page);
+    const when = page.app.querySelector('.row[data-focus="conv:done-today:40"] .when')!;
+    expect(when.textContent).toBe("3h");
+    expect(when.getAttribute("title")).toBe(new Date(finished.done!.at).toLocaleString());
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  it("starter#356: the page and the terminal UI list the same rows in the same order", async () => {
+    const paid = row(40, { state: "done", activityAt: at(60), done: { at: at(60), reason: "paid" } });
+    const old = row(41, { state: "done", activityAt: at(3000), done: { at: at(3000), reason: "paid" } });
+    const view = listView(crm, { conversations: overview({ line: { total: 3, rows: [transcribe] } }) });
+    const filteredPages = { needs: [stopped], active: [crm, transcribe], done: [old] };
+    const fake = host(sectioned({
+      [LIST + "active"]: page50.rows, [LIST + "done"]: [paid, old],
+      [LIST + "needs&q=crm"]: filteredPages.needs, [LIST + "active&q=crm"]: filteredPages.active, [LIST + "done&q=crm"]: filteredPages.done,
+    }), { "?c=21": view });
+    const page = boot(fake, "/agents/shop?c=21");
+    await settle(); await settle();
+    await openFolds(page);
+    // Each row as section:id, with its running or waiting mark.
+    const onPage = () => page.app.querySelectorAll(".convs .row").map((node) => {
+      const wait = node.querySelector(".wait")?.textContent.replace("Waiting", "wait");
+      return node.getAttribute("data-focus")!.replace("conv:", "") + (node.querySelector(".run") ? " run" : wait ? " " + wait : "");
+    });
+    const inTerminal = (q: string, loaded: Record<string, Row[]>) => listing(view as unknown as ConsoleView, {
+      pages: Object.fromEntries(Object.entries(loaded).map(([name, rows]) => [name, { ...page50, rows }])) as Pages,
+      q, state: "", folds: { today: true, earlier: true }, focused: false,
+    }).flatMap((item) => item.kind !== "row" ? [] : [item.key + (item.right === "● run" ? " run" : item.right.startsWith("wait") ? " " + item.right : "")]);
+    const open = ["needs:7", "needs:8", "needs:9", "slots:20 run", "slots:22 run", "slots:21 run", "line:23 wait #1",
+      "active:20 run", "active:22 run", "active:21 run", "active:23 wait #1", "done-today:40", "done-earlier:41"];
+    expect(onPage()).toEqual(open);
+    expect(inTerminal("", { active: page50.rows, done: [paid, old] })).toEqual(open);
+    // A search drops the slot and line bands and reads every section by page.
+    await search(page, "crm");
+    const found = ["needs:8", "active:21 run", "active:23 wait #1", "done-earlier:41"];
+    expect(onPage()).toEqual(found);
+    expect(inTerminal("crm", filteredPages)).toEqual(found);
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  // Finding 1 of review round 1: a Done earlier count for the old search must not show under no search.
+  it.each(["needs", "done"])("starter#356: a late %s reply to a cleared search shows no Done earlier count", async (section) => {
+    const release = new Map<string, (doneEarlier: number) => void>();
+    const urls = [LIST + "active", LIST + "active&q=crm", LIST + "needs&q=crm", LIST + "done&q=crm"];
+    const fake = host((req) => req.method === "GET" && urls.includes(req.path)
+      ? new Promise<Response>((resolve) => release.set(req.path, (doneEarlier) => resolve(json({ ...page50, rows: [], counts: { ...page50.counts, doneEarlier } }))))
+      : undefined, { "?c=21": listView(crm) });
+    const page = boot(fake, "/agents/shop?c=21");
+    await settle(); await settle();
+    const earlier = () => page.app.querySelectorAll("details.fold summary").map(text)[1];
+    release.get(LIST + "active")!(2914);
+    await settle();
+    expect(earlier()).toBe("Done earliersearch to find" + (2914).toLocaleString());
+    await search(page, "crm");
+    // A closed fold is not reloaded, so a Done reply can outlive the search that asked for it.
+    if (section === "done") for (const open of [true, false]) page.app.querySelector("details.fold")!.listeners.toggle[0]({ target: { open } });
+    await settle();
+    await search(page, "");
+    release.get(LIST + section + "&q=crm")!(5);
+    await settle();
+    expect(earlier()).toBe("Done earliersearch to find");
+    release.get(LIST + "active")!(2914);
+    await settle();
+    expect(earlier()).toBe("Done earliersearch to find" + (2914).toLocaleString());
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  // Review round 2: a switch to another agent and back clears the search, so what was asked before belongs to no list.
+  it.each([["needs", "reply"], ["done", "reply"], ["needs", "failure"]])("starter#356: a filtered %s %s from before an agent switch does not reach the fresh list", async (section, outcome) => {
+    const held = new Map<string, (response: Response) => void>();
+    const counted = (doneEarlier: number) => json({ ...page50, rows: [], counts: { ...page50.counts, doneEarlier } });
+    // Every request the case expects, by whole URL. Each is a GET with no body and only the console token; any other is recorded and fails the case.
+    const routes: Record<string, () => Response | Promise<Response>> = {
+      "/api/agents": () => json({ env: "local", agents: ["shop", "other"].map((id) => ({ id, role: "worker", state: "ready", generation: 0 })) }),
+      "/api/agents/shop": () => json(listView(crm, { conversations: overview({ default: 21 }) })),
+      "/api/agents/shop/stream": () => new Response(null, { status: 503 }),
+      // The second agent's view never arrives.
+      "/api/agents/other": () => new Promise<Response>(() => {}),
+      "/api/agents/other/stream": () => new Response(null, { status: 503 }),
+    };
+    for (const url of [LIST + "active", LIST + "active&q=crm", LIST + "needs&q=crm", LIST + "done&q=crm"]) routes[url] = () => new Promise<Response>((resolve) => held.set(url, resolve));
+    const unexpected: unknown[] = [], token = "a".repeat(64);
+    const fetch = async (path: unknown, init?: unknown) => {
+      const { method = "GET", body, headers } = (init ?? {}) as { method?: string; body?: string; headers?: Record<string, string> };
+      if (method === "GET" && body === undefined && JSON.stringify(headers) === JSON.stringify({ authorization: "Bearer " + token }) && Object.hasOwn(routes, String(path))) return routes[String(path)]();
+      unexpected.push({ method, path: String(path), body, headers });
+      return json({ error: "unexpected request" }, 500);
+    };
+    const page = bootPage(fetch, "/agents/shop", { token });
+    await settle(); await settle();
+    const earlier = () => page.app.querySelectorAll("details.fold summary").map(text)[1];
+    held.get(LIST + "active")!(counted(2914));
+    await settle();
+    await search(page, "crm");
+    if (section === "done") for (const open of [true, false]) page.app.querySelector("details.fold")!.listeners.toggle[0]({ target: { open } });
+    await settle();
+    const late = held.get(LIST + section + "&q=crm")!;
+    page.selectAgent("other"); await settle();
+    page.selectAgent("shop"); await settle(); await settle();
+    expect(earlier()).toBe("Done earliersearch to find");
+    late(outcome === "failure" ? json({ error: "the old search failed" }, 500) : counted(5));
+    await settle();
+    expect(earlier()).toBe("Done earliersearch to find");
+    expect(page.app.querySelector(".convs .error")).toBeNull();
+    held.get(LIST + "active")!(counted(2914));
+    await settle();
+    expect(earlier()).toBe("Done earliersearch to find" + (2914).toLocaleString());
+    expect(unexpected).toEqual([]);
+  });
+
+  // Finding 2 of review round 1: the words come from the projected status, in both clients.
+  it("starter#356: a refused job's row shows the refusal and its heading the job state, in both clients, as the projection says", async () => {
+    const refused = { ...stopped, jobState: "working" };
+    const view = listView(refused, { conversations: overview({ needs: [refused] }) });
+    const fake = host(activePage, { "?c=8": view });
+    const page = boot(fake, "/agents/shop?c=8");
+    await settle(); await settle();
+    // The row's status words, then the heading's.
+    const onPage = () => [page.app.querySelector('.row[data-focus="conv:needs:8"] .jstate')!.textContent, page.app.querySelector(".titleline .tag")!.textContent];
+    const inTerminal = () => {
+      const item = listing(view as unknown as ConsoleView, { pages: {}, q: "", state: "", folds: { today: false, earlier: false }, focused: false, width: 120 }).find((entry) => entry.kind === "row" && entry.key === "needs:8");
+      const title = terminalHeading(view.selected as never, 100).title;
+      return [(item as { sub: string }).sub.trim().split(" · ").slice(0, 2).join(" · "), /\[(.*)\]/.exec(title)![1]];
+    };
+    expect(onPage()).toEqual(["Rule stopped it", "Working"]);
+    expect(inTerminal()).toEqual(["RULE STOPPED IT · " + stopped.needs!.text, "WORKING"]);
+    // The same case under a projection that says the opposite: the row takes the job state and the heading what waits.
+    const changed = (real: ReturnType<typeof consoleProjection>["conversationList"]): typeof real => (c, input) => {
+      const built = real(c, input);
+      return { ...built, sections: built.sections.map((entry) => ({ ...entry, rows: entry.rows?.map((item) => item.row.jobState ? { ...item, status: { from: "state" as const } } : item) })) };
+    };
+    page.projection.conversationList = changed(page.projection.conversationList);
+    page.projection.headingStatus = () => ({ from: "needs" });
+    const terminalList = changed(terminalProjection.conversationList);
+    const spies = [vi.spyOn(terminalProjection, "conversationList").mockImplementation(terminalList), vi.spyOn(terminalProjection, "headingStatus").mockReturnValue({ from: "needs" })];
+    try {
+      page.render();
+      expect(onPage()).toEqual(["Working", "Rule stopped it"]);
+      expect(inTerminal()).toEqual(["JOB · WORKING", "RULE STOPPED IT"]);
+    } finally { for (const spy of spies) spy.mockRestore(); }
     expect(fake.unexpected).toEqual([]);
   });
 
