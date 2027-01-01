@@ -7,11 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { view } from "../src/console.js";
+import { view, type ConsoleView } from "../src/console.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "../src/core/agent.js";
 import type { CliResult } from "../src/core/cli.js";
 import { parseAgentSpec } from "../src/core/spec.js";
-import { screen } from "../src/tui/screen.js";
+import { listing, screen, type Pages } from "../src/tui/screen.js";
 import { example } from "./example.js";
 
 // The page script expects a browser. A tiny fake DOM is enough to boot it and inspect
@@ -3610,6 +3610,62 @@ describe("console page with many conversations", () => {
     expect(page.location.search).toBe("?c=7");
     expect(heading(page.app)).toBe("Translate restaurant menu EN to ES");
     expect(fake.writes()).toEqual([]);
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  // A host whose list sections differ by what is asked: Done rows, and a filtered page per section.
+  const sectioned = (pages: Record<string, Row[]>) => (req: Req) => {
+    if (req.method !== "GET" || !req.path.startsWith("/api/agents/shop/conversations?")) return undefined;
+    const query = new URLSearchParams(req.path.split("?")[1]);
+    return json({ ...page50, rows: pages[(query.get("q") ? "q " : "") + query.get("section")] ?? [] });
+  };
+  const openFolds = async (page: ReturnType<typeof boot>) => {
+    for (const fold of page.app.querySelectorAll("details.fold")) fold.listeners.toggle[0]({ target: { open: true } });
+    await settle(); await settle();
+  };
+
+  it("starter#356: a finished row shows its finish time, not its last activity", async () => {
+    // Made up: today's host stores one time in both fields.
+    const finished = row(40, { state: "done", activityAt: at(60), done: { at: at(180), reason: "paid" } });
+    const fake = host(sectioned({ done: [finished] }), { "?c=21": listView(crm) });
+    const page = boot(fake, "/agents/shop?c=21");
+    await settle(); await settle();
+    await openFolds(page);
+    const when = page.app.querySelector('.row[data-focus="conv:done-today:40"] .when')!;
+    expect(when.textContent).toBe("3h");
+    expect(when.getAttribute("title")).toBe(new Date(finished.done!.at).toLocaleString());
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  it("starter#356: the page and the terminal UI list the same rows in the same order", async () => {
+    const paid = row(40, { state: "done", activityAt: at(60), done: { at: at(60), reason: "paid" } });
+    const old = row(41, { state: "done", activityAt: at(3000), done: { at: at(3000), reason: "paid" } });
+    const view = listView(crm, { conversations: overview({ line: { total: 3, rows: [transcribe] } }) });
+    const filteredPages = { needs: [stopped], active: [crm, transcribe], done: [old] };
+    const pages = { done: [paid, old], "q needs": filteredPages.needs, "q active": filteredPages.active, "q done": filteredPages.done, active: page50.rows };
+    const fake = host(sectioned(pages), { "?c=21": view });
+    const page = boot(fake, "/agents/shop?c=21");
+    await settle(); await settle();
+    await openFolds(page);
+    // Each row as section:id, with its running or waiting mark.
+    const onPage = () => page.app.querySelectorAll(".convs .row").map((node) => {
+      const wait = node.querySelector(".wait")?.textContent.replace("Waiting", "wait");
+      return node.getAttribute("data-focus")!.replace("conv:", "") + (node.querySelector(".run") ? " run" : wait ? " " + wait : "");
+    });
+    const inTerminal = (q: string, loaded: Record<string, Row[]>) => listing(view as unknown as ConsoleView, {
+      pages: Object.fromEntries(Object.entries(loaded).map(([name, rows]) => [name, { ...page50, rows }])) as Pages,
+      q, state: "", folds: { today: true, earlier: true }, focused: false,
+    }).flatMap((item) => item.kind !== "row" ? [] : [item.key + (item.right === "● run" ? " run" : item.right.startsWith("wait") ? " " + item.right : "")]);
+    const open = ["needs:7", "needs:8", "needs:9", "slots:20 run", "slots:22 run", "slots:21 run", "line:23 wait #1",
+      "active:20 run", "active:22 run", "active:21 run", "active:23 wait #1", "done-today:40", "done-earlier:41"];
+    expect(onPage()).toEqual(open);
+    expect(inTerminal("", { active: page50.rows, done: [paid, old] })).toEqual(open);
+    // A search drops the slot and line bands and reads every section by page.
+    page.app.querySelector('input[type="search"]')!.listeners.input[0]({ target: { value: "crm" } });
+    await new Promise((done) => setTimeout(done, 300)); await settle();
+    const found = ["needs:8", "active:21 run", "active:23 wait #1", "done-earlier:41"];
+    expect(onPage()).toEqual(found);
+    expect(inTerminal("crm", filteredPages)).toEqual(found);
     expect(fake.unexpected).toEqual([]);
   });
 
