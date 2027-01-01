@@ -12,7 +12,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import { createSession, defineDoc, LiveDoc } from "@earendil-works/pi-durable";
-import { afterEach, describe, expect, it, vi, type TestContext } from "vitest";
+import { afterAll, describe, expect, it, vi, type TestContext } from "vitest";
 import { openAgentKit, removeUnowned, type Reply } from "../../test/agent-kit.js";
 import { failingStorage } from "../../test/failing-storage.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
@@ -28,7 +28,7 @@ import { example } from "../../test/example.js";
 
 const context = BACKGROUND_CONTEXT;
 const dirs: string[] = [];
-afterEach(() => {
+afterAll(() => {
   dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
 });
 const IMAGE_TOOL_HASH = "a9708eb55e218815140b683145ced0169bd0925f33429738d634d66f86ec9877";
@@ -1499,7 +1499,7 @@ describe("writing-a-bid skill", () => {
       saved("png", one)(dir);
       const sent: string[][] = [];
       const answer = (args: string[]): CliResult => { sent.push(args); return { outcome: "uncertain", error }; };
-      const kit = await openKit(test, { dir, replies: [bidding(answer, [], [["one.png", one]]), bidding(answer)] });
+      const kit = await openKit(test, { dir, replies: [bidding(answer, [], [["one.png", one]])] });
       kit.faux.setResponses([
         fauxAssistantMessage([fauxToolCall("bid_create", { ...bid, samples }, { id: "first" })], { stopReason: "toolUse" }),
         fauxAssistantMessage([fauxToolCall("bid_create", bid, { id: "second" })], { stopReason: "toolUse" }),
@@ -1549,7 +1549,7 @@ describe("writing-a-bid skill", () => {
     saved("png", one)(dir);
     const sent: string[][] = [];
     const answer = (args: string[]): CliResult => { sent.push(args); return { outcome: "uncertain", error: "timed out" }; };
-    const kit = await openKit(test, { dir, replies: [bidding(answer, [], [["one.png", one]]), bidding(answer, [], [["one.png", one]], "Again.")] });
+    const kit = await openKit(test, { dir, replies: [bidding(answer, [], [["one.png", one]])] });
     const call = { ...bid, samples: [{ name: "one.png", media: `media:${mediaDigest(one)}.png` }] };
     kit.faux.setResponses([
       fauxAssistantMessage([fauxToolCall("bid_create", call, { id: "first" })], { stopReason: "toolUse" }),

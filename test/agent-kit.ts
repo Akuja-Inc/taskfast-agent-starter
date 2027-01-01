@@ -64,6 +64,7 @@ export async function openAgentKit(context: TestContext, options: {
   // Refused: a late call from a test that timed out or whose body ended, as Vitest would never run its hook.
   if (context.signal.aborted || context.task.result?.state !== "run") throw new Error("openAgentKit refuses a test that has ended.");
   const { faux = fauxProvider({ models: [{ id: "test" }] }), base = "brisk-poster", spec, replies, bytesOnly, dir = mkdtempSync(join(tmpdir(), "agent-kit-")), ...rest } = options;
+  if (options.runtime) options = { ...options, runtime: Object.fromEntries(Object.entries(options.runtime).filter(([, value]) => value !== undefined)) };
   const runtime: Runtime = { env: "staging", configPath: join(dir, "config.json"), ...options.runtime };
   const cli = strictCli(runtime, replies);
   // The teardown holds the promise, not the handle: a body can fail while the agent is still opening.
