@@ -1,12 +1,13 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { artifacts } from "../../src/core/artifacts.js";
 import { amountOf } from "../../src/core/money.js";
 import { TOOLS } from "../../src/core/tools.js";
 import { dispatched, SAMPLES } from "../../test/cli-parity.js";
 import { timeoutFor, valid } from "../cli/server.mjs";
-import { exactCommand } from "../../src/core/cli.js";
+import { exactCommand, runCli } from "../../src/core/cli.js";
 import { COMMANDS, containerCommand, type ContainerCall } from "./container.js";
 
 const runtime = { env: "staging" as const, configPath: "/bundle/agent/.taskfast/config.json" };
@@ -154,6 +155,29 @@ describe("containerCommand", () => {
     const { sent, run } = command(ok, { ready });
     expect(await run(runtime, ["bid", "create", "--price=10.00", "--", TASK])).toEqual({ outcome: "failed", error: "unavailable: the CLI Container did not start" });
     expect(sent).toEqual([]);
+  });
+  it("AGENTS.md, Only a refusal is retried: an unfinished upload of a submit, a remedy or a bid sample is failed and not sent on both hosts", async () => {
+    const lost = (code: string, message: string) => JSON.stringify({ ok: false, error: { code, message } });
+    const handIn = { outcome: "failed", error: "upload_not_completed: upload did not finish", notSent: true };
+    const cases: Array<[string[], string, object]> = [
+      [["task", "submit", "--summary=Done", "--", TASK], lost("upload_not_completed", "upload did not finish"), handIn],
+      [["task", "remedy", "--summary=Fixed", "--", TASK], lost("upload_not_completed", "upload did not finish"), handIn],
+      [["bid", "create", "--price=1.00", "--sample=a.png", "--", TASK], lost("network", "sample upload did not finish"), { outcome: "failed", error: "network: sample upload did not finish", noSend: true, notSent: true }],
+    ];
+    const dir = mkdtempSync(join(tmpdir(), "agent-cli-"));
+    const bin = join(dir, "taskfast");
+    vi.stubEnv("TASKFAST_BIN", bin);
+    try {
+      for (const [args, stdout, expected] of cases) {
+        const { run } = command(async () => Response.json({ stdout, stderr: "", failure: "exit 11", exitCode: 11 }));
+        expect(await run(runtime, args), args.join(" ")).toEqual(expected);
+        writeFileSync(bin, `#!${process.execPath}\nprocess.stdout.write(${JSON.stringify(stdout)});process.exitCode = 11;\n`, { mode: 0o700 });
+        expect(await runCli({ env: runtime.env, configPath: join(dir, "config.json") }, args), args.join(" ")).toEqual(expected);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
   it("keeps a captured refusal a known refusal", async () => {
     const { sent, run } = command(async () => Response.json({ stdout: capture("gh70/claim-bond-pending.json"), stderr: "", failure: "exit 7" }));
