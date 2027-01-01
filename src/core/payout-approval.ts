@@ -16,9 +16,9 @@ export function payoutPreview(task: string): string {
 }
 
 function refusal(task: string, result: CliResult): string {
-  switch (result.errorCode ?? /^(config|keystore|unavailable): /.exec(result.error ?? "")?.[1]) {
+  switch (result.errorCode) {
     case "validation": {
-      switch (/^validation: validation \[([a-z_]+)\]: /.exec(result.error ?? "")?.[1]) {
+      switch (result.serverCode) {
         case "task_not_approved":
           return `Only tasks in complete or disbursement_pending qualify. ${payoutPaymentCheck(task)}`;
         case "payout_not_awaiting_approval":
