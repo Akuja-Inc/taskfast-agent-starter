@@ -470,6 +470,18 @@ it("gives the server's code and the cancel code as fields, and no code for text 
   }
 });
 
+it("AGENTS.md, Only a refusal is retried: no server code comes from stderr or the process failure", () => {
+  const stdout = JSON.stringify({ ok: false, environment: "local", dry_run: false, error: { code: "validation" } });
+  const invocation = (command: string) => ({ env: "local" as const, args: [...command.split(" "), "--", TASK], exitCode: 7 });
+  for (const [command, label] of [["task claim", "bond_pending"], ["review create", "review_cooldown"]] as const) {
+    const line = `validation [${label}]: diagnostic only`;
+    const expected = { outcome: "failed", error: `validation: ${line}`, noSend: true };
+    expect(cliOutcome(stdout, undefined, line, invocation(command)), `${command}, stderr`).toEqual(expected);
+    expect(cliOutcome(stdout, line, "", invocation(command)), `${command}, failure`).toEqual(expected);
+  }
+  expect(cliOutcome(stdout, "validation [task_not_approved]: diagnostic only", "", invocation("escrow payout-approval"))).toEqual({ outcome: "uncertain" });
+});
+
 it("AGENTS.md, Only a refusal is retried: a bond post refusal is uncertain before and after the CLI runs, and its dry run and other money commands stay failed", async () => {
   const runtime = { ...commandFixture(), walletPasswordFile: "relative.pw" };
   const refusal = JSON.stringify({ ok: false, error: { code: "validation", message: "refused" } });
