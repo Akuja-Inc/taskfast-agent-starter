@@ -67,6 +67,9 @@ jobs:
       - name: Test
         run: bun run test
 
+      - name: Terminal UI tests
+        run: bun run tui:test
+
       # The wrap gate reads code blocks out of a real CommonMark parse rather
       # than guessing where fences end, so it needs python3-markdown-it. Ubuntu
       # ships it, and apt keeps the runner's python PEP 668-clean.
