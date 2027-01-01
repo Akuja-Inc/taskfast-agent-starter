@@ -2268,10 +2268,15 @@ it("needs (AGENTS.md, A question or a refusal for the operator is a note): a min
 });
 
 it("needs (AGENTS.md, A question or a refusal for the operator is a note): a payout preview says on the note that the CLI returned a preview", async () => {
-  const kit = await open({ respond: () => ({ outcome: "ok", data: {}, dryRun: true }) });
+  const market = ledger([[payoutArgs, { outcome: "ok", data: {} as never, dryRun: true }]]);
+  const kit = await open({ respond: market.respond });
   await kit.policy.initialize();
   await listRow(kit);
   await runPayout(kit, 7);
+  expect(kit.writes()).toEqual([payoutArgs]);
+  expect(market.unexpected).toEqual([]);
+  expect(market.expected).toEqual([]);
+  expect(Object.values((await kit.policy.snapshot()).spend).reduce((sum, value) => sum + value, 0)).toBe(0);
   expect((await needsOf(kit))!.text).toContain("escrow_payout_approval: Do not repeat this call. Ask the operator to check why the CLI returned a preview.");
 });
 

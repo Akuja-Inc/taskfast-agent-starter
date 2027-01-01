@@ -74,24 +74,27 @@ it(`${NOTE}: each kind of held key reads the same fresh, behind a question and a
   }
 });
 
-// Each key's line has words no other key's line has, so the text shows which keys it stands for.
-const keys: { key: string; mark: string; fact: HeldFact }[] = [
-  ...["a", "b", "c"].map((n) => ({ key: `message:${n}`, mark: `tool_${n}:`, fact: { tool: `tool_${n}` } })),
-  ...["d", "e"].map((n) => ({ key: `event:${n}`, mark: `Event name_${n} `, fact: { event: { name: `name_${n}`, runs: 6 } } })),
-  ...["a", "b"].map((n) => ({ key: `payout-approval:task-${n}:1`, mark: `task_id task-${n} `, fact: { tool: "escrow_payout_approval" } })),
+// Each key's line starts with words that name the key's fact, and a fact has two versions, so the text shows which
+// keys it stands for and from which facts. The two approvals of task-a share a line while their facts agree.
+const keys: { key: string; mark: (v: number) => string; fact: (v: number) => HeldFact }[] = [
+  ...["a", "b", "c"].map((n) => ({ key: `message:${n}`, mark: (v: number) => `tool_${n}${v}:`, fact: (v: number) => ({ tool: `tool_${n}${v}` }) })),
+  ...["d", "e"].map((n) => ({ key: `event:${n}`, mark: (v: number) => `Event name_${n}${v} `, fact: (v: number) => ({ event: { name: `name_${n}${v}`, runs: 6 } }) })),
+  ...[["a", 1], ["b", 1], ["a", 2]].map(([n, attempt]) => ({ key: `payout-approval:task-${n}:${attempt}`, mark: (v: number) => `pay_${n}${v}:`, fact: (v: number) => ({ tool: `pay_${n}${v}` }) })),
 ];
+const marks = [...new Set(keys.flatMap((key) => [key.mark(0), key.mark(1)]))];
 type Step =
   | { op: "question" | "refusal" | "answer" | "clear"; row: ConversationId; n: number }
-  | { op: "hold"; row: ConversationId; key: number }
-  | { op: "update"; key: number }
+  | { op: "hold"; row: ConversationId; key: number; v: number }
+  | { op: "update"; key: number; v: number }
   | { op: "release"; released: number[] };
-type Row = { own?: { kind: "question" | "refused"; text: string; options?: string[] }; keys: Set<string>; shown: boolean };
+// `keys` is each held key with the version of its fact.
+type Row = { own?: { kind: "question" | "refused"; text: string; options?: string[] }; keys: Map<string, number>; shown: boolean };
 
 // Runs the steps against the module and a model of it. Returns the first broken rule.
 async function broken(steps: readonly Step[]): Promise<string | undefined> {
   const ledger = ledgerOf({});
   const store = memory();
-  const model = new Map<ConversationId, Row>([first, second].map((id) => [id, { keys: new Set<string>(), shown: false }]));
+  const model = new Map<ConversationId, Row>([first, second].map((id) => [id, { keys: new Map<string, number>(), shown: false }]));
   for (const [index, step] of steps.entries()) {
     if (step.op === "question" || step.op === "refusal") {
       const what: Happened = step.op === "question" ? { kind: "question", text: `Which ${step.n}?`, options: [`A${step.n}`] } : { kind: "refused", text: `Refused ${step.n}.` };
@@ -100,9 +103,9 @@ async function broken(steps: readonly Step[]): Promise<string | undefined> {
       if (row.own?.kind !== "question") Object.assign(row, { own: what, shown: true });
     } else if (step.op === "hold") {
       const { key, fact } = keys[step.key]!;
-      await setNeeds(store.tx, ledger, step.row, { kind: "held", key, fact }, at);
+      await setNeeds(store.tx, ledger, step.row, { kind: "held", key, fact: fact(step.v) }, at);
       const row = model.get(step.row)!;
-      row.keys.add(key);
+      row.keys.set(key, step.v);
       row.shown = true;
       if (row.own?.kind !== "question") delete row.own;
     } else if (step.op === "answer") {
@@ -113,11 +116,13 @@ async function broken(steps: readonly Step[]): Promise<string | undefined> {
     } else if (step.op === "clear") {
       const cleared = await clearNeeds(store.tx, step.row, at);
       const row = model.get(step.row)!;
-      const want = row.own?.kind === "question" ? "question" : [...row.keys];
+      const want = row.own?.kind === "question" ? "question" : [...row.keys.keys()];
       if (JSON.stringify(Array.isArray(cleared) ? [...cleared].sort() : cleared) !== JSON.stringify(Array.isArray(want) ? want.sort() : want)) return `step ${index}: clear returned ${JSON.stringify(cleared)}`;
-      if (want !== "question") model.set(step.row, { keys: new Set(), shown: false });
+      if (want !== "question") model.set(step.row, { keys: new Map(), shown: false });
     } else if (step.op === "update") {
-      await updateHeld(store.tx, ledger, keys[step.key]!.key, keys[step.key]!.fact);
+      const { key, fact } = keys[step.key]!;
+      await updateHeld(store.tx, ledger, key, fact(step.v));
+      for (const row of model.values()) if (row.keys.has(key)) row.keys.set(key, step.v);
     } else if (step.op === "release") {
       const released = step.released.map((n) => keys[n]!.key);
       await releaseKeys(store.tx, ledger, released);
@@ -133,9 +138,13 @@ async function broken(steps: readonly Step[]): Promise<string | undefined> {
       if (!!needs !== row.shown) return fail(row.shown ? "the note is gone" : "a note stayed");
       if (!needs) continue;
       if (row.own && (needs.kind !== row.own.kind || needs.text !== row.own.text || JSON.stringify(needs.options) !== JSON.stringify(row.own.options))) return fail("its own words changed");
-      if (JSON.stringify([...(needs.keys ?? [])].sort()) !== JSON.stringify([...row.keys].sort())) return fail(`keys are not ${[...row.keys].join(", ")}`);
+      if (JSON.stringify([...(needs.keys ?? [])].sort()) !== JSON.stringify([...row.keys.keys()].sort())) return fail(`keys are not ${[...row.keys.keys()].join(", ")}`);
       if (row.own) continue;
-      for (const { key, mark } of keys) if (needs.text.includes(mark) !== row.keys.has(key)) return fail(`the text ${row.keys.has(key) ? "does not name" : "still names"} ${key}`);
+      const expected = new Set(keys.flatMap(({ key, mark }) => (row.keys.has(key) ? [mark(row.keys.get(key)!)] : [])));
+      for (const mark of marks) {
+        const shown = needs.text.split(mark).length - 1;
+        if (shown !== (expected.has(mark) ? 1 : 0)) return fail(`${mark} is shown ${shown} times`);
+      }
     }
   }
   return undefined;
@@ -156,8 +165,8 @@ function sequence(seed: number): Step[] {
   return Array.from({ length: 30 }, (_, n): Step => {
     const row = next(2) ? first : second;
     const op = (["question", "refusal", "answer", "clear", "hold", "hold", "hold", "update", "release", "release"] as const)[next(10)]!;
-    if (op === "hold") return { op, row, key: next(keys.length) };
-    if (op === "update") return { op, key: next(keys.length) };
+    if (op === "hold") return { op, row, key: next(keys.length), v: next(2) };
+    if (op === "update") return { op, key: next(keys.length), v: next(2) };
     if (op === "release") return { op, released: Array.from({ length: next(3) }, () => next(keys.length)) };
     return { op, row, n };
   });

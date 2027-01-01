@@ -686,7 +686,7 @@ const UNCLEAR = "A write in this conversation is uncertain: the escrow funding m
 
 // The note an answer puts back when the open question held this ledger key, after any event keys.
 async function answered(key: string, action: { amount: number; funding?: { tries: number } }, events: string[] = []) {
-  const { agent } = await kit();
+  const { agent, calls } = await kit();
   await agent.operator.setPaused(true);
   const { id } = await agent.conversations.create({ requestId: "chat", text: "Look." });
   await agent.conversation.commit(async (tx) => {
@@ -694,6 +694,7 @@ async function answered(key: string, action: { amount: number; funding?: { tries
     (await tx.doc(Conversations)).open[String(id)]!.needs = { kind: "question", text: "Which?", at: "2026-06-20T00:00:00.000Z", keys: [...events, key] };
   }, context);
   expect(await agent.conversations.answer(id, { requestId: "ans", text: "A" })).toBe("done");
+  expect(calls).toEqual([["me"]]);
   return (await rowOf(agent, id))?.needs;
 }
 
@@ -742,17 +743,35 @@ it("needs (AGENTS.md, A question or a refusal for the operator is a note): an an
 const HELD_TOKEN = "0x20c0000000000000000000000000000000000000";
 const HELD_TX = `0x${"cd".repeat(32)}`;
 const NOTE = "needs (AGENTS.md, A question or a refusal for the operator is a note)";
+// Each tool's whole exchange with the CLI. post_task is refused after the fee read that the kit's stub answers.
+const unclear: CliResult = { outcome: "uncertain", error: "timed out" };
+const EXCHANGE: Record<string, [string[], CliResult][]> = {
+  ask_operator: [],
+  post_task: [],
+  bond_post: [
+    [["bond", "post", "--dry-run", "--", TASK], { outcome: "ok", data: { action: "would_post_bond", amount: 1500000, token: HELD_TOKEN } as never }],
+    [["cast", "call", "--", HELD_TOKEN, "decimals()(uint8)"], { outcome: "ok", data: { decoded: ["6"] } as never }],
+    [["bond", "post", "--amount=1500000", `--token=${HELD_TOKEN}`, "--", TASK], unclear],
+  ],
+  task_submit: [[["task", "submit", "--summary=Edited.", "--", TASK], unclear]],
+  escrow_refund: [[["escrow", "refund", "--", TASK], { outcome: "uncertain", error: "server: receipt not seen", sentTx: HELD_TX, sentStep: "execute" }]],
+};
 // One check-in turn that makes `uses` in order, each write answered as unclear. The note is the Background row's.
 async function held(uses: [string, Record<string, string | number>][], limits?: Limits) {
+  const script = uses.flatMap(([name]) => EXCHANGE[name]!);
+  const argv = uses.flatMap(([name]) => (name === "post_task" ? [["platform", "config"]] : EXCHANGE[name]!.map(([args]) => args)));
+  const unexpected: string[][] = [];
   const k = await kit({ limits, command: async (args): Promise<CliResult> => {
-    if (args[0] === "bond" && args.includes("--dry-run")) return { outcome: "ok", data: { action: "would_post_bond", amount: 1500000, token: HELD_TOKEN } as never };
-    if (args[0] === "cast") return { outcome: "ok", data: { decoded: ["6"] } as never };
-    if (args[0] === "escrow") return { outcome: "uncertain", error: "server: receipt not seen", sentTx: HELD_TX, sentStep: "execute" };
-    return { outcome: "uncertain", error: "timed out" };
+    if (JSON.stringify(script[0]?.[0]) === JSON.stringify(args)) return script.shift()![1];
+    unexpected.push(args);
+    return { outcome: "failed", error: "validation: unexpected request" };
   } });
   k.faux.setResponses([fauxAssistantMessage(uses.map(([name, input]) => fauxToolCall(name, input)), { stopReason: "toolUse" }), fauxAssistantMessage("Done.")]);
   await k.agent.ping();
   await k.agent.waitForIdle();
+  expect(unexpected).toEqual([]);
+  expect(script).toEqual([]);
+  expect(k.calls).toEqual([["me"], ...argv]);
   const id = (await k.agent.conversations.list()).find((row) => row.kind === "background")!.id as number;
   return { ...k, id, needs: async () => (await rowOf(k.agent, id))?.needs };
 }
@@ -827,10 +846,11 @@ it(`${NOTE}: a note saved without facts shows its text after a reopen and is reb
     held,
     { kind: "abandoned", text: "Event stays failed its model runs and was abandoned.", at: seenAt, keys: ["event:stays"] },
   ]);
+  expect([...first.calls, ...k.calls]).toEqual([["me"], ["me"]]);
 }, 30_000);
 
 it(`${NOTE}: answering a refusal keeps the key it holds, and checking that row takes the key off another`, async () => {
-  const { agent } = await kit();
+  const { agent, calls } = await kit();
   await agent.operator.setPaused(true);
   const { id: refused } = await agent.conversations.create({ requestId: "one", text: "Look." });
   const { id: other } = await agent.conversations.create({ requestId: "two", text: "Look." });
@@ -844,4 +864,5 @@ it(`${NOTE}: answering a refusal keeps the key it holds, and checking that row t
   expect((await rowOf(agent, refused))?.needs).toMatchObject({ kind: "uncertain", text: SUBMIT_LINE, keys: [`submit:${TASK}`] });
   expect(await agent.conversations.clear(refused, { revision: await revisionOf(agent) })).toBe("done");
   expect((await rowOf(agent, other))?.needs).toBeUndefined();
+  expect(calls).toEqual([["me"]]);
 }, 30_000);
