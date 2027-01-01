@@ -100,7 +100,7 @@ export function App(p: AppProps) {
   const renderer = useRenderer();
   const dims = useTerminalDimensions();
   const [list, setList] = createSignal<Listing>();
-  const [view, setView] = createSignal<ConsoleView>();
+  const [view, setView] = createSignal<ConsoleView & { generation: number }>();
   const [down, setDown] = createSignal<string>();
   const [notice, showNotice] = createSignal("");
   const setNotice = (text: string) => showNotice(clean(text));
@@ -197,7 +197,7 @@ export function App(p: AppProps) {
     const revisions = (shown: ConsoleView) => ({ orders: shown.operator.orderRevision, notes: shown.notesRevision });
     const accept = (next: unknown) => {
       if (!live()) return;
-      const shown = view(), fresh = next as ConsoleView;
+      const shown = view(), fresh = { ...(next as ConsoleView), generation: entry.generation };
       if (shown && !writes.newer(revisions(shown), revisions(fresh))) return;
       writes.viewed("orders", fresh.operator.orders.length);
       touch();
@@ -486,8 +486,8 @@ export function App(p: AppProps) {
     const shown = view(), entry = agent();
     if (!entry) return;
     const key = `${entry.id}/${entry.generation}`;
-    if (key !== listFor) { listFor = key; listRevision = -1; seq.needs++; seq.active++; seq.done++; setPages({}); setListError(""); }
-    const revision = shown?.id === entry.id ? shown.conversations?.revision : undefined;
+    if (key !== listFor) { listFor = key; listRevision = -1; clearTimeout(searchTimer); seq.needs++; seq.active++; seq.done++; setPages({}); setListError(""); }
+    const revision = session.sameAgent(shown, entry) ? shown?.conversations?.revision : undefined;
     if (revision === undefined || revision === listRevision) return;
     listRevision = revision;
     untrack(() => {
