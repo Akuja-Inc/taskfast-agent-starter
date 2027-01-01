@@ -69,7 +69,31 @@ describe.skipIf(!browserPath)("console conversations in Chromium", () => {
       await expect.poll(async () => { seen = await page.evaluate(shown); return seen; }, { timeout: 3_000 }).toEqual([reason]).catch(() => failed.push(`${at}: ${JSON.stringify(seen)}`));
       if (typing) expect(await page.evaluate(`[document.activeElement.tagName, document.activeElement.value]`), at).toEqual(["TEXTAREA", "Half a thought"]);
       expect((await agent.conversations.find(id))?.state).not.toBe("done");
+      if (edge !== "none" && !typing) {
+        await page.evaluate(`document.querySelector(".convhead").dataset.before = "1"`);
+        await agent.conversations.create({ requestId: `later ${at}`, text: "A later chat" });
+        await page.until(`document.querySelector(".convhead") && !document.querySelector(".convhead").dataset.before`);
+        expect(await page.evaluate(`document.querySelector(".convhead .refused")?.textContent`), `${at} after a live update`).toBe(UNSENT);
+      }
     }
     expect(failed).toEqual([]);
+    const page = open!;
+    const { id: slow } = await agent.conversations.create({ requestId: "slow", text: "Slow chat" });
+    const { id: other } = await agent.conversations.create({ requestId: "other", text: "Other chat" });
+    await page.protocol("Emulation.setDeviceMetricsOverride", { width: 820, height: 900, deviceScaleFactor: 1, mobile: false });
+    await page.go(link(slow));
+    await page.until("document.querySelector('[data-focus=archive]') && document.body.textContent.includes('Older chat 0')");
+    await page.evaluate(settled);
+    await page.evaluate(`(() => { const real = window.fetch; window.fetch = (path, options) => options?.method === "POST" ? new Promise((done) => { window.release = done; }).then(() => real(path, options)) : real(path, options); })()`);
+    await page.evaluate(`document.querySelector("[data-focus=archive]").click()`);
+    await page.until("window.release");
+    await page.evaluate(`document.querySelector('[data-focus^="conv:"][data-focus$=":${other}"]').click()`);
+    await page.until(`document.querySelector(".convhead h1")?.textContent === "Other chat"`);
+    await page.evaluate(settled);
+    await page.evaluate("scrollTo(0, document.documentElement.scrollHeight)");
+    await page.evaluate("window.release()");
+    await page.until(`document.body.textContent.includes(${JSON.stringify(UNSENT)})`);
+    await page.evaluate(settled);
+    expect(await page.evaluate(`!!document.querySelector(".convhead .refused")`), "the reason is not put beside another chat").toBe(false);
   }, 180_000);
 });
