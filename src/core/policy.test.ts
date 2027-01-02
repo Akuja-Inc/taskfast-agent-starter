@@ -465,6 +465,21 @@ it("AGENTS.md, Only a refusal is retried: a sample bid with an unreadable reply 
   expect(Object.values(state.spend)).toEqual([0]);
 });
 
+it("AGENTS.md, Reserve before dispatch: a bid with samples is saved as reserved when the CLI gets the bid and its files", async () => {
+  const bytes = Buffer.from("%PDF-test sample");
+  const file = fileFor("one.pdf", bytes);
+  const atSend: unknown[] = [];
+  const kit = await open({ replies: [[["bid", "create", "--price=40.00", `--sample=${file.path}`, "--", task], async () => {
+    atSend.push((await kit.policy.snapshot()).actions);
+    return { outcome: "ok" };
+  }, [file]]] });
+  saveMedia(kit.dir, "application/pdf", bytes.toString("base64"));
+  await kit.policy.initialize();
+  await kit.run("bid_create", { task_id: task, price: "40.00", samples: [{ name: "one.pdf", media: `media:${mediaDigest(bytes)}.pdf` }] });
+  expect(atSend).toEqual([{ [`bid:${task}`]: { status: "reserved", at: new Date(DAY1).toISOString(), amount: 0, day: "2026-06-20" } }]);
+  expect(await statuses(kit)).toEqual(["done"]);
+});
+
 it("turns a reserved action into uncertain on reopen, keeps its spend and never repeats it", async () => {
   const held = heldReply();
   const first = await open({ replies: posts(["Interrupted"], held.answer) });
@@ -2746,6 +2761,20 @@ describe("one review of a participant in 24 hours, on any task", () => {
     clock.at = dayLater;
     await again.run("review_create", review(second, thenId));
     again.checked();
+  });
+
+  it("AGENTS.md, Reserve before dispatch: a review that starts the 24-hour limit is saved as reserved when the CLI gets it", async () => {
+    const atSend: unknown[] = [];
+    const kit = await openWallet([reads(task), [sent(task, account), async () => {
+      const { actions, reviewedUntil } = await kit.policy.snapshot();
+      atSend.push({ actions, reviewedUntil });
+      return walletOk({});
+    }]]);
+    await kit.run("review_create", review(task, account));
+    expect(atSend).toEqual([{ actions: { [`review:${task}:${account}`]: { status: "reserved", at: new Date(DAY1).toISOString(), amount: 0, day: "2026-06-20" } }, reviewedUntil: undefined }]);
+    expect(await statuses(kit)).toEqual(["done"]);
+    expect((await kit.policy.snapshot()).reviewedUntil).toEqual({ [account]: new Date(dayLater).toISOString() });
+    kit.checked();
   });
 
   it("does not remember any other refusal", async () => {
