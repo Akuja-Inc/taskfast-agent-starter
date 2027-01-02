@@ -6,6 +6,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { expect, it, vi } from "vitest";
+import { strictCli } from "../../test/agent-kit.js";
 import type { CliResult, Command } from "./cli.js";
 import type { Action } from "./money.js";
 import { marketplacePolicy } from "./policy.js";
@@ -36,15 +37,16 @@ it("write lane (AGENTS.md, Reserve before dispatch): a protocol that edits all i
   models.setProvider(faux.provider);
   const harness = await Harness.open(await openAgentStorage(join(dir, "state.sqlite")), { models, registry: createRegistry(), settings: { toolExecution: "sequential" } }, context);
   const conversation = await harness.root(context, { agent: { model: { provider: "faux", modelId: "test" } } });
-  const sent: string[][] = [];
+  const runtime = { env: "local" as const, configPath: join(dir, "config.json") };
+  const attempt = [["task", "bids", "--limit=100", "--", task], ["escrow", "sign", "--", bid]];
   const answers: CliResult[] = [{ outcome: "failed", error: "refused" }, { outcome: "uncertain", error: "timed out" }];
-  const command: Command = async (_runtime, args): Promise<CliResult> => {
-    sent.push(args);
-    if (args[0] === "me") return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
-    if (args[1] === "bids") return { outcome: "ok", data: { task_id: task, bids: [{ id: bid, price: "2.00" }] } };
-    return answers.shift() ?? { outcome: "ok" };
-  };
-  const policy = marketplacePolicy({ conversation, read: harness, runtime: { env: "local", configPath: join(dir, "config.json") }, command, now: () => new Date("2026-06-20T10:00:00Z") });
+  const cli = strictCli(runtime, [
+    [attempt[0]!, () => ({ outcome: "ok", data: { task_id: task, bids: [{ id: bid, price: "2.00" }] } })],
+    [attempt[1]!, () => answers.shift() ?? { outcome: "ok" }],
+  ]);
+  const sent: string[][] = [];
+  const command: Command = (rt, args, files) => { sent.push(args); return cli.command(rt, args, files); };
+  const policy = marketplacePolicy({ conversation, read: harness, runtime, command, now: () => new Date("2026-06-20T10:00:00Z") });
   await policy.initialize();
   const run = () => policy.execute({ tool: "escrow_sign", input: { task_id: task, bid_id: bid }, conversation: conversation.id, commit: (change) => conversation.commit(change, context) });
   expect(await run()).toEqual({ failed: "refused" });
@@ -54,8 +56,8 @@ it("write lane (AGENTS.md, Reserve before dispatch): a protocol that edits all i
   const state = await policy.snapshot();
   expect(state.actions[`escrow:${bid}`]).toEqual({ status: "uncertain", at: "2026-06-20T10:00:00.000Z", amount: 2, day: "2026-06-20", funding: { tries: 1 } });
   expect(state.spend).toEqual({ "2026-06-20": 2 });
-  const attempt = [["task", "bids", "--limit=100", "--", task], ["escrow", "sign", "--", bid]];
   expect(sent).toEqual([["me"], ...attempt, ...attempt]);
+  expect(cli.unexpected).toEqual([]);
   expect(handed).toEqual(Array(3).fill(["input", "now", "read"]));
   await harness.close(context);
 });
