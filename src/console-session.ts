@@ -25,10 +25,12 @@ export interface Followed<V extends FollowedView> {
   // The terminal. It waits for the first view before it opens the stream and has no clock that calls `poll`, so
   // each poll of its stream asks, even past a read that hangs.
   readFirst?: boolean;
+  // The page. It asks once more, at once, for a view that it dropped. The terminal waits for its next poll or push.
+  askAgain?: boolean;
   stream(path: string, onView: (view: unknown) => void, poll: () => void): () => void;
   // The target changed. Another conversation of the same agent keeps its list and agent panel, with no conversation shown.
   left(kept?: V): void;
-  // `start` is the conversation to open when the target names none. Returning false asks for a newer view.
+  // `start` is the conversation to open when the target names none. Returning false drops the view for a newer one.
   shown(next: V, first: boolean, start?: number): boolean;
   missing(conversation: number): void;
   // True when the client dropped its view, so the next one counts whatever its revisions.
@@ -264,8 +266,7 @@ export function consoleSession<V extends FollowedView = FollowedView>(deps: Sess
   // the first view names where to start, unless `pick` is false.
   type Target = { id: string; generation: number; conversation?: number };
   let target: Target | undefined, view: V | undefined, close = () => {};
-  let first = false, picks = false, up = false, gone = false, asks = 0, counted = 0;
-  const out = new Map<number, AbortController>();
+  let first = false, picks = false, up = false, gone = false, asks = 0, counted = 0, reading: AbortController | undefined;
   const path = (at: Target, tail = "") => base(at.id) + tail + (at.conversation === undefined ? "" : "?c=" + at.conversation);
   const older = (next: V) => !!view && (next.operator.orderRevision < view.operator.orderRevision || next.notesRevision < view.notesRevision);
   function take(next: V) {
@@ -279,8 +280,7 @@ export function consoleSession<V extends FollowedView = FollowedView>(deps: Sess
   }
   // Says whether the host answered for the target that is still followed.
   async function read(again = true): Promise<boolean> {
-    const at = target!, ask = ++asks, control = new AbortController();
-    out.set(ask, control);
+    const at = target!, ask = ++asks, control = reading = new AbortController();
     const counts = () => target === at && ask > counted;
     let stale = false;
     try {
@@ -300,9 +300,8 @@ export function consoleSession<V extends FollowedView = FollowedView>(deps: Sess
       close();
       deps.followed!.missing(at.conversation);
       return false;
-    } finally { out.delete(ask); }
-    // Once more for a newer view, unless a later read is already out to bring it.
-    if (stale && again && target === at && ![...out.keys()].some((other) => other > ask)) void read(false);
+    } finally { if (reading === control) reading = undefined; }
+    if (stale && again && deps.followed!.askAgain && target === at) void read(false);
     return target === at;
   }
   // The target already followed is left as it is, unless the operator picked it `again`.
@@ -310,8 +309,8 @@ export function consoleSession<V extends FollowedView = FollowedView>(deps: Sess
     if (agent ? !again && sameAgent(agent, target) && conversation === target!.conversation : !target) return;
     const kept = sameAgent(agent, target) && view?.conversations ? { ...view, selected: undefined, timeline: [], queuedMessages: [] } : undefined;
     close();
-    for (const control of out.values()) control.abort();
-    out.clear();
+    reading?.abort();
+    reading = undefined;
     close = () => {};
     view = kept;
     first = true;
@@ -322,17 +321,19 @@ export function consoleSession<V extends FollowedView = FollowedView>(deps: Sess
     if (!at || target !== at) return;
     const listen = () => {
       close = deps.followed!.stream(path(at, "/stream"), (next) => {
-        if (target !== at || gone || older(next as V)) return;
+        if (target !== at || gone) return;
+        // A dropped view still shows that the stream delivers. It does not move `counted`.
         up = true;
+        if (older(next as V)) return;
         counted = asks;
         take(next as V);
-      }, () => { if (target === at && !gone) { up = false; if (!out.size || deps.followed!.readFirst) void read(); } });
+      }, () => { if (target === at && !gone) { up = false; if (!reading || deps.followed!.readFirst) void read(); } });
     };
     if (deps.followed!.readFirst) void read().then((answered) => { if (answered && target === at) listen(); });
     else listen();
   }
   // A client's own clock asks too, while nothing else brings the view.
-  function poll() { if (target && !up && !gone && !out.size) void read(); }
+  function poll() { if (target && !up && !gone && !reading) void read(); }
 
   function parseRoster(value: unknown): Listing {
     const root = value as { env?: unknown; agents?: unknown } | null;

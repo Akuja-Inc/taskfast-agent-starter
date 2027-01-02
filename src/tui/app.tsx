@@ -109,7 +109,7 @@ export function App(p: AppProps) {
   // its steer and withdrawal tracking. The in-flight guard for other actions stays here.
   const pending = new Set<string>();
   // A started queue request clears the last notice, so an old success never shows beside it.
-  const session = consoleSession({ request: (method, path, body, signal) => api(method, path, body, signal), id: () => crypto.randomUUID(), after: (ms, run) => { const timer = setTimeout(run, ms); return () => clearTimeout(timer); }, changed: (scope, started) => { if (scope === "list") { setPages(session.state().list.pages); setListError(session.state().list.error); } else if (scope === "queue" && started) setNotice(""); }, followed: { readFirst: true, stream: (path, onView, poll) => follow(p.origin + path, p.token, onView, poll), left, shown: takeView, missing: unlisted, failed: (error) => { setView(undefined); setDown(message(error)); return true; } } });
+  const session = consoleSession({ request: (method, path, body) => api(method, path, body), id: () => crypto.randomUUID(), after: (ms, run) => { const timer = setTimeout(run, ms); return () => clearTimeout(timer); }, changed: (scope, started) => { if (scope === "list") { setPages(session.state().list.pages); setListError(session.state().list.error); } else if (scope === "queue" && started) setNotice(""); }, followed: { readFirst: true, stream: (path, onView, poll) => follow(p.origin + path, p.token, onView, poll), left, shown: takeView, missing: unlisted, failed: (error) => { setView(undefined); setDown(message(error)); return true; } } });
   // Each connect is numbered, so a late reply to another agent's request changes nothing here.
   let gen = 0;
   let closed = false;
@@ -143,8 +143,8 @@ export function App(p: AppProps) {
   const kept = () => { tick(); const held = writes.get("edit"); return held?.state === "conflicted" && writes.changed(held) ? held : undefined; };
   onCleanup(() => { closed = true; gen++; session.view.show(); session.list.follow(); clearInterval(rosterTimer); });
 
-  async function api(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
-    const res = await fetch(p.origin + path, { method, signal, headers: { authorization: `Bearer ${p.token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
+  async function api(method: string, path: string, body?: unknown): Promise<unknown> {
+    const res = await fetch(p.origin + path, { method, headers: { authorization: `Bearer ${p.token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
     if (res.status === 401) throw new ApiError(401, "the console refused the token. A restarted host prints a new link.");
     if (!res.ok) {
       const refused = await protocol.read(res);
@@ -180,7 +180,8 @@ export function App(p: AppProps) {
   }
   // Another conversation of the same agent: the list, the agent panel and unsaved order edits stay; the timeline and
   // the queue wait for the new conversation's own view, and nothing is sent in the meantime.
-  function left(kept?: ConsoleView) { const entry = agent(); if (kept && entry && view()) setView({ ...kept, generation: entry.generation }); }
+  // A conversation found unlisted stays on screen until the default's view arrives.
+  function left(kept?: ConsoleView) { const entry = agent(); if (kept && entry && view() && missing() === undefined) setView({ ...kept, generation: entry.generation }); }
   function takeView(next: ConsoleView, _first: boolean, start?: number) {
     const entry = agent()!, hold = missing(), fresh = { ...next, generation: entry.generation };
     writes.viewed("orders", fresh.operator.orders.length);

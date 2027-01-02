@@ -517,6 +517,7 @@ const protocol = (${PROTOCOL})();
 const projection = (${PROJECTION})();
 const writes = (${DRAFTS})({ id: () => crypto.randomUUID() });
 const session = (${SESSION})({ request: (method, path, body, signal) => api(method, path, body, signal), id: () => crypto.randomUUID(), after: (ms, run) => { const timer = setTimeout(run, ms); return () => clearTimeout(timer); }, changed: (scope) => { if (scope === "queue") render(); else if (scope === "list") patchList(); else updateMessageStatus(); }, followed: {
+  askAgain: true,
   stream: (path, onView, poll) => follow(path, token, onView, poll), left: leaveView, shown: takeView,
   // A conversation this agent cannot show: say so and offer the default. Never show another one.
   missing() {
