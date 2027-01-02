@@ -512,19 +512,20 @@ async function unsentChat(test: TestContext) {
     const refused = await call(`/conversations/${id}`, { action: "archive", revision: at });
     return [refused.status, refused.headers.get("x-console-refusal"), await refused.json()];
   };
-  return { id, read, revision, archive };
+  const refusedAndKept = async () => {
+    const shown = await revision();
+    expect(await archive(shown)).toEqual([409, "not_archivable", { error: UNSENT }]);
+    expect(await revision()).toBe(shown);
+    expect((await read<ConsoleView>(`?c=${id}`)).selected).toMatchObject({ id, archivable: true });
+    expect((await read<ListPage>("/conversations?section=done")).rows).toEqual([]);
+  };
+  return { refusedAndKept };
 }
 
 it("console conversations (gh#376): an archive of a chat whose first message is not sent answers 409 with a reason, and the chat stays", async (test) => {
-  const k = await unsentChat(test);
-  const shown = await k.revision();
-  expect(await k.archive(shown)).toEqual([409, "not_archivable", { error: UNSENT }]);
-  expect(await k.revision()).toBe(shown);
-  expect((await k.read<ConsoleView>(`?c=${k.id}`)).selected).toMatchObject({ id: k.id, archivable: true });
-  expect((await k.read<ListPage>("/conversations?section=done")).rows).toEqual([]);
+  await (await unsentChat(test)).refusedAndKept();
 });
 
 it("console refusals (AGENTS.md, The console API selects a conversation; Every console refusal has a name): an archive of a chat with an unsent first message is named not_archivable", async (test) => {
-  const k = await unsentChat(test);
-  expect(await k.archive(await k.revision())).toEqual([409, "not_archivable", { error: UNSENT }]);
+  await (await unsentChat(test)).refusedAndKept();
 });

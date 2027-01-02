@@ -115,14 +115,18 @@ describe.skipIf(!browserPath)("console conversations in Chromium", () => {
       await toArchive();
     };
     const archive = () => page.evaluate(`document.querySelector("[data-focus=archive]").click()`);
+    const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
     const tapAndHold = async () => {
-      await page.evaluate(`(() => { const real = window.fetch; window.fetch = (path, options) => { const reply = real(path, options); if (options?.method !== "POST") return reply; window.fetch = real; return new Promise((done) => { window.release = done; }).then(() => reply).then((response) => { window.delivered = response.status; return response; }); }; })()`);
+      const body = JSON.stringify({ action: "archive", revision: (await alpha.agent.conversations.overview()).revision });
+      const want = JSON.stringify(["POST", `/api/agents/alpha/conversations/${id}`, headers, body]);
+      await page.evaluate(`(() => { const real = window.fetch; window.unlisted = []; window.fetch = (path, options) => { const reply = real(path, options); if ((options?.method ?? "GET") === "GET") return reply; const sent = JSON.stringify([options.method, String(path), options.headers, options.body]); if (sent !== ${JSON.stringify(want)} || window.release) { window.unlisted.push(sent); return reply; } return new Promise((done) => { window.release = done; }).then(() => reply).then((response) => { window.delivered = [response.status, response.headers.get("x-console-refusal")]; return response; }); }; })()`);
       await archive();
       await page.until("window.release");
     };
     const deliver = async () => {
       await page.evaluate("window.release()");
-      await page.until("window.delivered === 409 && changing.size === 0");
+      await page.until("window.delivered && changing.size === 0");
+      expect(await page.evaluate("[window.delivered, window.unlisted]")).toEqual([[409, "not_archivable"], []]);
     };
 
     for (const [width, height] of [[390, 844], [1440, 900]] as const) {
@@ -173,7 +177,7 @@ describe.skipIf(!browserPath)("console conversations in Chromium", () => {
     expect.soft(await page.evaluate(shown), "a second tap on the tapped chat").toEqual(["error refused"]);
 
     const sendWithTheRosterOffline = async () => {
-      await page.evaluate(`(() => { const real = window.realFetch ??= window.fetch; window.fetch = (path, options) => String(path) === "/api/agents" ? Promise.reject(new Error("roster offline")) : real(path, options); })()`);
+      await page.evaluate(`(() => { const real = window.realFetch ??= window.fetch; window.fetch = (path, options) => JSON.stringify([options?.method, String(path), options?.headers, options?.body]) === ${JSON.stringify(JSON.stringify(["GET", "/api/agents", { authorization: `Bearer ${token}` }, undefined]))} ? Promise.reject(new Error("roster offline")) : real(path, options); })()`);
       await page.evaluate(`document.querySelector("form.composer textarea").focus()`);
       await page.protocol("Input.insertText", { text: "Hello" });
       await page.evaluate(`navTest.click("Send")`);
@@ -188,6 +192,25 @@ describe.skipIf(!browserPath)("console conversations in Chromium", () => {
     await agentTo("beta", id, "Beta chat");
     await sendWithTheRosterOffline();
     expect.soft(await state(), "a later redraw on the other agent").toEqual([false, false]);
+
+    await show(390, 844);
+    await archive();
+    await page.until(`document.querySelector(".convhead .refused")`);
+    await row(other, "Other chat");
+    await row(id, "Alpha chat");
+    alpha.faux.setResponses(Array.from({ length: 8 }, () => fauxAssistantMessage("Alpha received.")));
+    await alpha.agent.operator.setPaused(false);
+    await alpha.agent.waitForIdle();
+    await page.until(`document.body.textContent.includes("Alpha received.")`);
+    await sendWithTheRosterOffline();
+    await toArchive();
+    await page.screenshot("dismissed-refusal-390");
+    expect.soft(await state(), "a dismissed refusal does not come back with a later error").toEqual([false, false]);
+
+    const archived = ["POST", `/api/agents/alpha/conversations/${id}`];
+    const messaged = (name: string) => ["POST", `/api/agents/${name}/messages`];
+    expect((page.writes as { method: string; url: string }[]).map(({ method, url }) => [method, new URL(url).pathname]))
+      .toEqual([...Array.from({ length: 7 }, () => archived), messaged("alpha"), messaged("alpha"), messaged("beta"), archived, messaged("alpha")]);
 
     for (const agent of [alpha.agent, beta.agent]) expect((await agent.conversations.find(id))?.state).not.toBe("done");
   }, 180_000);

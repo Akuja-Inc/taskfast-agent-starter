@@ -563,7 +563,7 @@ function navigate(next, traversed = false) {
     ui.conversation = next.conversation;
   }
   ui.tab = next.tab; ui.capability = next.capability; ui.invalidDestination = next.invalid;
-  ui.open = new Set(next.open); ui.raw = new Set(next.raw); ui.error = "";
+  ui.open = new Set(next.open); ui.raw = new Set(next.raw); ui.error = ""; ui.refused = null;
   toEnd = false; revealLinkedPanels = true;
   if (!traversed) writeDestination();
   syncSelection(); render(true); void refresh();
