@@ -252,3 +252,26 @@ test("gh#362 TUI: with one agent, > clears the search box and the search on the 
     expect(d.unexpected).toEqual([]);
   } finally { d.stop(); }
 }, 30000);
+
+test("gh#362 TUI: a roster that comes back after a bad reply shows the whole list under the empty search box", async () => {
+  let bad = false;
+  const d = await draw({
+    "/api/agents": () => bad ? Response.json({}) : roster("shop"),
+    "/api/agents/shop?c=1": () => Response.json(views.shop),
+    "/api/agents/shop/stream?c=1": down503,
+    [SHOP + "active"]: () => page(14),
+    [SHOP + "needs&q=zz"]: () => page(5),
+    [SHOP + "active&q=zz"]: () => page(5),
+  });
+  const lists = () => d.asked.filter((path) => path.startsWith(SHOP));
+  try {
+    await d.until((frame) => frame.includes("DONE EARLIER · 14"));
+    await d.search(() => lists().length === 3);
+    bad = true;
+    await d.until((frame) => frame.includes("Invalid agent roster"));
+    bad = false;
+    await d.until((frame) => frame.includes("DONE EARLIER · 14"));
+    expect(lists().slice(3)).toEqual([SHOP + "active"]);
+    expect(d.unexpected).toEqual([]);
+  } finally { d.stop(); }
+}, 30000);
