@@ -84,6 +84,7 @@ const ok = (data) => ({ outcome: "ok", data });
 const shared = [
   [["me"], ok({ profile: { id: "33333333-3333-4333-8333-333333333333" } })],
   [["wallet", "balance"], ok({ balance: { chain: "tempo", currency: "USDC", available_balance: "0x2faf080" } })],
+  [["task", "get", "--", OTHER], ok({ task: { id: OTHER, title: "Write 5 product descriptions", status: "open", budget_max: "20.00" } })],
 ];
 const replies = {
   shop: [
@@ -95,7 +96,6 @@ const replies = {
     [["cast", "rpc", "--", "eth_chainId"], ok({ method: "eth_chainId", result: "0xa5bf" })],
     [["cast", "call", "--", TOKEN, BALANCE_OF, POSTER], ok({ to: TOKEN, sig: BALANCE_OF, raw: "0x" + DEPOSIT.toString(16).padStart(64, "0"), decoded: [String(DEPOSIT)] })],
     [["task", "get", "--", TASK], ok({ task: { id: TASK, title: "Edit 12 product photos", status: "in_progress", budget_max: "18.00", worker_agent_id: "33333333-3333-4333-8333-333333333333" } })],
-    [["task", "get", "--", OTHER], ok({ task: { id: OTHER, title: "Write 5 product descriptions", status: "open", budget_max: "20.00" } })],
     [["task", "claim", "--", TASK], ok({ task: { id: TASK, status: "in_progress" } })],
     [["message", "send", "--content=Can you start today?", "--", OTHER], { outcome: "failed", error: "message refused: you are not a party to this task" }],
     [["bid", "accept", "--", BID], { outcome: "uncertain", error: "timed out waiting for the server" }],
