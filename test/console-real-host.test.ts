@@ -245,6 +245,34 @@ describe("AGENTS.md whole-request fake: capability managers and roster on the re
     await host.close();
   }, 15_000);
 
+  it("hands an accepted startup request to the test, and close fails on a stale one the real host refused", async () => {
+    const calls: unknown[] = [], row = roster({ id: "alpha", state: "starting", phase: "opening", generation: 3 }).agents;
+    const host = await realConsoleWith({ roster: () => row, startup: (request) => { calls.push(request); return true; } });
+    cleanup.push(host.close);
+    const url = "/api/agents/alpha/startup/cancel";
+    const cancel = async (generation: number) => (await fetch(host.url + url, { method: "POST", headers: auth, body: JSON.stringify({ generation }) })).status;
+    expect([await cancel(3), await cancel(2)]).toEqual([202, 409]);
+    expect(calls).toEqual([{ id: "alpha", generation: 3, action: "cancel" }]);
+    await expect(host.close()).rejects.toMatchObject({ actual: [{ method: "POST", url, status: 202 }, { method: "POST", url, status: 409 }] });
+  }, 15_000);
+
+  it("passes coalesceMs to the real stream, which holds a change for that long", async () => {
+    let announce = () => {}, paused = false;
+    const agent = stubAgent({ changes: (listener) => { announce = listener; return () => {}; } });
+    const host = await realConsoleWith({ coalesceMs: 60_000 }, { id: "alpha", spec, agent: { ...agent, operator: { ...agent.operator, state: async () => ({ ...await stubAgent().operator.state(), paused }) } } });
+    cleanup.push(host.close);
+    const reader = (await fetch(host.url + "/api/agents/alpha/stream", { headers: auth })).body!.pipeThrough(new TextDecoderStream()).getReader();
+    let text = "";
+    const reading = (async () => { for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) text += chunk.value; })();
+    await expect.poll(() => text.match(/event: view/g)?.length).toBe(1);
+    paused = true;
+    announce();
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(text.match(/event: view/g)).toHaveLength(1);
+    await host.close();
+    await reading;
+  }, 15_000);
+
   it("refuses capabilities when the test gives no manager", async () => {
     const host = await realConsole({ id: "alpha", spec, agent: stubAgent() });
     cleanup.push(host.close);
