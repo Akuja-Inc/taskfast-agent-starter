@@ -1135,6 +1135,15 @@ it("gh#362: a second form that pressed Start with another title keeps it, becaus
   }
 });
 
+it("gh#362: a failed start writes nothing on a second form that sent other words", async () => {
+  const h = draftHost(); await h.ready(); const f = newChatForm(h);
+  f.click("New conversation"); f.type("Once"); f.submit();
+  f.click("Cancel"); f.click("New conversation"); f.type("Other"); f.submit();
+  h.posts[0].finish(offline()); await h.ready();
+  expect(newChatState(h)).toMatchObject({ values: ["", "Other"], failed: false });
+  expect(h.unexpected).toEqual([]);
+});
+
 it("gh#362: a start that fails after its words were cancelled and typed again says so on the second form that sent them", async () => {
   const h = draftHost(); await h.ready(); const f = newChatForm(h);
   f.click("New conversation"); f.type("Once"); f.submit();

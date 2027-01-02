@@ -1142,18 +1142,20 @@ function modelPanel() {
         : el("span", { class: "slot free" }, el("b", { text: "Free" })))),
       el("div", { class: "small num", text: c.counts.waiting + " waiting · operator chats go first" })));
 }
+const written = ({ open, pending, error, sent, ...fields }) => JSON.stringify(fields);
 async function createChat() {
   const chat = newChat(), agent = ui.agent;
   if (!chat || chat.pending || !ready()) return;
   const text = chat.text.trim(), title = chat.title.trim();
   if (!text) { chat.error = "Write the first message."; render(true); return; }
-  chat.pending = true; chat.error = ""; chat.sent = text;
+  const start = written(chat);
+  chat.pending = true; chat.error = ""; chat.sent = start;
   const made = await session.start(agent, text, title);
   chat.pending = false;
-  const held = drafts.get(newChatKey(agent))?.[0], same = held?.sent === text && held.text.trim() === text;
+  const held = drafts.get(newChatKey(agent))?.[0], same = held && held.sent === written(held) && held.text.trim() === text;
   if (made.status === "sent") {
-    // Words changed since the send stay for the next start.
-    if (same) drafts.delete(newChatKey(agent));
+    // A form changed since its Start stays for the next one.
+    if (same && held.sent === start) drafts.delete(newChatKey(agent));
     if (ui.agent === agent) openConversation(made.value);
   } else if (made.status === "failed") {
     const form = same ? held : chat;
