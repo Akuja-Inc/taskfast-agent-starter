@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { expect, it, vi, type TestContext } from "vitest";
@@ -10,7 +12,7 @@ import { Events } from "./events.js";
 import { FROZEN, Operator } from "./operator.js";
 import { Policy, Route } from "./policy.js";
 import { openAgentStorage } from "./storage.js";
-import { EVENT_RETRY } from "./events.js";
+import { EVENT_RETRY, type EventWork } from "./events.js";
 import type { Limits } from "./types.js";
 
 // The conversation list, creation, needs and answers, against real SQLite and Pi stores.
@@ -839,7 +841,7 @@ it(`${NOTE}: answering a refusal keeps the key it holds, and checking that row t
 const sentAt = "2026-06-09T12:00:01.000Z";
 const saidTo = async (agent: MarketplaceAgent, id: number) => userText(await agent.transcript(50, id as never));
 const idleReplies = () => Array.from({ length: 6 }, () => fauxAssistantMessage("Nothing to do."));
-async function pollingUnansweredBid(test: TestContext) {
+async function pollingUnansweredBid(test: TestContext, task: { status: string; worker_agent_id: string | null } = { status: "open", worker_agent_id: null }) {
   const clock = { at: seenAt };
   const gets: string[][] = [];
   let respond = () => {};
@@ -847,7 +849,7 @@ async function pollingUnansweredBid(test: TestContext) {
   const k = await kit(test, { now: () => new Date(clock.at), replies: [bidReply, [read, async () => {
     gets.push(read);
     await held;
-    return { outcome: "ok", data: { task: { status: "open", worker_agent_id: null } } };
+    return { outcome: "ok", data: { task } };
   }]] });
   k.faux.setResponses([fauxAssistantMessage([fauxToolCall("bid_create", { task_id: TASK, price: "40.00" })], { stopReason: "toolUse" }), fauxAssistantMessage("Bid sent."), fauxAssistantMessage("Seen.")]);
   await k.agent.conversations.create({ requestId: "bid", text: "Bid on it." });
@@ -919,4 +921,347 @@ it("conversations (gh#323): an answer to a question is refused when the chat is 
   expect((await agent.operator.state()).messages).toEqual([]);
   expect(await saidTo(agent, id)).not.toContain("The first one.");
   expect(calls).toEqual([["me"]]);
+}, 30_000);
+
+const indexOf = (agent: MarketplaceAgent) => agent.conversation.commit(async (tx) => JSON.parse(JSON.stringify(await tx.doc(Conversations))) as { open: Record<string, ConversationRow>; revision: number }, context);
+const editRow = (agent: MarketplaceAgent, id: number, change: (row: ConversationRow) => void) => agent.conversation.commit(async (tx) => { change((await tx.doc(Conversations)).open[String(id)]!); }, context);
+const doneIn = (agent: MarketplaceAgent, month: string) => agent.conversation.commit(async (tx) => JSON.parse(JSON.stringify((await tx.doc(Done, month, "")).items)) as unknown[], context);
+const abandonedEvent = (conversation: number): EventWork => ({ kind: "abandoned", attempt: EVENT_RETRY.retries, submission: 1 as never, event: { event_id: "x", event: "match_blocked" }, conversation: conversation as never });
+
+it("conversations (gh#361): an archived chat keeps its exact row with no reason, and a later buffered message does not hold it and is still sent", async (test) => {
+  const now = "2026-06-10T09:00:00.000Z";
+  const { agent, faux } = await kit(test, { now: () => new Date(now) });
+  faux.setResponses([fauxAssistantMessage("Hi.")]);
+  const { id } = await agent.conversations.create({ requestId: "sent", text: "Hello." });
+  await agent.waitForIdle();
+  await agent.operator.setPaused(true);
+  await agent.operator.message({ requestId: "second", text: "Second words.", conversation: id });
+  const before = await indexOf(agent);
+  expect(await agent.conversations.archive(id, { revision: before.revision - 1 })).toBe("changed");
+  expect(await agent.conversations.archive(id, { revision: before.revision })).toBe("done");
+  expect((await indexOf(agent)).revision).toBe(before.revision + 1);
+  expect(await doneIn(agent, "2026-06")).toEqual([{ id, kind: "operator", title: "Hello.", createdAt: now, doneAt: now }]);
+  faux.setResponses([fauxAssistantMessage("Second seen.")]);
+  await agent.operator.setPaused(false);
+  await agent.waitForIdle();
+  expect(await saidTo(agent, id)).toContain("Second words.");
+}, 30_000);
+
+it("conversations (gh#361): a finished event conversation leaves with no reason, and each of its blockers holds it", async (test) => {
+  const now = "2026-06-10T09:00:00.000Z";
+  const { agent, faux } = await kit(test, { now: () => new Date(now) });
+  faux.setResponses(Array.from({ length: 4 }, () => fauxAssistantMessage("Hi.")));
+  const ids: number[] = [];
+  for (const name of ["free", "first", "needs", "event"]) {
+    ids.push((await agent.conversations.create({ requestId: name, text: name })).id as number);
+    await agent.waitForIdle();
+  }
+  const [free, first, needs, event] = ids as [number, number, number, number];
+  let end!: () => void;
+  const running = new Promise<void>((resolve) => { end = resolve; });
+  faux.setResponses([async () => { await running; return fauxAssistantMessage("Done."); }]);
+  const live = (await agent.conversations.create({ requestId: "live", text: "live" })).id as number;
+  await vi.waitFor(async () => expect((await rowOf(agent, live))?.state).toBe("running"));
+  await agent.operator.setPaused(true);
+  await agent.conversation.commit(async (tx) => {
+    const index = await tx.doc(Conversations);
+    for (const id of [first, needs, event, live]) index.open[String(id)]!.kind = "event";
+    index.open[String(first)]!.first = { requestId: "f", text: "Held." };
+    index.open[String(needs)]!.needs = { kind: "refused", text: "Held.", at: now };
+    (await tx.doc(Events)).events["event:x"] = abandonedEvent(event);
+  }, context);
+  await agent.recover();
+  const { revision } = await indexOf(agent);
+  await editRow(agent, free, (row) => { row.kind = "event"; });
+  await agent.recover();
+  const open = Object.keys((await indexOf(agent)).open).map(Number);
+  expect(open.filter((id) => [...ids, live].includes(id))).toEqual([first, needs, event, live]);
+  expect((await indexOf(agent)).revision).toBe(revision + 1);
+  expect(await doneIn(agent, "2026-06")).toEqual([{ id: free, kind: "event", title: "free", createdAt: now, doneAt: now }]);
+  end();
+  await agent.waitForIdle();
+}, 30_000);
+
+it("conversations (gh#361): the day reset keeps its exact row and reason, and an abandoned event does not hold it", async (test) => {
+  const createdAt = "2026-06-10T09:00:00.000Z";
+  let now = createdAt;
+  const { agent, faux } = await kit(test, { now: () => new Date(now) });
+  const checkin = async () => { faux.setResponses([fauxAssistantMessage("Checked.")]); await agent.ping(); await agent.waitForIdle(); };
+  await checkin();
+  const old = (await agent.conversations.list()).find((row) => row.kind === "background")!;
+  await agent.conversation.commit(async (tx) => { (await tx.doc(Events)).events["event:x"] = abandonedEvent(old.id); }, context);
+  now = "2026-06-11T00:00:05.000Z";
+  await checkin();
+  expect(await rowOf(agent, old.id)).toBeUndefined();
+  expect(await doneIn(agent, "2026-06")).toEqual([{ id: old.id, kind: "background", title: "Background", createdAt, doneAt: now, reason: "reset at 00:00 UTC" }]);
+}, 30_000);
+
+it("conversations (gh#361): each waiting input alone holds the day reset, and a free Background conversation is reset", async (test) => {
+  const cases: [string, boolean, (row: ConversationRow, operator: ReturnType<typeof Operator.definition.initial>, id: number) => void][] = [
+    ["free", true, () => {}],
+    ["opening input", false, (row) => { row.first = { requestId: "held", text: "Held." }; }],
+    ["waiting run", false, (row) => { row.pendingRun = { class: "background", since: closedAt }; }],
+    ["promoted message", false, (_row, operator, id) => { operator.pendingSteers = { s: { submission: 1 as never, text: "Held.", conversation: id as never } }; }],
+  ];
+  for (const [name, resets, hold] of cases) {
+    const { agent, id, done, respond } = await pollingUnansweredBid(test);
+    const chat = (await agent.conversations.list()).find((row) => row.title === "Bid on it.")!.id as number;
+    expect(chat).not.toBe(id);
+    await editRow(agent, chat, (row) => { row.kind = "background"; });
+    const commit = agent.conversation.commit.bind(agent.conversation);
+    let commits = 0;
+    const spy = vi.spyOn(agent.conversation, "commit").mockImplementation((async (work: never, ctx: never) => {
+      if (++commits === 2) await commit(async (tx) => { hold((await tx.doc(Conversations)).open[String(chat)]!, await tx.doc(Operator), chat); }, context);
+      return commit(work, ctx);
+    }) as never);
+    try {
+      respond();
+      await done;
+    } finally {
+      spy.mockRestore();
+    }
+    expect(commits, name).toBeGreaterThanOrEqual(2);
+    await agent.conversation.commit(async (tx) => { delete (await tx.doc(Operator)).pendingSteers; }, context);
+    await agent.waitForIdle();
+    expect((await rowOf(agent, chat)) === undefined, name).toBe(resets);
+  }
+}, 60_000);
+
+it("conversations (gh#322): a note and a waiting run that do not move the bid's activity do not hold the 7-day close", async (test) => {
+  const { agent, id, done, respond } = await pollingUnansweredBid(test);
+  await editRow(agent, id, (row) => { row.needs = { kind: "refused", text: "Held.", at: closedAt }; row.pendingRun = { class: "job", since: closedAt }; });
+  respond();
+  await done;
+  await agent.waitForIdle();
+  expect(await agent.conversations.find(id as never)).toMatchObject({ state: "done", done: { reason: "no reply" } });
+}, 30_000);
+
+it("conversations (gh#376): an archive is refused while the first message is not sent, and the message reaches the model once after the resume", async (test) => {
+  const { agent, faux } = await kit(test);
+  await agent.operator.setPaused(true);
+  const { id } = await agent.conversations.create({ requestId: "unsent", text: "Look at today's bids." });
+  const before = await indexOf(agent);
+  expect(await agent.conversations.archive(id, { revision: before.revision })).toBe("unsent");
+  expect(await indexOf(agent)).toEqual(before);
+  faux.setResponses([fauxAssistantMessage("Looked.")]);
+  await agent.operator.setPaused(false);
+  await idle(agent, id);
+  expect((await saidTo(agent, id)).split("Look at today's bids.")).toHaveLength(2);
+  expect(await agent.conversations.archive(id)).toBe("done");
+}, 30_000);
+
+it("conversations (gh#376): a chat the run cap holds is refused an archive until its first message is sent", async (test) => {
+  const { agent, faux } = await kit(test);
+  let free!: () => void;
+  const gate = new Promise<void>((resolve) => { free = resolve; });
+  const slow = async () => { await gate; return fauxAssistantMessage("Slow."); };
+  faux.setResponses([slow, slow, slow, fauxAssistantMessage("Looked.")]);
+  for (const n of [1, 2, 3]) await agent.conversations.create({ requestId: `slot-${n}`, text: `Slot ${n}.` });
+  const { id } = await agent.conversations.create({ requestId: "held", text: "Held words." });
+  expect(await rowOf(agent, id)).toMatchObject({ state: "waiting", first: { text: "Held words." } });
+  expect(await agent.conversations.archive(id)).toBe("unsent");
+  free();
+  await vi.waitFor(async () => expect(await saidTo(agent, id)).toContain("Held words."), { timeout: 10_000 });
+  await agent.waitForIdle();
+  expect(await agent.conversations.archive(id)).toBe("done");
+}, 30_000);
+
+it("conversations (gh#376): the archive reads the first message inside its own commit", async (test) => {
+  const { agent, faux } = await kit(test);
+  faux.setResponses([fauxAssistantMessage("Hi.")]);
+  const { id } = await agent.conversations.create({ requestId: "raced", text: "Hello." });
+  await agent.waitForIdle();
+  await agent.operator.setPaused(true);
+  const write = holdNextWrite(agent);
+  const archived = agent.conversations.archive(id);
+  try {
+    await write.reached();
+    await editRow(agent, id, (row) => { row.first = { requestId: "late", text: "Late words." }; });
+  } finally {
+    write.release();
+  }
+  expect(await archived).toBe("unsent");
+  expect((await rowOf(agent, id))?.first?.text).toBe("Late words.");
+}, 30_000);
+
+it("conversations (gh#376): extra fields in the archive options change no check", async (test) => {
+  const { agent } = await kit(test);
+  await agent.operator.setPaused(true);
+  const { id } = await agent.conversations.create({ requestId: "unsent", text: "Keep these words." });
+  const root = (await agent.conversations.list()).find((row) => row.title === "Earlier conversation")!.id;
+  const before = await indexOf(agent);
+  const options = { revision: before.revision, why: "cleanup" };
+  expect(await agent.conversations.archive(root, options)).toBe("not_archivable");
+  expect(await agent.conversations.archive(id, options)).toBe("unsent");
+  expect(await indexOf(agent)).toEqual(before);
+}, 30_000);
+
+it("conversations (AGENTS.md, A question it asked holds the reset): a note that clears or appears after the reset's first read keeps the Background chat", async (test) => {
+  for (const noted of [true, false]) {
+    let now = "2026-06-10T09:00:00.000Z";
+    const { agent, faux } = await kit(test, { now: () => new Date(now) });
+    faux.setResponses([fauxAssistantMessage("Checked."), fauxAssistantMessage("Seen.")]);
+    await agent.ping();
+    await agent.waitForIdle();
+    const old = (await agent.conversations.list()).find((row) => row.kind === "background")!.id as number;
+    const note: ConversationRow["needs"] = { kind: "refused", text: "Held.", at: now };
+    if (noted) await editRow(agent, old, (row) => { row.needs = note; });
+    const { revision } = await indexOf(agent);
+    now = "2026-06-11T00:00:05.000Z";
+    const commit = agent.conversation.commit.bind(agent.conversation);
+    const between: string[] = [];
+    let commits = 0;
+    const spy = vi.spyOn(agent.conversation, "commit").mockImplementation((async (work: never, ctx: never) => {
+      if (++commits === 2) {
+        if (noted) between.push(await agent.conversations.clear(old as never, { revision }));
+        else { await editRow(agent, old, (row) => { row.needs = note; }); between.push("written"); }
+      }
+      return commit(work, ctx);
+    }) as never);
+    try {
+      await agent.deliver({ event_id: "taskless", event: "match_blocked" });
+      await agent.recover();
+      await agent.waitForIdle();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(between).toEqual([noted ? "done" : "written"]);
+    expect((await agent.operator.events())["event:taskless"], `noted=${noted}`).toMatchObject({ conversation: old });
+    expect((await agent.conversations.list()).filter((row) => row.kind === "background").map((row) => row.id)).toEqual([old]);
+  }
+}, 60_000);
+
+it("conversations (AGENTS.md, A question it asked holds the reset): a first read that shows a note or a waiting input ends the reset there", async () => {
+  const row: ConversationRow = { kind: "background", title: "Background", createdAt: seenAt, activityAt: seenAt };
+  const held: Partial<ConversationRow>[] = [{ needs: { kind: "refused", text: "Held.", at: seenAt } }, { first: { requestId: "f", text: "Held." } }, { pendingRun: { class: "background", since: seenAt } }];
+  for (const blocker of held) {
+    const commits: string[] = [];
+    const conversations = openConversations({
+      harness: {
+        snapshot: async (def: unknown) => def === Conversations ? { initialized: true, revision: 1, open: { 7: { ...row, ...blocker } } } : undefined,
+        inspect: async () => ({ tasks: [], submissions: [] }),
+        createConversation: async () => ({ id: 8 }),
+      } as never,
+      root: { id: 0 as never, commit: async () => { commits.push("commit"); return "done"; } } as never,
+      context, model: { provider: "faux", modelId: "test" }, now: () => new Date(closedAt),
+      maySchedule: async () => true, fresh: async () => {}, queue: { admit: async () => ({}) } as never,
+      cap: { start: async () => ({ started: true }), waiting: async () => [], limit: 3 } as never,
+      work: async () => ({ actions: {}, spend: {}, events: {} }), kick: () => {}, readTask: async () => ({ outcome: "ok" }), agentId: async () => undefined,
+    });
+    expect(await conversations.route({ event_id: "x", event: "match_blocked" }), Object.keys(blocker)[0]).toBe(7);
+    expect(commits).toEqual([]);
+  }
+});
+
+it("conversations (gh#361): a finished event conversation with only a waiting run stays open", async (test) => {
+  const { agent, faux } = await kit(test);
+  faux.setResponses([fauxAssistantMessage("Hi.")]);
+  const id = (await agent.conversations.create({ requestId: "waits", text: "Hello." })).id as number;
+  await agent.waitForIdle();
+  await agent.operator.setPaused(true);
+  await agent.operator.message({ requestId: "next", text: "Next words.", conversation: id as never });
+  await editRow(agent, id, (row) => { row.kind = "event"; });
+  await agent.recover();
+  const row = await rowOf(agent, id);
+  expect(row).toMatchObject({ kind: "event", state: "waiting", pendingRun: { class: "operator" } });
+  expect([row?.first, row?.needs]).toEqual([undefined, undefined]);
+}, 30_000);
+
+const juneEnd = "2026-06-30T23:59:59.999Z";
+const julyStart = "2026-07-01T00:00:00.000Z";
+function onDocRead(agent: MarketplaceAgent, read: (doc: unknown) => void) {
+  const commit = agent.conversation.commit.bind(agent.conversation);
+  return vi.spyOn(agent.conversation, "commit").mockImplementation(((work: (tx: object) => unknown, ctx: never) => commit(((tx: object) => work(new Proxy(tx, {
+    get(target, key) {
+      const value: unknown = Reflect.get(target, key);
+      if (typeof value !== "function") return value;
+      if (key !== "doc") return value.bind(target);
+      return async (...args: unknown[]) => {
+        const found: unknown = await value.apply(target, args);
+        read(args[0]);
+        return found;
+      };
+    },
+  }))) as never, ctx)) as never);
+}
+const TIMES = "conversations (gh#361): the time is read where it was before the move";
+
+it(`${TIMES}: an archive over a UTC month end lands in the month after its checks`, async (test) => {
+  let now = juneEnd;
+  const { agent, faux } = await kit(test, { now: () => new Date(now) });
+  faux.setResponses([fauxAssistantMessage("Hi.")]);
+  const { id } = await agent.conversations.create({ requestId: "sent", text: "Hello." });
+  await agent.waitForIdle();
+  const spy = onDocRead(agent, (doc) => { if (doc === Conversations) now = julyStart; });
+  try { expect(await agent.conversations.archive(id)).toBe("done"); } finally { spy.mockRestore(); }
+  expect(await doneIn(agent, "2026-07")).toEqual([{ id, kind: "operator", title: "Hello.", createdAt: juneEnd, doneAt: julyStart }]);
+  expect(await doneIn(agent, "2026-06")).toEqual([]);
+}, 30_000);
+
+it(`${TIMES}: a day reset over a UTC month end lands in the month after its checks`, async (test) => {
+  let now = "2026-06-29T09:00:00.000Z";
+  const { agent, faux } = await kit(test, { now: () => new Date(now) });
+  const checkin = async () => { faux.setResponses([fauxAssistantMessage("Checked.")]); await agent.ping(); await agent.waitForIdle(); };
+  await checkin();
+  const old = (await agent.conversations.list()).find((row) => row.kind === "background")!.id;
+  now = juneEnd;
+  const spy = onDocRead(agent, (doc) => { if (doc === Events) now = julyStart; });
+  try { await checkin(); } finally { spy.mockRestore(); }
+  expect(await doneIn(agent, "2026-07")).toEqual([expect.objectContaining({ id: old, doneAt: julyStart, reason: "reset at 00:00 UTC" })]);
+  expect(await doneIn(agent, "2026-06")).toEqual([]);
+}, 30_000);
+
+it(`${TIMES}: finished event conversations share one time, read after the list`, async (test) => {
+  let now = juneEnd;
+  const { agent, faux } = await kit(test, { now: () => new Date(now) });
+  faux.setResponses([fauxAssistantMessage("Hi."), fauxAssistantMessage("Hi.")]);
+  const ids: number[] = [];
+  for (const name of ["one", "two"]) {
+    ids.push((await agent.conversations.create({ requestId: name, text: name })).id as number);
+    await agent.waitForIdle();
+  }
+  await agent.conversation.commit(async (tx) => { for (const id of ids) (await tx.doc(Conversations)).open[String(id)]!.kind = "event"; }, context);
+  const spy = onDocRead(agent, (doc) => {
+    if (doc === Conversations && now === juneEnd) now = julyStart;
+    else if (doc === Done) now = new Date(Date.parse(now) + 1000).toISOString();
+  });
+  try { await agent.recover(); } finally { spy.mockRestore(); }
+  expect(await doneIn(agent, "2026-07")).toEqual(ids.map((id) => expect.objectContaining({ id, doneAt: julyStart })));
+  expect(await doneIn(agent, "2026-06")).toEqual([]);
+}, 30_000);
+
+it(`${TIMES}: the 7-day close reads it after the list and before the task route`, async (test) => {
+  for (const [guard, month, doneAt] of [[Conversations, "2026-07", julyStart], [Route, "2026-06", juneEnd]] as const) {
+    const { agent, id, clock, done, respond } = await pollingUnansweredBid(test);
+    clock.at = juneEnd;
+    const spy = onDocRead(agent, (doc) => { if (doc === guard) clock.at = julyStart; });
+    try {
+      respond();
+      await done;
+    } finally {
+      spy.mockRestore();
+    }
+    await agent.waitForIdle();
+    expect(await doneIn(agent, month)).toEqual([expect.objectContaining({ id, doneAt, reason: "no reply" })]);
+  }
+}, 60_000);
+
+it(`${TIMES}: a bid found assigned is stamped with the time after the list`, async (test) => {
+  const { agent, id, clock, done, respond } = await pollingUnansweredBid(test, { status: "assigned", worker_agent_id: agentId });
+  clock.at = juneEnd;
+  const spy = onDocRead(agent, (doc) => { if (doc === Conversations) clock.at = julyStart; });
+  try {
+    respond();
+    await done;
+  } finally {
+    spy.mockRestore();
+  }
+  await agent.waitForIdle();
+  expect(await rowOf(agent, id)).toMatchObject({ jobState: "assigned", jobStateAt: julyStart, activityAt: julyStart });
+}, 30_000);
+
+it("conversations (README.md, TaskFast pins this repository): DAY_RESET and NO_REPLY still import from taskfast-agent-starter/conversations", () => {
+  const program = 'import { DAY_RESET, NO_REPLY } from "taskfast-agent-starter/conversations"; console.log(JSON.stringify([DAY_RESET, NO_REPLY]));';
+  const printed = execFileSync(process.execPath, ["--input-type=module", "--eval", program], { cwd: resolve(import.meta.dirname, "../.."), env: { ...process.env, NODE_PATH: "", NODE_OPTIONS: "" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  expect(JSON.parse(printed)).toEqual(["reset at 00:00 UTC", "no reply"]);
 }, 30_000);

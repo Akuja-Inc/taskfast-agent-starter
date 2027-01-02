@@ -1,11 +1,12 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, type TestContext } from "vitest";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { ROOT_CONVERSATION_ID, type ConversationId, type Tx } from "@earendil-works/pi-durable";
+import { isDeepStrictEqual } from "node:util";
 import { startConsole, view as consoleView, type ConsoleView } from "../src/console.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "../src/core/agent.js";
 import type { CliResult } from "../src/core/cli.js";
@@ -13,6 +14,7 @@ import { Conversations, Done, type ConversationRow, type DoneRow, type Index } f
 import type { ListPage } from "../src/core/conversations.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import { openAgentStorage } from "../src/core/storage.js";
+import { openAgentKit } from "./agent-kit.js";
 import { stubAgent, stubConversations } from "./agent-stub.js";
 import { example } from "./example.js";
 
@@ -44,8 +46,8 @@ async function kit(o: { dir?: string; clock?: { at: number }; respond?: (args: s
     runtime: { env: "staging", configPath: join(dir, "config.json") },
     ...(o.clock ? { now: () => new Date(o.clock!.at) } : {}),
     command: async (_runtime, args): Promise<CliResult> => {
-      if (args[0] === "me") return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
-      if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
+      if (isDeepStrictEqual(args, ["me"])) return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
+      if (isDeepStrictEqual(args, ["platform", "config"])) return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
       const scripted = o.respond?.(args);
       if (scripted) return scripted;
       unexpected.push(args);
@@ -83,6 +85,11 @@ const edit = (agent: MarketplaceAgent, change: (index: Index, tx: Tx) => Promise
   agent.conversation.commit(async (tx) => { const index = await tx.doc(Conversations); await change(index, tx); index.revision++; }, context);
 const chat = async (agent: MarketplaceAgent, requestId: string, text: string, title?: string) =>
   (await agent.conversations.create({ requestId, text, ...(title ? { title } : {}) })).id as number;
+const sentChat = async (agent: MarketplaceAgent, requestId: string, text: string) => {
+  const id = await chat(agent, requestId, text);
+  await edit(agent, (index) => { delete index.open[String(id)]!.first; });
+  return id;
+};
 // Real conversations listed with the given rows: the operator queue and a reopen read every conversation the list names.
 async function seed(agent: MarketplaceAgent, rows: ConversationRow[]): Promise<number[]> {
   const ids: number[] = [];
@@ -211,7 +218,7 @@ it("console conversations (contract: New conversation): one request ID twice mak
 
 it("console conversations (contract: archive carries revision): a stale revision is refused with 409 and changes nothing; the current one archives", async () => {
   const k = await kit();
-  const id = await chat(k.agent, "archive-chat", "Archive me later.");
+  const id = await sentChat(k.agent, "archive-chat", "Archive me later.");
   const shown = await k.revision();
   await edit(k.agent, () => {});
   const stale = await k.post(`/conversations/${id}`, { action: "archive", revision: shown });
@@ -232,7 +239,7 @@ it("console conversations (contract: archive carries revision): a stale revision
 
 it("console conversations (contract: archive carries revision): the view marks only an open operator chat other than the root archivable", async () => {
   const k = await kit();
-  const id = await chat(k.agent, "archivable-chat", "Archive me later.");
+  const id = await sentChat(k.agent, "archivable-chat", "Archive me later.");
   const [work] = await seed(k.agent, [job(1, "assigned")]);
   expect((await k.view(`?c=${id}`)).selected).toMatchObject({ id, archivable: true });
   // Broken preconditions: the root, a job, and the same chat once it is done.
@@ -488,4 +495,37 @@ it("console refusals (AGENTS.md, Every console refusal has a name): an unlisted 
   expect(await seen(await k.post("/messages", { requestId: "m-1", text: "Hello", conversation: 424242 }))).toEqual(missing(400, 424242));
   expect(await seen(await k.get("?c=100000"))).toEqual(missing(500, 100000));
   expect(k.unexpected).toEqual([]);
+});
+
+const UNSENT = "The first message of this chat is not sent yet. Archive the chat after the agent gets the message.";
+async function unsentChat(test: TestContext) {
+  const { agent } = await openAgentKit(test, { recoverEveryMs: 60_000 });
+  await agent.operator.setPaused(true);
+  const spec = { ...parseAgentSpec(example("brisk-poster")), model: "faux:test" };
+  const server = await startConsole({ port: 0, token, env: "staging", agents: () => [{ id: "me", spec, agent }] });
+  closers.push(server.close);
+  const call = (path: string, body?: unknown) => fetch(`http://127.0.0.1:${server.port}/api/agents/me${path}`, { headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, ...(body ? { method: "POST", body: JSON.stringify(body) } : {}) });
+  const read = async <T,>(path: string) => (await call(path)).json() as Promise<T>;
+  const id = await chat(agent, "unsent-chat", "Not sent yet.");
+  const revision = async () => (await read<ConsoleView>("")).conversations.revision;
+  const archive = async (at: number) => {
+    const refused = await call(`/conversations/${id}`, { action: "archive", revision: at });
+    return [refused.status, refused.headers.get("x-console-refusal"), await refused.json()];
+  };
+  const refusedAndKept = async () => {
+    const shown = await revision();
+    expect(await archive(shown)).toEqual([409, "not_archivable", { error: UNSENT }]);
+    expect(await revision()).toBe(shown);
+    expect((await read<ConsoleView>(`?c=${id}`)).selected).toMatchObject({ id, archivable: true });
+    expect((await read<ListPage>("/conversations?section=done")).rows).toEqual([]);
+  };
+  return { refusedAndKept };
+}
+
+it("console conversations (gh#376): an archive of a chat whose first message is not sent answers 409 with a reason, and the chat stays", async (test) => {
+  await (await unsentChat(test)).refusedAndKept();
+});
+
+it("console refusals (AGENTS.md, The console API selects a conversation; Every console refusal has a name): an archive of a chat with an unsent first message is named not_archivable", async (test) => {
+  await (await unsentChat(test)).refusedAndKept();
 });

@@ -394,6 +394,7 @@ export async function handleConsole(o: ConsoleHandlerOptions, req: ConsoleReques
       case "not_found": return refuse(404, "no_conversation", `no conversation ${arg}`);
       case "changed": return refuse(409, "conversations_changed", "conversations changed; refresh");
       case "not_archivable": return refuse(409, "not_archivable", "this conversation cannot be archived");
+      case "unsent": return refuse(409, "not_archivable", "The first message of this chat is not sent yet. Archive the chat after the agent gets the message.");
       case "question": return refuse(409, "question_open", "answer the question to clear it");
       default: { const exhaustive: never = result; throw new Error(`unknown conversation result: ${String(exhaustive)}`); }
     }

@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import type { Context } from "@earendil-works/chord/context";
 import { defineDocFamily, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type Tx } from "@earendil-works/pi-durable";
 import { oneLine } from "./notes.js";
+import { blocked, close, type Blocked, type Closing } from "./conversation-close.js";
 import { Conversations, Done, Retention, Route, type ConversationKind, type ConversationRow, type DoneRow, type Index, type JobStart, type Needs, type RunClass } from "./conversation-list.js";
 import type { CliResult } from "./cli.js";
-import { Events, type EventWork } from "./events.js";
+import { type EventWork } from "./events.js";
 import { answerNeeds, clearNeeds, releaseKeys } from "./needs-you.js";
 import type { Action } from "./money.js";
 import { MESSAGE_PREFIX, Operator, type OperatorQueue } from "./operator.js";
@@ -82,9 +83,8 @@ export interface ConversationsHost {
 // Where a job came from, and how its last seen state reads in the list (plan 7.1).
 export type { JobStart } from "./conversation-list.js";
 export type EventTarget = { cls: RunClass; submit: Conversation["submit"]; opening(): Promise<string> };
-export const NO_REPLY = "no reply";
 export const BACKGROUND = "Background";
-export const DAY_RESET = "reset at 00:00 UTC";
+export { DAY_RESET, NO_REPLY } from "./conversation-close.js";
 export const STALE_READS = 5;
 export const STALE_BID_MS = 7 * 24 * 3600_000;
 type LinkedState = string | ((current: string | undefined) => string | undefined);
@@ -134,7 +134,7 @@ export interface ConversationControls {
   create(request: { requestId: string; text: string; title?: string }): Promise<CreateResult>;
   // `revision`, when given, is the list revision the caller rendered: a stale one changes nothing and answers "changed",
   // checked in the same commit as the change.
-  archive(id: ConversationId, o?: { revision?: number }): Promise<"done" | "not_found" | "not_archivable" | "changed">;
+  archive(id: ConversationId, o?: { revision?: number }): Promise<"done" | Exclude<Blocked, "held">>;
   // Queues the operator's answer as an operator message to that conversation and clears what it waited on,
   // in one commit. The message goes when the agent is not paused and the run cap lets the chat start.
   answer(id: ConversationId, request: { requestId: string; text: string; revision?: number }): Promise<"done" | "not_found" | "changed">;
@@ -247,21 +247,9 @@ export function openConversations(host: ConversationsHost) {
     if (found && found[1].createdAt.slice(0, 10) === today) return Number(found[0]) as ConversationId;
     if (found) {
       const [key, row] = found;
-      if (row.needs || row.first || row.pendingRun || (await liveIds()).has(Number(key))) return Number(key) as ConversationId;
-      const reset = await root.commit(async (tx) => {
-        const index = await tx.doc(Conversations);
-        const current = index.open[key];
-        if (!current || current.kind !== "background" || current.needs || current.first || current.pendingRun) return false;
-        const id = Number(key);
-        const pinned = Object.values((await tx.doc(Events)).events).some((work) => work.conversation === id && (work.kind === "admitted" || work.kind === "submitted"));
-        const operator = await tx.doc(Operator);
-        const queued = operator.messages.some((message) => message.conversation === id) || Object.values(operator.pendingSteers ?? {}).some((steer) => steer.conversation === id);
-        if (pinned || queued) return false;
-        const at = iso();
-        (await tx.doc(Done, at.slice(0, 7), "")).items.push(finish(index, key, at, DAY_RESET));
-        return true;
-      }, context);
-      if (!reset) return Number(key) as ConversationId;
+      const id = Number(key) as ConversationId;
+      if (row.needs || row.first || row.pendingRun || (await liveIds()).has(id)) return id;
+      if (await root.commit((tx) => close(tx, id, { why: "day reset" }, iso), context) !== "done") return id;
     }
     const key = `background:${today}`;
     const known = await harness.snapshot(Route, key, context);
@@ -305,19 +293,10 @@ export function openConversations(host: ConversationsHost) {
       await host.fresh();
       return { id: created.id };
     }),
-    archive: async (id, o = {}) => root.commit(async (tx) => {
-      const index = await tx.doc(Conversations);
-      const row = index.open[String(id)];
-      if (!row) return "not_found" as const;
-      // The earlier conversation holds the store's own commit line and the history from before conversations were routed; it stays listed.
-      if (row.kind !== "operator" || id === ROOT_CONVERSATION_ID) return "not_archivable" as const;
-      if (o.revision !== undefined && o.revision !== index.revision) return "changed" as const;
-      const at = iso();
-      (await tx.doc(Done, at.slice(0, 7), "")).items.push({ id, kind: row.kind, title: row.title, createdAt: row.createdAt, doneAt: at });
-      delete index.open[String(id)];
-      index.revision++;
-      return "done" as const;
-    }, context),
+    archive: async (id, o = {}) => {
+      const result = await root.commit((tx) => close(tx, id, { why: "archive", revision: o.revision }, iso), context);
+      return result === "held" ? bad("an archive is never held") : result;
+    },
     answer: async (id, { requestId, text, revision }) => {
       if (typeof requestId !== "string" || !requestId || requestId.length > 200) bad("requestId must be 1 to 200 characters");
       if (typeof text !== "string" || !text.trim() || text.length > FIRST_MAX) bad(`text must be 1 to ${FIRST_MAX} characters`);
@@ -553,14 +532,6 @@ export function openConversations(host: ConversationsHost) {
   // The conversations that want a run as soon as one may start, with the class of work each carries.
   const wanting = async (): Promise<[number, RunClass][]> => Object.entries((await read()).open).flatMap(([key, row]): [number, RunClass][] => row.first ? [[Number(key), CLASS[row.kind]]] : []);
 
-  // Moves a conversation from the list to the month's archive, in one commit.
-  const finish = (index: Index, key: string, at: string, reason?: string): DoneRow => {
-    const row = index.open[key]!;
-    delete index.open[key];
-    index.revision++;
-    return { id: Number(key), kind: row.kind, title: row.title, createdAt: row.createdAt, doneAt: at, ...(reason ? { reason } : {}), ...(row.taskId ? { taskId: row.taskId } : {}) };
-  };
-
   const routing = {
     // Where one event goes, and nothing else: the caller pins the answer on the event record before it submits (plan 7.5).
     // Every route is committed with its conversation, so asking twice for the same event or task answers the same ID.
@@ -615,16 +586,12 @@ export function openConversations(host: ConversationsHost) {
       return id;
     }),
     closeFinished: async (): Promise<void> => {
-      const [work, state] = await Promise.all([harness.inspect(context), host.work()]);
-      const live = new Set<number>([...work.tasks.map((task) => task.record.conversationId as number), ...work.submissions.filter((item) => item.status === "placed" || item.status === "queued").map((item) => item.conversationId as number)]);
-      const busy = new Set(Object.values(state.events).filter((item) => item.kind !== "done" && item.conversation !== undefined).map((item) => item.conversation as number));
+      const [live, state] = await Promise.all([liveIds(), host.work()]);
+      const busy = new Set([...live, ...Object.values(state.events).flatMap((item) => item.kind !== "done" && item.conversation !== undefined ? [item.conversation as number] : [])]);
       await root.commit(async (tx) => {
-        const index = await tx.doc(Conversations);
+        const keys = Object.keys((await tx.doc(Conversations)).open);
         const at = iso();
-        for (const [key, row] of Object.entries(index.open)) {
-          if (row.kind !== "event" || row.first || row.needs || row.pendingRun || live.has(Number(key)) || busy.has(Number(key))) continue;
-          (await tx.doc(Done, at.slice(0, 7), "")).items.push(finish(index, key, at));
-        }
+        for (const key of keys) await close(tx, Number(key), { why: "finished", busy }, () => at);
       }, context);
     },
     retire: async (): Promise<void> => {
@@ -666,19 +633,14 @@ export function openConversations(host: ConversationsHost) {
         // `worker_agent_id` is the assigned worker agent; `assigned_account_id` is an account, which is not the profile ID `me` reports.
         const mine = me !== undefined && task.worker_agent_id === me;
         await root.commit(async (tx) => {
+          const id = Number(key);
           const index = await tx.doc(Conversations);
-          const current = index.open[key];
-          if (!current || current.jobState !== "bid placed" || Date.parse(current.activityAt) >= cutoff) return;
           const at = iso();
-          const route = known ? await tx.doc(Route, `task:${row.taskId}`, Number(key)) : undefined;
-          const linked = route?.conversation === Number(key) ? route : undefined;
-          if (linked?.finishedJob) return;
-          if (mine) { current.jobState = "assigned"; current.jobStateAt = at; current.activityAt = at; index.revision++; return; }
-          if (linked) {
-            const { side, jobState, jobStateAt } = current;
-            linked.finishedJob = { jobState, ...(side === undefined ? {} : { side }), ...(jobStateAt === undefined ? {} : { jobStateAt }) };
-          }
-          (await tx.doc(Done, at.slice(0, 7), "")).items.push(finish(index, key, at, NO_REPLY));
+          const how: Closing = { why: "no reply", before: cutoff, routed: known !== undefined };
+          if (!mine) { await close(tx, id, how, () => at); return; }
+          if (await blocked(tx, id, how)) return;
+          const current = index.open[key]!;
+          current.jobState = "assigned"; current.jobStateAt = at; current.activityAt = at; index.revision++;
         }, context);
       }
     },

@@ -282,6 +282,7 @@ header .row { max-width: 1600px; }
 .convhead .titleline .tag.ok { background: var(--ok); }
 .convhead .facts { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--soft); }
 .convhead .acts { display: flex; gap: 8px; align-items: center; }
+.convhead .refused { grid-column: 1 / -1; margin: 0; }
 .card.seed { background: var(--ground); }
 .seed summary { cursor: pointer; display: flex; gap: 10px; align-items: center; font-weight: 600; min-height: 32px; }
 .card.ask { border: 2px solid var(--ink); }
@@ -439,14 +440,30 @@ function showError() {
   if (!ui.error || !anchor || !anchor.parentElement || anchor.parentElement.querySelector(".action-error")) return;
   anchor.parentElement.insertBefore(el("div", { class: "page" }, el("div", { class: "error action-error", role: "alert", text: ui.error })), anchor);
 }
+const onScreen = (at) => ui.tab === "timeline" && at.agent === ui.agent && at.action === "conversations/" + shownId();
+function revealRefusal(at) {
+  const alert = document.querySelector(".action-error"), box = alert?.getBoundingClientRect();
+  const head = document.querySelector("[data-focus=archive]")?.closest(".convhead");
+  if (!box || !head || !onScreen(at) || at.action !== "conversations/" + view?.selected?.id || document.elementFromPoint(box.left + box.width / 2, box.top + 1) === alert) return;
+  ui.refused = at;
+  const note = head.querySelector(".refused") || head.appendChild(el("p", { class: "error refused" }));
+  note.textContent = at.text;
+  note.scrollIntoView({ block: "center" });
+}
 async function act(method, action, body) {
-  try { ui.error = ""; await api(method, "/api/agents/" + encodeURIComponent(ui.agent) + "/" + action, body); await refresh(); return true; }
+  const agent = ui.agent;
+  try { ui.error = ""; await api(method, "/api/agents/" + encodeURIComponent(agent) + "/" + action, body); await refresh(); return true; }
   // A 409 says the operator acted on stale state (the orders changed): show the reason over fresh data.
   catch (error) {
+    const refused = error.refusal === "not_archivable" ? { agent, action, text: error.message } : null;
+    if (refused && !onScreen(refused)) { await refresh(); return false; }
     ui.error = error.refusal === "limits_changed" ? "Limits changed in another tab or the terminal UI. The form keeps your edits; review them and save again."
       : error.refusal === "conversations_changed" ? "The conversation list changed first, in this page's stream, another tab or the terminal UI. Nothing was changed. Check the current list and try again."
       : error.message;
-    render(); showError(); if (error.status === 409) await refresh();
+    ui.refused = null;
+    render(); showError();
+    if (refused) revealRefusal(refused);
+    if (error.status === 409) await refresh();
     return false;
   }
 }
@@ -546,7 +563,7 @@ function navigate(next, traversed = false) {
     ui.conversation = next.conversation;
   }
   ui.tab = next.tab; ui.capability = next.capability; ui.invalidDestination = next.invalid;
-  ui.open = new Set(next.open); ui.raw = new Set(next.raw); ui.error = "";
+  ui.open = new Set(next.open); ui.raw = new Set(next.raw); ui.error = ""; ui.refused = null;
   toEnd = false; revealLinkedPanels = true;
   if (!traversed) writeDestination();
   syncSelection(); render(true); void refresh();
@@ -1061,7 +1078,8 @@ function convHeader() {
       s.taskId ? el("span", {}, "task ", el("span", { class: "mono", text: shortTask(s.taskId) })) : null,
       el("span", { title: new Date(Date.parse(s.createdAt)).toLocaleString(), text: "started " + rel(Date.parse(s.createdAt)) }),
       s.done ? el("span", { text: "done " + rel(Date.parse(s.done.at)) + (s.done.reason ? " · " + s.done.reason : "") + " · read-only" }) : null,
-      s.jobStateAt ? el("span", { class: "small", text: "status last seen " + rel(Date.parse(s.jobStateAt)) }) : null)));
+      s.jobStateAt ? el("span", { class: "small", text: "status last seen " + rel(Date.parse(s.jobStateAt)) }) : null),
+    ui.error && ui.refused?.agent === ui.agent && ui.refused.action === "conversations/" + s.id ? el("p", { class: "error refused", text: ui.refused.text }) : null));
 }
 // One change per conversation at a time: a double click must not send the same revision twice.
 const changing = new Set();
