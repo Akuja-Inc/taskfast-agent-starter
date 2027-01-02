@@ -8,11 +8,14 @@ function refuse(reason) {
   appendFileSync(`${process.argv[1]}.unexpected`, JSON.stringify({ reason, args }) + "\n");
   throw new Error(reason);
 }
-const config = JSON.parse(readFileSync(process.env.TASKFAST_CONFIG, "utf8"));
-const folder = dirname(dirname(process.env.TASKFAST_CONFIG));
+function read(path, parse = (text) => text) {
+  try { return parse(readFileSync(path, "utf8")); }
+  catch { refuse("unreadable or malformed input"); }
+}
 const names = Object.keys(process.env).sort();
-if (process.cwd() !== folder || names.join(",") !== "HOME,PATH,TASKFAST_CONFIG") refuse("invalid CLI isolation");
-if (config.api_key !== "synthetic-marketplace-key") refuse("wrong agent credentials");
+if (names.join(",") !== "HOME,PATH,TASKFAST_CONFIG" || process.cwd() !== dirname(dirname(process.env.TASKFAST_CONFIG))) refuse("invalid CLI isolation");
+const config = read(process.env.TASKFAST_CONFIG, JSON.parse);
+if (config?.api_key !== "synthetic-marketplace-key") refuse("wrong agent credentials");
 const record = (command) => appendFileSync(".taskfast/commands.jsonl", JSON.stringify({ command, cwd: process.cwd(), names }) + "\n");
 if (is("--version")) {
   record("version");
@@ -34,10 +37,10 @@ else if (is("--env", "local", "platform", "config")) data = { config: { submissi
 else if (is("--env", "local", "task", "list", "--kind=posted", "--limit=100")) data = { kind: "posted", tasks: [], meta: { has_more: false, total_count: 0 } };
 else if (is("--env", "local", "wallet", "balance") || is("--env", "local", "post", "--title=Edit the portable guide", "--description=Copy edit two lines", "--budget=5.00", "--pickup-deadline-hours=24", "--yes", `--wallet-password-file=${password}`)) {
   if (config.keystore_path !== ".taskfast/wallet.json") refuse("wallet reference is not portable");
-  const wallet = JSON.parse(readFileSync(config.keystore_path, "utf8"));
-  if (wallet.encrypted !== "synthetic ciphertext") refuse("wrong wallet");
+  const wallet = read(config.keystore_path, JSON.parse);
+  if (wallet?.encrypted !== "synthetic ciphertext") refuse("wrong wallet");
   if (command === "post") {
-    if (readFileSync(password, "utf8") !== "synthetic unlock\n") refuse("wrong unlock file");
+    if (read(password) !== "synthetic unlock\n") refuse("wrong unlock file");
     data = { accepted: true };
   } else data = { balance: "12.00" };
 } else refuse("unexpected command");

@@ -49,7 +49,8 @@ function worker(vars: Record<string, unknown> = {}) {
     fetch: async (...request: [url: string, init?: { body?: string }]) => {
       if (isDeepStrictEqual(request, ["http://cli/health"])) { health++; return new Response("ok"); }
       const [url, init] = request;
-      const body = JSON.parse(init?.body ?? "{}");
+      let body: any = init?.body;
+      try { body = JSON.parse(body); } catch {}
       sent.push(body);
       const is = (command: string) => isDeepStrictEqual([url, { ...init, body }], ["http://cli/run", { method: "POST", body: { args: ["--env", "staging", command], config } }]);
       if (is("me")) return Response.json({ stdout: JSON.stringify({ ok: true, data: { profile: { id: AGENT_ID } } }), stderr: "" });
