@@ -9,23 +9,25 @@ import type { Command } from "../../src/core/cli.js";
 import { parseAgentSpec } from "../../src/core/spec.js";
 import { openAgentStorage } from "../../src/core/storage.js";
 import type { Json } from "../../src/core/types.js";
+import { strictCli } from "../../test/agent-kit.js";
 import { example } from "../../test/example.js";
 import { containerCommand, type ContainerCall } from "./container.js";
 import { agentHost, RETRY_MS, type AgentHost, type HostOptions } from "./host.js";
 
 const hosts: AgentHost[] = [];
 const dirs: string[] = [];
+const unlisted: unknown[] = [];
+const fakes: unknown[][] = [];
 afterEach(async () => {
   await Promise.all(hosts.splice(0).map((host) => host.close()));
   dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
+  expect([...unlisted.splice(0), ...fakes.splice(0).flat()]).toEqual([]);
 });
 
 const AGENT_ID = "33333333-3333-4333-8333-333333333333";
-const calls: string[][] = [];
-// Answers the identity read and refuses everything else before acting.
-const identity: Command = async (_runtime, args) => {
-  calls.push(args);
-  return args[0] === "me" ? { outcome: "ok", data: { profile: { id: AGENT_ID } } } : { outcome: "failed", error: "validation: refused in the test" };
+const refuse = (body: ContainerCall) => {
+  unlisted.push(body);
+  return Response.json({ stdout: JSON.stringify({ ok: false, error: { code: "validation", message: "unexpected test command" } }), stderr: "", failure: "exit 7" });
 };
 const TOKEN = "ab".repeat(32);
 function host(o: { responses?: FauxResponseStep[]; load?: HostOptions["load"]; command?: Command; env?: HostOptions["env"] } = {}) {
@@ -37,11 +39,13 @@ function host(o: { responses?: FauxResponseStep[]; load?: HostOptions["load"]; c
   faux.setResponses(o.responses ?? []);
   let opens = 0;
   const spec = parseAgentSpec({ ...example("careful-worker"), model: "faux:test", pollIntervalMinutes: 7 });
+  const cli = strictCli({ env: "staging", configPath: join(dir, ".taskfast", "config.json") });
+  fakes.push(cli.unexpected);
   const h = agentHost({
     id: "my-agent", token: TOKEN, env: "env" in o ? o.env : "staging",
     load: o.load ?? (async () => ({ spec, models })),
     storage: () => { opens++; return openAgentStorage(join(dir, "state.sqlite")); },
-    command: o.command ?? identity,
+    command: o.command ?? cli.command,
     folder: dir,
   });
   hosts.push(h);
@@ -133,15 +137,16 @@ describe("agentHost", () => {
     const sent: ContainerCall[] = [];
     const command = containerCommand({ secrets: () => ({ config: "{}" }), ready: async () => true, call: async (body) => {
       sent.push(body);
-      return body.args[2] === "me"
-        ? Response.json({ stdout: JSON.stringify({ ok: true, data: { profile: { id: AGENT_ID } } }), stderr: "" })
-        : Response.json({ stdout: JSON.stringify({ ok: false, error: { code: "validation", message: "task is not open" } }), stderr: "", failure: "exit 7" });
+      const is = (...args: string[]) => isDeepStrictEqual(body, { args: ["--env", "staging", ...args], config: "{}" });
+      if (is("me")) return Response.json({ stdout: JSON.stringify({ ok: true, data: { profile: { id: AGENT_ID } } }), stderr: "" });
+      if (is("discover")) return Response.json({ stdout: JSON.stringify({ ok: true, data: { tasks: [] } }), stderr: "" });
+      if (is("bid", "create", "--price=10.00", "--pitch=I can do this", "--", "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b")) return Response.json({ stdout: JSON.stringify({ ok: false, error: { code: "validation", message: "task is not open" } }), stderr: "", failure: "exit 7" });
+      return refuse(body);
     } });
     const { h, faux } = host({ command, responses: [
       fauxAssistantMessage([fauxToolCall("bid_create", { task_id: "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b", price: "10.00", pitch: "I can do this" }, { id: "c1" })], { stopReason: "toolUse" }),
       fauxAssistantMessage("Bidding is unavailable for now."),
     ] });
-    calls.length = 0;
     expect(await h.alarm()).toBe(7 * 60_000);
     // The turn finished inside the alarm: both model steps ran before it returned.
     expect(faux.state.callCount).toBe(2);
@@ -156,16 +161,20 @@ describe("agentHost", () => {
     const sent: ContainerCall[] = [];
     let reservedWhenPaid: unknown;
     let view: () => Promise<{ actions: Record<string, { status: string; amount: number }> }>;
-    const command = containerCommand({ secrets: () => ({ config: "{}", wallet: { keystore: '{"version":3}', password: "pw" } }), ready: async () => true, call: async (body) => {
+    const wallet = { keystore: '{"version":3}', password: "pw" };
+    const task = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
+    const token = "0x20c0000000000000000000000000000000000000";
+    const command = containerCommand({ secrets: () => ({ config: "{}", wallet }), ready: async () => true, call: async (body) => {
       sent.push(body);
-      const words = body.args.slice(2).join(" ");
-      if (words === "me") return Response.json({ stdout: JSON.stringify({ ok: true, data: { profile: { id: AGENT_ID } } }), stderr: "" });
-      if (words.startsWith("bond post --dry-run")) return Response.json({ stdout: capture("bond-dry-run.json"), stderr: "" });
-      if (words.startsWith("cast call")) return Response.json({ stdout: capture("cast-decimals.json"), stderr: "" });
+      const is = (args: string[], secrets = {}) => isDeepStrictEqual(body, { args: ["--env", "staging", ...args], config: "{}", ...secrets });
+      if (is(["me"])) return Response.json({ stdout: JSON.stringify({ ok: true, data: { profile: { id: AGENT_ID } } }), stderr: "" });
+      if (is(["discover"])) return Response.json({ stdout: JSON.stringify({ ok: true, data: { tasks: [] } }), stderr: "" });
+      if (is(["bond", "post", "--dry-run", "--", task], wallet)) return Response.json({ stdout: capture("bond-dry-run.json"), stderr: "" });
+      if (is(["cast", "call", "--", token, "decimals()(uint8)"])) return Response.json({ stdout: capture("cast-decimals.json"), stderr: "" });
+      if (!is(["bond", "post", "--amount=2500000", `--token=${token}`, "--", task], wallet)) return refuse(body);
       reservedWhenPaid = Object.values((await view()).actions).map((action) => [action.status, action.amount]);
       return Response.json({ stdout: JSON.stringify({ ok: true, data: { action: "posted" } }), stderr: "" });
     } });
-    const task = "4b7e9c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b";
     const { h, faux } = host({ command, responses: [
       fauxAssistantMessage([fauxToolCall("bond_post", { task_id: task }, { id: "b1" })], { stopReason: "toolUse" }),
       fauxAssistantMessage("The bond is posted."),

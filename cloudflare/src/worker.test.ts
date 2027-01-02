@@ -2,6 +2,7 @@ import { createHmac, createSign, generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,22 +32,30 @@ const AGENT_ID = "33333333-3333-4333-8333-333333333333";
 const TOKEN = "ab".repeat(32);
 const config = JSON.stringify({ environment: "staging", api_key: "synthetic-key" });
 const agents: InstanceType<typeof Agent>[] = [];
+const unexpected: unknown[] = [];
 let dir = "";
 beforeEach(() => { vi.mocked(parseSecrets).mockClear(); dir = mkdtempSync(join(tmpdir(), "worker-smoke-")); store.dir = dir; store.opens = 0; });
 const folder = () => join(dir, "agent-folder");
 afterEach(async () => {
   await Promise.all(agents.splice(0).map((agent) => agent.host.close()));
   rmSync(dir, { recursive: true, force: true });
+  expect(unexpected.splice(0)).toEqual([]);
 });
 
 function worker(vars: Record<string, unknown> = {}) {
   const sent: { args: string[]; config: string }[] = [];
   let health = 0;
   const container = {
-    fetch: async (url: string, init?: { body?: string }) => {
-      if (url.endsWith("/health")) { health++; return new Response("ok"); }
-      sent.push(JSON.parse(init?.body ?? "{}"));
-      return Response.json({ stdout: JSON.stringify({ ok: true, data: { profile: { id: AGENT_ID } } }), stderr: "" });
+    fetch: async (...request: [url: string, init?: { body?: string }]) => {
+      if (isDeepStrictEqual(request, ["http://cli/health"])) { health++; return new Response("ok"); }
+      const [url, init] = request;
+      const body = JSON.parse(init?.body ?? "{}");
+      sent.push(body);
+      const is = (command: string) => isDeepStrictEqual([url, { ...init, body }], ["http://cli/run", { method: "POST", body: { args: ["--env", "staging", command], config } }]);
+      if (is("me")) return Response.json({ stdout: JSON.stringify({ ok: true, data: { profile: { id: AGENT_ID } } }), stderr: "" });
+      if (is("discover")) return Response.json({ stdout: JSON.stringify({ ok: true, data: { tasks: [] } }), stderr: "" });
+      unexpected.push(request);
+      return new Response(null, { status: 500 });
     },
   };
   const env = { AGENT_ID: "my-agent", CLI_ENV: "staging", CONSOLE_TOKEN: TOKEN, TASKFAST_CONFIG: config, CLI: { getByName: () => container }, ...vars };

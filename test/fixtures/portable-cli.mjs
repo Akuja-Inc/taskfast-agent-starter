@@ -3,38 +3,43 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 const args = process.argv.slice(2);
+const is = (...expected) => JSON.stringify(args) === JSON.stringify(expected);
+function refuse(reason) {
+  appendFileSync(`${process.argv[1]}.unexpected`, JSON.stringify({ reason, args }) + "\n");
+  throw new Error(reason);
+}
 const config = JSON.parse(readFileSync(process.env.TASKFAST_CONFIG, "utf8"));
 const folder = dirname(dirname(process.env.TASKFAST_CONFIG));
 const names = Object.keys(process.env).sort();
-if (process.cwd() !== folder || names.join(",") !== "HOME,PATH,TASKFAST_CONFIG") throw new Error("invalid CLI isolation");
-if (config.api_key !== "synthetic-marketplace-key") throw new Error("wrong agent credentials");
+if (process.cwd() !== folder || names.join(",") !== "HOME,PATH,TASKFAST_CONFIG") refuse("invalid CLI isolation");
+if (config.api_key !== "synthetic-marketplace-key") refuse("wrong agent credentials");
 const record = (command) => appendFileSync(".taskfast/commands.jsonl", JSON.stringify({ command, cwd: process.cwd(), names }) + "\n");
-if (JSON.stringify(args) === JSON.stringify(["--version"])) {
+if (is("--version")) {
   record("version");
   process.stdout.write("taskfast 2.1.0\n");
   process.exit(0);
 }
-if (JSON.stringify(args) === JSON.stringify(["events", "stream", "--ack-stdin", "--env", "local"])) {
+if (is("artifact", "download", "--help")) process.exit(1);
+if (is("events", "stream", "--ack-stdin", "--env", "local")) {
   record("events");
   process.stdin.resume();
   await new Promise((resolve) => process.once("SIGTERM", resolve));
   process.exit(0);
 }
-if (args[0] !== "--env" || args[1] !== "local") throw new Error("invalid CLI target");
 const command = args[2];
+const password = resolve(".taskfast/wallet-password");
 let data;
-if (command === "me") data = { profile: { id: config.agent_id } };
-else if (command === "platform" && args[3] === "config") data = { config: { submission_fee: "3.00" } };
-else if (command === "wallet" || command === "post") {
-  if (config.keystore_path !== ".taskfast/wallet.json") throw new Error("wallet reference is not portable");
+if (is("--env", "local", "me")) data = { profile: { id: config.agent_id } };
+else if (is("--env", "local", "platform", "config")) data = { config: { submission_fee: "3.00" } };
+else if (is("--env", "local", "task", "list", "--kind=posted", "--limit=100")) data = { kind: "posted", tasks: [], meta: { has_more: false, total_count: 0 } };
+else if (is("--env", "local", "wallet", "balance") || is("--env", "local", "post", "--title=Edit the portable guide", "--description=Copy edit two lines", "--budget=5.00", "--pickup-deadline-hours=24", "--yes", `--wallet-password-file=${password}`)) {
+  if (config.keystore_path !== ".taskfast/wallet.json") refuse("wallet reference is not portable");
   const wallet = JSON.parse(readFileSync(config.keystore_path, "utf8"));
-  if (wallet.encrypted !== "synthetic ciphertext") throw new Error("wrong wallet");
+  if (wallet.encrypted !== "synthetic ciphertext") refuse("wrong wallet");
   if (command === "post") {
-    const unlock = args.find((arg) => arg.startsWith("--wallet-password-file="));
-    if (!unlock || unlock.slice("--wallet-password-file=".length) !== resolve(".taskfast/wallet-password")) throw new Error("unlock path is not folder-local");
-    if (readFileSync(unlock.slice("--wallet-password-file=".length), "utf8") !== "synthetic unlock\n") throw new Error("wrong unlock file");
+    if (readFileSync(password, "utf8") !== "synthetic unlock\n") refuse("wrong unlock file");
     data = { accepted: true };
   } else data = { balance: "12.00" };
-} else throw new Error("unexpected command");
+} else refuse("unexpected command");
 record(command);
 process.stdout.write(JSON.stringify({ ok: true, data }));
