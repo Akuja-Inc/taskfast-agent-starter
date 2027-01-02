@@ -217,11 +217,16 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
     const cap = openRunCap({ harness: owner, root: conversation, context, limit: spec.conversations?.running ?? RUNNING.default, now: () => new Date(now()), log });
     const classOf = async (id: ConversationId): Promise<RunClass> => (await owner.snapshot(Conversations, context))?.open[String(id)]?.kind ?? "event";
     // Conversations that have a queued input and no run: a failed run left them stalled.
-    const stalled = async (): Promise<{ id: ConversationId; queued: SubmissionId }[]> => {
-      const [work, running] = await Promise.all([owner.inspect(context), cap.running()]);
-      const found = new Map<ConversationId, SubmissionId>();
-      for (const item of work.submissions) if (item.status === "queued" && !running.has(item.conversationId as number) && !found.has(item.conversationId)) found.set(item.conversationId, item.id);
-      return [...found].map(([id, queued]) => ({ id, queued }));
+    const stalled = async (): Promise<{ id: ConversationId; queued: SubmissionId; opening: boolean }[]> => {
+      const [work, running, index] = await Promise.all([owner.inspect(context), cap.running(), owner.snapshot(Conversations, context)]);
+      const found = new Map<ConversationId, { queued: SubmissionId; opening: boolean }>();
+      for (const item of work.submissions) {
+        if (item.status !== "queued" || running.has(item.conversationId as number)) continue;
+        const held = found.get(item.conversationId);
+        const opening = !!item.requestId?.startsWith("first:") && index?.open[String(item.conversationId)]?.kind === "operator";
+        found.set(item.conversationId, { queued: held?.queued ?? item.id, opening: held?.opening || opening });
+      }
+      return [...found].map(([id, item]) => ({ id, ...item }));
     };
     // True while some conversation waits for a run slot.
     let holding = false;
@@ -240,6 +245,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         for (const id of await operatorQueue.wanting()) want(id, "operator");
         for (const [id, cls] of await opened.wanting()) want(id, cls);
         for (const id of await eventWork.due()) want(id, await classOf(id));
+        for (const { id, opening } of await stalled()) if (opening) want(id, "operator");
         await cap.reconcile(wants);
         await eventWork.advance();
         // Withdrawal may finish while paused; its replacement must wait for resume.

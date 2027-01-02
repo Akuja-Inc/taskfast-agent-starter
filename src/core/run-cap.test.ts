@@ -8,6 +8,15 @@ import { openAgentKit } from "../../test/agent-kit.js";
 import type { MarketplaceAgent } from "./agent.js";
 import { lineOrder, STARVED_MS, type Waiting } from "./run-cap.js";
 
+const barrier = vi.hoisted(() => ({ afterWanting: async () => {} }));
+vi.mock("./operator.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./operator.js")>();
+  return { ...real, openOperatorQueue: (host: Parameters<typeof real.openOperatorQueue>[0]) => {
+    const queue = real.openOperatorQueue(host);
+    return { ...queue, wanting: async () => { const found = await queue.wanting(); await barrier.afterWanting(); return found; } };
+  } };
+});
+
 // The run cap (plan 7.6) against real SQLite and Pi stores: at most `conversations.running` conversations run
 // at once, and the rest wait in a line that serves operator work first.
 const context = BACKGROUND_CONTEXT;
@@ -216,4 +225,281 @@ it("run cap (plan 7.9): a chat that stalls repeatedly still reaches every queued
   expect(JSON.stringify(await agent.transcript(50))).not.toContain("Resume your queued marketplace work");
   expect(JSON.stringify(await agent.transcript(80, id as never))).toContain("Read current state before any write");
   expect((await agent.conversations.list()).find((row) => row.id === id)?.state).toBe("idle");
+});
+
+const taskId = (n: number) => `0000000${n}-0000-4000-8000-000000000000`;
+function failingFirst(fail = 0) {
+  const faux = fauxProvider({ models: [{ id: "test" }] });
+  const order: string[] = [];
+  let end = () => {};
+  const held = new Promise<void>((r) => { end = r; opened.push(r); });
+  faux.setResponses(Array.from({ length: 40 }, (_, n) => async (ctx: { messages: { role: string; content: unknown }[] }) => {
+    const users = ctx.messages.filter((m) => m.role === "user").map((m) => typeof m.content === "string" ? m.content : (m.content as { text?: string }[]).map((c) => c.text ?? "").join(""));
+    const last = users.at(-1)!;
+    const ev = /Marketplace event:\n.*evt-(\d)/.exec(last);
+    order.push(ev ? `event ${ev[1]}` : /OPERATOR WORDS$/.test(last) ? "operator words" : /chat [AC]$/.test(last) ? last.slice(-6) : last.slice(-60));
+    if (n) await new Promise((r) => setTimeout(r, 400));
+    if (n === 0) await held;
+    return n === fail ? fauxAssistantMessage("", { stopReason: "error", errorMessage: "model unavailable" }) : fauxAssistantMessage("ok");
+  }));
+  return { faux, order, end: () => end() };
+}
+it("run cap (AGENTS.md, operator work first): operator words in a stalled chat start before waiting job events", async (test) => {
+  const m = failingFirst();
+  const { agent } = await openAgentKit(test, { faux: m.faux, spec: { conversations: { running: 1 } }, recoverEveryMs: 200 });
+  const a = (await agent.conversations.create({ requestId: "a", text: "chat A" })).id;
+  await expect.poll(() => m.order.length).toBe(1);
+  for (const n of [1, 2, 3]) await agent.deliver({ event_id: `evt-${n}`, event: "task_assigned", task_id: taskId(n) });
+  await expect.poll(async () => (await agent.conversations.list()).filter((r) => r.state === "waiting").length).toBe(3);
+  await agent.operator.message({ requestId: "w", text: "OPERATOR WORDS", conversation: a });
+  m.end();
+  await expect.poll(() => m.order.length, { timeout: 15000 }).toBe(5);
+  expect(m.order).toEqual(["chat A", "operator words", "event 1", "event 2", "event 3"]);
+});
+it("run cap (AGENTS.md, operator work first): operator words in a stalled job conversation start before waiting job events", async (test) => {
+  const m = failingFirst();
+  const { agent } = await openAgentKit(test, { faux: m.faux, spec: { conversations: { running: 1 } }, recoverEveryMs: 200 });
+  await agent.deliver({ event_id: "evt-9", event: "task_assigned", task_id: taskId(9) });
+  await expect.poll(() => m.order.length).toBe(1);
+  const job = (await agent.conversations.list()).find((r) => r.kind === "job")!.id;
+  for (const n of [1, 2, 3]) await agent.deliver({ event_id: `evt-${n}`, event: "task_assigned", task_id: taskId(n) });
+  await expect.poll(async () => (await agent.conversations.list()).filter((r) => r.state === "waiting").length).toBe(3);
+  await agent.operator.message({ requestId: "w", text: "OPERATOR WORDS", conversation: job });
+  m.end();
+  await expect.poll(() => m.order.length, { timeout: 15000 }).toBeGreaterThanOrEqual(5);
+  expect(m.order[1]).toBe("operator words");
+});
+it("run cap (AGENTS.md, operator work first): steered words queued behind an event in a stalled job conversation start before waiting job events", async (test) => {
+  const m = failingFirst();
+  const { agent } = await openAgentKit(test, { faux: m.faux, spec: { conversations: { running: 1 } }, recoverEveryMs: 200 });
+  await agent.deliver({ event_id: "evt-9", event: "task_assigned", task_id: taskId(9) });
+  await expect.poll(() => m.order.length).toBe(1);
+  const job = (await agent.conversations.list()).find((r) => r.kind === "job")!.id;
+  await agent.deliver({ event_id: "evt-8", event: "message_received", task_id: taskId(9) });
+  for (const n of [1, 2, 3]) await agent.deliver({ event_id: `evt-${n}`, event: "task_assigned", task_id: taskId(n) });
+  await expect.poll(async () => (await agent.conversations.list()).filter((r) => r.state === "waiting").length).toBe(3);
+  await agent.operator.message({ requestId: "w", text: "OPERATOR WORDS", conversation: job });
+  expect(await agent.operator.steer("w")).toBe("steered");
+  m.end();
+  await expect.poll(() => m.order.length, { timeout: 15000 }).toBeGreaterThanOrEqual(5);
+  expect(m.order[1]).toBe("operator words");
+});
+it("run cap (AGENTS.md, operator work first): a chat that fails on every queued message does not stop the waiting events", async (test) => {
+  const faux = fauxProvider({ models: [{ id: "test" }] });
+  const order: string[] = [];
+  let end = () => {};
+  const held = new Promise<void>((r) => { end = r; opened.push(r); });
+  faux.setResponses(Array.from({ length: 60 }, (_, n) => async (ctx: { messages: unknown[] }) => {
+    const last = JSON.stringify(ctx.messages.at(-1));
+    const event = /Marketplace event:/.test(last);
+    order.push(event ? "event" : /WORDS \d/.exec(last)?.[0] ?? "chat A");
+    if (n === 0) await held;
+    return event ? fauxAssistantMessage("ok") : fauxAssistantMessage("", { stopReason: "error", errorMessage: "model unavailable" });
+  }));
+  const { agent } = await openAgentKit(test, { faux, spec: { conversations: { running: 1 } }, recoverEveryMs: 200 });
+  const a = (await agent.conversations.create({ requestId: "a", text: "chat A" })).id;
+  await expect.poll(() => order.length).toBe(1);
+  for (const n of [1, 2, 3]) await agent.deliver({ event_id: `evt-${n}`, event: "task_assigned", task_id: taskId(n) });
+  for (const n of [1, 2, 3]) await agent.operator.message({ requestId: `w${n}`, text: `WORDS ${n}`, conversation: a });
+  end();
+  await expect.poll(() => order.filter((x) => x === "event").length, { timeout: 15000 }).toBe(3);
+  expect((await agent.conversations.list()).filter((r) => r.pendingRun)).toEqual([]);
+});
+
+it("run cap (AGENTS.md, operator work first): a stalled job with no operator words waits behind jobs that waited longer", async (test) => {
+  const m = failingFirst();
+  const { agent } = await openAgentKit(test, { faux: m.faux, spec: { conversations: { running: 1 } }, recoverEveryMs: 200 });
+  await agent.deliver({ event_id: "evt-9", event: "task_assigned", task_id: taskId(9) });
+  await expect.poll(() => m.order.length).toBe(1);
+  for (const n of [1, 2]) await agent.deliver({ event_id: `evt-${n}`, event: "task_assigned", task_id: taskId(n) });
+  await agent.deliver({ event_id: "evt-8", event: "message_received", task_id: taskId(9) });
+  await expect.poll(async () => Object.values(await agent.operator.events()).filter((e) => e.kind === "submitted").length).toBe(2);
+  m.end();
+  await expect.poll(() => m.order.length, { timeout: 15000 }).toBeGreaterThanOrEqual(4);
+  expect(m.order.slice(0, 4)).toEqual(["event 9", "event 1", "event 2", "event 8"]);
+});
+it("run cap (AGENTS.md, operator work first): a stalled chat holds its place while paused, starts nothing, and starts first on resume", async (test) => {
+  const m = failingFirst();
+  const { agent } = await openAgentKit(test, { faux: m.faux, spec: { conversations: { running: 1 } }, recoverEveryMs: 100 });
+  const a = (await agent.conversations.create({ requestId: "a", text: "chat A" })).id;
+  await expect.poll(() => m.order.length).toBe(1);
+  await agent.operator.message({ requestId: "w", text: "OPERATOR WORDS", conversation: a });
+  for (const n of [1, 2]) await agent.deliver({ event_id: `evt-${n}`, event: "task_assigned", task_id: taskId(n) });
+  await expect.poll(async () => (await agent.conversations.list()).filter((r) => r.state === "waiting").length).toBe(2);
+  await agent.operator.setPaused(true);
+  m.end();
+  const row = async () => { const r = (await agent.conversations.list()).find((x) => x.id === a)!; return [r.state, r.place]; };
+  await expect.poll(row, { timeout: 5000 }).toEqual(["waiting", 1]);
+  await new Promise((r) => setTimeout(r, 400));
+  expect(m.order).toEqual(["chat A"]);
+  await agent.operator.setPaused(false);
+  await expect.poll(() => m.order.length, { timeout: 15000 }).toBe(4);
+  expect(m.order).toEqual(["chat A", "operator words", "event 1", "event 2"]);
+  await agent.waitForIdle();
+  expect((await agent.conversations.list()).filter((r) => r.pendingRun)).toEqual([]);
+});
+
+it("run cap (AGENTS.md, operator work first): withdrawing the words of a stalled chat gives up its place, and the next event starts", async (test) => {
+  const m = failingFirst();
+  const { agent } = await openAgentKit(test, { faux: m.faux, spec: { conversations: { running: 1 } }, recoverEveryMs: 100 });
+  const a = (await agent.conversations.create({ requestId: "a", text: "chat A" })).id;
+  await expect.poll(() => m.order.length).toBe(1);
+  await agent.operator.message({ requestId: "w", text: "OPERATOR WORDS", conversation: a });
+  await agent.deliver({ event_id: "evt-1", event: "task_assigned", task_id: taskId(1) });
+  await agent.operator.setPaused(true);
+  m.end();
+  const place = async () => (await agent.conversations.list()).find((x) => x.id === a)?.place;
+  await expect.poll(place, { timeout: 5000 }).toBe(1);
+  expect(await agent.operator.withdraw("w")).toBe("withdrawn");
+  await expect.poll(place, { timeout: 5000 }).toBe(undefined);
+  await agent.operator.setPaused(false);
+  await expect.poll(() => m.order.length, { timeout: 15000 }).toBe(2);
+  expect(m.order).toEqual(["chat A", "event 1"]);
+});
+
+it("run cap (AGENTS.md, operator work first): withdrawing the words of a stalled job leaves its event behind an older job", async (test) => {
+  const m = failingFirst();
+  const { agent } = await openAgentKit(test, { faux: m.faux, spec: { conversations: { running: 1 } }, recoverEveryMs: 100 });
+  await agent.deliver({ event_id: "evt-9", event: "task_assigned", task_id: taskId(9) });
+  await expect.poll(() => m.order.length).toBe(1);
+  const job = (await agent.conversations.list()).find((r) => r.kind === "job")!.id;
+  await agent.deliver({ event_id: "evt-8", event: "message_received", task_id: taskId(9) });
+  await agent.deliver({ event_id: "evt-1", event: "task_assigned", task_id: taskId(1) });
+  await expect.poll(async () => (await agent.conversations.list()).filter((r) => r.state === "waiting").length).toBe(1);
+  await agent.operator.message({ requestId: "w", text: "OPERATOR WORDS", conversation: job });
+  await agent.operator.setPaused(true);
+  m.end();
+  const place = async () => (await agent.conversations.list()).find((x) => x.id === job)?.place;
+  await expect.poll(place, { timeout: 5000 }).toBe(1);
+  expect(await agent.operator.withdraw("w")).toBe("withdrawn");
+  await agent.operator.setPaused(false);
+  await expect.poll(() => m.order.length, { timeout: 15000 }).toBeGreaterThanOrEqual(3);
+  expect(m.order.slice(0, 3)).toEqual(["event 9", "event 1", "event 8"]);
+});
+
+it("run cap (AGENTS.md, operator work first): a stalled job with no operator words waits behind an event admitted while paused", async (test) => {
+  const m = failingFirst();
+  const { agent } = await openAgentKit(test, { faux: m.faux, spec: { conversations: { running: 1 } }, recoverEveryMs: 100 });
+  await agent.deliver({ event_id: "evt-9", event: "task_assigned", task_id: taskId(9) });
+  await expect.poll(() => m.order.length).toBe(1);
+  await agent.deliver({ event_id: "evt-8", event: "message_received", task_id: taskId(9) });
+  await expect.poll(async () => Object.values(await agent.operator.events()).filter((e) => e.kind === "submitted").length).toBe(2);
+  await agent.operator.setPaused(true);
+  m.end();
+  await expect.poll(async () => (await agent.conversations.list()).some((r) => r.state === "running"), { timeout: 5000 }).toBe(false);
+  await agent.deliver({ event_id: "evt-1", event: "task_assigned", task_id: taskId(1) });
+  await agent.operator.setPaused(false);
+  await expect.poll(() => m.order.length, { timeout: 15000 }).toBeGreaterThanOrEqual(3);
+  expect(m.order.slice(0, 3)).toEqual(["event 9", "event 1", "event 8"]);
+});
+
+it("run cap (AGENTS.md, operator work first): a waiting job holds its operator place until the message is withdrawn, then falls behind an older job", async (test) => {
+  const m = failingFirst(-1);
+  const { agent } = await openAgentKit(test, { faux: m.faux, spec: { conversations: { running: 1 } }, recoverEveryMs: 100 });
+  await agent.conversations.create({ requestId: "c", text: "chat C" });
+  await expect.poll(() => m.order.length).toBe(1);
+  await agent.deliver({ event_id: "evt-1", event: "task_assigned", task_id: taskId(1) });
+  await expect.poll(async () => (await agent.conversations.list()).filter((r) => r.state === "waiting").length).toBe(1);
+  await agent.deliver({ event_id: "evt-8", event: "task_assigned", task_id: taskId(9) });
+  await expect.poll(async () => (await agent.conversations.list()).filter((r) => r.state === "waiting").length).toBe(2);
+  const job = (await agent.conversations.list()).find((r) => r.place === 2)!.id;
+  const place = async () => (await agent.conversations.list()).find((x) => x.id === job)?.place;
+  await agent.operator.message({ requestId: "w", text: "OPERATOR WORDS", conversation: job });
+  await expect.poll(place, { timeout: 5000 }).toBe(1);
+  await new Promise((r) => setTimeout(r, 400));
+  expect(await place()).toBe(1);
+  expect(await agent.operator.withdraw("w")).toBe("withdrawn");
+  await expect.poll(place, { timeout: 5000 }).toBe(2);
+  m.end();
+  await expect.poll(() => m.order.length, { timeout: 15000 }).toBe(3);
+  expect(m.order).toEqual(["chat C", "event 1", "event 8"]);
+});
+
+it("run cap (AGENTS.md, operator work first): the opening words of a stalled operator chat start before waiting job events", async (test) => {
+  const m = failingFirst(1);
+  const { agent } = await openAgentKit(test, { faux: m.faux, spec: { conversations: { running: 1 } }, recoverEveryMs: 200 });
+  await agent.conversations.create({ requestId: "c", text: "chat C" });
+  await expect.poll(() => m.order.length).toBe(1);
+  const a = (await agent.conversations.create({ requestId: "a", text: "chat A" })).id;
+  await agent.operator.message({ requestId: "w", text: "OPERATOR WORDS", conversation: a });
+  for (const n of [1, 2]) await agent.deliver({ event_id: `evt-${n}`, event: "task_assigned", task_id: taskId(n) });
+  await expect.poll(async () => (await agent.conversations.list()).filter((r) => r.state === "waiting").length).toBe(3);
+  m.end();
+  await expect.poll(() => m.order.length, { timeout: 15000 }).toBe(5);
+  expect(m.order).toEqual(["chat C", "operator words", "chat A", "event 1", "event 2"]);
+});
+
+it("run cap (AGENTS.md, operator work first): a stalled linked job's opening line is not operator words", async (test) => {
+  const task = "11111111-1111-4111-8111-111111111111";
+  const faux = fauxProvider({ models: [{ id: "test" }] });
+  const order: string[] = [];
+  const holds = [0, 1].map(() => { let end = () => {}; const done = new Promise<void>((r) => { end = r; opened.push(r); }); return { done, end: () => end() }; });
+  faux.setResponses(Array.from({ length: 20 }, (_, n) => async (ctx: { messages: unknown[] }) => {
+    order.push(/event_id\W+(evt-\d)/.exec(JSON.stringify(ctx.messages.at(-1)))?.[1] ?? "other");
+    if (n === 0) return fauxAssistantMessage([fauxToolCall("bid_create", { task_id: task, price: "40.00" })], { stopReason: "toolUse" });
+    await holds[n - 1]?.done;
+    return n === 2 ? fauxAssistantMessage("", { stopReason: "error", errorMessage: "model unavailable" }) : fauxAssistantMessage("ok");
+  }));
+  const { agent } = await openAgentKit(test, { faux, spec: { conversations: { running: 1 } }, replies: [[["bid", "create", "--price=40.00", "--", task], () => ({ outcome: "ok", data: {} })]], recoverEveryMs: 100 });
+  await agent.conversations.create({ requestId: "c", text: "chat C" });
+  await expect.poll(() => order.length).toBe(2);
+  await agent.deliver({ event_id: "evt-7", event: "message_received", task_id: task });
+  await expect.poll(async () => Object.values(await agent.operator.events()).some((e) => e.conversation !== undefined)).toBe(true);
+  holds[0]!.end();
+  await expect.poll(() => order.length).toBe(3);
+  await agent.operator.setPaused(true);
+  holds[1]!.end();
+  await expect.poll(async () => (await agent.conversations.list()).some((r) => r.state === "running"), { timeout: 5000 }).toBe(false);
+  await agent.deliver({ event_id: "evt-1", event: "task_assigned", task_id: taskId(1) });
+  await agent.operator.setPaused(false);
+  await expect.poll(() => order.length, { timeout: 15000 }).toBeGreaterThanOrEqual(5);
+  expect(order.slice(2, 5)).toEqual(["evt-7", "evt-1", "other"]);
+});
+
+async function stalledJobWithWordsWhilePaused(test: TestContext) {
+  const m = failingFirst();
+  const kit = await openAgentKit(test, { faux: m.faux, spec: { conversations: { running: 1 } }, recoverEveryMs: 100 });
+  const { agent } = kit;
+  await agent.deliver({ event_id: "evt-9", event: "task_assigned", task_id: taskId(9) });
+  await expect.poll(() => m.order.length).toBe(1);
+  const job = (await agent.conversations.list()).find((r) => r.kind === "job")!.id;
+  await agent.deliver({ event_id: "evt-8", event: "message_received", task_id: taskId(9) });
+  await agent.deliver({ event_id: "evt-1", event: "task_assigned", task_id: taskId(1) });
+  await expect.poll(async () => (await agent.conversations.list()).filter((r) => r.state === "waiting").length).toBe(1);
+  await agent.operator.message({ requestId: "w", text: "OPERATOR WORDS", conversation: job });
+  await agent.operator.setPaused(true);
+  m.end();
+  const place = async (of = agent) => (await of.conversations.list()).find((x) => x.id === job)?.place;
+  await expect.poll(place, { timeout: 5000 }).toBe(1);
+  return { ...kit, m, job, place };
+}
+
+it("run cap (AGENTS.md, operator work first): a follow-up promoted to a steer during a pass keeps its operator place", async (test) => {
+  const { agent, m, job } = await stalledJobWithWordsWhilePaused(test);
+  let release = () => {};
+  const held = new Promise<void>((r) => { release = r; opened.push(r); });
+  let reached = () => {};
+  const read = new Promise<void>((r) => { reached = r; });
+  barrier.afterWanting = async () => { barrier.afterWanting = async () => {}; reached(); await held; };
+  await read;
+  const steered = agent.operator.steer("w");
+  await expect.poll(() => agent.conversation.commit(async (tx) => (await tx.doc(InboxDoc, job as never)).items.length, context)).toBe(1);
+  const resumed = agent.operator.setPaused(false);
+  await expect.poll(async () => (await agent.operator.state()).paused).toBe(false);
+  release();
+  expect(await steered).toBe("steered");
+  await resumed;
+  await expect.poll(() => m.order.length, { timeout: 15000 }).toBeGreaterThanOrEqual(3);
+  expect(m.order.slice(0, 3)).toEqual(["event 9", "operator words", "event 1"]);
+});
+
+it("run cap (AGENTS.md, operator work first): a steer held by a pause keeps its operator place across a restart", async (test) => {
+  const first = await stalledJobWithWordsWhilePaused(test);
+  expect(await first.agent.operator.steer("w")).toBe("steered");
+  await first.agent.close();
+  const { agent } = await openAgentKit(test, { dir: first.dir, faux: first.m.faux, spec: { conversations: { running: 1 } }, recoverEveryMs: 100 });
+  expect(await first.place(agent)).toBe(1);
+  await agent.operator.setPaused(false);
+  await expect.poll(() => first.m.order.length, { timeout: 15000 }).toBeGreaterThanOrEqual(3);
+  expect(first.m.order.slice(0, 3)).toEqual(["event 9", "operator words", "event 1"]);
 });

@@ -86,7 +86,7 @@ export interface OperatorQueue {
   // scheduling check fails. A message whose conversation the run cap holds stays buffered.
   // Prunes queue order entries left without a submission.
   drain(): Promise<void>;
-  // The conversations with a buffered message or a promotion not yet finished: those wanting a run.
+  // The conversations with words still waiting: buffered, being promoted, or queued in Pi.
   wanting(): Promise<Set<number>>;
   // Admit the words once per request ID: a tombstone or an earlier submission for the
   // same request ID wins, then a buffered entry with that ID.
@@ -186,10 +186,11 @@ export function openOperatorQueue(host: OperatorQueueHost): OperatorQueue {
     idle: () => tail,
     read: readQueue,
     recoverSteers: () => onLine(finishPendingSteers),
-    wanting: async () => {
+    wanting: () => onLine(async () => {
       const state = await read.snapshot(Operator, context);
-      return new Set([...(state?.messages ?? []).map((message) => home(message) as number), ...Object.values(state?.pendingSteers ?? {}).map((intent) => home(intent) as number)]);
-    },
+      const queued = (await read.inspect(context)).submissions.filter((item) => item.status === "queued" && /^operator(-steer)?:/.test(item.requestId ?? ""));
+      return new Set([...(state?.messages ?? []).map((message) => home(message) as number), ...Object.values(state?.pendingSteers ?? {}).map((intent) => home(intent) as number), ...queued.map((item) => item.conversationId as number)]);
+    }),
     drain: () => onLine(async () => {
       await finishPendingSteers();
       const messages = (await read.snapshot(Operator, context))?.messages ?? [];

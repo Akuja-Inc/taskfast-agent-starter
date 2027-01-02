@@ -87,8 +87,8 @@ export function openRunCap(host: RunCapHost) {
       return { started: true, value: submitted };
     }),
     // Makes the line hold exactly the conversations in `wanted` (those idle and wanting a run), keeping each
-    // one's first waiting time and best class. Run before a pass offers any work, so a conversation whose work
-    // went away (a withdrawn message) stops holding a place.
+    // one's first waiting time and taking the class wanted now. Run before a pass offers any work, so a
+    // conversation whose work went away (a withdrawn message) gives up its place or its class.
     reconcile: (wanted: ReadonlyMap<number, RunClass>): Promise<void> => onLine(async () => {
       const live = await running();
       const index = await open();
@@ -98,7 +98,7 @@ export function openRunCap(host: RunCapHost) {
         const cls = wanted.get(id);
         const want = cls !== undefined && !live.has(id);
         if (!want && row.pendingRun) await mark(id, undefined);
-        else if (want && (!row.pendingRun || CLASS_RANK[cls] < CLASS_RANK[row.pendingRun.class])) await mark(id, { id, class: cls, since: row.pendingRun?.since ?? now });
+        else if (want && row.pendingRun?.class !== cls) await mark(id, { id, class: cls, since: row.pendingRun?.since ?? now });
       }
     }),
   };
