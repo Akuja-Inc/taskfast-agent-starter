@@ -1038,6 +1038,58 @@ it("gh#309: words changed while a start is in flight stay after it succeeds", as
   f.type("First"); f.submit(); expect(h.posts[1].body.text).toBe("First"); expect(h.posts[1].body.requestId).not.toBe(h.posts[0].body.requestId);
 });
 
+const offline = () => new Response(JSON.stringify({ error: "offline" }), { status: 503 });
+const made = () => new Response(JSON.stringify({ id: 9 }), { status: 201 });
+
+it("gh#362: words changed and changed back after unclear starts keep the first request ID, so one chat starts", async () => {
+  const h = draftHost(); await h.ready(); const f = newChatForm(h);
+  f.click("New conversation");
+  for (const [n, words] of ["First", "Second", "First"].entries()) {
+    f.type(words); f.submit();
+    h.posts[n].finish(offline()); await h.ready();
+  }
+  expect(h.posts.map((post) => post.body.text)).toEqual(["First", "Second", "First"]);
+  expect(h.posts[2].body.requestId).toBe(h.posts[0].body.requestId);
+  expect(h.posts[1].body.requestId).not.toBe(h.posts[0].body.requestId);
+  expect(h.unexpected).toEqual([]);
+});
+
+it("gh#362: words typed again after Cancel keep the request ID of their unclear start", async () => {
+  const h = draftHost(); await h.ready(); const f = newChatForm(h);
+  f.click("New conversation"); f.type("Once"); f.submit();
+  h.posts[0].finish(offline()); await h.ready();
+  f.click("Cancel"); f.click("New conversation"); f.type("Once"); f.title("Named"); f.submit();
+  expect(h.posts[1].body).toEqual({ requestId: h.posts[0].body.requestId, text: "Once", title: "Named" });
+  h.posts[1].finish(made()); await h.ready(); await h.ready();
+  expect(h.page.location.search).toBe("?c=9");
+  expect(h.unexpected).toEqual([]);
+});
+
+it("gh#362: words cancelled and typed again while their start is on its way start once and do not come back", async () => {
+  const h = draftHost(); await h.ready(); const f = newChatForm(h);
+  f.click("New conversation"); f.type("Once"); f.submit();
+  f.click("Cancel"); f.click("New conversation"); f.type("Once"); f.submit(); await h.ready();
+  expect(h.posts).toHaveLength(1);
+  h.posts[0].finish(made()); await h.ready(); await h.ready();
+  expect(h.page.location.search).toBe("?c=9");
+  f.click("New conversation"); expect(f.field()?.textContent).toBe("");
+  expect(h.unexpected).toEqual([]);
+});
+
+it("gh#362: a refused answer keeps its request ID, its words and the page's conflict notice on a retry", async () => {
+  const h = draftHost(true, 23); await h.ready(); await h.ready();
+  h.page.ui.draft = "The second";
+  const first = h.page.submitMessage("followUp");
+  h.posts[0].finish(refusedBy(409, "conversations_changed", "conversations changed; refresh")); await first;
+  expect(h.page.app.textContent).toContain("The conversation list changed first");
+  expect(h.page.ui.draft).toBe("The second");
+  const retry = h.page.submitMessage("followUp");
+  expect(h.posts[1]).toMatchObject({ path: "/api/agents/shop/conversations/23", body: h.posts[0].body });
+  h.posts[1].finish(new Response(null, { status: 204 })); await retry;
+  expect(h.page.ui.draft).toBe("");
+  expect(h.unexpected).toEqual([]);
+});
+
 it("gh#311: words typed on a link to a missing conversation return in the default one after an agent switch", async () => {
   const h = draftHost(false, 23, "/agents/shop?c=99", true); await h.ready();
   h.page.ui.draft = "Where did I go"; await h.agent("slow"); await h.agent("shop");
