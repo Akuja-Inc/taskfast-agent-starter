@@ -205,3 +205,29 @@ test("starter#381: a list revision pushed after a reopening asks for the Active 
     expect(d.unexpected).toEqual([]);
   } finally { d.stop(); }
 }, 30000);
+
+test("gh#362 TUI: Enter pressed again after the last page loaded adds no row twice", async () => {
+  const row = (id: number) => ({ id, kind: "operator", title: `Chat ${id}`, state: "idle", createdAt: "2026-01-01T00:00:00.000Z", activityAt: "2026-01-01T00:00:00.000Z" });
+  const rows = (ids: number[], next?: string) => Response.json({ rows: ids.map(row), next, counts: { needs: 0, active: 3, doneToday: 0, doneEarlier: 14 }, byState: {} });
+  const d = await draw({
+    "/api/agents": () => roster("shop"),
+    "/api/agents/shop?c=1": () => Response.json(views.shop),
+    "/api/agents/shop/stream?c=1": down503,
+    [SHOP + "active"]: () => rows([71, 72], "n1"),
+    [SHOP + "active&cursor=n1"]: () => rows([73]),
+  });
+  const times = (frame: string, text: string) => frame.split(text).length - 1;
+  try {
+    await d.until((frame) => frame.includes("Chat 72"));
+    d.keys.pressKey("l");
+    for (let n = 0; n < 3; n++) d.keys.pressKey("j");
+    d.keys.pressEnter();
+    await d.until((frame) => frame.includes("Chat 73"));
+    d.keys.pressEnter();
+    await Bun.sleep(300);
+    const frame = await d.until(() => true);
+    expect(["Chat 71", "Chat 72", "Chat 73"].map((text) => times(frame, text))).toEqual([1, 1, 1]);
+    expect(d.asked.filter((path) => path.startsWith(SHOP))).toEqual([SHOP + "active", SHOP + "active&cursor=n1"]);
+    expect(d.unexpected).toEqual([]);
+  } finally { d.stop(); }
+}, 30000);
