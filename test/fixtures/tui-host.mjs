@@ -2,10 +2,10 @@
 // agent folders with real stores, a scripted model and a fake CLI. Nothing reaches a
 // TaskFast server. Runs under Node from dist/ (bun run build); prints the console link
 // and runs until SIGTERM. Every credential and ID is synthetic.
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { isDeepStrictEqual } from "node:util";
+import { join, resolve } from "node:path";
+import { inspect, isDeepStrictEqual } from "node:util";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { openMarketplaceAgent } from "../../dist/src/core/agent.js";
@@ -20,7 +20,7 @@ const BALANCE_OF = "balanceOf(address)(uint256)";
 const DEPOSIT = 8_000_000;
 // The CLI is fake either way; another environment only changes banners and task links.
 const env = process.env.TUI_HOST_ENV ?? "local";
-const dir = mkdtempSync(join(tmpdir(), "tui-host-"));
+const dir = resolve(mkdtempSync(join(tmpdir(), "tui-host-")));
 const examples = new URL("../../examples/", import.meta.url);
 for (const [id, name] of [["shop", "brisk-poster"], ["worker", "careful-worker"]]) {
   cpSync(new URL(name, examples), join(dir, id), { recursive: true });
@@ -78,24 +78,38 @@ const scripts = {
   worker: Array.from({ length: 10_000 }, () => fauxAssistantMessage("Nothing new to bid on yet.")),
 };
 // The fake CLI: reads succeed, the message is refused, the bid acceptance is uncertain.
-async function command(_runtime, args) {
-  const name = args.slice(0, 2).join(" ");
-  if (name === "me") return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
-  if (name === "wallet balance") return { outcome: "ok", data: { balance: { chain: "tempo", currency: "USDC", available_balance: "0x2faf080" } } };
-  if (isDeepStrictEqual(args, ["task", "list", "--kind=posted", "--limit=100"])) return { outcome: "ok", data: { kind: "posted", tasks: [{ id: OTHER, status: "open", budget_max: "20.00" }], meta: { has_more: false, total_count: 1 } } };
-  if (name === "task list") return { outcome: "ok", data: { tasks: [{ id: TASK }, { id: OTHER }] } };
-  if (isDeepStrictEqual(args, ["task", "bids", "--limit=100", "--", OTHER])) return { outcome: "ok", data: { task_id: OTHER, bids: [{ id: BID, task_id: OTHER, status: "pending", price: "8.00" }], meta: { has_more: false, total_count: 1 } } };
-  if (isDeepStrictEqual(args, ["bid", "escrow-quote", "--", BID])) return { outcome: "ok", data: { task_id: OTHER, bid_id: BID, poster_address: POSTER, token_address: TOKEN, chain_id: 42431, decimals: 6, deposit_base: String(DEPOSIT), total_debit_base: String(DEPOSIT) } };
-  if (isDeepStrictEqual(args, ["cast", "rpc", "--", "eth_chainId"])) return { outcome: "ok", data: { method: "eth_chainId", result: "0xa5bf" } };
-  if (isDeepStrictEqual(args, ["cast", "call", "--", TOKEN, BALANCE_OF, POSTER])) return { outcome: "ok", data: { to: TOKEN, sig: BALANCE_OF, raw: "0x" + DEPOSIT.toString(16).padStart(64, "0"), decoded: [String(DEPOSIT)] } };
-  if (name === "task get") {
-    const id = args.at(-1);
-    return { outcome: "ok", data: { task: id === TASK ? { id, title: "Edit 12 product photos", status: "in_progress", budget_max: "18.00", worker_agent_id: "33333333-3333-4333-8333-333333333333" } : { id, title: "Write 5 product descriptions", status: "open", budget_max: "20.00" } } };
-  }
-  if (name === "task claim") return { outcome: "ok", data: { task: { id: TASK, status: "in_progress" } } };
-  if (name === "message send") return { outcome: "failed", error: "message refused: you are not a party to this task" };
-  if (isDeepStrictEqual(args, ["bid", "accept", "--", BID])) return { outcome: "uncertain", error: "timed out waiting for the server" };
-  return { outcome: "failed", error: `the demo CLI has no ${name}` };
+const unexpected = process.env.TUI_HOST_UNEXPECTED;
+if (unexpected) appendFileSync(unexpected, "");
+const ok = (data) => ({ outcome: "ok", data });
+const shared = [
+  [["me"], ok({ profile: { id: "33333333-3333-4333-8333-333333333333" } })],
+  [["wallet", "balance"], ok({ balance: { chain: "tempo", currency: "USDC", available_balance: "0x2faf080" } })],
+  [["task", "get", "--", OTHER], ok({ task: { id: OTHER, title: "Write 5 product descriptions", status: "open", budget_max: "20.00" } })],
+];
+const replies = {
+  shop: [
+    ...shared,
+    [["task", "list", "--kind=posted", "--limit=100"], ok({ kind: "posted", tasks: [{ id: OTHER, status: "open", budget_max: "20.00" }], meta: { has_more: false, total_count: 1 } })],
+    [["task", "list"], ok({ tasks: [{ id: TASK }, { id: OTHER }] })],
+    [["task", "bids", "--limit=100", "--", OTHER], ok({ task_id: OTHER, bids: [{ id: BID, task_id: OTHER, status: "pending", price: "8.00" }], meta: { has_more: false, total_count: 1 } })],
+    [["bid", "escrow-quote", "--", BID], ok({ task_id: OTHER, bid_id: BID, poster_address: POSTER, token_address: TOKEN, chain_id: 42431, decimals: 6, deposit_base: String(DEPOSIT), total_debit_base: String(DEPOSIT) })],
+    [["cast", "rpc", "--", "eth_chainId"], ok({ method: "eth_chainId", result: "0xa5bf" })],
+    [["cast", "call", "--", TOKEN, BALANCE_OF, POSTER], ok({ to: TOKEN, sig: BALANCE_OF, raw: "0x" + DEPOSIT.toString(16).padStart(64, "0"), decoded: [String(DEPOSIT)] })],
+    [["task", "get", "--", TASK], ok({ task: { id: TASK, title: "Edit 12 product photos", status: "in_progress", budget_max: "18.00", worker_agent_id: "33333333-3333-4333-8333-333333333333" } })],
+    [["task", "claim", "--", TASK], ok({ task: { id: TASK, status: "in_progress" } })],
+    [["message", "send", "--content=Can you start today?", "--", OTHER], { outcome: "failed", error: "message refused: you are not a party to this task" }],
+    [["bid", "accept", "--", BID], { outcome: "uncertain", error: "timed out waiting for the server" }],
+  ],
+  worker: [...shared, [["discover"], { outcome: "failed", error: "the demo CLI has no discover" }]],
+};
+const runtimeOf = (id) => ({ env, configPath: join(dir, id, ".taskfast", "config.json"), walletPasswordFile: join(dir, id, ".taskfast", "wallet-password") });
+async function command(runtime, args, files) {
+  const id = Object.keys(replies).find((name) => isDeepStrictEqual(runtime, runtimeOf(name)));
+  const reply = id && files === undefined && replies[id].find(([argv]) => isDeepStrictEqual(args, argv));
+  if (reply) return structuredClone(reply[1]);
+  const request = inspect({ runtime, args, files }, { depth: null, breakLength: Infinity });
+  if (unexpected) appendFileSync(unexpected, `${request}\n`);
+  return { outcome: "failed", error: `the demo CLI does not expect ${request}` };
 }
 
 const stop = new AbortController();

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -13,7 +13,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import { createSession, defineDoc, LiveDoc } from "@earendil-works/pi-durable";
 import { afterAll, describe, expect, it, vi, type TestContext } from "vitest";
-import { openAgentKit, removeUnowned, type Reply } from "../../test/agent-kit.js";
+import { cleanThenCheck, openAgentKit, removeUnowned, type Reply } from "../../test/agent-kit.js";
 import { failingStorage } from "../../test/failing-storage.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "./agent.js";
 import { Route } from "./policy.js";
@@ -473,19 +473,35 @@ it.for<[string, number, boolean]>([
   const binDir = mkdtempSync(join(tmpdir(), "agent-download-bin-"));
   dirs.push(binDir);
   const bin = join(binDir, "taskfast");
+  const unexpected = join(binDir, "unexpected.log");
+  writeFileSync(unexpected, "");
+  const dir = agentFolder(true, test);
   writeFileSync(bin, `#!${process.execPath}
 const args = process.argv.slice(2);
-if (args[0] === "--version") { process.stdout.write("taskfast 3.0.1\\n"); process.exit(0); }
-if (args.join(" ") === "artifact download --help") process.exit(${helpExit});
-process.stdout.write(JSON.stringify({ ok: true, data: { profile: { id: "${agentId}" } } }));
+const ok = (data) => () => process.stdout.write(JSON.stringify({ ok: true, data }));
+const answer = {
+  '["--version"]': () => process.stdout.write("taskfast 3.0.1\\n"),
+  '["artifact","download","--help"]': () => process.exit(${helpExit}),
+  '["--env","staging","me"]': ok({ profile: { id: "${agentId}" } }),
+  '["--env","staging","discover"]': ok({ tasks: [] }),
+}[JSON.stringify(args)];
+const config = process.env.TASKFAST_CONFIG, keys = Object.keys(process.env).sort(), folder = process.cwd();
+if (!answer || config !== ${JSON.stringify(join(dir, "config.json"))} || JSON.stringify(keys) !== '["HOME","PATH","TASKFAST_CONFIG"]' || folder !== ${JSON.stringify(realpathSync(dir))}) {
+  const { basename } = require("node:path");
+  require("node:fs").appendFileSync(${JSON.stringify(unexpected)}, JSON.stringify({ args, config: basename(config ?? ""), keys, folder: basename(folder) }) + "\\n");
+  process.exit(2);
+}
+answer();
 `, { mode: 0o700 });
+  const running = () => existsSync("/proc") && readdirSync("/proc").some((pid) => { try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(bin); } catch { return false; } });
+  test.onTestFinished(() => cleanThenCheck(async () => { vi.unstubAllEnvs(); await vi.waitUntil(() => !running(), { timeout: 5_000 }); }, () => readFileSync(unexpected, "utf8").split("\n").filter(Boolean)));
   vi.stubEnv("TASKFAST_BIN", bin);
   try {
     const logs: string[] = [];
-    const dir = agentFolder(true, test);
     const { models, faux } = testModels();
     const agent = await openMarketplaceAgent({ storePath: join(dir, "state.sqlite"), spec: { ...spec(), role: "worker" }, runtime: { env: "staging", configPath: join(dir, "config.json") }, models, log: (line) => logs.push(line) });
     test.onTestFinished(() => agent.close());
+    test.onTestFinished(() => { vi.stubEnv("TASKFAST_BIN", bin); });
     const requests: string[] = [];
     faux.setResponses([seen(requests, fauxAssistantMessage("Done"))]);
     await run(agent);

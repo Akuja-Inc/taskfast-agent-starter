@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
+import { cleanThenCheck } from "./agent-kit.js";
 
 const ROOT = join(import.meta.dirname, "..");
 const FIXTURE = join(ROOT, "test", "fixtures", "runtime-crash.mjs");
@@ -106,9 +107,14 @@ function assertState({ value, status }: { value: unknown; status: "done" | "rese
   }
 }
 
-afterEach(async () => {
-  await Promise.all(children.splice(0).map((child) => child.kill()));
-  directories.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  let unexpected: string[] = [];
+  return cleanThenCheck(async () => {
+    await Promise.all(children.splice(0).map((child) => child.kill()));
+    const dirs = directories.splice(0);
+    try { unexpected = dirs.flatMap((dir) => readFileSync(join(dir, "unexpected.log"), "utf8").split("\n").filter(Boolean)); }
+    finally { dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })); }
+  }, () => unexpected);
 });
 
 describe("marketplace process-crash boundaries", () => {

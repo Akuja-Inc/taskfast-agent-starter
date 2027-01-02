@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { cleanThenCheck } from "./agent-kit.js";
 
 const script = join(import.meta.dirname, "..", "scripts", "console-explore.mjs");
 const TIMEOUT = 90_000;
@@ -55,10 +56,13 @@ function processes(folder: string): number[] {
 }
 
 afterEach(() => {
-  for (const base of bases.splice(0)) {
-    for (const pid of processes(base)) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
-    rmSync(base, { recursive: true, force: true });
-  }
+  let unexpected: string[] = [];
+  return cleanThenCheck(async () => {
+    const dirs = bases.splice(0);
+    for (const base of dirs) for (const pid of processes(base)) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+    try { unexpected = dirs.flatMap((base) => readFileSync(join(base, "unexpected.log"), "utf8").split("\n").filter(Boolean)); }
+    finally { dirs.forEach((base) => rmSync(base, { recursive: true, force: true })); }
+  }, () => unexpected);
 });
 
 function start(args: string[], env: Record<string, string> = {}) {
@@ -71,7 +75,7 @@ function start(args: string[], env: Record<string, string> = {}) {
   chmodSync(fake, 0o755);
   const record = join(base, "record.json");
   const child = spawn(process.execPath, [script, ...args], {
-    env: { ...process.env, TMPDIR: tmp, BOMBADIL: fake, FAKE_RECORD: record, ...env },
+    env: { ...process.env, TMPDIR: tmp, BOMBADIL: fake, FAKE_RECORD: record, TUI_HOST_UNEXPECTED: join(base, "unexpected.log"), ...env },
   });
   let output = "";
   child.stdout.on("data", (chunk) => (output += chunk));

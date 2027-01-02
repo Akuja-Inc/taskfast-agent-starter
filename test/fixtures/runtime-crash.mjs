@@ -1,5 +1,6 @@
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
+import { inspect, isDeepStrictEqual } from "node:util";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { openMarketplaceAgent } from "../../dist/src/core/agent.js";
@@ -31,20 +32,27 @@ const marker = async (at) => {
   await send({ kind: "marker", boundary: at, status: await agent.status(), postEntries, feeReads, meReads });
   await pause();
 };
-async function command(runtime, args) {
-  if (runtime.env !== "staging") throw new Error("fixture must not use production");
-  if (args.length === 1 && args[0] === "me") {
+const unexpected = join(directory, "unexpected.log");
+appendFileSync(unexpected, "");
+const account = { env: "staging", configPath: join(directory, "account.json") };
+const posting = ["post", `--title=${input.title}`, `--description=${input.description}`,
+  "--budget=20.00", "--pickup-deadline-hours=24", "--yes"];
+const listed = mode === "hold" ? [["me"]] : [["me"], ["platform", "config"], posting];
+async function command(runtime, args, files) {
+  if (!listed.some((argv) => isDeepStrictEqual([runtime, args, files], [account, argv, undefined]))) {
+    const request = inspect({ runtime, args, files }, { depth: null, breakLength: Infinity });
+    appendFileSync(unexpected, `${mode} ${boundary}: ${request}\n`);
+    throw new Error(`unexpected command: ${request}`);
+  }
+  if (args[0] === "me") {
     meReads++;
     return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
   }
-  if (args.length === 2 && args[0] === "platform" && args[1] === "config") {
+  if (args[0] === "platform") {
     feeReads++;
     if (mode === "crash" && boundary === "fee-read") await marker(boundary);
     return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
   }
-  const expected = ["post", `--title=${input.title}`, `--description=${input.description}`,
-    "--budget=20.00", "--pickup-deadline-hours=24", "--yes"];
-  if (JSON.stringify(args) !== JSON.stringify(expected)) throw new Error(`unexpected command: ${JSON.stringify(args)}`);
   postEntries++;
   if (mode === "crash" && boundary === "command-entered") await marker(boundary);
   // This file represents the remote service, not the agent's storage. Acceptance
