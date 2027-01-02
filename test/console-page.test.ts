@@ -690,10 +690,11 @@ function draftHost(asks = false, initial = 1, link = "/agents/shop", starting = 
   const agent = async (id: string) => { page.selectAgent(id); await ready(); };
   const box = () => page.app.querySelector("form.composer textarea")!.textContent;
   const setDefault = (id: number) => { conversations.default = id; };
+  const setRevision = (revision: number) => { conversations.revision = revision; };
   // The shop agent starts (no view, the startup composer) or becomes ready.
   const shop = async (state: "starting" | "ready") => { roster.agents[0] = { id: "shop", role: "worker", state, generation: roster.agents[0].generation + 1, ...(state === "starting" ? { phase: "opening" } : {}) }; await ready(); };
   const slowReady = async () => { roster.agents[1] = { id: "slow", role: "worker", state: "ready", generation: 2 }; await ready(); };
-  return { slowReady, page, posts, unexpected, open, agent, box, ready, setDefault, shop, rows, setFault, hold99, answer99 };
+  return { slowReady, page, posts, unexpected, open, agent, box, ready, setDefault, setRevision, shop, rows, setFault, hold99, answer99 };
 }
 
 it("gh#308: a message sent from a chosen conversation does not come back as a draft after an agent switch", async () => {
@@ -1036,6 +1037,138 @@ it("gh#309: words changed while a start is in flight stay after it succeeds", as
   f.click("New conversation"); expect(f.field()?.textContent).toBe("Second");
   // Even the words already started get a new request ID: the old one would start nothing.
   f.type("First"); f.submit(); expect(h.posts[1].body.text).toBe("First"); expect(h.posts[1].body.requestId).not.toBe(h.posts[0].body.requestId);
+});
+
+const offline = () => new Response(JSON.stringify({ error: "offline" }), { status: 503 });
+const made = () => new Response(JSON.stringify({ id: 9 }), { status: 201 });
+
+it("gh#362: words changed and changed back after unclear starts keep the first request ID, so one chat starts", async () => {
+  const h = draftHost(); await h.ready(); const f = newChatForm(h);
+  f.click("New conversation");
+  for (const [n, words] of ["First", "Second", "First"].entries()) {
+    f.type(words); f.submit();
+    h.posts[n].finish(offline()); await h.ready();
+  }
+  expect(h.posts.map((post) => post.body.text)).toEqual(["First", "Second", "First"]);
+  expect(h.posts[2].body.requestId).toBe(h.posts[0].body.requestId);
+  expect(h.posts[1].body.requestId).not.toBe(h.posts[0].body.requestId);
+  expect(h.unexpected).toEqual([]);
+});
+
+it("gh#362: words typed again after Cancel keep the request ID of their unclear start", async () => {
+  const h = draftHost(); await h.ready(); const f = newChatForm(h);
+  f.click("New conversation"); f.type("Once"); f.submit();
+  h.posts[0].finish(offline()); await h.ready();
+  f.click("Cancel"); f.click("New conversation"); f.type("Once"); f.title("Named"); f.submit();
+  expect(h.posts[1].body).toEqual({ requestId: h.posts[0].body.requestId, text: "Once", title: "Named" });
+  h.posts[1].finish(made()); await h.ready(); await h.ready();
+  expect(h.page.location.search).toBe("?c=9");
+  expect(h.unexpected).toEqual([]);
+});
+
+it("gh#362: words cancelled and typed again while their start is on its way start once and do not come back", async () => {
+  const h = draftHost(); await h.ready(); const f = newChatForm(h);
+  f.click("New conversation"); f.type("Once"); f.submit();
+  f.click("Cancel"); f.click("New conversation"); f.type("Once"); f.submit(); await h.ready();
+  expect(h.posts).toHaveLength(1);
+  h.posts[0].finish(made()); await h.ready(); await h.ready();
+  expect(h.page.location.search).toBe("?c=9");
+  f.click("New conversation"); expect(f.field()?.textContent).toBe("");
+  expect(h.unexpected).toEqual([]);
+});
+
+it("gh#362: a late reply leaves a new form that was never sent as it is, though it holds the sent words", async () => {
+  for (const [reply, search] of [[made, "?c=9"], [offline, ""]] as const) {
+    const h = draftHost(); await h.ready(); const f = newChatForm(h);
+    const form = () => [h.page.app.querySelector('[data-focus="new-title"]')?.getAttribute("value"), f.field()?.textContent, h.page.app.querySelector("form.new-chat .error")?.textContent];
+    f.click("New conversation"); f.type("Once"); f.submit();
+    f.click("Cancel"); f.click("New conversation"); f.type("Once"); f.title("Later");
+    h.posts[0].finish(reply()); await h.ready(); await h.ready();
+    expect(h.posts).toHaveLength(1);
+    expect(h.page.location.search).toBe(search);
+    if (search) f.click("New conversation");
+    expect(form()).toEqual(["Later", "Once", ""]);
+    expect(h.unexpected).toEqual([]);
+  }
+});
+
+const NEW_CHAT_FIELDS = [["new-title", "", ["Named later"]], ["new-text", "Once", ["Other words", "Once\n"]]] as const;
+
+const newChatState = (h: ReturnType<typeof draftHost>) => {
+  const card = h.page.app.querySelector("form.new-chat")!;
+  const inputs = nodes(card).filter((node) => ["INPUT", "TEXTAREA", "SELECT"].includes(node.tagName));
+  return {
+    fields: inputs.map((node) => node.getAttribute("data-focus")),
+    values: inputs.map((node) => (node.tagName === "TEXTAREA" ? node.textContent : node.getAttribute("value")) ?? ""),
+    failed: card.querySelector(".error")!.textContent.includes("keeps its request ID"),
+  };
+};
+
+const newChatEdits = NEW_CHAT_FIELDS.flatMap(([field, , values]) => values.map((later) => ({ field, later })));
+const afterStartCases = ["the sending form", "a second form"].flatMap((form) => [undefined, ...newChatEdits].flatMap((edit) => [true, false].map((confirmed) => ({ form, edit, confirmed, changed: edit ? `${edit.field} to ${JSON.stringify(edit.later)}` : "nothing" }))));
+
+it.each(afterStartCases)("gh#362: after the Start of $form, changed $changed, confirmed $confirmed: a reply clears the form only when nothing changed", async ({ form, edit, confirmed }) => {
+  const h = draftHost(); await h.ready(); const f = newChatForm(h);
+  f.click("New conversation");
+  expect(newChatState(h).fields).toEqual(NEW_CHAT_FIELDS.map(([field]) => field));
+  f.type("Once"); f.submit();
+  if (form === "a second form") { f.click("Cancel"); f.click("New conversation"); f.type("Once"); f.submit(); }
+  if (edit) h.page.app.querySelector(`[data-focus="${edit.field}"]`)!.listeners.input[0]({ target: { value: edit.later } });
+  h.posts[0].finish(confirmed ? made() : offline()); await h.ready(); await h.ready();
+  expect(h.posts).toHaveLength(1);
+  if (confirmed) { expect(h.page.location.search).toBe("?c=9"); f.click("New conversation"); }
+  expect(newChatState(h).values).toEqual(confirmed && !edit ? ["", ""] : NEW_CHAT_FIELDS.map(([field, sent]) => edit?.field === field ? edit.later : sent));
+  expect(newChatState(h).failed).toBe(!confirmed && (form === "the sending form" || !edit));
+  expect(h.unexpected).toEqual([]);
+});
+
+it("gh#362: a second form that pressed Start with another title keeps it, because no request carried it", async () => {
+  for (const confirmed of [true, false]) {
+    const h = draftHost(); await h.ready(); const f = newChatForm(h);
+    f.click("New conversation"); f.type("Once"); f.submit();
+    f.click("Cancel"); f.click("New conversation"); f.type("Once"); f.title("Never carried"); f.submit();
+    h.posts[0].finish(confirmed ? made() : offline()); await h.ready(); await h.ready();
+    expect(h.posts).toHaveLength(1);
+    expect(h.posts[0].body).not.toHaveProperty("title");
+    if (confirmed) f.click("New conversation");
+    expect(newChatState(h)).toMatchObject({ values: ["Never carried", "Once"], failed: !confirmed });
+    expect(h.unexpected).toEqual([]);
+  }
+});
+
+it("gh#362: a failed start writes nothing on a second form that sent other words", async () => {
+  const h = draftHost(); await h.ready(); const f = newChatForm(h);
+  f.click("New conversation"); f.type("Once"); f.submit();
+  f.click("Cancel"); f.click("New conversation"); f.type("Other"); f.submit();
+  h.posts[0].finish(offline()); await h.ready();
+  expect(newChatState(h)).toMatchObject({ values: ["", "Other"], failed: false });
+  expect(h.unexpected).toEqual([]);
+});
+
+it("gh#362: a start that fails after its words were cancelled and typed again says so on the second form that sent them", async () => {
+  const h = draftHost(); await h.ready(); const f = newChatForm(h);
+  f.click("New conversation"); f.type("Once"); f.submit();
+  f.click("Cancel"); f.click("New conversation"); f.type("Once"); f.submit();
+  h.posts[0].finish(offline()); await h.ready();
+  expect(h.page.app.querySelector("form.new-chat .error")!.textContent).toContain("keeps its request ID");
+  f.submit(); expect(h.posts[1].body).toEqual(h.posts[0].body);
+  expect(h.unexpected).toEqual([]);
+});
+
+it("gh#362: a refused answer keeps its request ID, its words and the page's conflict notice on a retry", async () => {
+  const h = draftHost(true, 23); await h.ready(); await h.ready();
+  h.page.ui.draft = "The second";
+  const first = h.page.submitMessage("followUp");
+  h.setRevision(13);
+  h.posts[0].finish(refusedBy(409, "conversations_changed")); await first;
+  expect(h.page.app.textContent).toContain("The conversation list changed first");
+  expect(h.page.ui.draft).toBe("The second");
+  const retry = h.page.submitMessage("followUp");
+  expect(h.posts[0].body.revision).toBe(12);
+  expect(h.posts[1]).toMatchObject({ path: "/api/agents/shop/conversations/23", body: { ...h.posts[0].body, revision: 13 } });
+  h.posts[1].finish(new Response(null, { status: 204 })); await retry;
+  expect(h.page.ui.draft).toBe("");
+  expect(h.unexpected).toEqual([]);
 });
 
 it("gh#311: words typed on a link to a missing conversation return in the default one after an agent switch", async () => {

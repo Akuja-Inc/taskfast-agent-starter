@@ -1,6 +1,10 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { RefusalName } from "../src/console-protocol.js";
 import { consoleSession } from "../src/console-session.js";
+import { parseAgentSpec } from "../src/core/spec.js";
+import { openAgentKit } from "./agent-kit.js";
+import { realConsole, token } from "./console-real-host.js";
+import { example } from "./example.js";
 
 class Refused extends Error { constructor(readonly status: number, message = "refused", readonly refusal?: RefusalName) { super(message); } }
 const make = (request: (method: string, path: string, body?: unknown) => Promise<unknown> = async () => null) => {
@@ -253,4 +257,90 @@ it("tracks a steer and a withdrawal per conversation, and forgets a row only in 
   session.observe("shop", rows("req-1"), 4);
   expect(session.observe("shop", rows(), 9)).toEqual(["req-1"]);
   expect(Object.keys(session.state().queue)).toEqual([session.scope("shop", 4)]);
+});
+
+describe("README Console: one retry rule for messages, answers and new chats", () => {
+  type Kind = "message" | "answer" | "chat";
+  const deliver = (session: ReturnType<typeof make>["session"], kind: Kind, place: number, text: string) =>
+    kind === "message" ? session.send("shop", text, "followUp", place) : kind === "answer" ? session.answer("shop", place, text, 1) : session.start("shop", text);
+
+  it("keeps one ID per kind, place and words until the host confirms it, over generated orders of sends", async () => {
+    for (let seed = 1; seed <= 200; seed++) {
+      let state = seed, lost = false;
+      const pick = (size: number) => (state = (state * 48271) % 2147483647) % size;
+      const { session, calls } = make(async (_method, path) => { if (lost) throw new Error("link lost"); return path.endsWith("/conversations") ? { id: 30 } : null; });
+      const open = new Map<string, string>(), minted = new Set<string>();
+      for (let step = 0; step < 30; step++) {
+        const kind = (["message", "answer", "chat"] as const)[pick(3)], place = 1 + pick(2), text = ["yes", "no"][pick(2)];
+        const key = [kind, kind === "chat" ? "" : place, text].join("/"), at = `seed ${seed} step ${step} ${key}`;
+        lost = pick(2) === 0;
+        expect((await deliver(session, kind, place, text)).status, at).toBe(lost ? "failed" : "sent");
+        const id = (calls.at(-1)!.body as { requestId: string }).requestId;
+        if (open.has(key)) expect(id, at).toBe(open.get(key));
+        else expect(minted.has(id), at).toBe(false);
+        minted.add(id);
+        if (lost) open.set(key, id); else open.delete(key);
+      }
+      expect(calls).toHaveLength(30);
+    }
+  });
+
+  it("skips the same answer or new chat while it is on its way, and sends other words", async () => {
+    const gate = deferred();
+    const { session, calls } = make(async (_method, path) => { await gate.promise; return path.endsWith("/conversations") ? { id: 30 } : null; });
+    const first = [session.answer("shop", 7, "yes", 1), session.start("shop", "Plan")];
+    expect(await session.answer("shop", 7, " yes ", 2)).toEqual({ status: "skipped" });
+    expect(await session.start("shop", "Plan", "Title")).toEqual({ status: "skipped" });
+    expect(await session.start("shop", "  ")).toEqual({ status: "skipped" });
+    const other = [session.answer("shop", 7, "no", 1), session.start("shop", "Other")];
+    gate.resolve();
+    expect((await Promise.all([...first, ...other])).map((sent) => sent.status)).toEqual(["sent", "sent", "sent", "sent"]);
+    expect(calls).toHaveLength(4);
+  });
+
+  it("keeps the ID of a new chat when the reply names no conversation", async () => {
+    for (const reply of [null, {}, { id: "30" }]) {
+      let named: unknown = reply;
+      const { session, calls } = make(async () => named);
+      expect(await session.start("shop", "Plan")).toEqual({ status: "failed", error: new Error("The host named no conversation.") });
+      named = { id: 30 };
+      expect(await session.start("shop", "Plan", "Later title")).toEqual({ status: "sent", value: 30 });
+      expect(calls.map((call) => call.body)).toEqual([{ requestId: "id-1", text: "Plan" }, { requestId: "id-1", text: "Plan", title: "Later title" }]);
+    }
+  });
+
+  it("a lost reply and a retry make one chat and one answer on the real console and a real store", async (test) => {
+    const { agent } = await openAgentKit(test, { recoverEveryMs: 60_000 });
+    await agent.operator.setPaused(true);
+    const host = await realConsole({ id: "shop", spec: { ...parseAgentSpec(example("brisk-poster")), model: "faux:test" }, agent });
+    try {
+      let lose = true, minted = 0;
+      const session = consoleSession({ id: () => `lost-${++minted}`, request: async (method, path, body) => {
+        const reply = await fetch(host.url + path, { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+        if (!reply.ok) throw new Error(await reply.text());
+        const value = reply.status === 204 ? null : await reply.json();
+        if (lose) throw new Error("reply lost");
+        return value;
+      } });
+      const before = (await agent.conversations.list()).length;
+      expect((await session.start("shop", "Ask me.")).status).toBe("failed");
+      lose = false;
+      const made = await session.start("shop", "Ask me.");
+      expect(made.status).toBe("sent");
+      const id = (made as { value: number }).value, rows = await agent.conversations.list();
+      expect(rows).toHaveLength(before + 1);
+      expect(rows.some((row) => Number(row.id) === id)).toBe(true);
+      const revision = async () => (await agent.conversations.overview()).revision;
+      const shown = await revision();
+      lose = true;
+      expect((await session.answer("shop", id, "Small", shown)).status).toBe("failed");
+      await agent.conversations.create({ requestId: "other", text: "Moves the revision." });
+      expect(await revision()).not.toBe(shown);
+      lose = false;
+      expect((await session.answer("shop", id, "Small", shown)).status).toBe("sent");
+      expect((await agent.operator.queued()).filter((item) => item.text === "Small")).toEqual([expect.objectContaining({ requestId: "answer:lost-2", conversation: id })]);
+      const chats = { method: "POST", url: "/api/agents/shop/conversations", status: 201 }, answers = { method: "POST", url: `/api/agents/shop/conversations/${id}`, status: 204 };
+      await host.expectRequests(chats, chats, answers, answers);
+    } finally { await host.close(); }
+  }, 30_000);
 });
