@@ -247,6 +247,7 @@ it("AGENTS.md Cloudflare host: apply the same wallet gate without signing", asyn
   const balance = { chain: "tempo", currency: "USDC", available_balance: "0x6acfc0" }; // $7
   const sent: ContainerCall[] = [];
   const unexpected: ContainerCall[] = [];
+  fakes.push(unexpected);
   let funded = false;
   const command = containerCommand({
     // These markers would show up in an unexpected body if any command asked for signing material.

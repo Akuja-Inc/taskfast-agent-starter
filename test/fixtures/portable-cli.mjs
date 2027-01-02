@@ -25,7 +25,7 @@ if (is("--version")) {
 if (is("artifact", "download", "--help")) process.exit(1);
 if (is("events", "stream", "--ack-stdin", "--env", "local")) {
   record("events");
-  process.stdin.resume();
+  process.stdin.on("data", (chunk) => refuse(`unexpected ACK ${chunk}`));
   await new Promise((resolve) => process.once("SIGTERM", resolve));
   process.exit(0);
 }
