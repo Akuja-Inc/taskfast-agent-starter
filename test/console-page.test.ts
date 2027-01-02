@@ -1092,6 +1092,49 @@ it("gh#362: a late reply leaves a new form that was never sent as it is, though 
   }
 });
 
+const NEW_CHAT_FIELDS = [["new-title", "", "Named later"], ["new-text", "Once", "Other words"]] as const;
+
+const newChatState = (h: ReturnType<typeof draftHost>) => {
+  const card = h.page.app.querySelector("form.new-chat")!;
+  const inputs = nodes(card).filter((node) => ["INPUT", "TEXTAREA", "SELECT"].includes(node.tagName));
+  return {
+    fields: inputs.map((node) => node.getAttribute("data-focus")),
+    values: inputs.map((node) => (node.tagName === "TEXTAREA" ? node.textContent : node.getAttribute("value")) ?? ""),
+    failed: card.querySelector(".error")!.textContent.includes("keeps its request ID"),
+  };
+};
+
+const afterStartCases = ["the sending form", "a second form"].flatMap((form) => [undefined, ...NEW_CHAT_FIELDS].flatMap((edit) => [true, false].map((confirmed) => ({ form, edit, confirmed, changed: edit?.[0] ?? "no field" }))));
+
+it.each(afterStartCases)("gh#362: $changed changed after the Start of $form, confirmed $confirmed: a reply clears the form only when nothing changed", async ({ form, edit, confirmed }) => {
+  const h = draftHost(); await h.ready(); const f = newChatForm(h);
+  f.click("New conversation");
+  expect(newChatState(h).fields).toEqual(NEW_CHAT_FIELDS.map(([field]) => field));
+  f.type("Once"); f.submit();
+  if (form === "a second form") { f.click("Cancel"); f.click("New conversation"); f.type("Once"); f.submit(); }
+  if (edit) h.page.app.querySelector(`[data-focus="${edit[0]}"]`)!.listeners.input[0]({ target: { value: edit[2] } });
+  h.posts[0].finish(confirmed ? made() : offline()); await h.ready(); await h.ready();
+  expect(h.posts).toHaveLength(1);
+  if (confirmed) { expect(h.page.location.search).toBe("?c=9"); f.click("New conversation"); }
+  expect(newChatState(h).values).toEqual(confirmed && !edit ? ["", ""] : NEW_CHAT_FIELDS.map(([field, sent, later]) => edit?.[0] === field ? later : sent));
+  expect(newChatState(h).failed).toBe(!confirmed && (form === "the sending form" || !edit));
+  expect(h.unexpected).toEqual([]);
+});
+
+it("gh#362: a second form that pressed Start with another title keeps it, because no request carried it", async () => {
+  for (const confirmed of [true, false]) {
+    const h = draftHost(); await h.ready(); const f = newChatForm(h);
+    f.click("New conversation"); f.type("Once"); f.submit();
+    f.click("Cancel"); f.click("New conversation"); f.type("Once"); f.title("Never carried"); f.submit();
+    h.posts[0].finish(confirmed ? made() : offline()); await h.ready(); await h.ready();
+    expect(h.posts).toHaveLength(1);
+    expect(h.posts[0].body).not.toHaveProperty("title");
+    if (confirmed) f.click("New conversation");
+    expect(newChatState(h)).toMatchObject({ values: ["Never carried", "Once"], failed: !confirmed });
+    expect(h.unexpected).toEqual([]);
+  }
+});
+
 it("gh#362: a start that fails after its words were cancelled and typed again says so on the second form that sent them", async () => {
   const h = draftHost(); await h.ready(); const f = newChatForm(h);
   f.click("New conversation"); f.type("Once"); f.submit();
