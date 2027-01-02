@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -485,14 +485,16 @@ const answer = {
   '["--env","staging","me"]': ok({ profile: { id: "${agentId}" } }),
   '["--env","staging","discover"]': ok({ tasks: [] }),
 }[JSON.stringify(args)];
-const config = process.env.TASKFAST_CONFIG, keys = Object.keys(process.env).sort();
-if (!answer || config !== ${JSON.stringify(join(dir, "config.json"))} || keys.join() !== "HOME,PATH,TASKFAST_CONFIG") {
-  require("node:fs").appendFileSync(${JSON.stringify(unexpected)}, JSON.stringify({ args, config: require("node:path").basename(config ?? ""), keys }) + "\\n");
+const config = process.env.TASKFAST_CONFIG, keys = Object.keys(process.env).sort(), folder = process.cwd();
+if (!answer || config !== ${JSON.stringify(join(dir, "config.json"))} || JSON.stringify(keys) !== '["HOME","PATH","TASKFAST_CONFIG"]' || folder !== ${JSON.stringify(realpathSync(dir))}) {
+  const { basename } = require("node:path");
+  require("node:fs").appendFileSync(${JSON.stringify(unexpected)}, JSON.stringify({ args, config: basename(config ?? ""), keys, folder: basename(folder) }) + "\\n");
   process.exit(2);
 }
 answer();
 `, { mode: 0o700 });
-  test.onTestFinished(() => cleanThenCheck(async () => {}, () => readFileSync(unexpected, "utf8").split("\n").filter(Boolean)));
+  const running = () => existsSync("/proc") && readdirSync("/proc").some((pid) => { try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(bin); } catch { return false; } });
+  test.onTestFinished(() => cleanThenCheck(async () => { await vi.waitUntil(() => !running(), { timeout: 5_000 }); }, () => readFileSync(unexpected, "utf8").split("\n").filter(Boolean)));
   vi.stubEnv("TASKFAST_BIN", bin);
   try {
     const logs: string[] = [];

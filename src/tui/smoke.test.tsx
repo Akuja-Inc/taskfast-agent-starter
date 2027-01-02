@@ -25,15 +25,17 @@ import { App } from "./app.js";
 const ROOT = new URL("../../", import.meta.url);
 const folder = mkdtempSync(join(tmpdir(), "tui-smoke-"));
 const started: { host: ReturnType<typeof spawn>; log: string }[] = [];
-const fileWide: typeof started = [];
-async function unexpectedAfterExit(hosts: typeof started) {
-  await Promise.all(hosts.map(({ host }) => host.exitCode !== null || host.signalCode !== null ? undefined : new Promise((resolve) => { host.once("close", resolve); host.kill("SIGTERM"); })));
-  return hosts.flatMap(({ log }) => readFileSync(log, "utf8").split("\n").filter(Boolean));
-}
-afterEach(async () => { expect(await unexpectedAfterExit(started.splice(0))).toEqual([]); }, 30_000);
-afterAll(async () => {
-  try { expect(await unexpectedAfterExit(fileWide)).toEqual([]); } finally { rmSync(folder, { recursive: true, force: true }); }
+afterEach(async () => {
+  const hosts = started.splice(0);
+  await Promise.all(hosts.map(({ host }) => {
+    if (host.exitCode !== null || host.signalCode !== null) return;
+    const closed = new Promise((resolve) => host.once("close", resolve));
+    if (!host.killed) host.kill("SIGTERM");
+    return closed;
+  }));
+  expect(hosts.flatMap(({ log }) => readFileSync(log, "utf8").split("\n").filter(Boolean))).toEqual([]);
 }, 30_000);
+afterAll(() => rmSync(folder, { recursive: true, force: true }));
 // Starts one throwaway host; resolves with it and the console link it printed.
 async function startHost() {
   const log = join(mkdtempSync(join(folder, "host-")), "unexpected.log");
@@ -58,14 +60,20 @@ async function startHost() {
   }
   return { host, link };
 }
-const { link } = await startHost();
-fileWide.push(...started.splice(0));
-const token = link.hash.slice("#token=".length);
+async function seededHost() {
+  const { link } = await startHost(), token = link.hash.slice("#token=".length);
+  const view = async () => (await fetch(link.origin + "/api/agents/shop", { headers: { authorization: `Bearer ${token}` } })).text();
+  for (let tries = 0; !(await view()).includes("Marketplace text stays text"); tries++) {
+    if (tries === 400) throw new Error("tui-host never finished its seeded work");
+    await Bun.sleep(25);
+  }
+  return { link, token };
+}
 
 // Most tests read the root conversation, as the first TUI did: `start` opens it by ID, as a link's `c` would. A test that
 // wants the default the view names passes `start: undefined`.
 const ROOT_CONVERSATION = 1;
-async function draw(width: number, height: number, origin = link.origin, key = token, start: number | undefined = ROOT_CONVERSATION) {
+async function draw(width: number, height: number, origin: string, key: string, start: number | undefined = ROOT_CONVERSATION) {
   const opened: string[] = [];
   let quits = 0;
   const setup = await testRender(() => <App origin={origin} token={key} start={start} open={(url) => opened.push(url)} quit={() => { quits++; }} />, { width, height });
@@ -324,7 +332,8 @@ test("clears only the accepted agent draft on a late send ACK and keeps newer te
 
 test("draws a live agent and steers it through the console API", async () => {
   // Tall enough that the whole timeline, markdown reply included, stays in view.
-  const { setup, until, keys, opened, quits } = await draw(130, 64);
+  const { link, token } = await seededHost();
+  const { setup, until, keys, opened, quits } = await draw(130, 64, link.origin, token);
   const timeline = await until((frame) => frame.includes("A new bid arrived"));
   expect(timeline).toContain("DEVELOPMENT · local TaskFast server · no real money");
   expect(timeline).toContain("Needs attention · 2");
@@ -1628,7 +1637,8 @@ test("reports a real withdrawal placement race as a notice without touching anot
 }, 60_000);
 
 test("folds the sidebar away below 100 columns", async () => {
-  const { setup, until, keys } = await draw(90, 40);
+  const { link, token } = await seededHost();
+  const { setup, until, keys } = await draw(90, 40, link.origin, token);
   const narrow = await until((frame) => frame.includes("i list/agent"));
   expect(narrow).not.toContain("Ready to work?");
   expect(narrow).not.toContain("Needs attention");
@@ -1643,7 +1653,8 @@ test("folds the sidebar away below 100 columns", async () => {
 
 // gh#120: orders guide the agent; a dollar amount in a new order says so.
 test("says orders are not enforced, and hints at limits while a new order names a dollar amount", async () => {
-  const { setup, until, keys } = await draw(130, 48);
+  const { link, token } = await seededHost();
+  const { setup, until, keys } = await draw(130, 48, link.origin, token);
   try {
     await until((frame) => frame.includes("A new bid arrived"));
     keys.pressKey("2");
@@ -1699,7 +1710,7 @@ test("drops a stale view for the can't-reach screen when the host stops", async 
 }, 30_000);
 
 test("says it can't reach the console, and retries", async () => {
-  const { setup, until, keys } = await draw(100, 20, "http://127.0.0.1:9");
+  const { setup, until, keys } = await draw(100, 20, "http://127.0.0.1:9", stubToken);
   const down = await until((frame) => frame.includes("Can't reach the console"));
   expect(down).toContain("r retry · q quit");
   keys.pressKey("r");
