@@ -161,7 +161,7 @@ export function consoleSession(deps: SessionDeps) {
     return false;
   }
 
-  // The list's search, chip and folds belong to an agent; its pages to one generation of it. Each section has at
+  // The list's search, chip and folds belong to an agent; its pages to one ready generation of it. Each section has at
   // most one read asked for, and a reply or an error counts only while its own read is still that one.
   type Section = keyof ListPages;
   type Folds = { today: boolean; earlier: boolean };
@@ -196,14 +196,23 @@ export function consoleSession(deps: SessionDeps) {
     delete asked.done;
     list.pages = { ...list.pages, done: undefined };
   }
+  // Drops every read, the waiting search and the readiness. The search, chip and folds stay.
+  function drop() {
+    unwait();
+    asked = {};
+    revision = undefined;
+    Object.assign(list, { q: list.typed.trim(), pages: {}, error: "" });
+    changed("list", false);
+  }
+  // The roster gives no ready target, so nothing is read until the agent's next ready view names a revision.
+  function suspend() {
+    if (revision !== undefined) drop();
+  }
   function follow(agent?: { id: string; generation: number }, next?: number) {
     if (!sameAgent(agent, listed)) {
-      asked = {};
       if (agent?.id !== listed?.id) Object.assign(list, { typed: "", state: "", folds: { today: false, earlier: false } });
-      Object.assign(list, { q: list.typed.trim(), pages: {}, error: "" });
       listed = agent && { id: agent.id, generation: agent.generation };
-      revision = undefined;
-      changed("list", false);
+      drop();
     }
     if (next === undefined || next === revision) return;
     revision = next;
@@ -265,7 +274,7 @@ export function consoleSession(deps: SessionDeps) {
     withdraw: (agent: string, requestId: string, conversation?: number) => act(agent, requestId, "withdraw", "/messages/" + encodeURIComponent(requestId), "DELETE", "Could not withdraw this message. Try again. ", conversation),
     observe,
     neighbour,
-    list: { follow, search, filter, fold, more },
+    list: { follow, suspend, search, filter, fold, more },
     state: () => ({ composer, queue, list }),
   };
 }

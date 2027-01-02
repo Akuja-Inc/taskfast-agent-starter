@@ -429,10 +429,11 @@ export function App(p: AppProps) {
   }
   const searching = (text: string) => { setUi({ ...ui(), q: text }); session.list.search(text); };
   // The list starts over for another agent or generation, with or without a view on screen. It reloads when that
-  // agent's pushed list revision moves; the view of the agent before it says nothing.
+  // agent's pushed list revision moves; the view of the agent before it says nothing. With no ready row it reads nothing.
   createEffect(() => {
     const shown = view(), entry = agent();
-    if (entry) session.list.follow(entry, session.sameAgent(shown, entry) ? shown?.conversations?.revision : undefined);
+    if (entry?.state !== "ready") return session.list.suspend();
+    session.list.follow(entry, session.sameAgent(shown, entry) ? shown?.conversations?.revision : undefined);
   });
   async function changeOrders(method: string, action: string, body?: unknown, draftId?: string, confirmed = false) {
     const entry = agent(), epoch = gen, id = entry?.id;

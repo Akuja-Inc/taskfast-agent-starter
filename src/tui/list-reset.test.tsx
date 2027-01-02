@@ -275,3 +275,96 @@ test("gh#362 TUI: a roster that comes back after a bad reply shows the whole lis
     expect(d.unexpected).toEqual([]);
   } finally { d.stop(); }
 }, 30000);
+
+// The roster's answer for shop: ready, stopped at the same generation, or no row at all. `hold` holds the next poll, so
+// a test lands the change inside the 250 ms of a search.
+function rosterGate() {
+  let state: "ready" | "stopped" | "missing" = "ready", waiting: (() => void) | undefined, hold = false;
+  const answer = () => Response.json({ env: "local", agents: state === "missing" ? [] : [{ id: "shop", generation: 1, ...(state === "stopped" ? { state, reason: "halted" } : { state }) }] });
+  return {
+    route: () => hold ? new Promise<Response>((resolve) => { waiting = () => { hold = false; resolve(answer()); }; }) : answer(),
+    hold: () => { hold = true; },
+    held: () => !!waiting,
+    release: (next: typeof state) => { state = next; waiting!(); waiting = undefined; },
+    set: (next: typeof state) => { state = next; },
+  };
+}
+// What the screen says once the roster's answer has arrived.
+const GONE = { stopped: "halted", missing: "the host shows no agents" };
+async function typeSearch(d: Awaited<ReturnType<typeof draw>>) {
+  d.keys.pressKey("/");
+  await Bun.sleep(50);
+  await d.until(() => true);
+  for (const key of "zz") d.keys.pressKey(key);
+}
+
+for (const gone of ["stopped", "missing"] as const) {
+  test(`gh#362 TUI: a search typed just before the roster row is ${gone} is not sent, and one fresh read follows`, async () => {
+    const roster = rosterGate();
+    const d = await draw({
+      "/api/agents": roster.route,
+      "/api/agents/shop?c=1": () => Response.json(views.shop),
+      "/api/agents/shop/stream?c=1": down503,
+      [SHOP + "active"]: () => page(14),
+      [SHOP + "needs&q=zz"]: () => page(5),
+      [SHOP + "active&q=zz"]: () => page(5),
+    });
+    const lists = () => d.asked.filter((path) => path.startsWith(SHOP));
+    try {
+      await d.until((frame) => frame.includes("DONE EARLIER · 14"));
+      roster.hold();
+      await d.until(() => roster.held());
+      await typeSearch(d);
+      roster.release(gone);
+      await d.until((frame) => frame.includes(GONE[gone]));
+      await Bun.sleep(600);
+      expect(lists()).toEqual([SHOP + "active"]);
+      roster.set("ready");
+      await d.until((frame) => frame.includes("DONE EARLIER"));
+      await Bun.sleep(1200);
+      // A stopped agent keeps the search. With no row left, the terminal has cleared its controls, as before.
+      expect(lists().slice(1)).toEqual(gone === "stopped" ? [SHOP + "needs&q=zz", SHOP + "active&q=zz"] : [SHOP + "active"]);
+      expect(await d.until(() => true)).toContain(gone === "stopped" ? "/ zz" : "/ Search jobs");
+      expect(d.unexpected).toEqual([]);
+    } finally { d.stop(); }
+  }, 30000);
+
+  for (const late of ["reply", "error"] as const) {
+    test(`gh#362 TUI: a list ${late} held across a ${gone} row changes nothing`, async () => {
+      const roster = rosterGate(), held: ((response: Response) => void)[] = [];
+      let holding = false;
+      const list = () => holding ? new Promise<Response>((resolve) => held.push(resolve)) : page(14);
+      const d = await draw({
+        "/api/agents": roster.route,
+        "/api/agents/shop?c=1": () => Response.json(views.shop),
+        "/api/agents/shop/stream?c=1": down503,
+        [SHOP + "active"]: list,
+        [SHOP + "needs&q=zz"]: list,
+        [SHOP + "active&q=zz"]: list,
+      });
+      try {
+        await d.until((frame) => frame.includes("DONE EARLIER · 14"));
+        holding = true;
+        await typeSearch(d);
+        await d.until(() => held.length === 2);
+        const old = held.splice(0);
+        roster.set(gone);
+        await d.until((frame) => frame.includes(GONE[gone]));
+        const stale = { id: 99, kind: "operator", title: "STALE ROW", state: "idle", createdAt: "2026-01-01T00:00:00.000Z", activityAt: "2026-01-01T00:00:00.000Z" };
+        for (const reply of old) reply(late === "reply" ? Response.json({ rows: [stale], counts: { needs: 0, active: 1, doneToday: 0, doneEarlier: 14 }, byState: {} }) : Response.json({ error: "boom" }, { status: 500 }));
+        await Bun.sleep(200);
+        // The fresh reads stay held, so whatever the old ones changed is still on screen.
+        roster.set("ready");
+        await d.until((seen) => seen.includes("DONE EARLIER"));
+        await Bun.sleep(1200);
+        const frame = await d.until(() => true);
+        expect(frame).not.toContain("STALE ROW");
+        expect(frame).not.toContain("Could not load");
+        // One fresh set: needs and active with the kept search, or active alone once the controls were cleared.
+        expect(held.length).toBe(gone === "stopped" ? 2 : 1);
+        for (const reply of held.splice(0)) reply(page(14));
+        expect(d.unexpected).toEqual([]);
+      } finally { d.stop(); }
+    }, 30000);
+  }
+}

@@ -453,6 +453,39 @@ describe("README Console: one list rule for the page and the terminal UI", () =>
     expect(l.unexpected).toEqual([]);
   });
 
+  it("sends no waiting search to a target that is not ready, and reads once, with it, when the agent is ready again", async () => {
+    const l = lists();
+    l.follow(shop, 1); l.filter("paid"); l.fold({ today: true }); l.open.length = 0;
+    l.search("crm"); l.tick(249);
+    l.suspend(); l.tick(1); l.suspend(); l.more("active"); l.follow(shop); l.tick(1000);
+    expect(l.asked()).toEqual([]);
+    expect([l.list.typed, l.list.state, l.list.folds]).toEqual(["crm", "paid", { today: true, earlier: false }]);
+    l.follow(shop, 1); l.follow(shop, 1);
+    expect(l.asked()).toEqual(["shop|needs|crm|paid|", "shop|active|crm|paid|", "shop|done|crm|paid|"]);
+    expect(l.unexpected).toEqual([]);
+  });
+
+  it("drops a reply and an error held across a target that is not ready", async () => {
+    for (const late of ["answer", "fail"] as const) {
+      const l = lists();
+      l.follow(shop, 1);
+      const old = l.take("active");
+      l.suspend();
+      old[late](late === "answer" ? page([1]) : new Error("late"));
+      await landed();
+      expect([late, ids(l.list.pages.active), l.list.error]).toEqual([late, undefined, ""]);
+      l.follow(shop, 1); l.take("active").answer(page([2])); await landed();
+      expect([late, ids(l.list.pages.active), l.list.error]).toEqual([late, [2], ""]);
+      expect([l.asked(), l.unexpected]).toEqual([[], []]);
+    }
+    // Rows and an error already on screen go too: they are from before the stop.
+    const l = lists();
+    l.follow(shop, 1); l.take("active").answer(page([1], "n1")); await landed();
+    l.more("active"); l.take("active").fail(new Error("down")); await landed();
+    l.suspend();
+    expect([l.list.pages, l.list.error]).toEqual([{}, ""]);
+  });
+
   it("shows only rows of the agent, search and revision asked for, over generated orders of events and replies", async () => {
     const random = (seed: number) => () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
     let appended = 0, dropped = 0;

@@ -654,7 +654,7 @@ function takeView(next) {
 function syncSelection() {
   const key = selectionKey();
   ui.reopening = !!ui.agent && !selected();
-  if (selected()) session.list.follow(selected());
+  if (ready()) session.list.follow(selected()); else session.list.suspend();
   if (key === following.key) return;
   ui.missing = false;
   following.stop();
