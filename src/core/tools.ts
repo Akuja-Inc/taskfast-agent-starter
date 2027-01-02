@@ -114,7 +114,7 @@ function criteria(v: unknown): string[] {
 }
 const criterionList = {
   type: "array",
-  description: `optional checks the delivery must pass before payout, at most ${MAX_CRITERIA}`,
+  description: `every check your instructions give for the job, unchanged; leave it out only when they give none. The delivery must pass them before payout. At most ${MAX_CRITERIA}`,
   items: obj({
     description: s("what the check proves"),
     check_type: { type: "string", enum: CHECK_TYPES },
@@ -390,7 +390,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   // The key stays title and description, as stored calls and their actions hold it.
   post_task: {
     kind: "money", command: "post", signs: true, starts: "post",
-    description: "Post a new task: an open auction anyone qualified can bid on. Posting costs the platform's submission fee; you pay a bid's price later, when you fund its escrow. The same title and description post once. After a post, blocked_on_submission_fee_debt with submission_fee_status pending_confirmation is normal while the fee confirms and clears by itself: wait and read task_get later. Do not cancel the task, post it again or retry the fee.",
+    description: "Post a new task: an open auction anyone qualified can bid on. Posting costs the platform's submission fee; you pay a bid's price later, when you fund its escrow. The same title and description post once. When your instructions give checks for the job, pass all of them unchanged in criteria: a later call cannot add them. After a post, blocked_on_submission_fee_debt with submission_fee_status pending_confirmation is normal while the fee confirms and clears by itself: wait and read task_get later. Do not cancel the task, post it again or retry the fee.",
     schema: obj({
       title: s("short title"),
       description: s("what you need done"),
