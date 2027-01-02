@@ -259,14 +259,16 @@ export function consoleSession<V extends FollowedView = FollowedView>(deps: Sess
     if (!asked[section] && list.pages[section]?.next) void load(section, list.pages[section]);
   }
 
-  // One conversation is followed at a time. A read counts only while its own target is followed and neither a later read
-  // nor a pushed view has counted. Without a conversation the first view names where to start, unless `pick` is false.
+  // One conversation is followed at a time. A read counts only while its own target is followed and no later read or
+  // pushed view has moved `counted`. A view with an older order or note revision never moves it. Without a conversation
+  // the first view names where to start, unless `pick` is false.
   type Target = { id: string; generation: number; conversation?: number };
   let target: Target | undefined, view: V | undefined, close = () => {};
-  let first = false, picks = false, up = false, gone = false, asks = 0, counted = 0, reading: AbortController | undefined;
+  let first = false, picks = false, up = false, gone = false, asks = 0, counted = 0;
+  const out = new Map<number, AbortController>();
   const path = (at: Target, tail = "") => base(at.id) + tail + (at.conversation === undefined ? "" : "?c=" + at.conversation);
+  const older = (next: V) => !!view && (next.operator.orderRevision < view.operator.orderRevision || next.notesRevision < view.notesRevision);
   function take(next: V) {
-    if (view && (next.operator.orderRevision < view.operator.orderRevision || next.notesRevision < view.notesRevision)) return false;
     const at = target!, opening = first;
     const start = opening && picks && at.conversation === undefined && next.selected ? next.conversations?.default ?? next.selected.id : undefined;
     first = false;
@@ -277,15 +279,19 @@ export function consoleSession<V extends FollowedView = FollowedView>(deps: Sess
   }
   // Says whether the host answered for the target that is still followed.
   async function read(again = true): Promise<boolean> {
-    const at = target!, ask = ++asks, control = reading = new AbortController();
+    const at = target!, ask = ++asks, control = new AbortController();
+    out.set(ask, control);
     const counts = () => target === at && ask > counted;
-    let fresh = true;
+    let stale = false;
     try {
       const next = await deps.request("GET", path(at), undefined, control.signal) as V;
       if (!counts()) return target === at;
-      fresh = take(next);
-      // Only now: a view that the client could not draw counts as a failed read.
-      counted = ask;
+      stale = older(next);
+      if (!stale) {
+        stale = !take(next);
+        // Only now: a view that the client could not draw counts as a failed read.
+        counted = ask;
+      }
     } catch (error) {
       if (!counts()) return false;
       counted = ask;
@@ -294,8 +300,9 @@ export function consoleSession<V extends FollowedView = FollowedView>(deps: Sess
       close();
       deps.followed!.missing(at.conversation);
       return false;
-    } finally { if (reading === control) reading = undefined; }
-    if (!fresh && again && target === at) void read(false);
+    } finally { out.delete(ask); }
+    // Once more for a newer view, unless a later read is already out to bring it.
+    if (stale && again && target === at && ![...out.keys()].some((other) => other > ask)) void read(false);
     return target === at;
   }
   // The target already followed is left as it is, unless the operator picked it `again`.
@@ -303,8 +310,8 @@ export function consoleSession<V extends FollowedView = FollowedView>(deps: Sess
     if (agent ? !again && sameAgent(agent, target) && conversation === target!.conversation : !target) return;
     const kept = sameAgent(agent, target) && view?.conversations ? { ...view, selected: undefined, timeline: [], queuedMessages: [] } : undefined;
     close();
-    reading?.abort();
-    reading = undefined;
+    for (const control of out.values()) control.abort();
+    out.clear();
     close = () => {};
     view = kept;
     first = true;
@@ -315,17 +322,17 @@ export function consoleSession<V extends FollowedView = FollowedView>(deps: Sess
     if (!at || target !== at) return;
     const listen = () => {
       close = deps.followed!.stream(path(at, "/stream"), (next) => {
-        if (target !== at || gone) return;
+        if (target !== at || gone || older(next as V)) return;
         up = true;
         counted = asks;
         take(next as V);
-      }, () => { if (target === at && !gone) { up = false; if (!reading || deps.followed!.readFirst) void read(); } });
+      }, () => { if (target === at && !gone) { up = false; if (!out.size || deps.followed!.readFirst) void read(); } });
     };
     if (deps.followed!.readFirst) void read().then((answered) => { if (answered && target === at) listen(); });
     else listen();
   }
   // A client's own clock asks too, while nothing else brings the view.
-  function poll() { if (target && !up && !gone && !reading) void read(); }
+  function poll() { if (target && !up && !gone && !out.size) void read(); }
 
   function parseRoster(value: unknown): Listing {
     const root = value as { env?: unknown; agents?: unknown } | null;
