@@ -45,6 +45,12 @@ describe("AGENTS.md: a fake matches the whole request and records each unexpecte
     expect(cli.unexpected).toEqual([]);
   });
 
+  it("refuses and records `me` for a fake that serves only a host", async () => {
+    const cli = strictCli(runtime, [], { answersMe: false });
+    expect(await cli.command(runtime, ["me"])).toEqual({ outcome: "failed", error: "unexpected CLI request" });
+    expect(cli.unexpected).toEqual([{ runtime, args: ["me"], files: undefined }]);
+  });
+
   it("answers a listed `me` instead of the default", async () => {
     const other = { outcome: "ok", data: { profile: { id: "44444444-4444-4444-8444-444444444444" } } } as const;
     const cli = strictCli(runtime, [[["me"], () => other]]);
