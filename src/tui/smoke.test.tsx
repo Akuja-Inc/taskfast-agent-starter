@@ -6,7 +6,10 @@ import type { AgentRosterEntry, StartupAction } from "../console-lifecycle.js";
 import type { MessageBody } from "../console-protocol.js";
 import type { ConsoleView } from "../console.js";
 import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { testRender } from "@opentui/solid";
 import { stubAgent, stubConversations } from "../../test/agent-stub.js";
@@ -21,10 +24,23 @@ import { App } from "./app.js";
 
 const ROOT = new URL("../../", import.meta.url);
 const hosts: ReturnType<typeof spawn>[] = [];
-afterAll(() => { for (const host of hosts) host.kill("SIGTERM"); });
+const folder = mkdtempSync(join(tmpdir(), "tui-smoke-"));
+const unexpected = join(folder, "unexpected.log");
+let reported = 0;
+function checkRequests() {
+  const lines = readFileSync(unexpected, "utf8").split("\n").filter(Boolean);
+  const fresh = lines.slice(reported);
+  reported = lines.length;
+  expect(fresh).toEqual([]);
+}
+afterEach(checkRequests);
+afterAll(async () => {
+  await Promise.all(hosts.map((host) => host.exitCode !== null || host.signalCode !== null ? undefined : new Promise((resolve) => { host.once("close", resolve); host.kill("SIGTERM"); })));
+  try { checkRequests(); } finally { rmSync(folder, { recursive: true, force: true }); }
+}, 30_000);
 // Starts one throwaway host; resolves with it and the console link it printed.
 async function startHost() {
-  const host = spawn("node", [new URL("test/fixtures/tui-host.mjs", ROOT).pathname], { stdio: ["ignore", "pipe", "inherit"] });
+  const host = spawn("node", [new URL("test/fixtures/tui-host.mjs", ROOT).pathname], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, TUI_HOST_UNEXPECTED: unexpected } });
   hosts.push(host);
   const link = await new Promise<URL>((resolve, reject) => {
     let out = "";

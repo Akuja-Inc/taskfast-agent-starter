@@ -1,0 +1,1 @@
+- A strict fake that only throws can pass in silence, because product code catches the error: record the request before any step that can throw, compare only input you have parsed, have a fake in a child process append to a file it creates at start, and fail in `afterEach` or `onTestFinished` on a line or a missing file. (issue #357)
