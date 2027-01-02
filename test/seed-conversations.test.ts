@@ -14,6 +14,7 @@ let close = async () => {};
 const dir = mkdtempSync(join(tmpdir(), "seed-conversations-"));
 beforeAll(async () => {
   seed = await seedConversations({ dir });
+  close = () => seed.close();
   const server = await startConsole({ port: 0, token, env: "staging", agents: () => [{ id: "northline", spec: seed.spec, agent: seed.agent, host: seed.host }] });
   base = `http://127.0.0.1:${server.port}/api/agents/northline`;
   close = async () => { await server.close(); await seed.close(); };

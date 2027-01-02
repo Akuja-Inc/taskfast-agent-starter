@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { LIVE, PAGE } from "../src/console-page.js";
 import { roster as rosterOf } from "./roster.js";
 import { payoutGroupingCases, payoutGroupingLayouts, payoutPostedFixture, payoutTask } from "./payout-posted-fixture.js";
@@ -14,6 +14,7 @@ import { openMarketplaceAgent, type MarketplaceAgent } from "../src/core/agent.j
 import type { CliResult } from "../src/core/cli.js";
 import { parseAgentSpec } from "../src/core/spec.js";
 import { heading as terminalHeading, listing, projection as terminalProjection, screen, type Pages } from "../src/tui/screen.js";
+import { cleanThenCheck, strictCli } from "./agent-kit.js";
 import { example } from "./example.js";
 
 // The page script expects a browser. A tiny fake DOM is enough to boot it and inspect
@@ -4210,14 +4211,18 @@ it("gh#284: the page and the terminal show no refund warning after the refund is
     [["escrow", "refund", "--dry-run", "--", payoutTask], { outcome: "ok", data: { action: "already_refunded" } }],
     [["escrow", "refund", "--", payoutTask], { outcome: "ok", data: { action: "already_refunded" } }],
   ];
+  const runtime = { env: "local" as const, configPath: join(dir, "config.json") };
+  // A listed request answers only at its place in the list, so a repeat or another order is also unexpected.
+  const fake = strictCli(runtime, expected.map(([argv]) => [argv, () => {
+    const next = expected.shift();
+    if (next && JSON.stringify(next[0]) === JSON.stringify(argv)) return next[1];
+    fake.unexpected.push({ argv, next: next?.[0] });
+    return { outcome: "failed", error: `validation: unexpected ${argv.join(" ")}` };
+  }]));
+  onTestFinished(() => cleanThenCheck(async () => {}, () => fake.unexpected));
   let agent: MarketplaceAgent | undefined;
   try {
-    agent = await openMarketplaceAgent({ storePath: join(dir, "state.sqlite"), runtime: { env: "local", configPath: join(dir, "config.json") }, spec, models,
-      command: async (_runtime, argv) => {
-        const next = expected.shift();
-        return next && JSON.stringify(next[0]) === JSON.stringify(argv) ? next[1] : { outcome: "failed", error: `validation: unexpected ${argv.join(" ")}` };
-      },
-    });
+    agent = await openMarketplaceAgent({ storePath: join(dir, "state.sqlite"), runtime, spec, models, command: fake.command });
     const refund = async (attempt: number) => {
       faux.setResponses([fauxAssistantMessage([fauxToolCall("escrow_refund", { task_id: payoutTask, attempt }, { id: `c${attempt}` })], { stopReason: "toolUse" }), fauxAssistantMessage("Done.")]);
       await agent!.operator.message({ requestId: `refund-${attempt}`, text: "Get the deposit back." });

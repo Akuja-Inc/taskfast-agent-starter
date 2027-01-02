@@ -3,10 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { runAgents } from "../src/run.js";
 import { openMarketplaceAgent, type MarketplaceAgent } from "../src/core/agent.js";
 import type { CapabilityView } from "../src/capability-types.js";
+import { cleanThenCheck, strictCli, type Reply } from "./agent-kit.js";
 import { copyExample } from "./example.js";
 
 const task = "11111111-1111-4111-8111-111111111111";
@@ -29,11 +30,20 @@ async function fixture(body: (kit: { url: URL; dir: string; agents: Map<string, 
     writeFileSync(join(dir, id, ".taskfast", "config.json"), JSON.stringify({ environment: "local" }));
   }
   let first = true;
+  // No case lists a host read, so the host's fake refuses each one, `me` too. Each agent's fake expects that agent's own
+  // runtime and answers the `me` that it sends when it opens.
+  const unexpected: unknown[][] = [];
+  const cli = (id: string, replies?: Reply[], answersMe = true) => {
+    const fake = strictCli({ env: "local", configPath: join(dir, id, ".taskfast", "config.json") }, replies, { answersMe });
+    unexpected.push(fake.unexpected);
+    return fake.command;
+  };
+  onTestFinished(() => cleanThenCheck(async () => {}, () => unexpected.flat()));
   const running = runAgents({
     agentsDir: dir, env: "local", signal: stop.signal, console: { port: 0 }, pingEveryMs: 60_000,
     log: (line) => { if (line.startsWith("console: ")) printed = line.slice(9); },
     listen: ({ runtime }) => ({ close: async () => { closedListeners.push(runtime.configPath.includes(join(dir, "a")) ? "a" : "b"); } }),
-    command: async () => ({ outcome: "ok" }),
+    command: cli("a", [], false),
     openAgent: async (options) => {
       if (options.id === "a" && options.startHeld && openingGate) await openingGate.promise;
       if (rejectNew && options.id === "a" && existsSync(join(dir, "a", ".agents/skills/research"))) throw new Error("synthetic reopen failed");
@@ -46,11 +56,9 @@ async function fixture(body: (kit: { url: URL; dir: string; agents: Map<string, 
       else faux.setResponses([fauxAssistantMessage("Ready.")]);
       const agent = await openMarketplaceAgent({
         ...options, spec: { ...options.spec, model: "faux:test" }, models,
-        command: async (_runtime, args) => {
-          if (args[0] === "me") return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
-          if (args[0] === "task") { calls.push(`write ${options.id} ${options.startHeld ? "held" : "running"}`); didWrite = true; await writing.promise; return { outcome: "ok" }; }
-          return { outcome: "ok" };
-        },
+        command: cli(options.id, options.id === "a" && (held || tamper) ? [[["task", "claim", "--", task], async () => {
+          calls.push(`write ${options.id} ${options.startHeld ? "held" : "running"}`); didWrite = true; await writing.promise; return { outcome: "ok" };
+        }]] : []),
       });
       calls.push(`open ${options.id}`);
       agents.set(options.id, agent);

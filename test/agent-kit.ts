@@ -18,11 +18,12 @@ import { example } from "./example.js";
 export type Reply = [args: string[], answer: () => CliResult | Promise<CliResult>, files?: ResolvedFile[]];
 const me: Reply = [["me"], () => ({ outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } })];
 
-// Answers the listed requests, and `me` unless it is listed, for this runtime. It refuses and records any other request.
-export function strictCli(runtime: Runtime, replies: Reply[] = []) {
+// Answers the listed requests for this runtime. It refuses and records any other request. With `answersMe` it also
+// answers the `me` that an agent sends when it opens, unless `me` is listed. A fake that serves only a host turns it off.
+export function strictCli(runtime: Runtime, replies: Reply[] = [], { answersMe = true } = {}) {
   const unexpected: unknown[] = [];
   const command: Command = async (rt, args, files) => {
-    const answers = replies.some(([argv]) => isDeepStrictEqual(argv, ["me"])) ? replies : [...replies, me];
+    const answers = !answersMe || replies.some(([argv]) => isDeepStrictEqual(argv, ["me"])) ? replies : [...replies, me];
     const reply = answers.find(([argv, , sent]) => isDeepStrictEqual([rt, args, files], [runtime, argv, sent]));
     if (reply) return reply[1]();
     const listed = replies.flatMap(([argv, , sent]) => isDeepStrictEqual([rt, args], [runtime, argv]) ? sent ?? [] : []);

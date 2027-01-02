@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
@@ -17,8 +17,9 @@ import { CleanupError } from "../src/core/cleanup-error.js";
 import { openAgentStorage } from "../src/core/storage.js";
 import { initialOperator } from "../src/core/operator.js";
 import type { Action } from "../src/core/money.js";
-import type { AgentFile, MarketEvent } from "../src/core/types.js";
+import type { AgentFile, MarketEvent, Runtime } from "../src/core/types.js";
 import { runAgents, type AgentHandle, type RunOptions } from "../src/run.js";
+import { cleanThenCheck, strictCli, type Reply } from "./agent-kit.js";
 import { copyExample, example } from "./example.js";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -57,19 +58,28 @@ function moving(id: string) {
 }
 const action = (status: Action["status"], amount: number): Action => ({ status, amount, at: "2026-10-15T08:00:00Z", day: "2026-10-15" });
 const admitted = (eventId: string, event: string): EventWork => ({ kind: "admitted", event: { event_id: eventId, event }, attempt: 0 });
+// AGENTS.md: a fake matches the whole request. The fake for the agent folder "me" fails its case for any request that the
+// case did not list, also one sent while the host stops. `cli` serves the host. `agentCli` serves an agent, so it also
+// answers the `me` that an agent sends when it opens.
+function cli(dir: string, replies?: Reply[], runtime?: Partial<Runtime>, answersMe = false): Command {
+  const fake = strictCli({ env: "local", configPath: join(dir, "me", ".taskfast", "config.json"), ...runtime }, replies, { answersMe });
+  onTestFinished(() => cleanThenCheck(async () => {}, () => fake.unexpected));
+  return fake.command;
+}
+const agentCli = (dir: string, replies?: Reply[]) => cli(dir, replies, {}, true);
+const walletArgs = ["wallet", "balance"];
 // A wallet read that answers, after `delayMs`, with how many reads have started, and
 // records the most ever running at once. `before` runs as each read starts.
-function balanceRead(delayMs = 0, before = () => {}) {
+function balanceRead(dir: string, delayMs = 0, before = () => {}) {
   const counts = { reads: 0, running: 0, most: 0 };
-  const command = async (_runtime: unknown, args: string[]): Promise<CliResult> => {
-    if (args[0] !== "wallet") return { outcome: "failed", error: "unexpected read" };
+  const command = cli(dir, [[walletArgs, async () => {
     before();
     const balance = String(++counts.reads);
     counts.most = Math.max(counts.most, ++counts.running);
     try { await sleep(delayMs); }
     finally { counts.running--; }
     return { outcome: "ok", data: { balance: { available_balance: balance } } };
-  };
+  }]]);
   return { command, counts };
 }
 const shown = (view: unknown) => (view as { host: { wallet?: { balance: { available_balance: string } } } }).host?.wallet?.balance.available_balance;
@@ -416,11 +426,12 @@ it("serializes duplicate Settings saves and startup intents through cleanup and 
 it("does not reuse an old generation's enrichment after reopening", async () => {
   const reading = gate();
   let reads = 0;
-  await host({ agentsDir: folders("me"), console: { port: 0 }, command: async () => {
+  const dir = folders("me");
+  await host({ agentsDir: dir, console: { port: 0 }, command: cli(dir, [[walletArgs, async () => {
     const read = ++reads;
     if (read === 1) await reading.promise;
     return { outcome: "ok", data: { balance: { available_balance: String(read) } } };
-  } }, async (link) => {
+  }]]) }, async (link) => {
     expect(await balance(link!)).toBeUndefined();
     const saving = put(link!, "/api/agents/me/spec", example("brisk-poster"));
     await expect.poll(async () => (await roster(link!))[0].phase).toBe("waiting-for-close");
@@ -434,11 +445,12 @@ it("does not reuse an old generation's enrichment after reopening", async () => 
 
 it("returns local facts while remote enrichment is hung", async () => {
   const reading = gate();
+  const dir = folders("me");
   try {
-    await host({ agentsDir: folders("me"), console: { port: 0 }, command: async () => {
+    await host({ agentsDir: dir, console: { port: 0 }, command: cli(dir, [[walletArgs, async () => {
       await reading.promise;
       return { outcome: "ok", data: { balance: { available_balance: "7" } } };
-    } }, async (link) => {
+    }]]) }, async (link) => {
       const response = await get(link!, "/api/agents/me");
       expect(response.status).toBe(200);
       const view = await response.json() as { host: { wallet?: unknown; tasks: unknown; unlockFile: boolean } };
@@ -491,15 +503,14 @@ it("adds what only the host knows: unlock file, stream, wallet, dead letters and
   writeFileSync(join(dir, "me", ".taskfast", "dead-letter.jsonl"), `${JSON.stringify({ at: "2026-10-13T08:00:00Z", reason: "no event name", line: JSON.stringify({ event_id: "bad-1" }) })}\n`);
   writeFileSync(join(dir, "me", ".taskfast", "wallet-password"), "x", { mode: 0o400 });
   const reads: string[][] = [];
+  const command = cli(dir, [
+    [walletArgs, () => ({ outcome: "ok", data: { balance: { available_balance: "0x0" } } })],
+    [["task", "get", "--", task], () => ({ outcome: "ok", data: { task: { id: task, title: "Edit a page", status: "open", budget_max: "15.00" } } })],
+  ], { walletPasswordFile: join(dir, "me", ".taskfast", "wallet-password") });
   await host({
     agentsDir: dir, console: { port: 0 },
     listen: ({ onStatus }) => (onStatus?.("connected"), { close: async () => {} }),
-    command: async (_runtime, args): Promise<CliResult> => {
-      reads.push(args);
-      if (args[0] === "wallet") return { outcome: "ok", data: { balance: { available_balance: "0x0" } } };
-      if (args[0] === "task") return { outcome: "ok", data: { task: { id: task, title: "Edit a page", status: "open", budget_max: "15.00" } } };
-      return { outcome: "failed", error: "unexpected read" };
-    },
+    command: (runtime, args, files) => { reads.push(args); return command(runtime, args, files); },
     openAgent: async ({ id }) => ({ ...handle(id, []), transcript: async () => [
       { role: "user", content: "Message from your operator:\nPost a job.", timestamp: 1 },
       fauxAssistantMessage([fauxToolCall("message_send", { task_id: task, content: "Hi" }, { id: "c1" })], { stopReason: "toolUse" }),
@@ -556,7 +567,7 @@ it("streams a real store's commits, and closes its streams before the store at r
   models.setProvider(faux.provider);
   faux.setResponses(Array.from({ length: 5 }, () => fauxAssistantMessage("Nothing yet.")));
   const order: string[] = [];
-  const wallet = balanceRead();
+  const wallet = balanceRead(dir);
   let deliver: ((event: MarketEvent) => Promise<void>) | undefined;
   await host({
     agentsDir: dir, console: { port: 0 },
@@ -565,7 +576,7 @@ it("streams a real store's commits, and closes its streams before the store at r
     openAgent: async ({ id, spec, runtime, storePath }) => {
       const agent = await openMarketplaceAgent({
         spec: { ...spec, model: "faux:test" }, runtime, storePath, models, recoverEveryMs: 60_000,
-        command: async () => ({ outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } }),
+        command: agentCli(dir),
       });
       order.push(`open ${id}`);
       return {
@@ -776,7 +787,7 @@ it("applies an owner's note removal during a running turn, refuses the turn's fo
     listen: () => ({ close: async () => {} }),
     openAgent: async ({ spec, runtime, storePath }) => openMarketplaceAgent({
       spec: { ...spec, model: "faux:test" }, runtime, storePath, models, recoverEveryMs: 60_000,
-      command: async () => ({ outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } }),
+      command: agentCli(dir),
     }),
   }, async (link) => {
     const revision = async () => ((await (await get(link!, "/api/agents/me")).json()) as { notesRevision: number }).notesRevision;
@@ -822,7 +833,7 @@ it.each(["DELETE", "PUT"] as const)("answers 409 to a note %s that carries a sta
     listen: () => ({ close: async () => {} }),
     openAgent: async ({ spec, runtime, storePath }) => openMarketplaceAgent({
       spec: { ...spec, model: "faux:test" }, runtime, storePath, models, recoverEveryMs: 60_000,
-      command: async () => ({ outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } }),
+      command: agentCli(dir),
     }),
   }, async (link) => {
     const revision = async () => ((await (await get(link!, "/api/agents/me")).json()) as { notesRevision: number }).notesRevision;
@@ -859,17 +870,13 @@ it("reopens with limits saved from the Limits card in force and refuses a stale 
     fauxAssistantMessage("Could not post."),
   ]);
   const calls: string[][] = [];
+  const command = agentCli(dir, [[["platform", "config"], () => ({ outcome: "ok", data: { config: { submission_fee: "3.00" } } })]]);
   await host({
     agentsDir: dir, console: { port: 0 },
     listen: () => ({ close: async () => {} }),
     openAgent: async ({ spec, runtime, storePath }) => openMarketplaceAgent({
       spec: { ...spec, model: "faux:test" }, runtime, storePath, models, recoverEveryMs: 60_000,
-      command: async (_rt, args): Promise<CliResult> => {
-        calls.push(args);
-        if (args[0] === "me") return { outcome: "ok", data: { profile: { id: "33333333-3333-4333-8333-333333333333" } } };
-        if (args[0] === "platform") return { outcome: "ok", data: { config: { submission_fee: "3.00" } } };
-        return { outcome: "ok", data: { accepted: true } };
-      },
+      command: (rt, args, files) => { calls.push(args); return command(rt, args, files); },
     }),
   }, async (link) => {
     await expect.poll(async () => (await roster(link!))[0]?.state).toBe("ready");
@@ -938,7 +945,7 @@ it("skips dead-letter lines that are not records of string at, reason and line",
   ].join("\n") + "\n");
   await host({
     agentsDir: dir, console: { port: 0 },
-    command: async (): Promise<CliResult> => ({ outcome: "ok", data: null }),
+    command: cli(dir, [[walletArgs, () => ({ outcome: "ok", data: null })]]),
   }, async (link) => {
     const view = await (await get(link!, "/api/agents/me")).json() as { host?: Record<string, unknown>; attention: Record<string, unknown>[] };
     // A parseable non-record line must not take the whole agent view down.
@@ -954,7 +961,7 @@ it("discovers an unlock file created after start, in facts and in the reopen run
   const seen: (string | undefined)[] = [];
   await host({
     agentsDir: dir, console: { port: 0 },
-    command: async (): Promise<CliResult> => ({ outcome: "ok", data: null }),
+    command: cli(dir, [[walletArgs, () => ({ outcome: "ok", data: null })]]),
     openAgent: async ({ id, runtime }) => (seen.push(runtime.walletPasswordFile), handle(id, [])),
   }, async (link) => {
     expect((await (await get(link!, "/api/agents/me")).json() as { host: { unlockFile: boolean } }).host.unlockFile).toBe(false);
@@ -967,8 +974,9 @@ it("discovers an unlock file created after start, in facts and in the reopen run
 
 it("re-reads the wallet once a money tool settles ok or uncertain, never after a refusal", async () => {
   const me = moving("me");
-  const wallet = balanceRead();
-  await host({ agentsDir: folders("me"), console: { port: 0 }, openAgent: async () => me.agent, command: wallet.command }, async (link) => {
+  const dir = folders("me");
+  const wallet = balanceRead(dir);
+  await host({ agentsDir: dir, console: { port: 0 }, openAgent: async () => me.agent, command: wallet.command }, async (link) => {
     await expect.poll(() => balance(link!)).toBe("1");
     me.actions["escrow:b1"] = action("reserved", 40);
     expect(await balance(link!)).toBe("1");
@@ -987,8 +995,9 @@ it("re-reads the wallet once a money tool settles ok or uncertain, never after a
 
 it("shares one wallet read among open streams and folds a burst of payment events into one", async () => {
   const me = moving("me");
-  const wallet = balanceRead(30);
-  await host({ agentsDir: folders("me"), console: { port: 0 }, openAgent: async () => me.agent, command: wallet.command }, async (link) => {
+  const dir = folders("me");
+  const wallet = balanceRead(dir, 30);
+  await host({ agentsDir: dir, console: { port: 0 }, openAgent: async () => me.agent, command: wallet.command }, async (link) => {
     const streams = await Promise.all([1, 2, 3].map(() => views(link!, "/api/agents/me/stream")));
     expect(await Promise.all(streams.map((stream) => nextBalance(stream, "1")))).toEqual(["1", "1", "1"]);
     expect(wallet.counts.reads).toBe(1);
@@ -1012,12 +1021,13 @@ it("reads the wallet once more after an in-flight read when money moves during i
   const me = moving("me");
   let during: Promise<unknown> | undefined;
   let link: URL | undefined;
-  const wallet = balanceRead(30, () => {
+  const dir = folders("me");
+  const wallet = balanceRead(dir, 30, () => {
     if (wallet.counts.reads > 0) return;
     me.events["event:pay-1"] = admitted("pay-1", "payment_held");
     during = balance(link!);
   });
-  await host({ agentsDir: folders("me"), console: { port: 0 }, openAgent: async () => me.agent, command: wallet.command }, async (given) => {
+  await host({ agentsDir: dir, console: { port: 0 }, openAgent: async () => me.agent, command: wallet.command }, async (given) => {
     link = given;
     expect(await balance(link!)).toBeUndefined();
     expect(await during).toBeUndefined();
@@ -1028,12 +1038,13 @@ it("reads the wallet once more after an in-flight read when money moves during i
 
 it("does not keep a wallet read that threw", async () => {
   let reads = 0;
+  const dir = folders("me");
   await host({
-    agentsDir: folders("me"), console: { port: 0 },
-    command: async (): Promise<CliResult> => {
+    agentsDir: dir, console: { port: 0 },
+    command: cli(dir, [[walletArgs, () => {
       if (++reads === 1) throw new Error("spawn failed");
       return { outcome: "ok", data: { balance: { available_balance: "0x5" } } };
-    },
+    }]]),
   }, async (link) => {
     expect((await get(link!, "/api/agents/me")).status).toBe(200);
     await expect.poll(() => balance(link!)).toBe("0x5");
@@ -1044,15 +1055,16 @@ it("does not keep a wallet read that threw", async () => {
 it("waits out a wallet read before closing the agent, and sends no view after its stream ends", async () => {
   const order: string[] = [];
   let release = () => {};
+  const dir = folders("me");
   await host({
-    agentsDir: folders("me"), console: { port: 0 },
+    agentsDir: dir, console: { port: 0 },
     openAgent: async ({ id }) => handle(id, order),
-    command: async (): Promise<CliResult> => {
+    command: cli(dir, [[walletArgs, async () => {
       order.push("read");
       await new Promise<void>((resolve) => { release = resolve; });
       order.push("read done");
       return { outcome: "ok", data: null };
-    },
+    }]]),
   }, async (link) => {
     const live = await views(link!, "/api/agents/me/stream");
     expect(shown(await live.next())).toBeUndefined();
