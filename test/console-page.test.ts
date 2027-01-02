@@ -1092,7 +1092,7 @@ it("gh#362: a late reply leaves a new form that was never sent as it is, though 
   }
 });
 
-const NEW_CHAT_FIELDS = [["new-title", "", "Named later"], ["new-text", "Once", "Other words"]] as const;
+const NEW_CHAT_FIELDS = [["new-title", "", ["Named later"]], ["new-text", "Once", ["Other words", "Once\n"]]] as const;
 
 const newChatState = (h: ReturnType<typeof draftHost>) => {
   const card = h.page.app.querySelector("form.new-chat")!;
@@ -1104,19 +1104,20 @@ const newChatState = (h: ReturnType<typeof draftHost>) => {
   };
 };
 
-const afterStartCases = ["the sending form", "a second form"].flatMap((form) => [undefined, ...NEW_CHAT_FIELDS].flatMap((edit) => [true, false].map((confirmed) => ({ form, edit, confirmed, changed: edit?.[0] ?? "no field" }))));
+const newChatEdits = NEW_CHAT_FIELDS.flatMap(([field, , values]) => values.map((later) => ({ field, later })));
+const afterStartCases = ["the sending form", "a second form"].flatMap((form) => [undefined, ...newChatEdits].flatMap((edit) => [true, false].map((confirmed) => ({ form, edit, confirmed, changed: edit ? `${edit.field} to ${JSON.stringify(edit.later)}` : "nothing" }))));
 
-it.each(afterStartCases)("gh#362: $changed changed after the Start of $form, confirmed $confirmed: a reply clears the form only when nothing changed", async ({ form, edit, confirmed }) => {
+it.each(afterStartCases)("gh#362: after the Start of $form, changed $changed, confirmed $confirmed: a reply clears the form only when nothing changed", async ({ form, edit, confirmed }) => {
   const h = draftHost(); await h.ready(); const f = newChatForm(h);
   f.click("New conversation");
   expect(newChatState(h).fields).toEqual(NEW_CHAT_FIELDS.map(([field]) => field));
   f.type("Once"); f.submit();
   if (form === "a second form") { f.click("Cancel"); f.click("New conversation"); f.type("Once"); f.submit(); }
-  if (edit) h.page.app.querySelector(`[data-focus="${edit[0]}"]`)!.listeners.input[0]({ target: { value: edit[2] } });
+  if (edit) h.page.app.querySelector(`[data-focus="${edit.field}"]`)!.listeners.input[0]({ target: { value: edit.later } });
   h.posts[0].finish(confirmed ? made() : offline()); await h.ready(); await h.ready();
   expect(h.posts).toHaveLength(1);
   if (confirmed) { expect(h.page.location.search).toBe("?c=9"); f.click("New conversation"); }
-  expect(newChatState(h).values).toEqual(confirmed && !edit ? ["", ""] : NEW_CHAT_FIELDS.map(([field, sent, later]) => edit?.[0] === field ? later : sent));
+  expect(newChatState(h).values).toEqual(confirmed && !edit ? ["", ""] : NEW_CHAT_FIELDS.map(([field, sent]) => edit?.field === field ? edit.later : sent));
   expect(newChatState(h).failed).toBe(!confirmed && (form === "the sending form" || !edit));
   expect(h.unexpected).toEqual([]);
 });
