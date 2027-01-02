@@ -2462,6 +2462,17 @@ it("write lane (AGENTS.md, Reserve before dispatch): a revoked call whose refund
   expect(kit.writes()).toEqual([refundArgs, stateArgs]);
 });
 
+it.each([["task_cancel", { task_id: task }], ["escrow_refund", { task_id: task, attempt: 1 }]] as const)("write lane (AGENTS.md, Reserve before dispatch): when the second ledger read fails, %s sends nothing and saves nothing", async (tool, input) => {
+  const kit = await open({ replies: [[cancelArgs, ok], [refundArgs, ok]] });
+  await kit.policy.initialize();
+  const real = kit.harness.snapshot.bind(kit.harness);
+  const read = vi.spyOn(kit.harness, "snapshot").mockImplementationOnce(real).mockRejectedValueOnce(new Error("no second read"));
+  await expect(kit.run(tool, input)).rejects.toThrow("no second read");
+  read.mockRestore();
+  expect(kit.writes()).toEqual([]);
+  expect((await kit.policy.snapshot()).actions).toEqual({});
+});
+
 it("gh#284: a later call that confirms the refund settles the earlier write and clears its note in every conversation", async () => {
   const cancelled: CliResult = { outcome: "uncertain", error: "cancelled_refund_not_requested: x", errorCode: "cancelled_refund_not_requested", noSend: true };
   const cases: Array<[tool: "task_cancel" | "escrow_refund", sent: CliResult, later: Array<[string[], CliResult]>, next: number]> = [
