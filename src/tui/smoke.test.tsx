@@ -3059,6 +3059,52 @@ test("gh#309 TUI: a start confirmed after an agent switch does not bring its wor
   } finally { release(); spy.mockRestore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
 }, 60_000);
 
+function loseFirstReplies() {
+  const real = globalThis.fetch, lost = new Set<string>();
+  const sent: { kind: "start" | "answer"; body: Record<string, unknown>; status: number }[] = [];
+  const spy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: any, init?: any) => {
+    const reply = await real(input, init);
+    const kind = init?.method !== "POST" ? undefined : String(input).endsWith("/conversations") ? "start" as const : /\/conversations\/\d+$/.test(String(input)) ? "answer" as const : undefined;
+    if (!kind) return reply;
+    sent.push({ kind, body: JSON.parse(init.body), status: reply.status });
+    if (lost.has(kind)) return reply;
+    lost.add(kind);
+    throw new Error("reply lost");
+  }, { preconnect: real.preconnect }));
+  return { sent, restore: () => spy.mockRestore() };
+}
+
+test("gh#362 TUI: a new chat and an answer whose replies are lost are sent again with their own request IDs and count once", async () => {
+  const own = await startHost(), key = own.link.hash.slice("#token=".length);
+  const wire = loseFirstReplies();
+  const d = await draw(130, 44, own.link.origin, key);
+  try {
+    await d.until((frame) => frame.includes("Earlier conversation [UNCERTAIN]"));
+    d.keys.pressKey("n"); await d.until((frame) => frame.includes("New conversation · Enter start"));
+    await d.keys.typeText("Translate the menu [ask]"); d.keys.pressEnter();
+    await d.until((frame) => frame.includes("Not started: reply lost. Your text is kept."));
+    d.keys.pressEnter();
+    await d.until((frame) => frame.includes("ASKED YOU · Translate the names only"));
+    d.keys.pressKey("A"); await d.until((frame) => frame.includes(" Answer"));
+    d.keys.pressKey("2"); await d.until((frame) => frame.includes("Ask the poster"));
+    d.keys.pressEnter();
+    await d.until((frame) => frame.includes("Not sent: reply lost. Your answer is kept."));
+    d.keys.pressEnter();
+    await d.until((frame) => frame.includes("Answered."));
+    expect(wire.sent.map(({ kind, status }) => [kind, status])).toEqual([["start", 201], ["start", 201], ["answer", 204], ["answer", 204]]);
+    const [start, again, answer, repeat] = wire.sent.map(({ body }) => body);
+    expect(again).toEqual(start);
+    expect({ ...repeat, revision: 0 }).toEqual({ ...answer, revision: 0 });
+    expect(answer.requestId).not.toBe(start.requestId);
+    const headers = { authorization: `Bearer ${key}` };
+    const rows = (await (await fetch(`${own.link.origin}/api/agents/shop/conversations?section=active&state=chats&q=Translate`, { headers })).json()).rows;
+    expect(rows).toHaveLength(1);
+    const view = await (await fetch(`${own.link.origin}/api/agents/shop?c=${rows[0].id}`, { headers })).json();
+    expect(view.timeline.filter((turn: { kind: string }) => turn.kind === "operator").map((turn: { text: string }) => turn.text)).toEqual(["Translate the menu [ask]", "Ask the poster"]);
+    expect(view.queuedMessages).toEqual([]);
+  } finally { wire.restore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
+}, 60_000);
+
 // One held refund's warning as the host writes it, at about the length the note reaches.
 const heldRefund = (task: string, hash: string) => `escrow_refund: This call may have sent a transaction. The refund execution for task ${task} is not confirmed: transaction ${hash}. Next: later, call escrow_refund with task_id ${task} and attempt 2. The kit reads the chain first and sends nothing until the chain shows the refund paid, or shows that this transaction failed. Operator: if this repeats, run \`taskfast --env staging task get -- ${task}\` in the agent folder (it sends nothing) and read data.refund, and look up the transaction on the explorer. If it is pending, wait. If it failed, the next call reads its receipt and sends one new attempt. If it is not there, or it failed and the kit still sends nothing, do not send it again by hand; report the task and hash to TaskFast support. End of ${task.slice(0, 4)}.`;
 

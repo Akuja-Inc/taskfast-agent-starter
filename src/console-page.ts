@@ -450,9 +450,9 @@ function revealRefusal(at) {
   note.textContent = at.text;
   note.scrollIntoView({ block: "center" });
 }
-async function act(method, action, body) {
+async function act(method, action, body, send) {
   const agent = ui.agent;
-  try { ui.error = ""; ui.refused = null; await api(method, "/api/agents/" + encodeURIComponent(agent) + "/" + action, body); await refresh(); return true; }
+  try { ui.error = ""; ui.refused = null; await (send ? send() : api(method, "/api/agents/" + encodeURIComponent(agent) + "/" + action, body)); await refresh(); return true; }
   // A 409 says the operator acted on stale state (the orders changed): show the reason over fresh data.
   catch (error) {
     const refused = error.refusal === "not_archivable" ? { agent, action, text: error.message } : null;
@@ -1083,20 +1083,16 @@ function convHeader() {
 }
 // One change per conversation at a time: a double click must not send the same revision twice.
 const changing = new Set();
-async function changeConversation(id, body) {
+async function changeConversation(id, body, send) {
   const held = ui.agent + " " + id;
   if (changing.has(held)) return false;
   changing.add(held);
-  try { return await act("POST", "conversations/" + id, body); } finally { changing.delete(held); }
+  try { return await act("POST", "conversations/" + id, body, send); } finally { changing.delete(held); }
 }
-// Answers keep their request ID until the host confirms one, so a retry of the same answer is admitted once.
-const answers = new Map();
-async function answer(id, text, revision) {
-  const key = ui.agent + " " + id + " " + text;
-  if (!answers.has(key)) answers.set(key, crypto.randomUUID());
-  if (await changeConversation(id, { action: "answer", requestId: answers.get(key), text, revision })) { answers.delete(key); return true; }
-  return false;
-}
+const answer = (id, text, revision) => changeConversation(id, undefined, async () => {
+  const sent = await session.answer(ui.agent, id, text, revision);
+  if (sent.status === "failed") throw sent.error;
+});
 function askCard(s, revision) {
   return el("section", { class: "card ask", "aria-label": "Asked you" },
     el("div", { class: "attn-head" }, el("span", { class: "sq warn" }, pict("person", 16)), el("span", { class: "tag warn", text: "Asked you" }),
@@ -1146,24 +1142,25 @@ function modelPanel() {
         : el("span", { class: "slot free" }, el("b", { text: "Free" })))),
       el("div", { class: "small num", text: c.counts.waiting + " waiting · operator chats go first" })));
 }
-// A new operator chat: one request ID per attempt, kept by a retry of the same words.
+const written = ({ open, pending, error, sent, ...fields }) => JSON.stringify(fields);
 async function createChat() {
   const chat = newChat(), agent = ui.agent;
   if (!chat || chat.pending || !ready()) return;
   const text = chat.text.trim(), title = chat.title.trim();
   if (!text) { chat.error = "Write the first message."; render(true); return; }
-  if (!chat.attempt || chat.attempt.text !== text) chat.attempt = { requestId: crypto.randomUUID(), text };
-  chat.pending = true; chat.error = "";
-  try {
-    const made = await api("POST", "/api/agents/" + encodeURIComponent(agent) + "/conversations", { requestId: chat.attempt.requestId, text, ...(title ? { title } : {}) });
-    chat.pending = false;
-    chat.attempt = null;
-    // Words changed since the send stay for the next start.
-    if (drafts.get(newChatKey(agent))?.[0] === chat && chat.text.trim() === text) drafts.delete(newChatKey(agent));
-    if (ui.agent === agent) openConversation(made.id);
-  } catch (error) {
-    chat.pending = false; chat.open = true;
-    chat.error = "Not confirmed. Sending again keeps its request ID, so it starts once. " + error.message;
+  const start = written(chat);
+  chat.pending = true; chat.error = ""; chat.sent = start;
+  const made = await session.start(agent, text, title);
+  chat.pending = false;
+  const held = drafts.get(newChatKey(agent))?.[0], same = held && held.sent === written(held) && held.text.trim() === text;
+  if (made.status === "sent") {
+    // A form changed since its Start stays for the next one.
+    if (same && held.sent === start) drafts.delete(newChatKey(agent));
+    if (ui.agent === agent) openConversation(made.value);
+  } else if (made.status === "failed") {
+    const form = same ? held : chat;
+    form.open = true;
+    form.error = "Not confirmed. Sending again keeps its request ID, so it starts once. " + made.error.message;
     render(true);
   }
 }

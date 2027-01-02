@@ -1,10 +1,10 @@
-// One message, steer and withdraw state machine for the browser page and the TUI.
+// One send, answer, new chat, steer and withdraw state machine for the browser page and the TUI.
 // Like consoleProjection, it is one self-contained factory with no imports, so the page
 // embeds its source and Bun imports it. The adapters own their own draft text, wording
 // and drawing; the session owns attempt identity, the in-flight guards and the queue
 // tracking, and forgets a row once the view no longer lists it.
 import type { AgentRosterEntry, StartupAction } from "./console-lifecycle.js";
-import type { MessageBody, RefusalName } from "./console-protocol.js";
+import type { ChatBody, ConversationBody, MessageBody, RefusalName } from "./console-protocol.js";
 
 export type SessionMode = "followUp" | "steer";
 export type Listing = { env: "local" | "staging" | "prod"; agents: AgentRosterEntry[] };
@@ -15,8 +15,9 @@ export interface SessionDeps {
 }
 
 export function consoleSession(deps: SessionDeps) {
-  type Attempt = { requestId: string; text: string; mode: SessionMode };
-  type Composer = { attempt?: Attempt; pending: boolean; error: string };
+  type Attempt = { requestId: string; text: string; mode?: SessionMode };
+  type Message = Attempt & { mode: SessionMode };
+  type Composer = { attempt?: Message; pending: boolean; error: string };
   type Row = { op: "steer" | "withdraw"; pending: boolean; done: boolean; error: string; steered?: boolean };
   const composer: Record<string, Composer> = Object.create(null);
   const queue: Record<string, Record<string, Row>> = Object.create(null);
@@ -37,33 +38,64 @@ export function consoleSession(deps: SessionDeps) {
 
   // A retry of the same trimmed text keeps its request ID and mode, whichever shortcut
   // sends it, because the host may have admitted the first attempt before the link failed.
+  function claim(at: string, text: string, mode?: SessionMode) {
+    const running = sending[at] ??= new Set();
+    if (!text || running.has(text)) return;
+    const open = unresolved[at] ??= new Map();
+    const attempt = open.get(text) ?? { requestId: deps.id(), text, mode };
+    open.set(text, attempt);
+    running.add(text);
+    return attempt;
+  }
+  function confirm(at: string, text: string) {
+    unresolved[at]?.delete(text);
+    if (!unresolved[at]?.size) delete unresolved[at];
+  }
+  function release(at: string, text: string) {
+    sending[at]?.delete(text);
+    if (!sending[at]?.size) delete sending[at];
+  }
+
+  async function once<T>(at: string, text: string, request: (attempt: Attempt) => Promise<T>) {
+    const attempt = claim(at, text.trim());
+    if (!attempt) return { status: "skipped" as const };
+    try {
+      const value = await request(attempt);
+      confirm(at, attempt.text);
+      return { status: "sent" as const, value };
+    } catch (error) { return { status: "failed" as const, error }; }
+    finally { release(at, attempt.text); }
+  }
+  const answer = (agent: string, conversation: number, text: string, revision: number) => once(scope(agent, conversation) + "\u0000answer", text, ({ requestId, text }) =>
+    deps.request("POST", base(agent) + "/conversations/" + conversation, { action: "answer", requestId, text, revision } satisfies ConversationBody));
+  const start = (agent: string, text: string, title?: string) => once(scope(agent) + "\u0000new", text, async ({ requestId, text }) => {
+    const made = await deps.request("POST", base(agent) + "/conversations", { requestId, text, ...(title ? { title } : {}) } satisfies ChatBody) as { id?: unknown } | null;
+    if (typeof made?.id !== "number") throw new Error("The host named no conversation.");
+    return made.id;
+  });
+
   async function send(agent: string, text: string, mode: SessionMode, conversation?: number) {
     const at = scope(agent, conversation);
     const trimmed = text.trim();
     const state: Composer = composer[at] ??= { pending: false, error: "" };
-    const running = sending[at] ??= new Set();
-    if (!trimmed || running.has(trimmed)) return { status: "skipped" as const };
-    const open = unresolved[at] ??= new Map();
-    const attempt = open.get(trimmed) ?? { requestId: deps.id(), text: trimmed, mode };
-    open.set(trimmed, attempt);
+    const attempt = claim(at, trimmed, mode) as Message | undefined;
+    if (!attempt) return { status: "skipped" as const };
     state.attempt = attempt;
-    running.add(trimmed);
     state.pending = true;
     state.error = "";
     changed("composer", true);
     try {
       await deps.request("POST", base(agent) + "/messages", { requestId: attempt.requestId, text: attempt.text, ...(attempt.mode === "steer" ? { steer: true as const } : {}), ...(conversation === undefined ? {} : { conversation }) } satisfies MessageBody);
-      open.delete(trimmed);
-      if (!open.size) { delete unresolved[at]; delete composer[at]; }
-      else if (state.attempt === attempt) state.attempt = [...open.values()].pop();
+      confirm(at, trimmed);
+      if (!unresolved[at]) delete composer[at];
+      else if (state.attempt === attempt) state.attempt = [...unresolved[at].values()].pop() as Message;
       return { status: "sent" as const, attempt };
     } catch (error) {
       if (state.attempt === attempt) state.error = reason(error);
       return { status: "failed" as const, attempt, reason: reason(error) };
     } finally {
-      running.delete(trimmed);
-      if (!running.size) delete sending[at];
-      state.pending = running.size > 0;
+      release(at, trimmed);
+      state.pending = !!sending[at];
       changed("composer", false);
     }
   }
@@ -148,6 +180,8 @@ export function consoleSession(deps: SessionDeps) {
     sameAgent,
     startupAllowed,
     send,
+    answer,
+    start,
     retire,
     busy: (agent: string, text: string, conversation?: number) => !!sending[scope(agent, conversation)]?.has(text.trim()),
     scope,
