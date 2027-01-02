@@ -1,4 +1,4 @@
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { LIVE, PAGE } from "../src/console-page.js";
 import { roster as rosterOf } from "./roster.js";
 import { payoutGroupingCases, payoutGroupingLayouts, payoutPostedFixture, payoutTask } from "./payout-posted-fixture.js";
@@ -16,6 +16,8 @@ import { parseAgentSpec } from "../src/core/spec.js";
 import { heading as terminalHeading, listing, projection as terminalProjection, screen, type Pages } from "../src/tui/screen.js";
 import { cleanThenCheck, strictCli } from "./agent-kit.js";
 import { example } from "./example.js";
+import { stubAgent, stubConversations } from "./agent-stub.js";
+import { realConsoleWith, token as realToken } from "./console-real-host.js";
 
 // The page script expects a browser. A tiny fake DOM is enough to boot it and inspect
 // the timeline it renders; every node implements only what el() and icon() call.
@@ -91,8 +93,30 @@ class FakeNode {
   get textContent(): string { return this.children.map((child) => child instanceof FakeNode ? child.textContent : String(child)).join(''); }
 }
 
+let real: Awaited<ReturnType<typeof realConsoleWith>>;
+let forwarded: Promise<{ method: string; url: string; status: number; reply: string }>[] = [];
+beforeAll(async () => {
+  const agent = stubAgent({ conversations: stubConversations({ create: async () => ({ id: 30 }) as never, archive: async () => "done", answer: async () => "done", clear: async () => "done" }) });
+  Object.assign(agent.operator, { steer: async () => "steered", withdraw: async () => "withdrawn" });
+  const agents = ["shop", "slow"].map((id) => ({ id, spec: parseAgentSpec(example("brisk-poster")), saveSpec: async () => {}, agent }));
+  real = await realConsoleWith({ startup: () => true, roster: () => agents.map(({ id }) => ({ id, role: "poster" as const, state: "ready" as const, generation: 7 })) }, ...agents);
+});
+const acceptedByConsole = async () => {
+  const replies = await Promise.all(forwarded.splice(0));
+  await real.expectRequests(...replies.map(({ method, url, status }) => ({ method, url, status })));
+  const refused = replies.filter(({ status }) => status >= 400 && status !== 409).map(({ method, url, status, reply }) => [method, url, status, reply].join(" "));
+  expect(refused, "the real console refuses " + refused.join("; ")).toEqual([]);
+};
+afterEach(acceptedByConsole);
+afterAll(() => real.close());
+const forward = async (previous: Promise<unknown> | undefined, url: string, init: RequestInit) => {
+  await previous;
+  const response = await fetch(real.url + url, { method: init.method, headers: { ...init.headers as Record<string, string>, authorization: "Bearer " + realToken }, body: init.body });
+  return { method: init.method!, url, status: response.status, reply: response.headers.get("x-console-refusal") + " " + await response.text() + " <- " + init.body };
+};
+
 // Boot the page's inline script against the fake DOM and hand back its render functions.
-const bootPage = (fetch: (path?: unknown, init?: unknown) => Promise<unknown> = () => new Promise<never>(() => {}), url = "/", saved: Record<string, string> = {}) => {
+const bootPage = (reply: (path?: unknown, init?: unknown) => Promise<unknown> = () => new Promise<never>(() => {}), url = "/", saved: Record<string, string> = {}) => {
   const script = PAGE.match(/<script>\n("use strict";[\s\S]*?)<\/script>/)![1];
   const app = new FakeNode("div");
   const values = new Map(Object.entries(saved));
@@ -131,7 +155,7 @@ const bootPage = (fetch: (path?: unknown, init?: unknown) => Promise<unknown> = 
     fakeDocument, FakeNode, storage, storage,
     location, history,
     (name: string, listener: (event: unknown) => void) => { events.set(name, listener); }, class { observe() {} disconnect() {} },
-    fetch, () => ({ matches: false }), (tick: () => void) => polls.push(tick), () => discard, 800, 0, (_x: number, y: number) => { fakeDocument.scrollMoves.push(y); },
+    (path: string, init: RequestInit) => { if (init?.method && init.method !== "GET") forwarded.push(forward(forwarded.at(-1), path, init)); return reply(path, init); }, () => ({ matches: false }), (tick: () => void) => polls.push(tick), () => discard, 800, 0, (_x: number, y: number) => { fakeDocument.scrollMoves.push(y); },
   ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; streamUp: (up: boolean) => void; refresh: () => Promise<void>; selectAgent: (id: string) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean; error: string }; viaLabel: (via: string | undefined) => string; projection: ReturnType<typeof consoleProjection> }, { events, values, tick: () => polls[0]() });
 };
 
@@ -1273,9 +1297,9 @@ it("serializes paused promotion and reports placement and stale-row races as not
       if ((init as { method: string }).method === 'POST') { requests.push(String(path)); return new Promise<Response>((done) => { resolve = done; }); }
       return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
     });
-    page.setView({ ...demoView(), queuedMessages: [{ requestId: 'stable/id', text: 'Visible', mode: 'followUp' }] }); page.render(); page.ui.draft = 'Unrelated draft';
-    const first = page.promoteMessage('stable/id', 'shop'), second = page.promoteMessage('stable/id', 'shop');
-    expect(requests).toEqual(['/api/agents/shop/steer/stable%2Fid']); expect(page.app.querySelector('.queue-promote')?.getAttribute('aria-disabled')).toBe('true');
+    page.setView({ ...demoView(), queuedMessages: [{ requestId: 'stable-id', text: 'Visible', mode: 'followUp' }] }); page.render(); page.ui.draft = 'Unrelated draft';
+    const first = page.promoteMessage('stable-id', 'shop'), second = page.promoteMessage('stable-id', 'shop');
+    expect(requests).toEqual(['/api/agents/shop/steer/stable-id']); expect(page.app.querySelector('.queue-promote')?.getAttribute('aria-disabled')).toBe('true');
     resolve(new Response(JSON.stringify({ error: status === 409 ? 'The agent already has this message.' : 'Queued message not found.' }), { status })); await Promise.all([first, second]);
     expect(page.app.querySelector('.queue-notice')?.textContent).toBe('The agent already has this message.');
     expect(page.app.querySelector('.message-status')?.textContent).toBe(''); expect(page.ui.draft).toBe('Unrelated draft');
@@ -1477,14 +1501,14 @@ it("withdraws either queue mode with one body-free DELETE and preserves an edite
       if (request.method === 'DELETE') { requests.push({ path: String(path), init: request }); return new Promise<Response>((resolve) => { finish = resolve; }); }
       return Promise.resolve(new Response(JSON.stringify({ env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] })));
     });
-    const message = { requestId: 'stable/id', text: 'Withdraw this', mode };
+    const message = { requestId: 'stable-id', text: 'Withdraw this', mode };
     page.setView({ ...demoView(), queuedMessages: [message] }); page.render();
     const textarea = page.app.querySelector('form.composer textarea')!, button = page.app.querySelector('.queue-withdraw')!;
     page.document.activeElement = textarea; textarea.value = page.ui.draft = 'Unrelated draft'; textarea.selectionStart = 2; textarea.selectionEnd = 6;
-    const first = page.withdrawMessage('stable/id', 'shop'), second = page.withdrawMessage('stable/id', 'shop');
+    const first = page.withdrawMessage('stable-id', 'shop'), second = page.withdrawMessage('stable-id', 'shop');
     button.listeners.click[0]({});
     expect(requests).toHaveLength(1);
-    expect(requests[0].path).toBe('/api/agents/shop/messages/stable%2Fid');
+    expect(requests[0].path).toBe('/api/agents/shop/messages/stable-id');
     expect(requests[0].init.body).toBeUndefined(); expect(requests[0].init.headers).not.toHaveProperty('content-type');
     expect(button.getAttribute('aria-disabled')).toBe('true'); expect(button.disabled).toBe(false); expect(button.textContent).toBe('Withdrawing…');
     textarea.listeners.input[0]({ target: { value: 'Newer draft' } }); textarea.value = 'Newer draft';
@@ -1493,7 +1517,7 @@ it("withdraws either queue mode with one body-free DELETE and preserves an edite
     expect(page.app.querySelector('.message-status')?.textContent).toBe('');
     expect(page.ui.draft).toBe('Newer draft'); expect(page.app.querySelector('textarea')).toBe(textarea);
     expect([textarea.value, textarea.selectionStart, textarea.selectionEnd]).toEqual(['Newer draft', 2, 6]);
-    await page.withdrawMessage('stable/id', 'shop'); expect(requests).toHaveLength(1);
+    await page.withdrawMessage('stable-id', 'shop'); expect(requests).toHaveLength(1);
     page.setView(demoView()); page.render(); expect(page.app.querySelectorAll('.queue-row')).toHaveLength(0);
   }
 });
@@ -1703,7 +1727,7 @@ it("shows the default or saved polling interval in Settings and saves it with th
       requests.push(JSON.parse(String((init as RequestInit).body)));
       return new Promise<never>(() => {});
     });
-    page.setView({ ...demoView(), spec: { ...demoView().spec, pollIntervalMinutes: interval, dials: { temperament: 'patient' } } });
+    page.setView({ ...demoView(), spec: { ...demoView().spec, pollIntervalMinutes: interval } });
     page.ui.tab = 'settings'; page.render();
     const input = nodes(page.app).find((node) => node.getAttribute('id') === 'poll-interval')!;
     expect(input).toBeDefined();
@@ -1869,7 +1893,7 @@ it("AGENTS.md payout approval is not payment: the browser alert and review draft
   }
 });
 
-const readsView = () => ({ ...demoView(), prompt: 'You are Demo.\nYour notes:\n1: Note <script>x</script>\nYour operator\'s standing orders:\n- Keep **bold** [docs](https://example.com/a)', notes: ['Note <script>x</script>', 'Second note'], operator: { ...demoView().operator, orders: ['Keep **bold** [docs](https://example.com/a)', '<script>alert(1)</script>'] } });
+const readsView = () => ({ ...demoView(), prompt: 'You are Demo.\nYour notes:\n1: Note <script>x</script>\nYour operator\'s standing orders:\n- Keep **bold** [docs](https://example.com/a)', notes: ['Note <script>x</script>', 'Second note'], operator: { ...demoView().operator, orders: ['Keep **bold** [docs](https://example.com/a)', '<script>alert(1)</script>'], orderRevision: 0 } });
 it("shows instructions, notes, then standing orders, and the exact prompt behind a disclosure", () => {
   const page = bootPage(); page.setView(readsView()); page.ui.tab = 'settings'; page.render();
   const blocks = page.app.querySelectorAll('.reads-block');
@@ -1902,7 +1926,7 @@ it("gives each order a named remove square that pins the text it removes", () =>
   expect(squares.every((button) => button.getAttribute('title') === button.getAttribute('aria-label'))).toBe(true);
   expect(squares.every((button) => button.getAttribute('class') === 'sq')).toBe(true);
   squares[1].listeners.click[0]({});
-  expect(requests).toEqual([['/api/agents/shop/orders/1', { expect: '<script>alert(1)</script>' }]]);
+  expect(requests).toEqual([['/api/agents/shop/orders/1', { expect: '<script>alert(1)</script>', revision: 0 }]]);
 });
 
 // gh#120: an empty orders block teaches what an order is, and samples only fill the input.
@@ -4245,3 +4269,12 @@ it("gh#284: the page and the terminal show no refund warning after the refund is
     rmSync(dir, { recursive: true, force: true });
   }
 }, 30_000);
+
+it("starter#359: a changing request with a wrong path or a wrong body fails a case whose fake only records it", async () => {
+  const page = bootPage(); page.setView({ ...demoView(), operator: { ...demoView().operator, orders: ['Old'] } }); page.ui.tab = 'settings'; page.render();
+  void page.withdrawMessage('only', 'gone');
+  await expect(acceptedByConsole()).rejects.toThrow(/DELETE \/api\/agents\/gone\/messages\/only 404 /);
+  removeSquares(page)[0].listeners.click[0]({});
+  await expect(acceptedByConsole()).rejects.toThrow(/orders\/0 400 invalid_request .*revision must be the current orders revision/);
+  await expect(acceptedByConsole()).resolves.toBeUndefined();
+});
