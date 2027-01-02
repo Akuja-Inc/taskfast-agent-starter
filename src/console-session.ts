@@ -10,15 +10,32 @@ import type { ListPage } from "./core/conversations.js";
 
 export type SessionMode = "followUp" | "steer";
 export type Listing = { env: "local" | "staging" | "prod"; agents: AgentRosterEntry[] };
-export interface SessionDeps {
-  request(method: string, path: string, body?: unknown): Promise<unknown>;
+// What the follower reads of a view. Importing the whole type from console.ts would close an import cycle.
+export interface FollowedView { selected?: { id: number }; conversations?: { default?: number }; operator: { orderRevision: number }; notesRevision: number; timeline: unknown[]; queuedMessages: unknown[] }
+export interface SessionDeps<V extends FollowedView = FollowedView> {
+  request(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<unknown>;
   id(): string;
   // Runs a search once the typing stops and returns its cancel. Without it a search is asked at once.
   after?(ms: number, run: () => void): () => void;
   changed?(scope: "composer" | "queue" | "list", started: boolean): void;
+  followed?: Followed<V>;
+}
+// How a client opens the followed conversation's stream and takes what counts.
+export interface Followed<V extends FollowedView> {
+  // The terminal. It waits for the first view before it opens the stream and has no clock that calls `poll`, so
+  // each poll of its stream asks, even past a read that hangs.
+  readFirst?: boolean;
+  stream(path: string, onView: (view: unknown) => void, poll: () => void): () => void;
+  // The target changed. Another conversation of the same agent keeps its list and agent panel, with no conversation shown.
+  left(kept?: V): void;
+  // `start` is the conversation to open when the target names none. Returning false asks for a newer view.
+  shown(next: V, first: boolean, start?: number): boolean;
+  missing(conversation: number): void;
+  // True when the client dropped its view, so the next one counts whatever its revisions.
+  failed(error: unknown): boolean | void;
 }
 
-export function consoleSession(deps: SessionDeps) {
+export function consoleSession<V extends FollowedView = FollowedView>(deps: SessionDeps<V>) {
   type Attempt = { requestId: string; text: string; mode?: SessionMode };
   type Message = Attempt & { mode: SessionMode };
   type Composer = { attempt?: Message; pending: boolean; error: string };
@@ -242,6 +259,73 @@ export function consoleSession(deps: SessionDeps) {
     if (!asked[section] && list.pages[section]?.next) void load(section, list.pages[section]);
   }
 
+  // One conversation is followed at a time. A read counts only while its own target is followed and neither a later read
+  // nor a pushed view has counted. Without a conversation the first view names where to start, unless `pick` is false.
+  type Target = { id: string; generation: number; conversation?: number };
+  let target: Target | undefined, view: V | undefined, close = () => {};
+  let first = false, picks = false, up = false, gone = false, asks = 0, counted = 0, reading: AbortController | undefined;
+  const path = (at: Target, tail = "") => base(at.id) + tail + (at.conversation === undefined ? "" : "?c=" + at.conversation);
+  function take(next: V) {
+    if (view && (next.operator.orderRevision < view.operator.orderRevision || next.notesRevision < view.notesRevision)) return false;
+    const at = target!, opening = first;
+    const start = opening && picks && at.conversation === undefined && next.selected ? next.conversations?.default ?? next.selected.id : undefined;
+    first = false;
+    view = next;
+    const fresh = deps.followed!.shown(next, opening, start);
+    if (target === at && start !== undefined && start !== next.selected!.id) show(at, start);
+    return fresh;
+  }
+  // Says whether the host answered for the target that is still followed.
+  async function read(again = true): Promise<boolean> {
+    const at = target!, ask = ++asks, control = reading = new AbortController();
+    const counts = () => target === at && ask > counted;
+    let fresh = true;
+    try {
+      const next = await deps.request("GET", path(at), undefined, control.signal) as V;
+      if (!counts()) return target === at;
+      fresh = take(next);
+      // Only now: a view that the client could not draw counts as a failed read.
+      counted = ask;
+    } catch (error) {
+      if (!counts()) return false;
+      counted = ask;
+      if (at.conversation === undefined || (error as { refusal?: RefusalName } | null)?.refusal !== "no_conversation") { if (deps.followed!.failed(error)) view = undefined; return false; }
+      gone = true;
+      close();
+      deps.followed!.missing(at.conversation);
+      return false;
+    } finally { if (reading === control) reading = undefined; }
+    if (!fresh && again && target === at) void read(false);
+    return target === at;
+  }
+  function show(agent?: { id: string; generation: number }, conversation?: number, pick = true) {
+    if (agent ? sameAgent(agent, target) && conversation === target!.conversation : !target) return;
+    const kept = sameAgent(agent, target) && view?.conversations ? { ...view, selected: undefined, timeline: [], queuedMessages: [] } : undefined;
+    close();
+    reading?.abort();
+    reading = undefined;
+    close = () => {};
+    view = kept;
+    first = true;
+    picks = pick;
+    up = gone = false;
+    const at = target = agent && { id: agent.id, generation: agent.generation, conversation };
+    deps.followed!.left(kept);
+    if (!at || target !== at) return;
+    const listen = () => {
+      close = deps.followed!.stream(path(at, "/stream"), (next) => {
+        if (target !== at || gone) return;
+        up = true;
+        counted = asks;
+        take(next as V);
+      }, () => { if (target === at && !gone) { up = false; if (!reading || deps.followed!.readFirst) void read(); } });
+    };
+    if (deps.followed!.readFirst) void read().then((answered) => { if (answered && target === at) listen(); });
+    else listen();
+  }
+  // A client's own clock asks too, while nothing else brings the view.
+  function poll() { if (target && !up && !gone && !reading) void read(); }
+
   function parseRoster(value: unknown): Listing {
     const root = value as { env?: unknown; agents?: unknown } | null;
     if (!root || typeof root !== "object" || (root.env !== "local" && root.env !== "staging" && root.env !== "prod") || !Array.isArray(root.agents)) throw new Error("Invalid agent roster.");
@@ -274,6 +358,7 @@ export function consoleSession(deps: SessionDeps) {
     withdraw: (agent: string, requestId: string, conversation?: number) => act(agent, requestId, "withdraw", "/messages/" + encodeURIComponent(requestId), "DELETE", "Could not withdraw this message. Try again. ", conversation),
     observe,
     neighbour,
+    view: { show, poll },
     list: { follow, suspend, search, filter, fold, more },
     state: () => ({ composer, queue, list }),
   };
