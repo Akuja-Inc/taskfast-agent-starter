@@ -542,6 +542,7 @@ describe("gh#362 followed conversation: one rule for the page and the terminal U
       id: () => "id",
       followed: {
         readFirst,
+        askAgain: !readFirst,
         stream: (path, push, poll) => { const stream = { path, push, poll, closed: 0 }; streams.push(stream); return () => { stream.closed++; }; },
         left: (kept) => { log.push(["left", kept && { selected: kept.selected, timeline: kept.timeline, queued: kept.queuedMessages }]); },
         shown: (next, first, start) => { log.push(["shown", next.selected?.id, first, start]); return client.shown?.(next) ?? true; },
@@ -711,21 +712,20 @@ describe("gh#362 followed conversation: one rule for the page and the terminal U
     expect(terminal.drawn).toEqual([5, 6]);
   });
 
-  it("asks once more for a rejected view only while no fresher read is out, and never twice", async () => {
+  it("waits for the terminal's next poll after an older view, and asks nothing at once", async () => {
     const terminal = revised(true, "orders");
     terminal.view.show(SHOP, 1);
     await terminal.reads[0].resolve(terminal.at(5));
     terminal.streams[0].poll(); terminal.streams[0].poll();
-    await terminal.reads[1].resolve(terminal.at(4));
+    await terminal.reads[1].resolve(terminal.at(6));
+    await terminal.reads[2].resolve(terminal.at(5));
     expect(terminal.reads).toHaveLength(3);
-    await terminal.reads[2].resolve(terminal.at(4));
+    expect(terminal.drawn).toEqual([5, 6]);
+    terminal.streams[0].poll();
     expect(terminal.reads).toHaveLength(4);
-    await terminal.reads[3].resolve(terminal.at(4));
-    expect(terminal.reads).toHaveLength(4);
-    expect(terminal.drawn).toEqual([5]);
   });
 
-  it("does not count a rejected push as the stream delivering, so the client's clock still asks", async () => {
+  it("counts a rejected push as the stream delivering, so the page's clock stops asking", async () => {
     const page = revised(false, "orders");
     page.view.show(SHOP, 1);
     page.streams[0].push(page.at(5));
@@ -733,7 +733,7 @@ describe("gh#362 followed conversation: one rule for the page and the terminal U
     await page.reads[0].resolve(page.at(5));
     page.streams[0].push(page.at(4));
     page.view.poll();
-    expect(page.reads).toHaveLength(2);
+    expect(page.reads).toHaveLength(1);
   });
 
   it("reads the followed target anew only when it is picked again, and holds the conversation meanwhile", () => {

@@ -59,7 +59,7 @@ async function draw(routes: Routes, start = 1) {
 function control() {
   const real = { setTimeout, clearTimeout, setInterval, clearInterval, fetch };
   const timers = new Map<unknown, { due: number; every?: number; run: () => void }>();
-  const sent: string[] = [];
+  const sent: string[] = [], signals: (AbortSignal | null | undefined)[] = [];
   let now = 0, read = 0, views = 0;
   const hold = (run: () => void, ms: number, every?: number) => { const id = {}; timers.set(id, { due: now + ms, every, run }); return id; };
   const clear = (other: (id: never) => void) => (id: never) => { if (!timers.delete(id)) other(id); };
@@ -72,7 +72,7 @@ function control() {
       const url = new URL(input), list = url.pathname.endsWith("/conversations");
       if (list) sent.push(url.pathname + url.search);
       const detail = /^\/api\/agents\/[^/]+$/.test(url.pathname);
-      if (detail) views++;
+      if (detail) { views++; signals.push(init?.signal); }
       const response = await real.fetch(input, init).catch((error: unknown) => { if (detail) views--; throw error; });
       const json = response.json.bind(response);
       response.json = () => json().finally(() => { if (list) read++; else if (detail) views--; });
@@ -81,6 +81,7 @@ function control() {
   });
   return {
     sent,
+    signals,
     viewsOut: () => views,
     allRead: () => read === sent.length,
     // Moves the clock on and runs what falls due, in time order.
@@ -652,6 +653,95 @@ test("gh#362 TUI: an older pushed view leaves the read on its way to bring the n
     replies[0](Response.json(at("NEW CHAT", 6)));
     const frame = await d.until((frame) => frame.includes("NEW CHAT"));
     expect(frame).not.toContain("OLD CHAT");
+    expect(d.unexpected).toEqual([]);
+  } finally { d.stop(); }
+}, 30000);
+
+// Reads that wait for the test, in the order the client asked.
+function heldReads() {
+  const replies: ((response: Response) => void)[] = [];
+  return { replies, route: () => new Promise<Response>((resolve) => replies.push(resolve)) };
+}
+const revision = (title: string, orderRevision: number) => Response.json({ ...titled(title), operator: { ...views.shop.operator, orderRevision } });
+const firstChat = (d: { asked: string[] }) => d.asked.filter((path) => path === "/api/agents/shop?c=1").length;
+
+test("gh#362 TUI: an older reply to a poll asks nothing at once and leaves the newer view", async () => {
+  let holding = false;
+  const held = heldReads();
+  const d = await drawHeld({
+    "/api/agents": () => roster("shop", "other"),
+    "/api/agents/shop?c=1": () => holding ? held.route() : revision("FIRST CHAT", 5),
+    "/api/agents/shop/stream?c=1": down503,
+    ...lists,
+  });
+  try {
+    await d.until((frame) => frame.includes("FIRST CHAT") && firstChat(d) === 2);
+    await d.settled();
+    holding = true;
+    d.time.tick(3000);
+    d.time.tick(3000);
+    await d.until(() => held.replies.length === 2);
+    held.replies[0](revision("SIX CHAT", 6));
+    await d.until((frame) => frame.includes("SIX CHAT"));
+    held.replies[1](revision("STALE CHAT", 5));
+    // Both held replies are read. A third read, if the client started one, is still out.
+    await d.until(() => d.time.viewsOut() === held.replies.length - 2);
+    await new Promise((done) => setImmediate(done));
+    const frame = await d.until(() => true);
+    expect(firstChat(d)).toBe(4);
+    expect(frame).toContain("SIX CHAT");
+    d.time.tick(3000);
+    await d.until(() => held.replies.length === 3);
+    expect(firstChat(d)).toBe(5);
+    expect(d.unexpected).toEqual([]);
+  } finally { d.stop(); }
+}, 30000);
+
+test("gh#362 TUI: a switch leaves the read that is out to finish, as before", async () => {
+  let holding = false;
+  const held = heldReads();
+  const d = await drawHeld({
+    "/api/agents": () => roster("shop", "other"),
+    "/api/agents/shop?c=1": () => holding ? held.route() : Response.json(titled("FIRST CHAT")),
+    "/api/agents/shop/stream?c=1": down503,
+    "/api/agents/other": () => Response.json(titled("OTHER AGENT", "other")),
+    "/api/agents/other/stream": down503,
+    ...lists,
+  });
+  try {
+    await d.until((frame) => frame.includes("FIRST CHAT") && firstChat(d) === 2);
+    await d.settled();
+    holding = true;
+    d.time.tick(3000);
+    await d.until(() => held.replies.length === 1);
+    d.keys.pressKey(">");
+    await d.until((frame) => frame.includes("OTHER AGENT"));
+    expect(d.time.signals.filter((signal) => signal?.aborted)).toEqual([]);
+    expect(d.unexpected).toEqual([]);
+  } finally { d.stop(); }
+}, 30000);
+
+test("gh#362 TUI: a conversation that a poll finds unlisted stays on screen until the default's view arrives", async () => {
+  let gone = false;
+  const held = heldReads();
+  const d = await drawHeld({
+    "/api/agents": () => roster("shop", "other"),
+    "/api/agents/shop?c=1": () => gone ? notListed() : Response.json(titled("FIRST CHAT")),
+    "/api/agents/shop/stream?c=1": down503,
+    "/api/agents/shop": held.route,
+    "/api/agents/shop/stream": down503,
+    ...lists,
+  });
+  try {
+    await d.until((frame) => frame.includes("FIRST CHAT") && firstChat(d) === 2);
+    await d.settled();
+    gone = true;
+    d.time.tick(3000);
+    await d.until(() => held.replies.length === 1);
+    expect(await d.until(() => true)).toContain("FIRST CHAT");
+    held.replies[0](Response.json(titled("DEFAULT CHAT")));
+    const frame = await d.until((frame) => frame.includes("is not on this agent's list"));
+    expect(frame).not.toContain("FIRST CHAT");
     expect(d.unexpected).toEqual([]);
   } finally { d.stop(); }
 }, 30000);
