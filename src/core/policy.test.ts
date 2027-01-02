@@ -2426,7 +2426,7 @@ it("needs (AGENTS.md, A question or a refusal for the operator is a note): a ref
 it("escrow_payout_approval (AGENTS.md, Payout approval is not payment): an ok reply that is not a verifiable approval is saved as uncertain and never sent again", async () => {
   const unexpected: unknown[] = [];
   const dir = mkdtempSync(join(tmpdir(), "marketplace-policy-"));
-  const kit = await open({ dir, command: payoutCli(dir, unexpected, () => ({ outcome: "ok", data: { action: "payout_approval_recorded", task_id: other } })) });
+  const kit = await open({ dir, command: payoutCli(dir, unexpected, () => ({ outcome: "ok", data: { ...savedPayout.data as Record<string, string | number>, task_id: other } })) });
   await kit.policy.initialize();
   await listRow(kit);
   const key = `payout-approval:${payoutTask}:7`;
@@ -2438,6 +2438,28 @@ it("escrow_payout_approval (AGENTS.md, Payout approval is not payment): an ok re
   expect(await runPayout(kit, 7)).toMatchObject({ skipped: "outcome unknown; read the current state" });
   expect(kit.calls).toEqual([["me"], payoutArgs]);
   expect(unexpected).toEqual([]);
+});
+
+it("escrow_sign (AGENTS.md, Only a refusal is retried): a confirmed funding still answers with the CLI body when the next ledger read fails", async () => {
+  let read: { mockRestore(): void } | undefined;
+  const kit = await startEscrow([bidRead, [escrowArgs, async () => { read = vi.spyOn(kit.harness, "snapshot").mockRejectedValueOnce(new Error("no snapshot")); return funded; }]]);
+  const reply = await kit.fund();
+  read!.mockRestore();
+  expect(reply).toEqual(funded.data);
+  expect(signs(kit)).toHaveLength(1);
+  expect((await escrowAction(kit)).status).toBe("done");
+  kit.checked();
+});
+
+it("write lane (AGENTS.md, Reserve before dispatch): a revoked call whose refund a read has just confirmed throws and sends nothing", async () => {
+  const failed: CliResult = { outcome: "failed", error: "server: refused", sentTx: firstTx, sentStep: "request" };
+  const kit = await open({ replies: [[refundArgs, () => failed], [stateArgs, () => escrowState("waiting")]] });
+  await kit.policy.initialize();
+  const repeat = (commit?: typeof kit.commit) => kit.run("escrow_refund", { task_id: task, attempt: 1 }, commit);
+  await repeat();
+  await expect(repeat(async () => { throw new Error("invocation revoked"); })).rejects.toThrow("invocation revoked");
+  expect((await kit.policy.snapshot()).actions[`refund:${task}:1`]).toMatchObject({ status: "done" });
+  expect(kit.writes()).toEqual([refundArgs, stateArgs]);
 });
 
 it("gh#284: a later call that confirms the refund settles the earlier write and clears its note in every conversation", async () => {
