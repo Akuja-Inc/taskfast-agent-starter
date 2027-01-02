@@ -122,6 +122,9 @@ it("restores a stopped complete agent archive with private resources, event hist
     expect(JSON.stringify(requests)).toContain("already done");
     expect(existsSync(join(root, "stopped-original", ".pi-state", "local", "state.sqlite"))).toBe(true);
     expect(relative(source, destination)).not.toBe("");
+    stop.abort();
+    await running;
+    expect(existsSync(`${cli}.unexpected`) ? readFileSync(`${cli}.unexpected`, "utf8") : "").toBe("");
   } finally {
     stop.abort();
     await running;
