@@ -23,25 +23,22 @@ import type { AgentSpec } from "../core/types.js";
 import { App } from "./app.js";
 
 const ROOT = new URL("../../", import.meta.url);
-const hosts: ReturnType<typeof spawn>[] = [];
 const folder = mkdtempSync(join(tmpdir(), "tui-smoke-"));
-const unexpected = join(folder, "unexpected.log");
-let reported = 0;
-function checkRequests() {
-  const lines = readFileSync(unexpected, "utf8").split("\n").filter(Boolean);
-  const fresh = lines.slice(reported);
-  reported = lines.length;
-  expect(fresh).toEqual([]);
+const started: { host: ReturnType<typeof spawn>; log: string }[] = [];
+const fileWide: typeof started = [];
+async function unexpectedAfterExit(hosts: typeof started) {
+  await Promise.all(hosts.map(({ host }) => host.exitCode !== null || host.signalCode !== null ? undefined : new Promise((resolve) => { host.once("close", resolve); host.kill("SIGTERM"); })));
+  return hosts.flatMap(({ log }) => readFileSync(log, "utf8").split("\n").filter(Boolean));
 }
-afterEach(checkRequests);
+afterEach(async () => { expect(await unexpectedAfterExit(started.splice(0))).toEqual([]); }, 30_000);
 afterAll(async () => {
-  await Promise.all(hosts.map((host) => host.exitCode !== null || host.signalCode !== null ? undefined : new Promise((resolve) => { host.once("close", resolve); host.kill("SIGTERM"); })));
-  try { checkRequests(); } finally { rmSync(folder, { recursive: true, force: true }); }
+  try { expect(await unexpectedAfterExit(fileWide)).toEqual([]); } finally { rmSync(folder, { recursive: true, force: true }); }
 }, 30_000);
 // Starts one throwaway host; resolves with it and the console link it printed.
 async function startHost() {
-  const host = spawn("node", [new URL("test/fixtures/tui-host.mjs", ROOT).pathname], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, TUI_HOST_UNEXPECTED: unexpected } });
-  hosts.push(host);
+  const log = join(mkdtempSync(join(folder, "host-")), "unexpected.log");
+  const host = spawn("node", [new URL("test/fixtures/tui-host.mjs", ROOT).pathname], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, TUI_HOST_UNEXPECTED: log } });
+  started.push({ host, log });
   const link = await new Promise<URL>((resolve, reject) => {
     let out = "";
     host.stdout!.on("data", (chunk: Buffer) => {
@@ -62,6 +59,7 @@ async function startHost() {
   return { host, link };
 }
 const { link } = await startHost();
+fileWide.push(...started.splice(0));
 const token = link.hash.slice("#token=".length);
 
 // Most tests read the root conversation, as the first TUI did: `start` opens it by ID, as a link's `c` would. A test that

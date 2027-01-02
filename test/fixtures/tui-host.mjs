@@ -4,7 +4,7 @@
 // and runs until SIGTERM. Every credential and ID is synthetic.
 import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { inspect, isDeepStrictEqual } from "node:util";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -20,7 +20,7 @@ const BALANCE_OF = "balanceOf(address)(uint256)";
 const DEPOSIT = 8_000_000;
 // The CLI is fake either way; another environment only changes banners and task links.
 const env = process.env.TUI_HOST_ENV ?? "local";
-const dir = mkdtempSync(join(tmpdir(), "tui-host-"));
+const dir = resolve(mkdtempSync(join(tmpdir(), "tui-host-")));
 const examples = new URL("../../examples/", import.meta.url);
 for (const [id, name] of [["shop", "brisk-poster"], ["worker", "careful-worker"]]) {
   cpSync(new URL(name, examples), join(dir, id), { recursive: true });

@@ -478,12 +478,19 @@ it.for<[string, number, boolean]>([
   const dir = agentFolder(true, test);
   writeFileSync(bin, `#!${process.execPath}
 const args = process.argv.slice(2);
-if (args.join(" ") === "--version") { process.stdout.write("taskfast 3.0.1\\n"); process.exit(0); }
-if (args.join(" ") === "artifact download --help") process.exit(${helpExit});
-const request = JSON.stringify([process.env.TASKFAST_CONFIG, ...args]);
-const reply = ${JSON.stringify({ [JSON.stringify([join(dir, "config.json"), "--env", "staging", "me"])]: { profile: { id: agentId } }, [JSON.stringify([join(dir, "config.json"), "--env", "staging", "discover"])]: { tasks: [] } })}[request];
-if (!reply) { require("node:fs").appendFileSync(${JSON.stringify(unexpected)}, request + "\\n"); process.exit(2); }
-process.stdout.write(JSON.stringify({ ok: true, data: reply }));
+const ok = (data) => () => process.stdout.write(JSON.stringify({ ok: true, data }));
+const answer = {
+  '["--version"]': () => process.stdout.write("taskfast 3.0.1\\n"),
+  '["artifact","download","--help"]': () => process.exit(${helpExit}),
+  '["--env","staging","me"]': ok({ profile: { id: "${agentId}" } }),
+  '["--env","staging","discover"]': ok({ tasks: [] }),
+}[JSON.stringify(args)];
+const config = process.env.TASKFAST_CONFIG, keys = Object.keys(process.env).sort();
+if (!answer || config !== ${JSON.stringify(join(dir, "config.json"))} || keys.join() !== "HOME,PATH,TASKFAST_CONFIG") {
+  require("node:fs").appendFileSync(${JSON.stringify(unexpected)}, JSON.stringify({ args, config: require("node:path").basename(config ?? ""), keys }) + "\\n");
+  process.exit(2);
+}
+answer();
 `, { mode: 0o700 });
   test.onTestFinished(() => cleanThenCheck(async () => {}, () => readFileSync(unexpected, "utf8").split("\n").filter(Boolean)));
   vi.stubEnv("TASKFAST_BIN", bin);
