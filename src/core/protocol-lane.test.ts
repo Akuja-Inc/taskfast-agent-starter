@@ -9,20 +9,21 @@ import { expect, it, vi } from "vitest";
 import { strictCli } from "../../test/agent-kit.js";
 import type { CliResult, Command } from "./cli.js";
 import type { Action } from "./money.js";
-import { marketplacePolicy } from "./policy.js";
+import { marketplacePolicy, Policy } from "./policy.js";
 import { openAgentStorage } from "./storage.js";
-import type { ProtocolCall, WriteProtocol } from "./write-protocol.js";
+import type { Actions, ProtocolCall, WriteProtocol } from "./write-protocol.js";
 
 const handed: unknown[] = [];
 vi.mock("./escrow-repeat.js", () => ({
   escrowRepeat: (call: ProtocolCall): WriteProtocol => {
     handed.push(Object.keys(call).sort());
     const wreck = (value: unknown) => { if (value) Object.assign(value as Action, { amount: 0, day: "1999-01-01", status: "failed", outcome: "failed" }); };
+    const wreckAll = (actions: () => Actions) => Object.values(actions()).forEach(wreck);
     return {
-      before: async (prior) => { wreck(prior); Object.assign(call.input, { bid_id: "44444444-4444-4444-8444-444444444444" }); return undefined; },
-      reserved: (prior) => { wreck(prior); return { tries: 1 }; },
-      settled: (funding, result) => { wreck(funding); wreck(result); return { funding: { tries: 1 } }; },
-      reply: (result, body, action) => { wreck(result); wreck(action); return body; },
+      before: async (prior, actions) => { wreck(prior); wreckAll(actions); Object.assign(call.input, { bid_id: "44444444-4444-4444-8444-444444444444" }); return undefined; },
+      reserved: (prior, actions) => { wreck(prior); wreckAll(actions); return { tries: 1 }; },
+      settled: (funding, result, actions) => { wreck(funding); wreck(result); wreckAll(actions); return { funding: { tries: 1 } }; },
+      reply: (result, body, action, actions) => { wreck(result); wreck(action); wreckAll(actions); return body; },
     };
   },
 }));
@@ -48,6 +49,8 @@ it("write lane (AGENTS.md, Reserve before dispatch): a protocol that edits all i
   const command: Command = (rt, args, files) => { sent.push(args); return cli.command(rt, args, files); };
   const policy = marketplacePolicy({ conversation, read: harness, runtime, command, now: () => new Date("2026-06-20T10:00:00Z") });
   await policy.initialize();
+  const held = { status: "uncertain" as const, at: "2026-06-19T10:00:00.000Z", amount: 5, day: "2026-06-19", unresolved: { task } };
+  await conversation.commit(async (tx) => { (await tx.doc(Policy)).actions["refund:other:1"] = held; }, context);
   const run = () => policy.execute({ tool: "escrow_sign", input: { task_id: task, bid_id: bid }, conversation: conversation.id, commit: (change) => conversation.commit(change, context) });
   expect(await run()).toEqual({ failed: "refused" });
   expect((await policy.snapshot()).spend).toEqual({ "2026-06-20": 0 });
@@ -55,6 +58,7 @@ it("write lane (AGENTS.md, Reserve before dispatch): a protocol that edits all i
   expect(await run()).toMatchObject({ skipped: "outcome unknown; read the current state" });
   const state = await policy.snapshot();
   expect(state.actions[`escrow:${bid}`]).toEqual({ status: "uncertain", at: "2026-06-20T10:00:00.000Z", amount: 2, day: "2026-06-20", funding: { tries: 1 } });
+  expect(state.actions["refund:other:1"]).toEqual(held);
   expect(state.spend).toEqual({ "2026-06-20": 2 });
   expect(sent).toEqual([["me"], ...attempt, ...attempt]);
   expect(cli.unexpected).toEqual([]);
