@@ -182,6 +182,9 @@ describe.skipIf(!browserPath)("console conversations in Chromium", () => {
     };
     await sendWithTheRosterOffline();
     expect.soft(await page.evaluate(`document.querySelector(".convhead .refused")?.textContent`), "a later error on the tapped chat does not change the reason").toBe(UNSENT);
+    await row(other, "Other chat");
+    await sendWithTheRosterOffline();
+    expect.soft(await page.evaluate(`!!document.querySelector(".convhead .refused")`), "a later redraw on another chat of the same agent").toBe(false);
     await agentTo("beta", id, "Beta chat");
     await sendWithTheRosterOffline();
     expect.soft(await state(), "a later redraw on the other agent").toEqual([false, false]);
