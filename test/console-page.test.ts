@@ -60,11 +60,12 @@ class FakeNode {
   addEventListener(type: string, fn: (event: unknown) => void) { (this.listeners[type] ??= []).push(fn); }
   append(...kids: unknown[]) { for (const kid of kids) { if (kid instanceof FakeNode) { kid.remove(); kid.parentElement = this; } this.children.push(kid); } }
   replaceChildren(...kids: unknown[]) { for (const kid of [...this.children]) if (kid instanceof FakeNode) kid.remove(); this.children = []; this.append(...kids); }
+  appendChild(kid: FakeNode) { this.append(kid); return kid; }
   remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter((child) => child !== this); this.parentElement = null; }
   insertBefore(node: FakeNode, before: unknown) { node.remove(); node.parentElement = this; const index = this.children.indexOf(before); this.children.splice(index < 0 ? this.children.length : index, 0, node); }
   contains(node: unknown): boolean { return node === this || this.children.some((child) => child instanceof FakeNode && child.contains(node)); }
   matches(selector: string): boolean {
-    const attrs = [...selector.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)];
+    const attrs = [...selector.matchAll(/\[([\w-]+)(?:="?([^"\]]*)"?)?\]/g)];
     const base = selector.replace(/\[[^\]]*\]/g, '');
     const tag = /^[a-z]+/i.exec(base)?.[0];
     const id = /#([\w-]+)/.exec(base)?.[1];
@@ -138,6 +139,7 @@ const bootPage = (reply: (path?: unknown, init?: unknown) => Promise<unknown> = 
     createElement: (tag: string) => { const node = new FakeNode(tag); node.onFocus = () => { fakeDocument.activeElement = node; }; return node; },
     createElementNS: () => new FakeNode("svg"),
     activeElement: null as FakeNode | null,
+    elementFromPoint: () => null,
     selected: null as FakeNode | null,
     getSelection() { return { isCollapsed: fakeDocument.selected === null, anchorNode: fakeDocument.selected }; },
     scrollMoves: [] as number[],
@@ -4277,4 +4279,25 @@ it("starter#359: a changing request with a wrong path or a wrong body fails a ca
   removeSquares(page)[0].listeners.click[0]({});
   await expect(acceptedByConsole()).rejects.toThrow(/orders\/0 400 invalid_request .*revision must be the current orders revision/);
   await expect(acceptedByConsole()).resolves.toBeUndefined();
+});
+
+it("starter#359: a dismissed Archive refusal does not come back with a later error after Resume", async () => {
+  const selected = { id: 20, kind: 'operator', title: 'Plan the launch', state: 'idle', archivable: true, createdAt: '2026-10-13T00:00:00Z', activityAt: '2026-10-13T00:00:00Z' };
+  const shown = { ...demoView(), selected, conversations: { revision: 12, default: 20, counts: { needs: 0, active: 1, doneToday: 0, running: 0, waiting: 0 }, byState: {}, needs: [], slots: { limit: 3, running: [] }, line: { total: 0, rows: [] } } };
+  let offline = false;
+  const page = bootPage(async (path, init) => {
+    if ((init as RequestInit).method === 'POST') return path === '/api/agents/shop/paused' ? new Response(null, { status: 204 }) : refusedBy(409, 'not_archivable', 'Not sent yet.');
+    if (offline) throw new Error('roster offline');
+    return new Response(JSON.stringify(path === '/api/agents' ? rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 }) : shown));
+  }, '/agents/shop?c=20');
+  page.setView(shown); page.render();
+  const click = (name: string) => nodes(page.app).find((node) => node.tagName === 'BUTTON' && node.textContent === name)!.listeners.click[0]({});
+  const refusal = () => page.app.querySelector('.convhead .refused')?.textContent;
+  click('Archive'); await settle();
+  expect(refusal()).toBe('Not sent yet.');
+  click('Resume'); await settle();
+  expect(refusal()).toBeUndefined();
+  offline = true; await page.refresh(); await settle();
+  expect(page.app.querySelector('.action-error')!.textContent).toContain('roster offline');
+  expect(refusal()).toBeUndefined();
 });
