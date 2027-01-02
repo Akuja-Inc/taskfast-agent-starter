@@ -16,11 +16,11 @@ it("write lane (AGENTS.md, Reserve before dispatch): a protocol's reads refuse e
   const read = proofRead(async (args) => { sent.push(args); return { outcome: "ok" }; });
   const writes = Object.values(TOOLS).flatMap((tool) => (tool.kind === "write" || tool.kind === "money") && tool.command ? [tool.command.split(" ")] : []);
   expect(writes.length).toBeGreaterThan(10);
-  for (const args of [...writes, ["artifact", "delete"], ["escrow", "sweep", "--dry-run"], ["cast", "rpc", "--", "eth_chainId"], ["escrow", "refund", "--dry-run", "--", "t"], ["escrow", "sign", "--", "--dry-run"]]) {
+  for (const args of [...writes, ["artifact", "delete"], ["escrow", "sweep", "--dry-run"], ["cast", "rpc", "--", "eth_sendRawTransaction", "[]"], ["cast", "rpc", "--", "eth_getTransactionReceipt", "[]"], ["escrow", "sign", "--", "--dry-run"], ["escrow", "refund", "--", "--dry-run"]]) {
     await expect(read(args), args.join(" ")).rejects.toThrow("a write protocol cannot send");
   }
   expect(sent).toEqual([]);
-  const allowed = [["escrow", "sign", "--dry-run", "--", "b"], ["task", "bids", "--limit=100", "--", "t"], ["task", "bids", "--limit=100", "--cursor=c", "--", "t"], ["task", "get", "--", "t"]];
+  const allowed = [["escrow", "sign", "--dry-run", "--", "b"], ["task", "bids", "--limit=100", "--", "t"], ["task", "bids", "--limit=100", "--cursor=c", "--", "t"], ["task", "get", "--", "t"], ["escrow", "refund", "--dry-run", "--", "t"], ["cast", "rpc", "--", "eth_chainId"], ["cast", "rpc", "--", "eth_getTransactionReceipt", JSON.stringify([`0x${"cd".repeat(32)}`])]];
   for (const args of allowed) await expect(read(args)).resolves.toEqual({ outcome: "ok" });
   expect(sent).toEqual(allowed);
 });
