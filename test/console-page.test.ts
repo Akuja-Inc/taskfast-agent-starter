@@ -4077,24 +4077,30 @@ describe("console page with many conversations", () => {
     const generations = { shop: 1, other: 1 }, row = { state: "ready" }, refused = { list: false }, streams: (() => Response)[] = [], reads: string[] = [], unexpected: string[] = [];
     let holding = false;
     const held: ((reply: Response) => void)[] = [];
+    const token = "a".repeat(64);
+    // The whole request must match: GET, these paths and queries, the console token as its only header and no body.
+    const views: Record<string, string> = { "/api/agents/shop?c=21": "FIRST CHAT", "/api/agents/shop?c=22": "SECOND CHAT", "/api/agents/other": "OTHER AGENT" };
+    const streamPaths = ["/api/agents/shop/stream?c=21", "/api/agents/shop/stream?c=22", "/api/agents/other/stream"];
+    const listPaths = ["/api/agents/shop/conversations?section=active", "/api/agents/shop/conversations?section=done", "/api/agents/other/conversations?section=active"];
     const fetch = async (path: unknown, options?: unknown) => {
-      const url = String(path), method = (options as { method?: string } | undefined)?.method ?? "GET", agent = /^\/api\/agents\/(shop|other)(\?c=(?:21|22)|\/stream(?:\?c=(?:21|22))?|\/conversations\?.*)?$/.exec(url);
-      if (method === "GET" && url === "/api/agents") return json({ env: "local", agents: Object.entries(generations).filter(([id]) => id !== "shop" || row.state !== "missing").map(([id, generation]) => ({ id, role: "worker", generation, ...(id === "shop" && row.state === "stopped" ? { state: "stopped", reason: "halted" } : { state: "ready" }) })) });
-      if (method === "GET" && agent?.[2]?.startsWith("/stream")) return streams.shift()?.() ?? new Response(null, { status: 503 });
-      if (method === "GET" && agent?.[2]?.startsWith("/conversations?")) return refused.list ? json({ error: "unauthorized" }, 401) : json(page50);
-      if (method === "GET" && agent) {
+      const url = String(path), init = (options ?? {}) as { method?: string; headers?: Record<string, string>; body?: unknown };
+      const whole = (init.method ?? "GET") === "GET" && init.body === undefined && JSON.stringify(init.headers) === JSON.stringify({ authorization: "Bearer " + token });
+      if (whole && url === "/api/agents") return json({ env: "local", agents: Object.entries(generations).filter(([id]) => id !== "shop" || row.state !== "missing").map(([id, generation]) => ({ id, role: "worker", generation, ...(id === "shop" && row.state === "stopped" ? { state: "stopped", reason: "halted" } : { state: "ready" }) })) });
+      if (whole && streamPaths.includes(url)) return streams.shift()?.() ?? new Response(null, { status: 503 });
+      if (whole && listPaths.includes(url)) return refused.list ? json({ error: "unauthorized" }, 401) : json(page50);
+      if (whole && Object.hasOwn(views, url)) {
         reads.push(url);
         if (holding) return new Promise<Response>((resolve) => held.push(resolve));
-        return json({ ...titled(agent[2] === "?c=22" ? "SECOND CHAT" : agent[1] === "other" ? "OTHER AGENT" : "FIRST CHAT", revised(orderRevision)), id: agent[1] });
+        return json({ ...titled(views[url], revised(orderRevision)), id: url.startsWith("/api/agents/other") ? "other" : "shop" });
       }
-      unexpected.push(method + " " + url);
+      unexpected.push(`${init.method ?? "GET"} ${url} ${JSON.stringify(init.headers)} ${String(init.body)}`);
       return json({ error: "unexpected request" }, 500);
     };
     // Every reply that can land has landed after a few turns of the event loop. No timer runs.
     const land = async () => { for (let n = 0; n < 20; n++) await new Promise((done) => setImmediate(done)); };
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const page = bootPage(fetch, "/agents/shop?c=21", { token: "a".repeat(64) });
+      const page = bootPage(fetch, "/agents/shop?c=21", { token });
       await land();
       expect(heading(page.app)).toBe("FIRST CHAT");
       await steps({ page, generations, row, refused, streams, reads, land, tick: (ms) => vi.advanceTimersByTimeAsync(ms), holdRead: async () => { holding = true; await page.refresh(); await land(); holding = false; expect(held).toHaveLength(1); return held[0]; } });
