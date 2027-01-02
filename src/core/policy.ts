@@ -393,7 +393,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       const until = new Date(now().getTime() + SAMPLE_LIFE_MS).toISOString();
       await settleWith(outcome, { ...kept, ...Object.fromEntries(fresh.slice(0, ids.length).map((file, n) => [file.path, { id: ids[n]!, until }])) }, result);
       const plain = outcome === "ok" ? result.data ?? null : { [outcome]: result.error ?? "" };
-      const after = protocol && (await snapshot()).actions;
+      const after = protocol && (spec.refunds || outcome !== "ok") && (await snapshot()).actions;
       const body = after ? protocol.reply({ ...result }, plain, copy(after[key]!), () => copy(after)) : plain;
       if (outcome !== "ok") {
         if (result.serverCode) replyCodes.set(body as object, result.serverCode);
