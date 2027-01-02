@@ -601,3 +601,29 @@ test("gh#362 TUI: Enter on the shown conversation reads it again", async () => {
     expect(d.unexpected).toEqual([]);
   } finally { d.stop(); }
 }, 30000);
+
+// Enter on the shown row, then another row before that read lands: the terminal must not keep the old conversation up.
+test("gh#362 TUI: after Enter reads again, a switch before the reply shows no conversation to send to", async () => {
+  let holding = false;
+  const d = await drawHeld({
+    "/api/agents": () => roster("shop", "other"),
+    "/api/agents/shop?c=1": () => holding ? never() : Response.json(titled("FIRST CHAT")),
+    "/api/agents/shop/stream?c=1": down503,
+    "/api/agents/shop?c=2": never,
+    ...lists,
+    [SHOP + "active"]: () => Response.json({ rows: [listRow(1, "OPEN ROW"), listRow(2, "PICK ME")], counts: { needs: 0, active: 2, doneToday: 0, doneEarlier: 14 }, byState: {} }),
+  });
+  try {
+    await d.until((frame) => frame.includes("FIRST CHAT") && frame.includes("PICK ME") && d.asked.filter((path) => path === "/api/agents/shop?c=1").length === 2);
+    await d.settled();
+    holding = true;
+    d.keys.pressKey("l");
+    await d.until(() => true);
+    d.keys.pressEnter();
+    await d.until(() => d.asked.filter((path) => path === "/api/agents/shop?c=1").length === 3);
+    d.keys.pressKey("]");
+    await d.until(() => d.asked.includes("/api/agents/shop?c=2"));
+    expect(await d.until(() => true)).not.toContain("FIRST CHAT");
+    expect(d.unexpected).toEqual([]);
+  } finally { d.stop(); }
+}, 30000);

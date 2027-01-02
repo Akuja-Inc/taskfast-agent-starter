@@ -298,8 +298,9 @@ export function consoleSession<V extends FollowedView = FollowedView>(deps: Sess
     if (!fresh && again && target === at) void read(false);
     return target === at;
   }
-  function show(agent?: { id: string; generation: number }, conversation?: number, pick = true) {
-    if (agent ? sameAgent(agent, target) && conversation === target!.conversation : !target) return;
+  // The target already followed is left as it is, unless the operator picked it `again`.
+  function show(agent?: { id: string; generation: number }, conversation?: number, pick = true, again = false) {
+    if (agent ? !again && sameAgent(agent, target) && conversation === target!.conversation : !target) return;
     const kept = sameAgent(agent, target) && view?.conversations ? { ...view, selected: undefined, timeline: [], queuedMessages: [] } : undefined;
     close();
     reading?.abort();

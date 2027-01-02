@@ -683,6 +683,17 @@ describe("gh#362 followed conversation: one rule for the page and the terminal U
     expect(terminal.reads).toHaveLength(3);
   });
 
+  it("reads the followed target anew only when it is picked again, and holds the conversation meanwhile", () => {
+    const at = follower();
+    at.view.show(SHOP, 1);
+    at.streams[0].push(chat(1));
+    at.view.show(SHOP, 1);
+    expect(at.streams).toHaveLength(1);
+    at.view.show(SHOP, 1, true, true);
+    expect(at.streams.map((stream) => stream.closed)).toEqual([1, 0]);
+    expect(at.log.at(-1)).toEqual(["left", { selected: undefined, timeline: [], queued: [] }]);
+  });
+
   it("reports a view that the client could not draw as a failed read", async () => {
     const at = follower(false, { shown: () => { throw new Error("cannot draw"); } });
     at.view.show(SHOP, 1);

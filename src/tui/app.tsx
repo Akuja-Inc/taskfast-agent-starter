@@ -169,14 +169,14 @@ export function App(p: AppProps) {
     open();
   }
   // Follows the picked conversation (`?c=`) of a ready agent. After an unlisted one nothing is picked for the operator.
-  function open() {
+  function open(again = false) {
     const entry = agent();
     if (entry?.state !== "ready") return;
     const picked = ui().conversation ?? start;
     start = undefined;
     if (picked !== undefined && ui().conversation === undefined) { setUi({ ...ui(), conversation: picked }); textFor = picked; }
     if (picked !== undefined) chosen.set(entry.id, picked);
-    session.view.show(entry, picked, missing() === undefined);
+    session.view.show(entry, picked, missing() === undefined, again);
   }
   // Another conversation of the same agent: the list, the agent panel and unsaved order edits stay; the timeline and
   // the queue wait for the new conversation's own view, and nothing is sent in the meantime.
@@ -262,14 +262,13 @@ export function App(p: AppProps) {
       // Each conversation keeps its own message draft: save the one in the composer, bring back the other's.
       const who = agentId();
       if (who && textFor !== undefined) texts.set(textKey(who, textFor), ui().messageText);
-      // Enter on the conversation already shown reads it again: forget the target, so that `open` follows it anew.
-      if (effect.id === textFor) session.view.show();
       textFor = effect.id;
       setUi({ ...ui(), conversation: effect.id, messageText: who ? texts.get(textKey(who, effect.id)) ?? "" : "" });
       if (who) chosen.set(who, effect.id);
       setNotice("");
       setMissing(undefined);
-      return open();
+      // A pick reads anew, also when it lands on the conversation already shown.
+      return open(true);
     }
     if (effect.kind === "quit") { session.view.show(); renderer.destroy(); return p.quit(); }
     if (effect.kind === "open") return p.open(effect.url);
