@@ -557,3 +557,47 @@ test("gh#362 TUI: a conversation one agent does not list is not reported for the
     expect(d.unexpected).toEqual([]);
   } finally { d.stop(); }
 }, 30000);
+
+// The terminal drops its view with a failed read, so a host that starts on a fresh store is shown.
+test("gh#362 TUI: after a failed read, a view with a lower order revision is shown", async () => {
+  const at = (title: string, orderRevision: number) => Response.json({ ...titled(title), operator: { ...views.shop.operator, orderRevision } });
+  let reply = () => at("FIRST CHAT", 5);
+  const d = await drawHeld({
+    "/api/agents": () => roster("shop", "other"),
+    "/api/agents/shop?c=1": () => reply(),
+    "/api/agents/shop/stream?c=1": down503,
+    ...lists,
+  });
+  try {
+    await d.until((frame) => frame.includes("FIRST CHAT") && d.asked.filter((path) => path === "/api/agents/shop?c=1").length === 2);
+    await d.settled();
+    reply = () => Response.json({ error: "boom" }, { status: 500 });
+    d.time.tick(3000);
+    await d.until((frame) => frame.includes("Can't reach"));
+    reply = () => at("NEW STORE", 0);
+    await d.until((frame) => { d.time.tick(3000); return frame.includes("NEW STORE"); });
+    expect(d.unexpected).toEqual([]);
+  } finally { d.stop(); }
+}, 30000);
+
+// Enter on the conversation already shown reads it again, as a retry the operator can reach from the list.
+test("gh#362 TUI: Enter on the shown conversation reads it again", async () => {
+  let title = "FIRST CHAT";
+  const d = await drawHeld({
+    "/api/agents": () => roster("shop", "other"),
+    "/api/agents/shop?c=1": () => Response.json(titled(title)),
+    "/api/agents/shop/stream?c=1": down503,
+    ...lists,
+    [SHOP + "active"]: () => Response.json({ rows: [listRow(1, "OPEN ROW")], counts: { needs: 0, active: 1, doneToday: 0, doneEarlier: 14 }, byState: {} }),
+  });
+  try {
+    await d.until((frame) => frame.includes("FIRST CHAT") && frame.includes("OPEN ROW") && d.asked.filter((path) => path === "/api/agents/shop?c=1").length === 2);
+    await d.settled();
+    title = "READ AGAIN";
+    d.keys.pressKey("l");
+    await d.until(() => true);
+    d.keys.pressEnter();
+    await d.until((frame) => frame.includes("READ AGAIN"));
+    expect(d.unexpected).toEqual([]);
+  } finally { d.stop(); }
+}, 30000);
