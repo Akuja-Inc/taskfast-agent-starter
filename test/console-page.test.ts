@@ -3197,6 +3197,25 @@ it("a delete above an open edit conflicts it, and an older live view cannot brin
   expect(calls.filter(([method]) => method === 'PUT')).toEqual([]);
 });
 
+it("a note delete above an open edit conflicts it, and an older live view is rejected", async () => {
+  const { page, view, noteBlock, pencil, remove, type } = bothLists([], ['Remove me', 'X', 'X'], () => new Response(null, { status: 204 }));
+  pencil(noteBlock, 1).listeners.click[0]({});
+  type('#note-edit', 'Y');
+  page.document.activeElement = null;
+  remove(noteBlock, 0).listeners.click[0]({});
+  for (let turn = 0; turn < 20; turn++) await new Promise((done) => setImmediate(done));
+  page.document.activeElement = null;
+  // The delete bumped the notes revision, 4 to 5, on the view that the page draws. A view at 4 is older than that.
+  page.acceptView(view({ notes: ['Remove me', 'X', 'X', 'OLDER'] }));
+  page.render();
+  expect(noteBlock().textContent).not.toContain('OLDER');
+  expect(page.app.querySelector('#note-edit')).toBeNull();
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('Y');
+  page.acceptView({ ...view({ notes: ['X', 'X', 'NEWER'] }), notesRevision: 5 });
+  page.render();
+  expect(noteBlock().textContent).toContain('NEWER');
+});
+
 it("refuses a Remove drawn for an older list after a redraw was suppressed", async () => {
   const answers = [() => conflictReply('orders changed; refresh'), () => new Response(null, { status: 204 })];
   const { page, calls, view, orderBlock, pencil, remove, type, submit, notice } = bothLists(['Edit', 'Before', 'X', 'Marker', 'X'], [], () => answers.shift()!());
@@ -4054,7 +4073,7 @@ describe("console page with many conversations", () => {
   });
 
   // A page that follows conversation 21 of shop, whose next view reads and streams the test holds. The stream is down at first.
-  async function followed(steps: (at: { page: ReturnType<typeof boot>; generations: Record<string, number>; row: { state: string }; refused: { list: boolean }; streams: (() => Response)[]; land: () => Promise<void>; holdRead: () => Promise<(reply: Response) => void>; tick: (ms: number) => Promise<unknown>; reads: string[] }) => Promise<void>) {
+  async function followed(steps: (at: { page: ReturnType<typeof boot>; generations: Record<string, number>; row: { state: string }; refused: { list: boolean }; streams: (() => Response)[]; land: () => Promise<void>; holdRead: () => Promise<(reply: Response) => void>; tick: (ms: number) => Promise<unknown>; reads: string[] }) => Promise<void>, orderRevision = 0) {
     const generations = { shop: 1, other: 1 }, row = { state: "ready" }, refused = { list: false }, streams: (() => Response)[] = [], reads: string[] = [], unexpected: string[] = [];
     let holding = false;
     const held: ((reply: Response) => void)[] = [];
@@ -4066,7 +4085,7 @@ describe("console page with many conversations", () => {
       if (method === "GET" && agent) {
         reads.push(url);
         if (holding) return new Promise<Response>((resolve) => held.push(resolve));
-        return json({ ...titled(agent[2] === "?c=22" ? "SECOND CHAT" : agent[1] === "other" ? "OTHER AGENT" : "FIRST CHAT"), id: agent[1] });
+        return json({ ...titled(agent[2] === "?c=22" ? "SECOND CHAT" : agent[1] === "other" ? "OTHER AGENT" : "FIRST CHAT", revised(orderRevision)), id: agent[1] });
       }
       unexpected.push(method + " " + url);
       return json({ error: "unexpected request" }, 500);
@@ -4082,6 +4101,7 @@ describe("console page with many conversations", () => {
     } finally { vi.useRealTimers(); }
     expect(unexpected).toEqual([]);
   }
+  const revised = (orderRevision: number) => ({ operator: { ...demoView().operator, paused: false, orderRevision } });
   const titled = (title: string, over: Record<string, unknown> = {}) => listView({ ...crm, title }, { conversations: overview({ default: 21 }), ...over });
   const LATE = { view: () => json(titled("STALE CHAT")), error: () => json({ error: "late boom" }, 500), "no conversation": () => new Response(JSON.stringify({ error: "gone" }), { status: 404, headers: { "x-console-refusal": "no_conversation" } }) };
   const pushed = (title: string) => () => new Response(body(["event: view\ndata: " + JSON.stringify(titled(title)) + "\n\n"], true));
@@ -4115,6 +4135,18 @@ describe("console page with many conversations", () => {
       expect(heading(at.page.app)).toBe("LIVE CHAT");
       expect(at.page.app.textContent).not.toContain("late boom");
     });
+  });
+
+  it("gh#362: an older pushed view leaves the read that is on its way to bring the newer one", async () => {
+    await followed(async (at) => {
+      const reply = await at.holdRead();
+      at.streams.push(() => new Response(body(["event: view\ndata: " + JSON.stringify(titled("OLD CHAT", revised(4))) + "\n\n"], true)));
+      await at.tick(5000); await at.land();
+      expect(at.streams).toHaveLength(0);
+      expect(heading(at.page.app)).toBe("FIRST CHAT");
+      reply(json(titled("NEW CHAT", revised(6)))); await at.land();
+      expect(heading(at.page.app)).toBe("NEW CHAT");
+    }, 5);
   });
 
   // A host that answers only the list URLs it is given, whole. Any other URL is recorded as unexpected.

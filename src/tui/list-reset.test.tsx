@@ -627,3 +627,31 @@ test("gh#362 TUI: after Enter reads again, a switch before the reply shows no co
     expect(d.unexpected).toEqual([]);
   } finally { d.stop(); }
 }, 30000);
+
+test("gh#362 TUI: an older pushed view leaves the read on its way to bring the newer one", async () => {
+  const at = (title: string, orderRevision: number) => ({ ...titled(title), operator: { ...views.shop.operator, orderRevision } });
+  let holding = false, stale = false;
+  const replies: ((response: Response) => void)[] = [];
+  const asked = (d: { asked: string[] }) => d.asked.filter((path) => path === "/api/agents/shop?c=1").length;
+  const d = await drawHeld({
+    "/api/agents": () => roster("shop", "other"),
+    "/api/agents/shop?c=1": () => !holding ? Response.json(at("FIRST CHAT", 5)) : replies.length ? never() : new Promise<Response>((resolve) => replies.push(resolve)),
+    // The old view, and then the stream ends. The poll that follows shows that the client has taken the push.
+    "/api/agents/shop/stream?c=1": () => stale ? new Response(`event: view\ndata: ${JSON.stringify(at("OLD CHAT", 4))}\n\n`) : down503(),
+    ...lists,
+  });
+  try {
+    await d.until((frame) => frame.includes("FIRST CHAT") && asked(d) === 2);
+    await d.settled();
+    holding = true;
+    d.time.tick(3000);
+    await d.until(() => replies.length === 1);
+    stale = true;
+    d.time.tick(2000);
+    await d.until(() => asked(d) === 4);
+    replies[0](Response.json(at("NEW CHAT", 6)));
+    const frame = await d.until((frame) => frame.includes("NEW CHAT"));
+    expect(frame).not.toContain("OLD CHAT");
+    expect(d.unexpected).toEqual([]);
+  } finally { d.stop(); }
+}, 30000);

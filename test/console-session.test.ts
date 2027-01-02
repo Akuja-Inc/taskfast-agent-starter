@@ -532,7 +532,7 @@ describe("gh#362 followed conversation: one rule for the page and the terminal U
   const SHOP = { id: "shop", generation: 1 };
   const chat = (id: number, over: { orders?: number; notes?: number; default?: number } = {}) => ({ selected: { id }, timeline: ["turn"], queuedMessages: ["row"], operator: { orderRevision: over.orders ?? 1 }, notesRevision: over.notes ?? 1, conversations: { default: over.default ?? id } });
   // A host whose every read waits for the test, and streams that the test pushes.
-  function follower(readFirst = false, client: { shown?: () => boolean; failed?: () => boolean } = {}) {
+  function follower(readFirst = false, client: { shown?: (next: { operator: { orderRevision: number }; notesRevision: number }) => boolean; failed?: () => boolean } = {}) {
     const reads: { path: string; resolve: (view: unknown) => Promise<void>; reject: (error: unknown) => Promise<void>; aborted: () => boolean }[] = [];
     const streams: { path: string; push: (view: unknown) => void; poll: () => void; closed: number }[] = [];
     const log: unknown[] = [];
@@ -544,7 +544,7 @@ describe("gh#362 followed conversation: one rule for the page and the terminal U
         readFirst,
         stream: (path, push, poll) => { const stream = { path, push, poll, closed: 0 }; streams.push(stream); return () => { stream.closed++; }; },
         left: (kept) => { log.push(["left", kept && { selected: kept.selected, timeline: kept.timeline, queued: kept.queuedMessages }]); },
-        shown: (next, first, start) => { log.push(["shown", next.selected?.id, first, start]); return client.shown?.() ?? true; },
+        shown: (next, first, start) => { log.push(["shown", next.selected?.id, first, start]); return client.shown?.(next) ?? true; },
         missing: (conversation) => { log.push(["missing", conversation]); },
         failed: (error) => { log.push(["failed", (error as Error).message]); return client.failed?.(); },
       },
@@ -681,6 +681,59 @@ describe("gh#362 followed conversation: one rule for the page and the terminal U
     await terminal.reads[0].resolve(chat(1));
     terminal.streams[0].poll(); terminal.streams[0].poll();
     expect(terminal.reads).toHaveLength(3);
+  });
+
+  // A follower of one of the two revisions that the guard reads, and the revisions that it draws.
+  function revised(readFirst: boolean, kind: "orders" | "notes") {
+    const drawn: number[] = [];
+    const at = follower(readFirst, { shown: (next) => { drawn.push(kind === "orders" ? next.operator.orderRevision : next.notesRevision); return true; } });
+    return { ...at, drawn, at: (revision: number) => chat(1, { [kind]: revision }) };
+  }
+
+  it.each(["orders", "notes"] as const)("after a pushed view with older %s is rejected, a read on its way still counts", async (kind) => {
+    const page = revised(false, kind);
+    page.view.show(SHOP, 1);
+    page.streams[0].push(page.at(5));
+    page.streams[0].poll();
+    page.streams[0].push(page.at(4));
+    await page.reads[0].resolve(page.at(6));
+    expect(page.drawn).toEqual([5, 6]);
+    expect(page.reads).toHaveLength(1);
+  });
+
+  it.each(["orders", "notes"] as const)("after a later read with older %s is rejected, an earlier read on its way still counts", async (kind) => {
+    const terminal = revised(true, kind);
+    terminal.view.show(SHOP, 1);
+    await terminal.reads[0].resolve(terminal.at(5));
+    terminal.streams[0].poll(); terminal.streams[0].poll();
+    await terminal.reads[2].resolve(terminal.at(4));
+    await terminal.reads[1].resolve(terminal.at(6));
+    expect(terminal.drawn).toEqual([5, 6]);
+  });
+
+  it("asks once more for a rejected view only while no fresher read is out, and never twice", async () => {
+    const terminal = revised(true, "orders");
+    terminal.view.show(SHOP, 1);
+    await terminal.reads[0].resolve(terminal.at(5));
+    terminal.streams[0].poll(); terminal.streams[0].poll();
+    await terminal.reads[1].resolve(terminal.at(4));
+    expect(terminal.reads).toHaveLength(3);
+    await terminal.reads[2].resolve(terminal.at(4));
+    expect(terminal.reads).toHaveLength(4);
+    await terminal.reads[3].resolve(terminal.at(4));
+    expect(terminal.reads).toHaveLength(4);
+    expect(terminal.drawn).toEqual([5]);
+  });
+
+  it("does not count a rejected push as the stream delivering, so the client's clock still asks", async () => {
+    const page = revised(false, "orders");
+    page.view.show(SHOP, 1);
+    page.streams[0].push(page.at(5));
+    page.streams[0].poll();
+    await page.reads[0].resolve(page.at(5));
+    page.streams[0].push(page.at(4));
+    page.view.poll();
+    expect(page.reads).toHaveLength(2);
   });
 
   it("reads the followed target anew only when it is picked again, and holds the conversation meanwhile", () => {
