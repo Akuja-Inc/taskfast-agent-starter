@@ -677,6 +677,35 @@ it("#349 shows the worker what concession costs without promising a refund", asy
   ]);
 }, 20_000);
 
+it("issue #425 the model is told to pass every planned check unchanged", async () => {
+  const host = bidHost([]);
+  const faux = fauxProvider({ models: [{ id: "test" }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const spec = { ...parseAgentSpec(example("brisk-poster")), model: "faux:test" };
+  const system: Message[] = [];
+  faux.setResponses([(input) => {
+    system.push(...input.messages.filter((message) => message.role === "system"));
+    return fauxAssistantMessage("Noted.");
+  }]);
+  const agent = await openMarketplaceAgent({ storePath: join(host.root, "state.sqlite"), spec, runtime: host.runtime, models, recoverEveryMs: 60_000 });
+  try {
+    await agent.operator.message({ requestId: "post", text: "Post the job with its checks." });
+    await agent.waitForIdle();
+  } finally {
+    await agent.close();
+  }
+  expect(faux.state.callCount).toBe(1);
+  expect(host.calls()).toEqual([["--version"], ["artifact", "download", "--help"], ["--env", "local", "me"]]);
+  const descriptions = system.flatMap((message) => message.role === "system" ? message.toolsAdded ?? [] : [])
+    .filter((tool) => tool.name === "post_task").map((tool) => tool.description);
+  expect.soft(descriptions).toEqual([
+    "Post a new task: an open auction anyone qualified can bid on. Posting costs the platform's submission fee; you pay a bid's price later, when you fund its escrow. The same title and description post once. When your instructions give checks for the job, pass all of them unchanged in criteria: a later call cannot add them. After a post, blocked_on_submission_fee_debt with submission_fee_status pending_confirmation is normal while the fee confirms and clears by itself: wait and read task_get later. Do not cancel the task, post it again or retry the fee.",
+  ]);
+  expect(TOOLS.post_task!.schema.properties.criteria!.description)
+    .toBe("every check your instructions give for the job, unchanged; leave it out only when they give none. The delivery must pass them before payout. At most 10");
+}, 20_000);
+
 async function readPosterBidPages() {
   const TASK = "11111111-1111-4111-8111-111111111111";
   const FIRST = "00000000-0000-0000-0000-0000000000bb";
