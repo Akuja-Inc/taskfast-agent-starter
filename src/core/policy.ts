@@ -283,7 +283,10 @@ export function marketplacePolicy(o: PolicyOptions) {
             await releaseKeys(tx, ledger, [key]);
           } else {
             const action = ledger.actions[key]!;
-            if (check.funding) action.funding = check.funding;
+            if (check.funding) {
+              action.funding = check.funding;
+              action.funding.checkedAt = now().toISOString();
+            }
             if (check.proof === "unsent" && action.status === "uncertain") release(ledger, key);
             if (check.held) await setNeeds(tx, ledger, conversation, { kind: "held", key, fact: { tool, ...check.held } }, now().toISOString());
           }

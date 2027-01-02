@@ -2201,6 +2201,20 @@ it("escrow_sign (AGENTS.md, Only a refusal is retried): a deadline that moves ba
   kit.checked();
 }, 60_000);
 
+it("escrow_sign (AGENTS.md, Only a refusal is retried): a check saved late takes its time from the commit, and no call before that time plus sixty seconds reaches the CLI", async () => {
+  const kit = await startEscrow([...sign(unconfirmed()), check(v4(1000))]);
+  await kit.fund();
+  kit.later(60);
+  const late: typeof kit.commit = (change) => { kit.later(90); return kit.commit(change); };
+  expect(await kit.run("escrow_sign", walletInput, late)).toEqual({ skipped: HELD, at: at(0), note: expect.stringContaining(`at ${at(150)}.`) });
+  expect((await escrowAction(kit)).funding).toEqual({ tries: 1, openBy: 1000, checkedAt: at(90) });
+  const sent = escrowCalls(kit).length;
+  kit.later(120);
+  expect(await kit.fund()).toMatchObject({ skipped: HELD });
+  expect(escrowCalls(kit)).toHaveLength(sent);
+  kit.checked();
+}, 60_000);
+
 const refundArgs = ["escrow", "refund", "--", task];
 const cancelArgs = ["task", "cancel", "--", task];
 const stateArgs = ["escrow", "refund", "--dry-run", "--", task];

@@ -30,7 +30,6 @@ export function escrowRepeat({ input, now, read }: ProtocolCall): WriteProtocol 
       // passed on chain with the funding key still empty.
       const absent = "openBy" in check && (action.funding.noSend === true || (action.funding.openBy !== undefined && check.openBy > action.funding.openBy));
       if (!absent && "openBy" in check) action.funding.openBy ??= check.openBy;
-      action.funding.checkedAt = now().toISOString();
       const stuck = action.funding.tries >= MAX_TRIES;
       return {
         ...(absent ? { proof: "unsent" as const } : {}),
