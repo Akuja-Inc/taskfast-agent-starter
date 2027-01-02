@@ -494,13 +494,14 @@ if (!answer || config !== ${JSON.stringify(join(dir, "config.json"))} || JSON.st
 answer();
 `, { mode: 0o700 });
   const running = () => existsSync("/proc") && readdirSync("/proc").some((pid) => { try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(bin); } catch { return false; } });
-  test.onTestFinished(() => cleanThenCheck(async () => { await vi.waitUntil(() => !running(), { timeout: 5_000 }); }, () => readFileSync(unexpected, "utf8").split("\n").filter(Boolean)));
+  test.onTestFinished(() => cleanThenCheck(async () => { vi.unstubAllEnvs(); await vi.waitUntil(() => !running(), { timeout: 5_000 }); }, () => readFileSync(unexpected, "utf8").split("\n").filter(Boolean)));
   vi.stubEnv("TASKFAST_BIN", bin);
   try {
     const logs: string[] = [];
     const { models, faux } = testModels();
     const agent = await openMarketplaceAgent({ storePath: join(dir, "state.sqlite"), spec: { ...spec(), role: "worker" }, runtime: { env: "staging", configPath: join(dir, "config.json") }, models, log: (line) => logs.push(line) });
     test.onTestFinished(() => agent.close());
+    test.onTestFinished(() => { vi.stubEnv("TASKFAST_BIN", bin); });
     const requests: string[] = [];
     faux.setResponses([seen(requests, fauxAssistantMessage("Done"))]);
     await run(agent);
