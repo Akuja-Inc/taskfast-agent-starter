@@ -1147,10 +1147,10 @@ async function createChat() {
   if (!chat || chat.pending || !ready()) return;
   const text = chat.text.trim(), title = chat.title.trim();
   if (!text) { chat.error = "Write the first message."; render(true); return; }
-  chat.pending = true; chat.error = "";
+  chat.pending = true; chat.error = ""; chat.sent = text;
   const made = await session.start(agent, text, title);
   chat.pending = false;
-  const held = drafts.get(newChatKey(agent))?.[0], same = held?.text.trim() === text;
+  const held = drafts.get(newChatKey(agent))?.[0], same = held?.sent === text && held.text.trim() === text;
   if (made.status === "sent") {
     // Words changed since the send stay for the next start.
     if (same) drafts.delete(newChatKey(agent));

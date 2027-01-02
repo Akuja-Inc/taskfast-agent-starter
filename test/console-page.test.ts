@@ -690,10 +690,11 @@ function draftHost(asks = false, initial = 1, link = "/agents/shop", starting = 
   const agent = async (id: string) => { page.selectAgent(id); await ready(); };
   const box = () => page.app.querySelector("form.composer textarea")!.textContent;
   const setDefault = (id: number) => { conversations.default = id; };
+  const setRevision = (revision: number) => { conversations.revision = revision; };
   // The shop agent starts (no view, the startup composer) or becomes ready.
   const shop = async (state: "starting" | "ready") => { roster.agents[0] = { id: "shop", role: "worker", state, generation: roster.agents[0].generation + 1, ...(state === "starting" ? { phase: "opening" } : {}) }; await ready(); };
   const slowReady = async () => { roster.agents[1] = { id: "slow", role: "worker", state: "ready", generation: 2 }; await ready(); };
-  return { slowReady, page, posts, unexpected, open, agent, box, ready, setDefault, shop, rows, setFault, hold99, answer99 };
+  return { slowReady, page, posts, unexpected, open, agent, box, ready, setDefault, setRevision, shop, rows, setFault, hold99, answer99 };
 }
 
 it("gh#308: a message sent from a chosen conversation does not come back as a draft after an agent switch", async () => {
@@ -1091,7 +1092,7 @@ it("gh#362: a late reply leaves a new form that was never sent as it is, though 
   }
 });
 
-it("gh#362: a start that fails after its words were cancelled and typed again says so on the form that holds them", async () => {
+it("gh#362: a start that fails after its words were cancelled and typed again says so on the second form that sent them", async () => {
   const h = draftHost(); await h.ready(); const f = newChatForm(h);
   f.click("New conversation"); f.type("Once"); f.submit();
   f.click("Cancel"); f.click("New conversation"); f.type("Once"); f.submit();
@@ -1105,11 +1106,13 @@ it("gh#362: a refused answer keeps its request ID, its words and the page's conf
   const h = draftHost(true, 23); await h.ready(); await h.ready();
   h.page.ui.draft = "The second";
   const first = h.page.submitMessage("followUp");
-  h.posts[0].finish(refusedBy(409, "conversations_changed", "conversations changed; refresh")); await first;
+  h.setRevision(13);
+  h.posts[0].finish(refusedBy(409, "conversations_changed")); await first;
   expect(h.page.app.textContent).toContain("The conversation list changed first");
   expect(h.page.ui.draft).toBe("The second");
   const retry = h.page.submitMessage("followUp");
-  expect(h.posts[1]).toMatchObject({ path: "/api/agents/shop/conversations/23", body: h.posts[0].body });
+  expect(h.posts[0].body.revision).toBe(12);
+  expect(h.posts[1]).toMatchObject({ path: "/api/agents/shop/conversations/23", body: { ...h.posts[0].body, revision: 13 } });
   h.posts[1].finish(new Response(null, { status: 204 })); await retry;
   expect(h.page.ui.draft).toBe("");
   expect(h.unexpected).toEqual([]);
