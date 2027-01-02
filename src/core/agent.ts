@@ -218,12 +218,13 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
     const classOf = async (id: ConversationId): Promise<RunClass> => (await owner.snapshot(Conversations, context))?.open[String(id)]?.kind ?? "event";
     // Conversations that have a queued input and no run: a failed run left them stalled.
     const stalled = async (): Promise<{ id: ConversationId; queued: SubmissionId; operator: boolean }[]> => {
-      const [work, running] = await Promise.all([owner.inspect(context), cap.running()]);
+      const [work, running, index] = await Promise.all([owner.inspect(context), cap.running(), owner.snapshot(Conversations, context)]);
       const found = new Map<ConversationId, { queued: SubmissionId; operator: boolean }>();
       for (const item of work.submissions) {
         if (item.status !== "queued" || running.has(item.conversationId as number)) continue;
         const held = found.get(item.conversationId);
-        found.set(item.conversationId, { queued: held?.queued ?? item.id, operator: held?.operator || /^operator(-steer)?:/.test(item.requestId ?? "") });
+        const opening = item.requestId?.startsWith("first:") && index?.open[String(item.conversationId)]?.kind === "operator";
+        found.set(item.conversationId, { queued: held?.queued ?? item.id, operator: held?.operator || opening || /^operator(-steer)?:/.test(item.requestId ?? "") });
       }
       return [...found].map(([id, item]) => ({ id, ...item }));
     };
@@ -244,7 +245,7 @@ export async function openMarketplaceAgent(o: AgentOptions): Promise<Marketplace
         for (const id of await operatorQueue.wanting()) want(id, "operator");
         for (const [id, cls] of await opened.wanting()) want(id, cls);
         for (const id of await eventWork.due()) want(id, await classOf(id));
-        for (const { id, operator } of await stalled()) want(id, operator ? "operator" : await classOf(id));
+        for (const { id, operator } of await stalled()) if (operator) want(id, "operator");
         await cap.reconcile(wants);
         await eventWork.advance();
         // Withdrawal may finish while paused; its replacement must wait for resume.
