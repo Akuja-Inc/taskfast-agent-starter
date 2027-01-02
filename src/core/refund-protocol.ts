@@ -13,7 +13,7 @@ const settledRefunds = (actions: Actions, task: string): Record<string, Change> 
   .filter(([key, action]) => action.status === "uncertain" && !action.unresolved && (key === `cancel:${task}` || key.startsWith(`refund:${task}:`)))
   .map(([key]) => [key, { done: true }]));
 
-export function refundProtocol({ input, read, key, env }: Pick<ProtocolCall, "input" | "read"> & { key: string; env: Env }): WriteProtocol {
+export function refundProtocol({ input, read, key, env, reread }: Pick<ProtocolCall, "input" | "read"> & { key: string; env: Env; reread(): Promise<Actions> }): WriteProtocol {
   const tool = toolOf(key);
   const cancel = tool === "task_cancel";
   const task = (input.task_id as string).toLowerCase();
@@ -24,9 +24,8 @@ export function refundProtocol({ input, read, key, env }: Pick<ProtocolCall, "in
   const actionOf = (result: { outcome: string; data?: unknown }) => (!cancel && result.outcome === "ok" ? (result.data as { action?: unknown } | null)?.action : undefined);
   return {
     async before(prior, actions) {
-      const now = actions();
-      if (prior && prior.status !== "failed" && !prior.reusable) return { reply: () => ({ ...skipped(prior), note: skippedNote(tool, task, attempt, nextAttempt(now, task)) }) };
-      const unchecked = openRefunds(now, task).filter(({ tx, step }) => tx && step);
+      if (prior && prior.status !== "failed" && !prior.reusable) return { reply: () => ({ ...skipped(prior), note: skippedNote(tool, task, attempt, nextAttempt(actions(), task)) }) };
+      const unchecked = openRefunds(await reread(), task).filter(({ tx, step }) => tx && step);
       if (!unchecked.length) return;
       const result = await read(["escrow", "refund", "--dry-run", "--", task]);
       const data = result.outcome === "ok" ? result.data as { action?: unknown; chain_id?: unknown; calldata?: unknown } | null : null;

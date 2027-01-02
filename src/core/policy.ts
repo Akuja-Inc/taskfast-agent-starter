@@ -223,7 +223,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       const state = await snapshot();
       let prior = state.actions[key];
       const given = { input: { ...input }, now, read: proofRead(walletRead) };
-      const protocol = spec.command === "escrow sign" ? escrowRepeat(given) : spec.refunds ? refundProtocol({ ...given, key, env: o.runtime.env }) : undefined;
+      const protocol = spec.command === "escrow sign" ? escrowRepeat(given) : spec.refunds ? refundProtocol({ ...given, key, env: o.runtime.env, reread: async () => copy((await snapshot()).actions) }) : undefined;
       const check = await protocol?.before(copy(prior), () => copy(state.actions));
       if (check) {
         let applied = prior!;
