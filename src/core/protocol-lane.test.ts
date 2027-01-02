@@ -54,7 +54,8 @@ it("write lane (AGENTS.md, Reserve before dispatch): a protocol that edits all i
   const state = await policy.snapshot();
   expect(state.actions[`escrow:${bid}`]).toEqual({ status: "uncertain", at: "2026-06-20T10:00:00.000Z", amount: 2, day: "2026-06-20", funding: { tries: 1 } });
   expect(state.spend).toEqual({ "2026-06-20": 2 });
-  expect(sent.filter((args) => args[1] === "sign")).toEqual(Array(2).fill(["escrow", "sign", "--", bid]));
+  const attempt = [["task", "bids", "--limit=100", "--", task], ["escrow", "sign", "--", bid]];
+  expect(sent).toEqual([["me"], ...attempt, ...attempt]);
   expect(handed).toEqual(Array(3).fill(["input", "now", "read"]));
   await harness.close(context);
 });
