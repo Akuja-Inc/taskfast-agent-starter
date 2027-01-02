@@ -440,25 +440,29 @@ function showError() {
   if (!ui.error || !anchor || !anchor.parentElement || anchor.parentElement.querySelector(".action-error")) return;
   anchor.parentElement.insertBefore(el("div", { class: "page" }, el("div", { class: "error action-error", role: "alert", text: ui.error })), anchor);
 }
-function revealRefusal(action) {
+const onScreen = (at) => ui.tab === "timeline" && at.agent === ui.agent && at.action === "conversations/" + shownId();
+function revealRefusal(at) {
   const alert = document.querySelector(".action-error"), box = alert?.getBoundingClientRect();
   const head = document.querySelector("[data-focus=archive]")?.closest(".convhead");
-  if (!box || !head || action !== "conversations/" + view?.selected?.id || document.elementFromPoint(box.left + box.width / 2, box.top + 1) === alert) return;
-  ui.refused = action;
+  if (!box || !head || !onScreen(at) || at.action !== "conversations/" + view?.selected?.id || document.elementFromPoint(box.left + box.width / 2, box.top + 1) === alert) return;
+  ui.refused = at;
   const note = head.querySelector(".refused") || head.appendChild(el("p", { class: "error refused" }));
-  note.textContent = ui.error;
+  note.textContent = at.text;
   note.scrollIntoView({ block: "center" });
 }
 async function act(method, action, body) {
-  try { ui.error = ""; await api(method, "/api/agents/" + encodeURIComponent(ui.agent) + "/" + action, body); await refresh(); return true; }
+  const agent = ui.agent;
+  try { ui.error = ""; await api(method, "/api/agents/" + encodeURIComponent(agent) + "/" + action, body); await refresh(); return true; }
   // A 409 says the operator acted on stale state (the orders changed): show the reason over fresh data.
   catch (error) {
+    const refused = error.refusal === "not_archivable" ? { agent, action, text: error.message } : null;
+    if (refused && !onScreen(refused)) { await refresh(); return false; }
     ui.error = error.refusal === "limits_changed" ? "Limits changed in another tab or the terminal UI. The form keeps your edits; review them and save again."
       : error.refusal === "conversations_changed" ? "The conversation list changed first, in this page's stream, another tab or the terminal UI. Nothing was changed. Check the current list and try again."
       : error.message;
     ui.refused = null;
     render(); showError();
-    if (error.refusal === "not_archivable") revealRefusal(action);
+    if (refused) revealRefusal(refused);
     if (error.status === 409) await refresh();
     return false;
   }
@@ -1075,7 +1079,7 @@ function convHeader() {
       el("span", { title: new Date(Date.parse(s.createdAt)).toLocaleString(), text: "started " + rel(Date.parse(s.createdAt)) }),
       s.done ? el("span", { text: "done " + rel(Date.parse(s.done.at)) + (s.done.reason ? " · " + s.done.reason : "") + " · read-only" }) : null,
       s.jobStateAt ? el("span", { class: "small", text: "status last seen " + rel(Date.parse(s.jobStateAt)) }) : null),
-    ui.error && ui.refused === "conversations/" + s.id ? el("p", { class: "error refused", text: ui.error }) : null));
+    ui.error && ui.refused?.agent === ui.agent && ui.refused.action === "conversations/" + s.id ? el("p", { class: "error refused", text: ui.refused.text }) : null));
 }
 // One change per conversation at a time: a double click must not send the same revision twice.
 const changing = new Set();
