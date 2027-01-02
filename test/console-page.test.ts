@@ -1076,6 +1076,21 @@ it("gh#362: words cancelled and typed again while their start is on its way star
   expect(h.unexpected).toEqual([]);
 });
 
+it("gh#362: a late reply leaves a new form that was never sent as it is, though it holds the sent words", async () => {
+  for (const [reply, search] of [[made, "?c=9"], [offline, ""]] as const) {
+    const h = draftHost(); await h.ready(); const f = newChatForm(h);
+    const form = () => [h.page.app.querySelector('[data-focus="new-title"]')?.getAttribute("value"), f.field()?.textContent, h.page.app.querySelector("form.new-chat .error")?.textContent];
+    f.click("New conversation"); f.type("Once"); f.submit();
+    f.click("Cancel"); f.click("New conversation"); f.type("Once"); f.title("Later");
+    h.posts[0].finish(reply()); await h.ready(); await h.ready();
+    expect(h.posts).toHaveLength(1);
+    expect(h.page.location.search).toBe(search);
+    if (search) f.click("New conversation");
+    expect(form()).toEqual(["Later", "Once", ""]);
+    expect(h.unexpected).toEqual([]);
+  }
+});
+
 it("gh#362: a start that fails after its words were cancelled and typed again says so on the form that holds them", async () => {
   const h = draftHost(); await h.ready(); const f = newChatForm(h);
   f.click("New conversation"); f.type("Once"); f.submit();
