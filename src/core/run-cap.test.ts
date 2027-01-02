@@ -260,6 +260,21 @@ it("run cap (AGENTS.md, operator work first): operator words in a stalled job co
   await expect.poll(() => m.order.length, { timeout: 15000 }).toBeGreaterThanOrEqual(5);
   expect(m.order[1]).toBe("operator words");
 });
+it("run cap (AGENTS.md, operator work first): steered words queued behind an event in a stalled job conversation start before waiting job events", async (test) => {
+  const m = failingFirst();
+  const { agent } = await openAgentKit(test, { faux: m.faux, spec: { conversations: { running: 1 } }, recoverEveryMs: 200 });
+  await agent.deliver({ event_id: "evt-9", event: "task_assigned", task_id: taskId(9) });
+  await expect.poll(() => m.order.length).toBe(1);
+  const job = (await agent.conversations.list()).find((r) => r.kind === "job")!.id;
+  await agent.deliver({ event_id: "evt-8", event: "message_received", task_id: taskId(9) });
+  for (const n of [1, 2, 3]) await agent.deliver({ event_id: `evt-${n}`, event: "task_assigned", task_id: taskId(n) });
+  await expect.poll(async () => (await agent.conversations.list()).filter((r) => r.state === "waiting").length).toBe(3);
+  await agent.operator.message({ requestId: "w", text: "OPERATOR WORDS", conversation: job });
+  expect(await agent.operator.steer("w")).toBe("steered");
+  m.end();
+  await expect.poll(() => m.order.length, { timeout: 15000 }).toBeGreaterThanOrEqual(5);
+  expect(m.order[1]).toBe("operator words");
+});
 it("run cap (AGENTS.md, operator work first): a chat that fails on every queued message does not stop the waiting events", async (test) => {
   const faux = fauxProvider({ models: [{ id: "test" }] });
   const order: string[] = [];
