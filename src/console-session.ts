@@ -4,14 +4,18 @@
 // and drawing; the session owns attempt identity, the in-flight guards and the queue
 // tracking, and forgets a row once the view no longer lists it.
 import type { AgentRosterEntry, StartupAction } from "./console-lifecycle.js";
+import type { ListPages } from "./console-projection.js";
 import type { ChatBody, ConversationBody, MessageBody, RefusalName } from "./console-protocol.js";
+import type { ListPage } from "./core/conversations.js";
 
 export type SessionMode = "followUp" | "steer";
 export type Listing = { env: "local" | "staging" | "prod"; agents: AgentRosterEntry[] };
 export interface SessionDeps {
   request(method: string, path: string, body?: unknown): Promise<unknown>;
   id(): string;
-  changed?(scope: "composer" | "queue", started: boolean): void;
+  // Runs a search once the typing stops and returns its cancel. Without it a search is asked at once.
+  after?(ms: number, run: () => void): () => void;
+  changed?(scope: "composer" | "queue" | "list", started: boolean): void;
 }
 
 export function consoleSession(deps: SessionDeps) {
@@ -21,7 +25,7 @@ export function consoleSession(deps: SessionDeps) {
   type Row = { op: "steer" | "withdraw"; pending: boolean; done: boolean; error: string; steered?: boolean };
   const composer: Record<string, Composer> = Object.create(null);
   const queue: Record<string, Record<string, Row>> = Object.create(null);
-  const changed = (scope: "composer" | "queue", started: boolean) => deps.changed?.(scope, started);
+  const changed = (scope: "composer" | "queue" | "list", started: boolean) => deps.changed?.(scope, started);
   const sending: Record<string, Set<string>> = Object.create(null);
   const unresolved: Record<string, Map<string, Attempt>> = Object.create(null);
   const base = (agent: string) => "/api/agents/" + encodeURIComponent(agent);
@@ -157,6 +161,87 @@ export function consoleSession(deps: SessionDeps) {
     return false;
   }
 
+  // The list's search, chip and folds belong to an agent; its pages to one ready generation of it. Each section has at
+  // most one read asked for, and a reply or an error counts only while its own read is still that one.
+  type Section = keyof ListPages;
+  type Folds = { today: boolean; earlier: boolean };
+  const list = { typed: "", q: "", state: "", folds: { today: false, earlier: false } as Folds, pages: {} as ListPages, error: "" };
+  let listed: { id: string; generation: number } | undefined, revision: number | undefined, unwait = () => {};
+  let asked: Partial<Record<Section, object>> = {};
+  async function load(section: Section, shown?: ListPage) {
+    const read = asked[section] = {};
+    const query = new URLSearchParams({ section });
+    if (list.q) query.set("q", list.q);
+    if (list.state) query.set("state", list.state);
+    if (shown?.next) query.set("cursor", shown.next);
+    try {
+      const body = await deps.request("GET", base(listed!.id) + "/conversations?" + query) as ListPage;
+      if (asked[section] !== read) return;
+      if (!Array.isArray(body?.rows)) throw new Error("The host sent no list.");
+      list.pages = { ...list.pages, [section]: { ...body, rows: [...(shown?.rows ?? []), ...body.rows] } };
+      list.error = "";
+    } catch (error) {
+      if (asked[section] !== read) return;
+      list.error = "Could not load the list. " + reason(error);
+    }
+    delete asked[section];
+    changed("list", false);
+  }
+  // Without a revision the list waits for the agent's own view. A closed Done page is dropped, not read again.
+  function reload() {
+    if (!listed || revision === undefined) return;
+    if (list.q || list.state) void load("needs");
+    void load("active");
+    if (list.folds.today || list.folds.earlier) return void load("done");
+    delete asked.done;
+    list.pages = { ...list.pages, done: undefined };
+  }
+  // Drops every read, the waiting search and the readiness. The search, chip and folds stay.
+  function drop() {
+    unwait();
+    asked = {};
+    revision = undefined;
+    Object.assign(list, { q: list.typed.trim(), pages: {}, error: "" });
+    changed("list", false);
+  }
+  // The roster gives no ready target, so nothing is read until the agent's next ready view names a revision.
+  function suspend() {
+    if (revision !== undefined) drop();
+  }
+  function follow(agent?: { id: string; generation: number }, next?: number) {
+    if (!sameAgent(agent, listed)) {
+      if (agent?.id !== listed?.id) Object.assign(list, { typed: "", state: "", folds: { today: false, earlier: false } });
+      listed = agent && { id: agent.id, generation: agent.generation };
+      drop();
+    }
+    if (next === undefined || next === revision) return;
+    revision = next;
+    reload();
+  }
+  function filter(state: string, text = list.typed) {
+    unwait();
+    list.typed = text;
+    if (list.q === text.trim() && list.state === state) return;
+    Object.assign(list, { q: text.trim(), state, pages: {} });
+    asked = {};
+    reload();
+    changed("list", false);
+  }
+  function search(text: string) {
+    unwait();
+    list.typed = text;
+    if (!deps.after) return filter(list.state);
+    unwait = deps.after(250, () => filter(list.state));
+  }
+  function fold(folds: Partial<Folds>) {
+    Object.assign(list.folds, folds);
+    if (revision !== undefined && (list.folds.today || list.folds.earlier) && !list.pages.done && !asked.done) void load("done");
+  }
+  // A section with a read on its way waits for it: its first page may be about to change under the cursor.
+  function more(section: "active" | "done") {
+    if (!asked[section] && list.pages[section]?.next) void load(section, list.pages[section]);
+  }
+
   function parseRoster(value: unknown): Listing {
     const root = value as { env?: unknown; agents?: unknown } | null;
     if (!root || typeof root !== "object" || (root.env !== "local" && root.env !== "staging" && root.env !== "prod") || !Array.isArray(root.agents)) throw new Error("Invalid agent roster.");
@@ -189,6 +274,7 @@ export function consoleSession(deps: SessionDeps) {
     withdraw: (agent: string, requestId: string, conversation?: number) => act(agent, requestId, "withdraw", "/messages/" + encodeURIComponent(requestId), "DELETE", "Could not withdraw this message. Try again. ", conversation),
     observe,
     neighbour,
-    state: () => ({ composer, queue }),
+    list: { follow, suspend, search, filter, fold, more },
+    state: () => ({ composer, queue, list }),
   };
 }

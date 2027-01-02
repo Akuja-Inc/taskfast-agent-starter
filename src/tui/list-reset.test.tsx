@@ -52,6 +52,63 @@ async function draw(routes: Routes) {
   return { until, search, asked, unexpected, keys: setup.mockInput, stop: () => { setup.renderer.destroy(); server.stop(true); } };
 }
 
+// For a race, the test orders the events itself. The client's two timers, the search delay (250 ms) and the roster poll
+// (1000 ms), run on a clock that only `tick` and `poll` move. Every other timer stays real, the renderer's too. A key
+// reaches its handler inside pressKey, and a list request leaves inside the call that causes it, so `sent` is complete
+// when that call returns. Bun's fake timers do not work here: they stop the renderer and `until`.
+function control() {
+  const real = { setTimeout, clearTimeout, setInterval, clearInterval, fetch };
+  const timers = new Map<unknown, { due: number; every?: number; run: () => void }>();
+  const sent: string[] = [];
+  let now = 0, read = 0;
+  const hold = (run: () => void, ms: number, every?: number) => { const id = {}; timers.set(id, { due: now + ms, every, run }); return id; };
+  const clear = (other: (id: never) => void) => (id: never) => { if (!timers.delete(id)) other(id); };
+  Object.assign(globalThis, {
+    setTimeout: (run: () => void, ms?: number) => (ms === 250 ? hold(run, ms) : real.setTimeout(run, ms)),
+    setInterval: (run: () => void, ms?: number) => (ms === 1000 ? hold(run, ms, ms) : real.setInterval(run, ms)),
+    clearTimeout: clear(real.clearTimeout),
+    clearInterval: clear(real.clearInterval),
+    fetch: async (input: string, init?: RequestInit) => {
+      const url = new URL(input), list = url.pathname.endsWith("/conversations");
+      if (list) sent.push(url.pathname + url.search);
+      const response = await real.fetch(input, init);
+      if (!list) return response;
+      const json = response.json.bind(response);
+      response.json = () => json().finally(() => { read++; });
+      return response;
+    },
+  });
+  return {
+    sent,
+    allRead: () => read === sent.length,
+    // Moves the clock on and runs what falls due, in time order.
+    tick(ms: number) {
+      const to = now + ms;
+      for (;;) {
+        const next = [...timers].filter(([, timer]) => timer.due <= to).sort((a, b) => a[1].due - b[1].due)[0];
+        if (!next) break;
+        const [id, timer] = next;
+        now = timer.due;
+        if (timer.every) timer.due += timer.every; else timers.delete(id);
+        timer.run();
+      }
+      now = to;
+    },
+    // Asks for the roster now, without moving the clock, so a waiting search does not come due.
+    poll() { for (const timer of [...timers.values()]) if (timer.every) timer.run(); },
+    restore() { Object.assign(globalThis, real); },
+  };
+}
+async function drawHeld(routes: Routes) {
+  const time = control();
+  try {
+    const d = await draw(routes);
+    // Waits until the client has read every list reply, then lets what it does with the last one finish.
+    const settled = async () => { await d.until(() => time.allRead()); await new Promise((done) => setImmediate(done)); };
+    return { ...d, time, settled, stop: () => { d.stop(); time.restore(); } };
+  } catch (error) { time.restore(); throw error; }
+}
+
 test("starter#356: a switch with no view on screen keeps no filtered list", async () => {
   const held = new Map<string, (response: Response) => void>();
   const hold = (name: string) => () => new Promise<Response>((resolve) => held.set(name, resolve));
@@ -205,3 +262,197 @@ test("starter#381: a list revision pushed after a reopening asks for the Active 
     expect(d.unexpected).toEqual([]);
   } finally { d.stop(); }
 }, 30000);
+
+test("gh#362 TUI: Enter pressed again after the last page loaded adds no row twice", async () => {
+  const row = (id: number) => ({ id, kind: "operator", title: `Chat ${id}`, state: "idle", createdAt: "2026-01-01T00:00:00.000Z", activityAt: "2026-01-01T00:00:00.000Z" });
+  const rows = (ids: number[], next?: string) => Response.json({ rows: ids.map(row), next, counts: { needs: 0, active: 3, doneToday: 0, doneEarlier: 14 }, byState: {} });
+  const d = await drawHeld({
+    "/api/agents": () => roster("shop"),
+    "/api/agents/shop?c=1": () => Response.json(views.shop),
+    "/api/agents/shop/stream?c=1": down503,
+    [SHOP + "active"]: () => rows([71, 72], "n1"),
+    [SHOP + "active&cursor=n1"]: () => rows([73]),
+  });
+  const times = (frame: string, text: string) => frame.split(text).length - 1;
+  const both = [SHOP + "active", SHOP + "active&cursor=n1"];
+  try {
+    await d.until((frame) => frame.includes("Chat 72"));
+    d.keys.pressKey("l");
+    for (let n = 0; n < 3; n++) d.keys.pressKey("j");
+    d.keys.pressEnter();
+    await d.until((frame) => frame.includes("Chat 73"));
+    d.keys.pressEnter();
+    // A third request would have left inside that key press.
+    expect(d.time.sent).toEqual(both);
+    const frame = await d.until(() => true);
+    expect(["Chat 71", "Chat 72", "Chat 73"].map((text) => times(frame, text))).toEqual([1, 1, 1]);
+    expect(d.asked.filter((path) => path.startsWith(SHOP))).toEqual(both);
+    expect(d.unexpected).toEqual([]);
+  } finally { d.stop(); }
+}, 30000);
+
+// Types a search into the box. Each key is handled inside its own call, so the box takes the next one at once.
+function typeSearch(d: { keys: Awaited<ReturnType<typeof draw>>["keys"] }) {
+  d.keys.pressKey("/");
+  for (const key of "zz") d.keys.pressKey(key);
+}
+// Leaves the search box. The box keeps the focus until the next render pass, so one runs before the next key.
+async function leaveSearch(d: Pick<Awaited<ReturnType<typeof draw>>, "keys" | "until">) {
+  d.keys.pressEnter();
+  await d.until(() => true);
+}
+const filtered = [SHOP + "needs&q=zz", SHOP + "active&q=zz"];
+
+test("gh#362 TUI: with one agent, > clears the search box and the search on the list", async () => {
+  const d = await drawHeld({
+    "/api/agents": () => roster("shop"),
+    "/api/agents/shop?c=1": () => Response.json(views.shop),
+    "/api/agents/shop/stream?c=1": down503,
+    [SHOP + "active"]: () => page(14),
+    [SHOP + "needs&q=zz"]: () => page(5),
+    [SHOP + "active&q=zz"]: () => page(5),
+  });
+  try {
+    await d.until((frame) => frame.includes("DONE EARLIER · 14"));
+    typeSearch(d);
+    d.time.tick(250);
+    await d.settled();
+    await d.until((frame) => frame.includes("ACTIVE · matching"));
+    await leaveSearch(d);
+    d.keys.pressKey(">");
+    await d.until((frame) => frame.includes("DONE EARLIER · 14"));
+    d.time.tick(1000);
+    expect(d.time.sent).toEqual([SHOP + "active", ...filtered, SHOP + "active"]);
+    expect(d.unexpected).toEqual([]);
+  } finally { d.stop(); }
+}, 30000);
+
+test("gh#362 TUI: a roster that comes back after a bad reply shows the whole list under the empty search box", async () => {
+  let bad = false;
+  const d = await drawHeld({
+    "/api/agents": () => bad ? Response.json({}) : roster("shop"),
+    "/api/agents/shop?c=1": () => Response.json(views.shop),
+    "/api/agents/shop/stream?c=1": down503,
+    [SHOP + "active"]: () => page(14),
+    [SHOP + "needs&q=zz"]: () => page(5),
+    [SHOP + "active&q=zz"]: () => page(5),
+  });
+  try {
+    await d.until((frame) => frame.includes("DONE EARLIER · 14"));
+    typeSearch(d);
+    d.time.tick(250);
+    await d.settled();
+    await leaveSearch(d);
+    bad = true;
+    d.time.poll();
+    await d.until((frame) => frame.includes("Invalid agent roster"));
+    bad = false;
+    d.time.poll();
+    await d.until((frame) => frame.includes("DONE EARLIER · 14"));
+    d.time.tick(1000);
+    expect(d.time.sent).toEqual([SHOP + "active", ...filtered, SHOP + "active"]);
+    expect(d.unexpected).toEqual([]);
+  } finally { d.stop(); }
+}, 30000);
+
+// The roster's answer for shop: ready, stopped at the same generation, or no row at all.
+type Target = "ready" | "stopped" | "missing";
+const rosterFor = (state: Target) => Response.json({ env: "local", agents: state === "missing" ? [] : [{ id: "shop", generation: 1, ...(state === "stopped" ? { state, reason: "halted" } : { state }) }] });
+// What the screen says once the client has taken that answer.
+const GONE = { stopped: "halted", missing: "the host shows no agents" };
+const listRow = (id: number, title: string) => ({ id, kind: "operator", title, state: "idle", createdAt: "2026-01-01T00:00:00.000Z", activityAt: "2026-01-01T00:00:00.000Z" });
+const listOf = (title: string, next?: string) => Response.json({ rows: [listRow(99, title)], next, counts: { needs: 0, active: 1, doneToday: 0, doneEarlier: 14 }, byState: {} });
+
+for (const gone of ["stopped", "missing"] as const) {
+  // A stopped agent keeps the search. With no row left, the terminal has cleared its controls, as before.
+  const fresh = gone === "stopped" ? filtered : [SHOP + "active"];
+
+  test(`gh#362 TUI: a search typed just before the roster row is ${gone} is not sent, and one fresh read follows`, async () => {
+    let state: Target = "ready", holding = false;
+    const held: ((response: Response) => void)[] = [];
+    const list = (now: () => Response) => () => holding ? new Promise<Response>((resolve) => held.push(resolve)) : now();
+    const d = await drawHeld({
+      "/api/agents": () => rosterFor(state),
+      "/api/agents/shop?c=1": () => Response.json(views.shop),
+      "/api/agents/shop/stream?c=1": down503,
+      [SHOP + "active"]: list(() => listOf("OLD ROW", "n1")),
+      [SHOP + "active&cursor=n1"]: () => Response.json({ error: "boom" }, { status: 500 }),
+      [SHOP + "needs&q=zz"]: list(() => page(5)),
+      [SHOP + "active&q=zz"]: list(() => page(5)),
+    });
+    const before = [SHOP + "active", SHOP + "active&cursor=n1"];
+    try {
+      // An old row and an old error on screen first, from a page that loaded and a next one that did not.
+      await d.until((frame) => frame.includes("OLD ROW"));
+      d.keys.pressKey("l");
+      for (let n = 0; n < 2; n++) d.keys.pressKey("j");
+      d.keys.pressEnter();
+      await d.until((frame) => frame.includes("Could not load"));
+      typeSearch(d);
+      d.time.tick(249);
+      state = gone;
+      d.time.poll();
+      await d.until((frame) => frame.includes(GONE[gone]));
+      d.time.tick(2);
+      expect(d.time.sent).toEqual(before);
+      state = "ready";
+      holding = true;
+      d.time.poll();
+      await d.until((frame) => frame.includes("DONE EARLIER"));
+      d.time.tick(1000);
+      expect(d.time.sent).toEqual([...before, ...fresh]);
+      await d.until(() => held.length === fresh.length);
+      const frame = await d.until(() => true);
+      expect(frame).not.toContain("OLD ROW");
+      expect(frame).not.toContain("Could not load");
+      expect(frame).toContain(gone === "stopped" ? "/ zz" : "/ Search jobs");
+      for (const reply of held.splice(0)) reply(page(14));
+      await d.settled();
+      expect(d.time.sent).toEqual([...before, ...fresh]);
+      expect(d.unexpected).toEqual([]);
+    } finally { d.stop(); }
+  }, 30000);
+
+  for (const late of ["reply", "error"] as const) {
+    test(`gh#362 TUI: a list ${late} held across a ${gone} row changes nothing`, async () => {
+      let state: Target = "ready", holding = false;
+      const held: ((response: Response) => void)[] = [];
+      const list = () => holding ? new Promise<Response>((resolve) => held.push(resolve)) : page(14);
+      const d = await drawHeld({
+        "/api/agents": () => rosterFor(state),
+        "/api/agents/shop?c=1": () => Response.json(views.shop),
+        "/api/agents/shop/stream?c=1": down503,
+        [SHOP + "active"]: list,
+        [SHOP + "needs&q=zz"]: list,
+        [SHOP + "active&q=zz"]: list,
+      });
+      const before = [SHOP + "active", ...filtered];
+      try {
+        await d.until((frame) => frame.includes("DONE EARLIER · 14"));
+        holding = true;
+        typeSearch(d);
+        d.time.tick(250);
+        await d.until(() => held.length === 2);
+        const old = held.splice(0);
+        state = gone;
+        d.time.poll();
+        await d.until((frame) => frame.includes(GONE[gone]));
+        for (const reply of old) reply(late === "reply" ? listOf("STALE ROW") : Response.json({ error: "boom" }, { status: 500 }));
+        await d.settled();
+        // The fresh reads stay held, so whatever the old ones changed is still on screen.
+        state = "ready";
+        d.time.poll();
+        await d.until((frame) => frame.includes("DONE EARLIER"));
+        d.time.tick(1000);
+        expect(d.time.sent).toEqual([...before, ...fresh]);
+        await d.until(() => held.length === fresh.length);
+        const frame = await d.until(() => true);
+        expect(frame).not.toContain("STALE ROW");
+        expect(frame).not.toContain("Could not load");
+        for (const reply of held.splice(0)) reply(page(14));
+        await d.settled();
+        expect(d.unexpected).toEqual([]);
+      } finally { d.stop(); }
+    }, 30000);
+  }
+}

@@ -423,7 +423,7 @@ function jsonBlock(key, value) {
 }
 async function api(method, path, body, signal) {
   const res = await fetch(path, { method, signal, headers: { authorization: "Bearer " + token, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
-  if (res.status === 401) { capabilities.clear(); token = null; store.drop("token"); render(); throw new Error("The console token was refused. Paste the link bun run agents printed."); }
+  if (res.status === 401) { capabilities.clear(); token = null; session.list.follow(); store.drop("token"); render(); throw new Error("The console token was refused. Paste the link bun run agents printed."); }
   if (!res.ok) {
     const refused = await protocol.read(res);
     const error = new Error(refused.message ?? res.statusText); error.status = res.status; error.refusal = refused.refusal;
@@ -517,7 +517,8 @@ ${FOLD_POLLS}
 const protocol = (${PROTOCOL})();
 const projection = (${PROJECTION})();
 const writes = (${DRAFTS})({ id: () => crypto.randomUUID() });
-const session = (${SESSION})({ request: (method, path, body) => api(method, path, body), id: () => crypto.randomUUID(), changed: (scope) => { if (scope === "queue") render(); else updateMessageStatus(); } });
+const session = (${SESSION})({ request: (method, path, body) => api(method, path, body), id: () => crypto.randomUUID(), after: (ms, run) => { const timer = setTimeout(run, ms); return () => clearTimeout(timer); }, changed: (scope) => { if (scope === "queue") render(); else if (scope === "list") patchList(); else updateMessageStatus(); } });
+const convList = session.state().list;
 const { mentionsMoney, ORDER_SAMPLES, money, usdc, replyKey } = projection;
 const capabilities = (${capabilitiesPage.toString()})({ el, api, readFolder: ${readCapabilityFolder.toString()}, rules: (${capabilityRules.toString()})(), navigate: (route) => {
   ui.capability = route;
@@ -552,7 +553,7 @@ function navigate(next, traversed = false) {
     swapDraft(next.agent, next.conversation);
     ui.agent = next.agent;
     ui.conversation = next.conversation;
-    resetList();
+    session.list.follow();
     if (ui.agent) store.set("agent", ui.agent); else store.drop("agent");
     view = null;
     ui.windowN = 12;
@@ -646,13 +647,14 @@ function takeView(next) {
     restoreDraft();
     if (byDefault) void reclaimDrafts(ui.agent, draftKey());
   }
-  syncList();
+  if (view.conversations && listKey()) session.list.follow(selected(), view.conversations.revision);
   render();
   return true;
 }
 function syncSelection() {
   const key = selectionKey();
   ui.reopening = !!ui.agent && !selected();
+  if (ready()) session.list.follow(selected()); else session.list.suspend();
   if (key === following.key) return;
   ui.missing = false;
   following.stop();
@@ -746,56 +748,7 @@ function keepFailed(agent, key, draft, messageError) {
 }
 const composerHolds = (agent, key, draft) => ui.agent === agent && draftKey() === key && ui.draft === draft;
 
-// The conversation list's pages live here, apart from view: a stream push or a conversation switch keeps them.
-// Each section's answer is dropped when a newer request for it was sent or the agent changed.
-const convList = { key: null, revision: null, q: "", state: "", seq: { needs: 0, active: 0, done: 0 }, needs: null, active: null, done: null, error: "", open: { today: false, earlier: false } };
-// Drops list replies still on their way: they answer a search, chip or agent that is gone. Not every section is asked again.
-function dropPending() { for (const section in convList.seq) convList.seq[section]++; }
-function resetList() { dropPending(); Object.assign(convList, { key: null, revision: null, q: "", state: "", needs: null, active: null, done: null, error: "", open: { today: false, earlier: false } }); }
 const filtered = () => !!(convList.q || convList.state);
-function syncList() {
-  const key = listKey(), c = view && view.conversations;
-  if (!key || !c) return;
-  if (convList.key !== key) { resetList(); convList.key = key; }
-  if (convList.revision === c.revision) return;
-  convList.revision = c.revision;
-  reloadList();
-}
-function reloadList() {
-  if (filtered()) void loadList("needs");
-  void loadList("active");
-  if (convList.open.today || convList.open.earlier) void loadList("done");
-}
-async function loadList(section, more = false) {
-  const key = listKey();
-  if (!key) return;
-  const n = ++convList.seq[section], shown = more ? convList[section] : null;
-  const query = new URLSearchParams({ section });
-  if (convList.q) query.set("q", convList.q);
-  if (convList.state) query.set("state", convList.state);
-  if (shown && shown.next) query.set("cursor", shown.next);
-  try {
-    const body = await api("GET", "/api/agents/" + encodeURIComponent(ui.agent) + "/conversations?" + query.toString());
-    if (n !== convList.seq[section] || listKey() !== key) return;
-    convList[section] = { rows: [...(shown ? shown.rows : []), ...body.rows], next: body.next, counts: body.counts };
-    convList.error = "";
-  } catch (error) {
-    if (n !== convList.seq[section] || listKey() !== key) return;
-    convList.error = "Could not load the list. " + error.message;
-  }
-  patchList();
-}
-let searchTimer = 0;
-function searchFor(text) {
-  clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => { if (convList.q === text.trim()) return; convList.q = text.trim(); filterChanged(); }, 250);
-}
-function filterChanged() {
-  dropPending();
-  convList.needs = convList.active = convList.done = null;
-  reloadList();
-  patchList();
-}
 // Rebuilds the list in place, keeping focus on the control that had it; the search box sits outside and is never rebuilt.
 function patchList() {
   const box = document.querySelector(".convs-list");
@@ -1016,16 +969,12 @@ function convRow({ row, running, place, at, status }, band) {
 }
 const rowsOf = (rows, band, empty) => el("div", { class: "rows" }, rows.length ? rows.map((entry) => convRow(entry, band)) : el("div", { class: "empty", text: empty }));
 const listBand = (title, msg, n) => el("div", { class: "band" }, el("span", { class: "band-title" }, el("span", { text: title }), el("span", { class: "msg", text: msg })), n === undefined ? null : el("span", { class: "band-plate num", text: n.toLocaleString() }));
-const moreButton = (section, label) => el("button", { type: "button", "data-focus": "more:" + label, onclick: () => loadList(section, true), text: "Show 50 more" });
+const moreButton = (section, label) => el("button", { type: "button", "data-focus": "more:" + label, onclick: () => session.list.more(section), text: "Show 50 more" });
 function listBody() {
   const c = view.conversations, counts = c.counts, picked = filtered();
-  const decided = projection.conversationList(c, { pages: convList, filtered: picked, now: Date.now() });
+  const decided = projection.conversationList(c, { pages: convList.pages, filtered: picked, now: Date.now() });
   const loading = () => el("div", { class: "small", text: "Loading…" });
-  const fold = ({ key, count, rows, more }, title, msg) => el("details", { class: "fold", open: convList.open[key], ontoggle: (e) => {
-    if (e.target.open === convList.open[key]) return;
-    convList.open[key] = e.target.open;
-    if (e.target.open && !convList.done) void loadList("done");
-  } },
+  const fold = ({ key, count, rows, more }, title, msg) => el("details", { class: "fold", open: convList.folds[key], ontoggle: (e) => { if (e.target.open !== convList.folds[key]) session.list.fold({ [key]: e.target.open }); } },
     el("summary", { "data-focus": "fold:" + key }, el("span", { text: title }), el("span", { class: "msg", text: msg }), count === undefined ? null : el("span", { class: "num", text: count.toLocaleString() })),
     !rows ? el("div", { class: "rows" }, el("div", { class: "empty", text: "Loading…" }))
       : [rowsOf(rows, "done-" + key, picked ? "No match here." : "None."),
@@ -1043,7 +992,7 @@ function listBody() {
     earlier: (section) => fold(section, "Done earlier", "search to find"),
   };
   return [
-    el("div", { class: "chips", role: "group", "aria-label": "Job state" }, decided.chips.map(({ key, n }) => el("button", { type: "button", class: "chip", "aria-pressed": String(convList.state === key), "data-focus": "chip:" + (key || "all"), onclick: () => { if (convList.state === key) return; convList.state = key; filterChanged(); } }, key ? stateLabel(key) : "All", el("span", { class: "num", text: n.toLocaleString() })))),
+    el("div", { class: "chips", role: "group", "aria-label": "Job state" }, decided.chips.map(({ key, n }) => el("button", { type: "button", class: "chip", "aria-pressed": String(convList.state === key), "data-focus": "chip:" + (key || "all"), onclick: () => session.list.filter(key) }, key ? stateLabel(key) : "All", el("span", { class: "num", text: n.toLocaleString() })))),
     convList.error ? el("div", { class: "error", role: "status", text: convList.error }) : null,
     decided.sections.map((section) => SECTIONS[section.key](section)),
   ];
@@ -1052,7 +1001,7 @@ function convsColumn() {
   return el("section", { class: "convs", "aria-label": "Conversations" },
     el("div", { class: "find" },
       el("label", { class: "search" }, el("span", { class: "sr-only", text: "Search conversations" }), icon(GLYPH.search, 16),
-        el("input", { type: "search", placeholder: "Search jobs", "data-focus": "conv-search", value: convList.q, oninput: (e) => searchFor(e.target.value) })),
+        el("input", { type: "search", placeholder: "Search jobs", "data-focus": "conv-search", value: convList.typed, oninput: (e) => session.list.search(e.target.value) })),
       el("button", { type: "button", class: "primary", "data-focus": "conv-new", "aria-pressed": String(!!newChat()), onclick: () => { const [chat] = drafts.get(newChatKey()) || [{ title: "", text: "" }]; chat.open = true; drafts.set(newChatKey(), [chat]); render(true); document.querySelector("#new-chat-text")?.focus(); } }, icon(GLYPH.plus, 16), "New conversation")),
     el("div", { class: "convs-list" }, listBody()));
 }

@@ -3884,6 +3884,175 @@ describe("console page with many conversations", () => {
     expect(fake.unexpected).toEqual([]);
   });
 
+  const shownRows = (page: ReturnType<typeof boot>, band: string) => page.app.querySelectorAll(".convs .row").map((node) => node.getAttribute("data-focus")!).filter((key) => key.startsWith("conv:" + band + ":")).map((key) => Number(key.split(":")[2]));
+  const press = (page: ReturnType<typeof boot>, key: string) => page.app.querySelector('[data-focus="' + key + '"]')!.listeners.click[0]({});
+
+  it("gh#362: Show 50 more pressed while a newer list loads does not hide the newer rows", async () => {
+    const A = "/api/agents/shop/conversations?section=active", held: ((response: Response) => void)[] = [];
+    let firsts = 0;
+    const fake = host((req) => req.method !== "GET" ? undefined
+      : req.path === A ? (++firsts === 1 ? json({ ...page50, rows: [crm], next: "n1" }) : new Promise<Response>((resolve) => held.push(resolve)))
+      : req.path === A + "&cursor=n1" ? json({ ...page50, rows: [transcribe] }) : undefined, { "?c=21": listView(crm) });
+    const page = boot(fake, "/agents/shop?c=21");
+    await settle(); await settle();
+    expect(shownRows(page, "active")).toEqual([21]);
+    page.acceptView(listView(crm, { conversations: overview({ revision: 13 }) }));
+    press(page, "more:active");
+    await settle();
+    held[0](json({ ...page50, rows: [grant, crm], next: "n2" }));
+    await settle();
+    expect(shownRows(page, "active")).toEqual([22, 21]);
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  it("gh#362: Done today closed and opened again after the list changed shows the job that finished meanwhile", async () => {
+    const DONE = "/api/agents/shop/conversations?section=done";
+    const paid = row(40, { state: "done", done: { at: at(60), reason: "paid" } }), newer = row(41, { state: "done", done: { at: at(1), reason: "paid" } });
+    let done = [paid];
+    const fake = host((req) => req.method === "GET" && req.path === DONE ? json({ ...page50, rows: done }) : activePage(req), { "?c=21": listView(crm) });
+    const page = boot(fake, "/agents/shop?c=21");
+    await settle(); await settle();
+    const toggle = async (open: boolean) => { page.app.querySelectorAll("details.fold")[0].listeners.toggle[0]({ target: { open } }); await settle(); };
+    await toggle(true);
+    expect(shownRows(page, "done-today")).toEqual([40]);
+    await toggle(false);
+    done = [newer, paid];
+    page.acceptView(listView(crm, { conversations: overview({ revision: 13 }) }));
+    await settle();
+    await toggle(true);
+    expect(shownRows(page, "done-today")).toEqual([41, 40]);
+    expect(fake.unexpected).toEqual([]);
+  });
+
+  // Two agents, each with its own view and list. Generations can move.
+  function twoAgents() {
+    const generations = { shop: 1, other: 1 }, lists: string[] = [], unexpected: string[] = [], token = { refused: false };
+    // The roster's row for shop, and the list replies the test holds back.
+    const target = { state: "ready" as "ready" | "stopped" | "missing" }, hold = { on: false, replies: [] as ((response: Response) => void)[] };
+    const fetch = async (path: unknown, options?: unknown) => {
+      const url = String(path), method = (options as { method?: string } | undefined)?.method ?? "GET", agent = /^\/api\/agents\/(shop|other)(\?c=21|\/stream(\?c=21)?|\/conversations\?.*)?$/.exec(url);
+      if (method === "GET" && url === "/api/agents") return json({ env: "local", agents: Object.entries(generations).filter(([id]) => id !== "shop" || target.state !== "missing").map(([id, generation]) => ({ id, role: "worker", generation, ...(id === "shop" && target.state === "stopped" ? { state: "stopped", reason: "down" } : { state: "ready" }) })) });
+      if (method === "GET" && agent?.[2]?.startsWith("/stream")) return new Response(null, { status: 503 });
+      if (method === "GET" && agent?.[2]?.startsWith("/conversations?")) { lists.push(url.replace("/api/agents/", "")); if (hold.on) return new Promise<Response>((resolve) => hold.replies.push(resolve)); return token.refused ? json({ error: "unauthorized" }, 401) : json(page50); }
+      if (method === "GET" && agent) return json({ ...listView(crm, { conversations: overview({ default: 21 }) }), id: agent[1] });
+      unexpected.push(method + " " + url);
+      return json({ error: "unexpected request" }, 500);
+    };
+    return { page: bootPage(fetch, "/agents/shop?c=21", { token: "a".repeat(64) }), generations, lists, unexpected, token, target, hold };
+  }
+  // The search delay and every other timeout run only when the test says. A tick of 0 lets the replies land.
+  const onFakeTimers = async (steps: (tick: (ms?: number) => Promise<unknown>) => Promise<void>) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try { await steps((ms = 0) => vi.advanceTimersByTimeAsync(ms)); } finally { vi.useRealTimers(); }
+  };
+  const type = (page: ReturnType<typeof boot>, value: string) => page.app.querySelector('input[type="search"]')!.listeners.input[0]({ target: { value } });
+  const box = (page: ReturnType<typeof boot>) => page.app.querySelector('input[type="search"]')!.getAttribute("value");
+  const SHOP_ACTIVE = "shop/conversations?section=active", OTHER_ACTIVE = "other/conversations?section=active";
+  const SHOP_CRM = ["shop/conversations?section=needs&q=crm", "shop/conversations?section=active&q=crm"];
+
+  it("gh#362: a search typed just before an agent switch does not filter the next agent's list", async () => {
+    const { page, lists, unexpected } = twoAgents();
+    await settle(); await settle();
+    await onFakeTimers(async (tick) => {
+      type(page, "crm");
+      await tick(249);
+      expect(lists).toEqual([SHOP_ACTIVE]);
+      page.selectAgent("other");
+      await tick();
+      expect(box(page)).toBe("");
+      expect(lists).toEqual([SHOP_ACTIVE, OTHER_ACTIVE]);
+      await tick(1);
+      expect(lists).toEqual([SHOP_ACTIVE, OTHER_ACTIVE]);
+      await tick(1000);
+      expect(lists).toEqual([SHOP_ACTIVE, OTHER_ACTIVE]);
+    });
+    expect(unexpected).toEqual([]);
+  });
+
+  it("gh#362: a search stays in its box and on its list when the agent opens again", async () => {
+    const { page, generations, lists, unexpected } = twoAgents();
+    await settle(); await settle();
+    await onFakeTimers(async (tick) => {
+      type(page, "crm");
+      await tick(249);
+      expect(lists).toEqual([SHOP_ACTIVE]);
+      await tick(1);
+      expect(lists).toEqual([SHOP_ACTIVE, ...SHOP_CRM]);
+      lists.length = 0;
+      generations.shop = 2;
+      await page.refresh(); await tick();
+      expect(box(page)).toBe("crm");
+      expect(lists).toEqual(SHOP_CRM);
+    });
+    expect(unexpected).toEqual([]);
+  });
+
+  it.each(["stopped", "missing"] as const)("gh#362: a search typed just before the roster row is %s is not sent, and is read once when the agent is ready again", async (gone) => {
+    const { page, lists, unexpected, target } = twoAgents();
+    await settle(); await settle();
+    lists.length = 0;
+    await onFakeTimers(async (tick) => {
+      type(page, "crm");
+      await tick(249);
+      target.state = gone;
+      await page.refresh(); await tick();
+      await tick(1);
+      expect(lists).toEqual([]);
+      await tick(1000);
+      expect(lists).toEqual([]);
+      target.state = "ready";
+      await page.refresh(); await tick();
+      expect(box(page)).toBe("crm");
+      expect(lists).toEqual(SHOP_CRM);
+      await page.refresh(); await tick(1000);
+      expect(lists).toEqual(SHOP_CRM);
+    });
+    expect(unexpected).toEqual([]);
+  });
+
+  it.each([["stopped", "reply"], ["stopped", "error"], ["missing", "reply"], ["missing", "error"]] as const)("gh#362: a list reply or error held across an unready agent changes nothing (%s row, late %s)", async (gone, late) => {
+    const { page, lists, unexpected, target, hold } = twoAgents();
+    await settle(); await settle();
+    lists.length = 0;
+    await onFakeTimers(async (tick) => {
+      hold.on = true;
+      type(page, "crm");
+      await tick(250);
+      expect(lists).toEqual(SHOP_CRM);
+      const old = hold.replies.splice(0);
+      target.state = gone;
+      await page.refresh(); await tick();
+      for (const reply of old) reply(late === "reply" ? json({ ...page50, rows: [row(99, { title: "STALE ROW" })] }) : json({ error: "boom" }, 500));
+      await tick();
+      // The fresh reads stay held, so whatever the old ones changed is still on screen.
+      target.state = "ready";
+      await page.refresh(); await tick();
+      expect(page.app.textContent).not.toContain("STALE ROW");
+      expect(page.app.textContent).not.toContain("Could not load the list.");
+      expect(lists).toEqual([...SHOP_CRM, ...SHOP_CRM]);
+      for (const reply of hold.replies.splice(0)) reply(json({ ...page50, rows: [crm] }));
+      await tick();
+      expect(page.app.querySelectorAll(".convs .row").length).toBeGreaterThan(0);
+    });
+    expect(unexpected).toEqual([]);
+  });
+
+  it("gh#362: a token pasted after the host refused a list read asks for the list again", async () => {
+    const { page, lists, unexpected, token } = twoAgents();
+    await settle(); await settle();
+    lists.length = 0;
+    token.refused = true;
+    page.app.querySelectorAll("details.fold")[0].listeners.toggle[0]({ target: { open: true } });
+    await settle();
+    token.refused = false;
+    page.app.querySelector('input[type="password"]')!.listeners.input[0]({ target: { value: "b".repeat(64) } });
+    page.app.querySelector("form")!.listeners.submit[0]({ preventDefault() {} });
+    await settle(); await settle();
+    expect(lists).toEqual(["shop/conversations?section=done", "shop/conversations?section=active"]);
+    expect(page.app.textContent).not.toContain("Could not load the list.");
+    expect(unexpected).toEqual([]);
+  });
+
   // A host that answers only the list URLs it is given, whole. Any other URL is recorded as unexpected.
   const LIST = "/api/agents/shop/conversations?section=";
   const sectioned = (pages: Record<string, Row[]>) => (req: Req) => req.method === "GET" && Object.hasOwn(pages, req.path) ? json({ ...page50, rows: pages[req.path] }) : undefined;

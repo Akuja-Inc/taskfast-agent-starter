@@ -344,3 +344,186 @@ describe("README Console: one retry rule for messages, answers and new chats", (
     } finally { await host.close(); }
   }, 30_000);
 });
+
+describe("README Console: one list rule for the page and the terminal UI", () => {
+  type Ask = { agent: string; section: string; q: string; state: string; cursor: string; at: number; answer(body: unknown): void; fail(error: unknown): void };
+  const lists = () => {
+    const open: Ask[] = [], unexpected: string[] = [], waits: { at: number; run(): void }[] = [];
+    let clock = 0, drawn = 0;
+    const session = consoleSession({
+      id: () => "unused",
+      after: (ms, run) => { const wait = { at: clock + ms, run }; waits.push(wait); return () => { const i = waits.indexOf(wait); if (i >= 0) waits.splice(i, 1); }; },
+      changed: (scope) => { if (scope === "list") drawn++; },
+      request: (method, path, body) => new Promise((answer, fail) => {
+        const url = new URL(path, "http://host"), agent = /^\/api\/agents\/([^/]+)\/conversations$/.exec(url.pathname)?.[1];
+        if (method !== "GET" || body !== undefined || !agent) { unexpected.push(method + " " + path); return fail(new Error("unexpected")); }
+        const has = (name: string) => url.searchParams.get(name) ?? "";
+        open.push({ agent, section: has("section"), q: has("q"), state: has("state"), cursor: has("cursor"), at: open.length, answer, fail });
+      }),
+    });
+    const tick = (ms: number) => { clock += ms; for (const wait of waits.filter((w) => w.at <= clock)) { waits.splice(waits.indexOf(wait), 1); wait.run(); } };
+    const take = (section: string, over: Partial<Ask> = {}) => { const i = open.findIndex((ask) => ask.section === section && Object.entries(over).every(([k, v]) => ask[k as keyof Ask] === v)); if (i < 0) throw new Error("not asked: " + section); return open.splice(i, 1)[0]; };
+    return { ...session.list, list: session.state().list, open, unexpected, tick, take, asked: () => open.map(({ agent, section, q, state, cursor }) => [agent, section, q, state, cursor].join("|")), drawn: () => drawn };
+  };
+  const page = (ids: number[], next?: string) => ({ rows: ids.map((id) => ({ id })), next, counts: {}, byState: {} });
+  const ids = (shown?: { rows: unknown[] }) => shown?.rows.map((row) => (row as { id: number }).id);
+  const shop = { id: "shop", generation: 1 }, other = { id: "other", generation: 1 };
+  const landed = () => new Promise((done) => setImmediate(done));
+
+  it("drops a reply and an error whose agent, search or read is no longer asked for, and keeps the current ones", async () => {
+    for (const late of ["answer", "fail"] as const) for (const [name, leave] of Object.entries({
+      agent: (l: ReturnType<typeof lists>) => l.follow(other, 1), generation: (l: ReturnType<typeof lists>) => l.follow({ ...shop, generation: 2 }, 1),
+      search: (l: ReturnType<typeof lists>) => { l.search("crm"); l.tick(250); }, chip: (l: ReturnType<typeof lists>) => l.filter("paid"), revision: (l: ReturnType<typeof lists>) => l.follow(shop, 2),
+    })) {
+      const l = lists();
+      l.follow(shop, 1);
+      const old = l.take("active");
+      leave(l);
+      const now = l.take("active");
+      old[late](late === "answer" ? page([1]) : new Error("late"));
+      await landed();
+      expect([name, late, ids(l.list.pages.active), l.list.error]).toEqual([name, late, undefined, ""]);
+      now.answer(page([2])); await landed();
+      expect([name, late, ids(l.list.pages.active), l.list.error]).toEqual([name, late, [2], ""]);
+      expect(l.unexpected).toEqual([]);
+    }
+    const l = lists();
+    l.follow(shop, 1); l.take("active").fail(new Error("down")); await landed();
+    expect(l.list.error).toBe("Could not load the list. down");
+    for (const [i, body] of [null, {}, { rows: "x" }].entries()) { l.follow(shop, i + 2); l.take("active").answer(body); await landed(); expect(l.list.error).toBe("Could not load the list. The host sent no list."); }
+  });
+
+  it("waits 250 ms after the last key, asks a search once, and asks nothing for words typed and taken back", async () => {
+    const l = lists();
+    l.follow(shop, 1); l.take("active").answer(page([1])); await landed();
+    l.search("c"); l.tick(249); l.search("crm "); l.tick(249);
+    expect(l.asked()).toEqual([]);
+    expect(ids(l.list.pages.active)).toEqual([1]);
+    l.tick(1);
+    expect(l.asked()).toEqual(["shop|needs|crm||", "shop|active|crm||"]);
+    expect(l.list.pages).toEqual({});
+    l.take("needs").answer(page([])); l.take("active").answer(page([3])); await landed();
+    l.search("crmx"); l.tick(100); l.search("crm"); l.tick(250);
+    expect(l.asked()).toEqual([]);
+    expect(ids(l.list.pages.active)).toEqual([3]);
+    l.search("menu"); l.filter("paid"); l.tick(250);
+    expect(l.asked()).toEqual(["shop|needs|menu|paid|", "shop|active|menu|paid|"]);
+    expect(l.unexpected).toEqual([]);
+  });
+
+  it("starts over for another agent, and keeps the search, chip and folds of an agent that reopened", () => {
+    const l = lists();
+    l.follow(shop, 1); l.filter("paid"); l.fold({ today: true }); l.search("crm");
+    l.follow({ ...shop, generation: 2 }); l.open.length = 0; l.tick(250);
+    expect(l.asked()).toEqual([]);
+    l.follow({ ...shop, generation: 2 }, 1);
+    expect(l.asked()).toEqual(["shop|needs|crm|paid|", "shop|active|crm|paid|", "shop|done|crm|paid|"]);
+    l.search("menu"); l.follow(other); l.open.length = 0; l.tick(250); l.follow(other, 1);
+    expect(l.asked()).toEqual(["other|active|||"]);
+    expect(l.list).toEqual({ typed: "", q: "", state: "", folds: { today: false, earlier: false }, pages: { done: undefined }, error: "" });
+  });
+
+  it("asks for more only with a next page and no read on its way, and asks again after a failure", async () => {
+    const l = lists();
+    l.follow(shop, 1); l.more("active"); expect(l.asked()).toEqual(["shop|active|||"]);
+    l.take("active").answer(page([1, 2], "n1")); await landed();
+    l.more("active"); l.more("active"); expect(l.asked()).toEqual(["shop|active|||n1"]);
+    l.take("active").fail(new Error("down")); await landed();
+    expect(ids(l.list.pages.active)).toEqual([1, 2]);
+    l.more("active"); l.take("active", { cursor: "n1" }).answer(page([3])); await landed();
+    expect(ids(l.list.pages.active)).toEqual([1, 2, 3]);
+    l.more("active"); expect(l.asked()).toEqual([]);
+    l.follow(shop, 2); l.more("active"); expect(l.asked()).toEqual(["shop|active|||"]);
+  });
+
+  it("reads Done when a fold opens, once, and again after the list changed while both folds were closed", async () => {
+    const l = lists();
+    l.follow(shop); l.filter("paid"); l.fold({ today: true }); expect(l.asked()).toEqual([]);
+    l.filter(""); l.fold({ today: false }); l.follow(shop, 1); l.take("active").fail(new Error("down")); await landed();
+    expect(l.list.error).toBe("Could not load the list. down");
+    l.fold({ today: true }); l.fold({ earlier: true }); expect(l.asked()).toEqual(["shop|done|||"]);
+    l.take("done").answer(page([40])); await landed();
+    expect([ids(l.list.pages.done), l.list.error]).toEqual([[40], ""]);
+    l.fold({ today: false }); l.fold({ today: true }); expect(l.asked()).toEqual([]);
+    l.fold({ today: false, earlier: false }); l.follow(shop, 2); expect(l.asked()).toEqual(["shop|active|||"]);
+    expect(l.list.pages.done).toBeUndefined();
+    l.fold({ today: true }); l.take("done").answer(page([41, 40])); await landed();
+    expect(ids(l.list.pages.done)).toEqual([41, 40]);
+    l.follow(shop, 3); expect(l.asked()).toEqual(["shop|active|||", "shop|active|||", "shop|done|||"]);
+    expect(l.unexpected).toEqual([]);
+  });
+
+  it("sends no waiting search to a target that is not ready, and reads once, with it, when the agent is ready again", async () => {
+    const l = lists();
+    l.follow(shop, 1); l.filter("paid"); l.fold({ today: true }); l.open.length = 0;
+    l.search("crm"); l.tick(249);
+    l.suspend(); l.tick(1); l.suspend(); l.more("active"); l.follow(shop); l.tick(1000);
+    expect(l.asked()).toEqual([]);
+    expect([l.list.typed, l.list.state, l.list.folds]).toEqual(["crm", "paid", { today: true, earlier: false }]);
+    l.follow(shop, 1); l.follow(shop, 1);
+    expect(l.asked()).toEqual(["shop|needs|crm|paid|", "shop|active|crm|paid|", "shop|done|crm|paid|"]);
+    expect(l.unexpected).toEqual([]);
+  });
+
+  it("drops a reply and an error held across a target that is not ready", async () => {
+    for (const late of ["answer", "fail"] as const) {
+      const l = lists();
+      l.follow(shop, 1);
+      const old = l.take("active");
+      l.suspend();
+      old[late](late === "answer" ? page([1]) : new Error("late"));
+      await landed();
+      expect([late, ids(l.list.pages.active), l.list.error]).toEqual([late, undefined, ""]);
+      l.follow(shop, 1); l.take("active").answer(page([2])); await landed();
+      expect([late, ids(l.list.pages.active), l.list.error]).toEqual([late, [2], ""]);
+      expect([l.asked(), l.unexpected]).toEqual([[], []]);
+    }
+    // Rows and an error already on screen go too: they are from before the stop.
+    const l = lists();
+    l.follow(shop, 1); l.take("active").answer(page([1], "n1")); await landed();
+    l.more("active"); l.take("active").fail(new Error("down")); await landed();
+    l.suspend();
+    expect([l.list.pages, l.list.error]).toEqual([{}, ""]);
+  });
+
+  it("shows only rows of the agent, search and revision asked for, over generated orders of events and replies", async () => {
+    const random = (seed: number) => () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    let appended = 0, dropped = 0;
+    for (let seed = 1; seed <= 200; seed++) {
+      const next = random(seed), pick = <T,>(of: readonly T[]) => of[Math.floor(next() * of.length)], l = lists();
+      let agent = shop, revision = 1;
+      // The host's list at the time of the ask: 5 rows, 2 to a page, each named by everything it belongs to.
+      const stamp = new WeakMap<Ask, number>();
+      const reply = (ask: Ask) => { const from = Number(ask.cursor.split("@")[0] || 0), rev = stamp.get(ask)!; return { ...page([]), rows: [0, 1].map((n) => from + n).filter((n) => n < 5).map((n) => ({ id: [ask.agent, ask.q, ask.state, ask.section, rev, n].join("|") })), next: from + 2 < 5 ? from + 2 + "@" + rev : undefined }; };
+      const mark = () => { for (const ask of l.open) if (!stamp.has(ask)) stamp.set(ask, revision); };
+      const check = (at: string) => {
+        for (const [section, shown] of Object.entries(l.list.pages)) if (shown) {
+          const rows = (shown.rows as unknown as { id: string }[]).map((row) => row.id.split("|"));
+          expect(rows.map(([id, q, state, of, , n]) => [id, q, state, of, n].join("|")), at).toEqual(rows.map((_, n) => [agent.id, l.list.q, l.list.state, section, n].join("|")));
+          if (rows.length > 2) appended++;
+        }
+      };
+      l.follow(agent, revision); mark();
+      for (let step = 0; step < 40; step++) {
+        const event = pick(["reply", "reply", "reply", "error", "push", "more", "more", "type", "tick", "chip", "fold", "agent"]);
+        if ((event === "reply" || event === "error") && l.open.length) { const ask = l.open.splice(Math.floor(next() * l.open.length), 1)[0], before = l.list.pages; if (event === "reply") ask.answer(reply(ask)); else ask.fail(new Error("down")); await landed(); if (event === "reply" && l.list.pages === before) dropped++; }
+        else if (event === "push") l.follow(agent, ++revision);
+        else if (event === "more") l.more(pick(["active", "done"] as const));
+        else if (event === "type") l.search(pick(["a", "b", ""]));
+        else if (event === "tick") l.tick(pick([100, 250]));
+        else if (event === "chip") l.filter(pick(["paid", ""]));
+        else if (event === "fold") l.fold({ [pick(["today", "earlier"])]: next() < 0.5 });
+        else if (event === "agent") { agent = agent === shop ? other : shop; l.follow(agent, revision); }
+        mark(); check(`seed ${seed}, step ${step}, ${event}`);
+      }
+      l.tick(250); l.follow(agent, ++revision); mark();
+      while (l.open.length) { const ask = l.open.splice(Math.floor(next() * l.open.length), 1)[0]; ask.answer(reply(ask)); await landed(); }
+      check(`seed ${seed}, settled`);
+      for (const shown of [l.list.pages.active, l.list.pages.done]) if (shown) expect((shown.rows[0] as unknown as { id: string }).id.split("|")[4], `seed ${seed}, newest`).toBe(String(revision));
+      expect(l.list.pages.active, `seed ${seed}`).toBeDefined();
+      expect(l.unexpected).toEqual([]);
+    }
+    expect(appended).toBeGreaterThan(100);
+    expect(dropped).toBeGreaterThan(100);
+  });
+});
