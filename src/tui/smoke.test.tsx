@@ -105,8 +105,8 @@ const messaged = (text: string, steer?: true) => ({ requestId: expect.any(String
 const closing: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of closing.splice(0)) await close().catch(() => {}); });
 async function messageHost(spec = STUB_SPEC, over: Partial<AgentHandle> = {}, coalesceMs?: number) {
-  const agent = stubAgent({ transcript: async () => [{ role: "user", content: "A new bid arrived.", timestamp: 1 }], ...over }), sent: MessageBody[] = [], saved: AgentSpec[] = [], holds: (() => void)[] = [], listeners = new Set<() => void>();
-  const state = { roster: [READY], spec, held: Promise.resolve(), queued: [] as Awaited<ReturnType<AgentHandle["operator"]["queued"]>>, operator: initialOperator(), other: initialOperator(), down: undefined as Error | undefined, received: 0 };
+  const agent = stubAgent({ transcript: async () => [{ role: "user", content: "A new bid arrived.", timestamp: 1 }], ...over }), sent: MessageBody[] = [], saved: AgentSpec[] = [], holds: (() => void)[] = [], listeners = { operator: new Set<() => void>(), other: new Set<() => void>() };
+  const state = { roster: [READY], spec, held: Promise.resolve(), queued: [] as Awaited<ReturnType<AgentHandle["operator"]["queued"]>>, operator: initialOperator(), other: initialOperator(), down: undefined as Error | undefined, failed: 0, received: 0 };
   const write = async (at: "operator" | "other", edit: (orders: string[]) => void, index?: number, expected?: string, revision?: number) => {
     const now = state[at], stale = index !== undefined && (now.orders[index] !== expected || now.orderRevision !== revision);
     if (!stale) { const orders = [...now.orders]; edit(orders); state[at] = { ...now, orders, orderRevision: now.orderRevision + 1 }; }
@@ -119,10 +119,10 @@ async function messageHost(spec = STUB_SPEC, over: Partial<AgentHandle> = {}, co
     saveSpec: async (next: AgentSpec) => { saved.push(next); await state.held; },
     agent: {
       ...agent,
-      changes: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      changes: (listener: () => void) => { listeners[at].add(listener); return () => { listeners[at].delete(listener); }; },
       operator: {
         ...agent.operator,
-        state: async () => { if (state.down) throw state.down; return state[at]; },
+        state: async () => { if (state.down) { state.failed++; throw state.down; } return state[at]; },
         addOrder: async (text: string) => { await write(at, (orders) => { orders.push(text); }); },
         replaceOrder: async (index: number, expected: string, text: string, { revision }: { revision: number }) => write(at, (orders) => { orders[index] = text; }, index, expected, revision),
         removeOrder: async (index: number, expected: string, { revision }: { revision: number }) => write(at, (orders) => { orders.splice(index, 1); }, index, expected, revision),
@@ -142,7 +142,8 @@ async function messageHost(spec = STUB_SPEC, over: Partial<AgentHandle> = {}, co
   closing.push(close);
   return {
     ...host, close, state, sent, saved, reads,
-    changed() { for (const listener of listeners) listener(); },
+    changed() { for (const listener of [...listeners.operator, ...listeners.other]) listener(); },
+    streaming: (at: "operator" | "other" = "operator") => listeners[at].size > 0,
     hold(refusal?: Error) {
       let release = () => {};
       state.held = new Promise<void>((resolve, reject) => { release = () => refusal ? reject(refusal) : resolve(); });
@@ -1259,6 +1260,7 @@ test("at 80x24 a live update that wraps the first order keeps the new-order draf
     await until(() => setup.renderer.currentFocusedEditor !== null);
     await keys.typeText("Visible words");
     await until((frame) => frame.includes("Visible words"));
+    await until(() => host.streaming());
     host.push(["Long words ".repeat(12), ...tenOrders.slice(1, 9), "Marker ten."]);
     await until((frame) => frame.includes("Marker ten.") && frame.includes("Visible words"));
   } finally { release(); setup.renderer.destroy(); }
@@ -1301,6 +1303,7 @@ test("at 80x24 a live update that edits the first order without wrapping leaves 
     await until((frame) => !frame.includes(" Standing orders · a add"));
     for (let tries = 0; tries < 20; tries++) await setup.mockMouse.scroll(10, 12, "up");
     await until((frame) => frame.includes("1. Order 1."));
+    await until(() => host.streaming());
     host.push(["Edited 1.", ...tenOrders.slice(1)]);
     await until((frame) => frame.includes("1. Edited 1."));
     await Bun.sleep(400);
@@ -1328,6 +1331,7 @@ test("at 80x24 a freeze banner that appears under an open new-order editor keeps
     await until(() => setup.renderer.currentFocusedEditor !== null);
     await keys.typeText("Visible words");
     await until((frame) => frame.includes("Visible words"));
+    await until(() => host.streaming());
     host.push(tenOrders, 5, { paused: true, frozen: true });
     await until((frame) => frame.includes("SPENDING FROZEN"));
     await Bun.sleep(300);
@@ -1373,7 +1377,7 @@ test("at 80x24 with ten orders, a refused add keeps its own submitted text on sc
     await until(roster.held);
     host.state.roster = [STARTING];
     keys.pressEnter();
-    await until((frame) => frame.includes("agent is not ready"));
+    await until((frame) => frame.includes("agent is not ready") && !frame.includes("Not sent:"));
     host.state.roster = [READY];
     await Bun.sleep(300);
     await setup.renderOnce();
@@ -1397,6 +1401,7 @@ test("at 80x24 an unchanged live view leaves a mouse scroll up to the first orde
     await until((frame) => !frame.includes(" Standing orders · a add"));
     for (let tries = 0; tries < 20; tries++) await setup.mockMouse.scroll(10, 12, "up");
     await until((frame) => frame.includes("1. Order 1."));
+    await until(() => host.streaming());
     await until(host.repush());
     await Bun.sleep(400);
     await setup.renderOnce();
@@ -1771,7 +1776,7 @@ async function ordersHost(rows: string[], revision = 5, operator: Partial<Consol
   closing.push(async () => requests.restore());
   const show = (orders = state.operator.orders, orderRevision = state.operator.orderRevision, next: Partial<ConsoleView["operator"]> = {}) => { state.operator = { ...state.operator, ...next, orders, orderRevision }; };
   show(rows, revision, operator);
-  const listings = () => requests.sent.filter((sent) => sent.url.endsWith("/api/agents")).length;
+  const listings = () => requests.sent.filter((sent) => sent.url.endsWith("/api/agents") && sent.status === 200).length;
   return {
     ...host, requests, show, listings,
     get writes() { return requests.sent.filter((sent) => sent.url.includes("/orders")).map(({ method, url, body }) => ({ method, path: new URL(url).pathname, body })); },
@@ -1790,6 +1795,10 @@ async function ordersHost(rows: string[], revision = 5, operator: Partial<Consol
       return { release, held: () => held };
     },
     async done(...expected: [method: string, at: number | undefined, body: object, status: number][]) {
+      if (!state.failed) {
+        const views = requests.sent.filter((sent) => sent.method === "GET" && /\/api\/agents\/[^/?]+(\?c=\d+)?$/.test(sent.url)).map((sent) => sent.url);
+        expect(views).toEqual([...new Set(views)]);
+      }
       const path = (at?: number) => `/api/agents/shop/orders${at === undefined ? "" : `/${at}`}`;
       expect(this.writes).toEqual(expected.map(([method, at, body]) => ({ method, path: path(at), body })));
       await host.expectRequests(...expected.map(([method, at, , status]) => ({ method, url: path(at), status })));
@@ -1802,6 +1811,7 @@ async function openOrders(host: Awaited<ReturnType<typeof ordersHost>>, rowText?
   const drawn = await draw(130, 40, host.url, stubToken);
   try {
     await drawn.until((frame) => frame.includes("Timeline"));
+    await drawn.until(() => host.streaming());
     drawn.keys.pressKey("2");
     if (rowText) await drawn.until((frame) => frame.includes(rowText));
   } catch (error) { drawn.setup.renderer.destroy(); throw error; }
@@ -1840,7 +1850,7 @@ test("a rejected add keeps the typed text in the open line", async () => {
     await until(roster.held);
     host.state.roster = [STARTING];
     keys.pressEnter();
-    const frame = await until((shown) => shown.includes("agent is not ready"));
+    const frame = await until((shown) => shown.includes("agent is not ready") && !shown.includes("Not sent:"));
     expect(frame).toContain("Skip phone jobs");
     expect(focused(setup)).toBe(true);
     host.state.roster = [READY];
@@ -2045,6 +2055,7 @@ test("a late refusal from the agent left behind does not block recovery on the a
   const { setup, until, keys } = await draw(130, 40, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline"));
+    await until(() => host.streaming());
     keys.pressKey("2");
     await until((frame) => frame.includes("1. A"));
     keys.pressEnter();
@@ -2058,6 +2069,7 @@ test("a late refusal from the agent left behind does not block recovery on the a
     await until(() => !focused(setup));
     keys.pressKey(">");
     await until((frame) => frame.includes("m to write to other"));
+    await until(() => host.streaming("other"));
     keys.pressKey("2");
     await until((frame) => frame.includes("2. B2"));
     keys.pressKey("j");
@@ -2227,6 +2239,7 @@ test("at 80x24 with ten orders, a kept add draft is on screen after a dropped st
   const { setup, until, keys } = await draw(80, 24, host.url, stubToken);
   try {
     await until((frame) => frame.includes("SPENDING FROZEN"));
+    await until(() => host.streaming());
     keys.pressKey("2");
     await until((frame) => frame.includes("Standing orders"));
     keys.pressKey("a");
@@ -2323,6 +2336,7 @@ test("the kept edit box shows on an 80x24 screen with 18 orders", async () => {
   const { setup, until, keys } = await draw(80, 24, host.url, stubToken);
   try {
     await until((frame) => frame.includes("Timeline"));
+    await until(() => host.streaming());
     keys.pressKey("2");
     await until((frame) => frame.includes("1. o1"));
     keys.pressEnter();
@@ -2348,6 +2362,7 @@ for (const [label, typed, overflow, leak] of [
     const { setup, until, keys } = await draw(80, 24, host.url, stubToken);
     try {
       await until((frame) => frame.includes("Timeline"));
+      await until(() => host.streaming());
       keys.pressKey("2");
       await until((frame) => frame.includes("1. A"));
       keys.pressEnter();
@@ -2536,13 +2551,15 @@ async function closeLine(d: Awaited<ReturnType<typeof draw>>) {
 // Records every request the TUI sends while still calling the real fetch.
 function spyFetch() {
   const fetchReal = globalThis.fetch;
-  type Sent = { method: string; url: string; body?: any };
+  type Sent = { method: string; url: string; body?: any; status?: number };
   const sent: Sent[] = [], net = { late: async (_sent: Sent, reply: Response) => reply };
   const spy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const one: Sent = { method: init?.method ?? "GET", url: String(input), body: init?.body };
     sent.push(one);
     if (typeof one.body === "string") try { one.body = JSON.parse(one.body); } catch { one.body = { malformed: one.body }; }
-    return net.late(one, await fetchReal(input, init));
+    const reply = await net.late(one, await fetchReal(input, init));
+    one.status = reply.status;
+    return reply;
   }, { preconnect: fetchReal.preconnect }));
   return { sent, net, restore: () => spy.mockRestore() };
 }
