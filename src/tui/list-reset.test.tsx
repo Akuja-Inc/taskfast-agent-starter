@@ -745,3 +745,37 @@ test("gh#362 TUI: a conversation that a poll finds unlisted stays on screen unti
     expect(d.unexpected).toEqual([]);
   } finally { d.stop(); }
 }, 30000);
+
+// An earlier reply that lands after a later one is dropped, even with newer orders. The next poll, 3 s on, draws them.
+test("gh#362 TUI: the next poll draws the newer orders that a dropped earlier reply carried", async () => {
+  const at = (orderRevision: number, order: string) => Response.json({ ...titled("FIRST CHAT"), operator: { ...views.shop.operator, orderRevision, orders: [order] } });
+  let holding = false, current = () => at(5, "ORDER FIVE");
+  const held = heldReads();
+  const d = await drawHeld({
+    "/api/agents": () => roster("shop", "other"),
+    "/api/agents/shop?c=1": () => holding ? held.route() : current(),
+    "/api/agents/shop/stream?c=1": down503,
+    ...lists,
+  });
+  try {
+    await d.until((frame) => frame.includes("FIRST CHAT") && firstChat(d) === 2);
+    await d.settled();
+    d.keys.pressKey("2");
+    await d.until((frame) => frame.includes("1. ORDER FIVE"));
+    holding = true;
+    d.time.tick(3000);
+    d.time.tick(3000);
+    await d.until(() => held.replies.length === 2);
+    held.replies[1](at(6, "ORDER SIX"));
+    await d.until((frame) => frame.includes("1. ORDER SIX"));
+    held.replies[0](at(7, "ORDER SEVEN"));
+    await d.until(() => d.time.viewsOut() === 0);
+    await new Promise((done) => setImmediate(done));
+    expect(await d.until(() => true)).toContain("1. ORDER SIX");
+    holding = false;
+    current = () => at(7, "ORDER SEVEN");
+    d.time.tick(3000);
+    await d.until((frame) => frame.includes("1. ORDER SEVEN"));
+    expect(d.unexpected).toEqual([]);
+  } finally { d.stop(); }
+}, 30000);
