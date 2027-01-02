@@ -1,3 +1,4 @@
+import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, describe, expect, it } from "vitest";
 import { startConsole } from "../src/console.js";
 import { parseAgentSpec } from "../src/core/spec.js";
@@ -77,23 +78,114 @@ describe.skipIf(!browserPath)("console conversations in Chromium", () => {
       }
     }
     expect(failed).toEqual([]);
-    const page = open!;
-    const { id: slow } = await agent.conversations.create({ requestId: "slow", text: "Slow chat" });
-    const { id: other } = await agent.conversations.create({ requestId: "other", text: "Other chat" });
-    await page.protocol("Emulation.setDeviceMetricsOverride", { width: 820, height: 900, deviceScaleFactor: 1, mobile: false });
-    await page.go(link(slow));
-    await page.until("document.querySelector('[data-focus=archive]') && document.body.textContent.includes('Older chat 0')");
+  }, 180_000);
+
+  it("console conversations (AGENTS.md, Console links identify destinations): a late archive refusal shows only on the agent and chat that were tapped", async (test) => {
+    const alpha = await openAgentKit(test, { recoverEveryMs: 60_000 });
+    const beta = await openAgentKit(test, { recoverEveryMs: 60_000 });
+    await alpha.agent.operator.setPaused(true);
+    const { id } = await alpha.agent.conversations.create({ requestId: "one", text: "Alpha chat" });
+    beta.faux.setResponses([fauxAssistantMessage("Received."), fauxAssistantMessage("Noted.")]);
+    const twin = await beta.agent.conversations.create({ requestId: "one", text: "Beta chat" });
+    await beta.agent.waitForIdle();
+    expect(twin.id, "both agents have a chat with the same ID").toBe(id);
+    const { id: other } = await alpha.agent.conversations.create({ requestId: "two", text: "Other chat" });
+    const spec = { ...parseAgentSpec(example("brisk-poster")), model: "faux:test" };
+    const server = await startConsole({ port: 0, token, env: "staging", agents: () => [{ id: "alpha", spec, agent: alpha.agent }, { id: "beta", spec, agent: beta.agent }] });
+    cleanup.push(server.close);
+    const link = `http://127.0.0.1:${server.port}/agents/alpha?c=${id}#token=${token}`;
+    const page = await browser(link, cleanup);
+    const state = async () => [await page.evaluate(`document.body.textContent.includes(${JSON.stringify(UNSENT)})`), await page.evaluate(`!!document.querySelector(".convhead .refused")`)];
+    const row = async (chat: number, title: string) => {
+      await page.until(`document.querySelector('[data-focus^="conv:"][data-focus$=":${chat}"]')?.textContent.includes("${title}")`);
+      await page.evaluate(`document.querySelector('[data-focus^="conv:"][data-focus$=":${chat}"]').click()`);
+      await page.until(`document.querySelector(".convhead h1")?.textContent === "${title}"`);
+      await page.evaluate(settled);
+    };
+    const agentTo = async (name: string, chat: number, title: string) => {
+      await page.evaluate(`navTest.agent("${name}")`);
+      await row(chat, title);
+    };
+    const toArchive = () => page.evaluate(`document.querySelector("[data-focus=archive]").scrollIntoView({ block: "center", behavior: "instant" })`);
+    const show = async (width: number, height: number) => {
+      await page.protocol("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width <= 640 });
+      await page.go(link);
+      await page.until("document.querySelector('[data-focus=archive]')");
+      await page.evaluate(settled);
+      await toArchive();
+    };
+    const archive = () => page.evaluate(`document.querySelector("[data-focus=archive]").click()`);
+    const tapAndHold = async () => {
+      await page.evaluate(`(() => { const real = window.fetch; window.fetch = (path, options) => { const reply = real(path, options); if (options?.method !== "POST") return reply; window.fetch = real; return new Promise((done) => { window.release = done; }).then(() => reply).then((response) => { window.delivered = response.status; return response; }); }; })()`);
+      await archive();
+      await page.until("window.release");
+    };
+    const deliver = async () => {
+      await page.evaluate("window.release()");
+      await page.until("window.delivered === 409 && changing.size === 0");
+    };
+
+    for (const [width, height] of [[390, 844], [1440, 900]] as const) {
+      await show(width, height);
+      await tapAndHold();
+      await agentTo("beta", id, "Beta chat");
+      if (width <= 640) await toArchive();
+      await deliver();
+      await page.evaluate(settled);
+      if (width <= 640) await toArchive();
+      else await page.evaluate("scrollTo(0, 0)");
+      await page.screenshot(`late-refusal-${width}`);
+      expect.soft(await state(), `${width}: the other agent's chat with the same ID`).toEqual([false, false]);
+    }
+
+    await show(820, 900);
+    await tapAndHold();
+    await row(other, "Other chat");
+    await deliver();
+    expect.soft(await state(), "another chat of the same agent").toEqual([false, false]);
+
+    await show(820, 900);
+    await tapAndHold();
+    await page.evaluate(`navTest.click("Settings")`);
+    await page.until(`!document.querySelector("[data-focus=archive]")`);
+    await deliver();
+    expect.soft(await state(), "the Settings page").toEqual([false, false]);
+
+    await show(390, 844);
+    await tapAndHold();
+    await agentTo("beta", id, "Beta chat");
+    await agentTo("alpha", id, "Alpha chat");
+    await toArchive();
+    await deliver();
     await page.evaluate(settled);
-    await page.evaluate(`(() => { const real = window.fetch; window.fetch = (path, options) => options?.method === "POST" ? new Promise((done) => { window.release = done; }).then(() => real(path, options)) : real(path, options); })()`);
-    await page.evaluate(`document.querySelector("[data-focus=archive]").click()`);
-    await page.until("window.release");
-    await page.evaluate(`document.querySelector('[data-focus^="conv:"][data-focus$=":${other}"]').click()`);
-    await page.until(`document.querySelector(".convhead h1")?.textContent === "Other chat"`);
+    expect.soft(await page.evaluate(shown), "back on the tapped chat before the reply").toEqual(["error refused"]);
+
+    await show(390, 844);
+    await tapAndHold();
+    await agentTo("beta", id, "Beta chat");
+    await deliver();
+    await agentTo("alpha", id, "Alpha chat");
+    expect.soft(await state(), "back on the tapped chat after the reply").toEqual([false, false]);
+    await toArchive();
+    await archive();
+    await page.until("changing.size === 0");
     await page.evaluate(settled);
-    await page.evaluate("scrollTo(0, document.documentElement.scrollHeight)");
-    await page.evaluate("window.release()");
-    await page.until(`document.body.textContent.includes(${JSON.stringify(UNSENT)})`);
-    await page.evaluate(settled);
-    expect(await page.evaluate(`!!document.querySelector(".convhead .refused")`), "the reason is not put beside another chat").toBe(false);
+    expect.soft(await page.evaluate(shown), "a second tap on the tapped chat").toEqual(["error refused"]);
+
+    const sendWithTheRosterOffline = async () => {
+      await page.evaluate(`(() => { const real = window.realFetch ??= window.fetch; window.fetch = (path, options) => String(path) === "/api/agents" ? Promise.reject(new Error("roster offline")) : real(path, options); })()`);
+      await page.evaluate(`document.querySelector("form.composer textarea").focus()`);
+      await page.protocol("Input.insertText", { text: "Hello" });
+      await page.evaluate(`navTest.click("Send")`);
+      await page.until(`document.body.textContent.includes("roster offline")`);
+      await page.evaluate(settled);
+    };
+    await sendWithTheRosterOffline();
+    expect.soft(await page.evaluate(`document.querySelector(".convhead .refused")?.textContent`), "a later error on the tapped chat does not change the reason").toBe(UNSENT);
+    await agentTo("beta", id, "Beta chat");
+    await sendWithTheRosterOffline();
+    expect.soft(await state(), "a later redraw on the other agent").toEqual([false, false]);
+
+    for (const agent of [alpha.agent, beta.agent]) expect((await agent.conversations.find(id))?.state).not.toBe("done");
   }, 180_000);
 });
