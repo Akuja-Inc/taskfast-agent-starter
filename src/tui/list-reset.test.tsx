@@ -20,7 +20,7 @@ const SHOP = "/api/agents/shop/conversations?section=", OTHER = "/api/agents/oth
 
 // The host answers exactly the URLs in `routes`, each a GET with no body and only the console token. Any other request
 // is recorded, and the case asserts there is none. A 503 stream makes the TUI poll.
-async function draw(routes: Routes) {
+async function draw(routes: Routes, start = 1) {
   const asked: string[] = [], unexpected: string[] = [];
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch(req) {
     const url = new URL(req.url), path = url.pathname + url.search;
@@ -29,7 +29,7 @@ async function draw(routes: Routes) {
     unexpected.push(`${req.method} ${path}`);
     return Response.json({ error: "unexpected request" }, { status: 500 });
   } });
-  const setup = await testRender(() => <App origin={server.url.origin} token="test" start={1} open={() => {}} quit={() => {}} />, { width: 130, height: 40 });
+  const setup = await testRender(() => <App origin={server.url.origin} token="test" start={start} open={() => {}} quit={() => {}} />, { width: 130, height: 40 });
   async function until(seen: (frame: string) => boolean): Promise<string> {
     for (let tries = 0; tries < 200; tries++) {
       await setup.renderOnce();
@@ -52,34 +52,36 @@ async function draw(routes: Routes) {
   return { until, search, asked, unexpected, keys: setup.mockInput, stop: () => { setup.renderer.destroy(); server.stop(true); } };
 }
 
-// For a race, the test orders the events itself. The client's two timers, the search delay (250 ms) and the roster poll
-// (1000 ms), run on a clock that only `tick` and `poll` move. Every other timer stays real, the renderer's too. A key
+// For a race, the test orders the events itself. The client's timers, the search delay (250 ms), the roster poll (1000 ms),
+// the view poll (3000 ms) and the stream retry (5000 ms), run on a clock that only `tick` and `poll` move. Every other timer stays real, the renderer's too. A key
 // reaches its handler inside pressKey, and a list request leaves inside the call that causes it, so `sent` is complete
 // when that call returns. Bun's fake timers do not work here: they stop the renderer and `until`.
 function control() {
   const real = { setTimeout, clearTimeout, setInterval, clearInterval, fetch };
   const timers = new Map<unknown, { due: number; every?: number; run: () => void }>();
   const sent: string[] = [];
-  let now = 0, read = 0;
+  let now = 0, read = 0, views = 0;
   const hold = (run: () => void, ms: number, every?: number) => { const id = {}; timers.set(id, { due: now + ms, every, run }); return id; };
   const clear = (other: (id: never) => void) => (id: never) => { if (!timers.delete(id)) other(id); };
   Object.assign(globalThis, {
-    setTimeout: (run: () => void, ms?: number) => (ms === 250 ? hold(run, ms) : real.setTimeout(run, ms)),
-    setInterval: (run: () => void, ms?: number) => (ms === 1000 ? hold(run, ms, ms) : real.setInterval(run, ms)),
+    setTimeout: (run: () => void, ms?: number) => (ms === 250 || ms === 5000 ? hold(run, ms) : real.setTimeout(run, ms)),
+    setInterval: (run: () => void, ms?: number) => (ms === 1000 || ms === 3000 ? hold(run, ms, ms) : real.setInterval(run, ms)),
     clearTimeout: clear(real.clearTimeout),
     clearInterval: clear(real.clearInterval),
     fetch: async (input: string, init?: RequestInit) => {
       const url = new URL(input), list = url.pathname.endsWith("/conversations");
       if (list) sent.push(url.pathname + url.search);
-      const response = await real.fetch(input, init);
-      if (!list) return response;
+      const detail = /^\/api\/agents\/[^/]+$/.test(url.pathname);
+      if (detail) views++;
+      const response = await real.fetch(input, init).catch((error: unknown) => { if (detail) views--; throw error; });
       const json = response.json.bind(response);
-      response.json = () => json().finally(() => { read++; });
+      response.json = () => json().finally(() => { if (list) read++; else if (detail) views--; });
       return response;
     },
   });
   return {
     sent,
+    viewsOut: () => views,
     allRead: () => read === sent.length,
     // Moves the clock on and runs what falls due, in time order.
     tick(ms: number) {
@@ -95,14 +97,14 @@ function control() {
       now = to;
     },
     // Asks for the roster now, without moving the clock, so a waiting search does not come due.
-    poll() { for (const timer of [...timers.values()]) if (timer.every) timer.run(); },
+    poll() { for (const timer of [...timers.values()]) if (timer.every === 1000) timer.run(); },
     restore() { Object.assign(globalThis, real); },
   };
 }
-async function drawHeld(routes: Routes) {
+async function drawHeld(routes: Routes, start?: number) {
   const time = control();
   try {
-    const d = await draw(routes);
+    const d = await draw(routes, start);
     // Waits until the client has read every list reply, then lets what it does with the last one finish.
     const settled = async () => { await d.until(() => time.allRead()); await new Promise((done) => setImmediate(done)); };
     return { ...d, time, settled, stop: () => { d.stop(); time.restore(); } };
@@ -456,3 +458,102 @@ for (const gone of ["stopped", "missing"] as const) {
     }, 30000);
   }
 }
+
+// gh#362: the followed conversation. The view poll's reply is held while something ends the interest in it.
+const titled = (title: string, id: "shop" | "other" = "shop") => ({ ...views[id], selected: { ...views[id].selected, title } });
+const notListed = () => new Response(JSON.stringify({ error: "gone" }), { status: 404, headers: { "x-console-refusal": "no_conversation" } });
+const LATE = { view: () => Response.json(titled("STALE CHAT")), error: () => Response.json({ error: "late boom" }, { status: 500 }), "no conversation": notListed };
+type Late = keyof typeof LATE;
+const LATES = Object.keys(LATE) as Late[];
+const lists = { [SHOP + "active"]: () => page(14), [OTHER + "active"]: () => page(7) };
+const sse = (title: string) => new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(`event: view\ndata: ${JSON.stringify(titled(title))}\n\n`)); } }));
+// Shows shop's first chat with its stream down, then holds the next poll's reply.
+async function held(rows: () => Response, stream = down503) {
+  let holding = false;
+  const replies: ((response: Response) => void)[] = [];
+  const d = await drawHeld({
+    "/api/agents": rows,
+    "/api/agents/shop?c=1": () => holding ? new Promise<Response>((resolve) => replies.push(resolve)) : Response.json(titled("FIRST CHAT")),
+    "/api/agents/shop/stream?c=1": stream,
+    "/api/agents/shop?c=2": () => Response.json(titled("SECOND CHAT")),
+    "/api/agents/shop/stream?c=2": down503,
+    "/api/agents/other": () => Response.json(titled("OTHER AGENT", "other")),
+    "/api/agents/other/stream": down503,
+    ...lists,
+    [SHOP + "active"]: () => Response.json({ rows: [listRow(2, "PICK ME")], counts: { needs: 0, active: 1, doneToday: 0, doneEarlier: 14 }, byState: {} }),
+  });
+  await d.until((frame) => frame.includes("FIRST CHAT") && frame.includes("PICK ME") && d.asked.includes("/api/agents/shop/stream?c=1") && d.asked.filter((path) => path === "/api/agents/shop?c=1").length === 2);
+  await d.settled();
+  holding = true;
+  d.time.tick(3000);
+  await d.until(() => replies.length === 1);
+  holding = false;
+  // The late reply has landed once the client read it, or had given the request up, and drew one more pass.
+  const land = async (late: Late) => { replies[0](LATE[late]()); await d.until(() => d.time.viewsOut() === 0); await new Promise((done) => setImmediate(done)); return d.until(() => true); };
+  return { ...d, land };
+}
+const ready = (id: string, generation = 1) => ({ id, generation, state: "ready" });
+const stopped = { id: "shop", generation: 1, state: "stopped", reason: "halted" };
+const ENDS: Record<string, { then: string; rows?: unknown[]; act?: (d: Awaited<ReturnType<typeof held>>) => Promise<unknown> }> = {
+  "another conversation": { then: "SECOND CHAT", act: async (d) => { d.keys.pressKey("l"); await d.until(() => true); d.keys.pressKey("j"); d.keys.pressEnter(); } },
+  "another agent": { then: "OTHER AGENT", act: async (d) => d.keys.pressKey(">") },
+  "a new generation": { then: "FIRST CHAT", rows: [ready("shop", 2), ready("other")] },
+  "a stopped agent": { then: "halted", rows: [stopped, ready("other")] },
+  "a roster row that is gone": { then: "OTHER AGENT", rows: [ready("other")] },
+};
+for (const [end, { then, rows: next, act }] of Object.entries(ENDS)) for (const late of LATES) {
+  test(`gh#362 TUI: after ${end}, a late ${late} of the conversation left changes nothing`, async () => {
+    let rows: unknown[] = [ready("shop"), ready("other")];
+    const d = await held(() => Response.json({ env: "local", agents: rows }));
+    try {
+      if (next) rows = next;
+      await act?.(d);
+      // A roster poll that is still out makes the client skip the next one, so this asks until the new roster is on screen.
+      await d.until((frame) => { if (next) d.time.poll(); return frame.includes(then); });
+      if (end === "a new generation") await d.until(() => { d.time.poll(); return d.asked.filter((path) => path === "/api/agents/shop/stream?c=1").length === 2; });
+      const frame = await d.land(late);
+      expect(frame).toContain(then);
+      for (const wrong of ["STALE CHAT", "late boom", "Can't reach", "is not on this agent's list"]) expect(frame).not.toContain(wrong);
+      expect(d.unexpected).toEqual([]);
+    } finally { d.stop(); }
+  }, 30000);
+}
+
+for (const late of LATES) {
+  test(`gh#362 TUI: once the stream is back, a late ${late} of an earlier poll changes nothing`, async () => {
+    let live = false;
+    const d = await held(() => roster("shop", "other"), () => live ? sse("LIVE CHAT") : down503());
+    try {
+      live = true;
+      d.time.tick(2000);
+      await d.until((frame) => frame.includes("LIVE CHAT"));
+      const frame = await d.land(late);
+      expect(frame).toContain("LIVE CHAT");
+      for (const wrong of ["STALE CHAT", "late boom", "Can't reach", "is not on this agent's list"]) expect(frame).not.toContain(wrong);
+      expect(d.unexpected).toEqual([]);
+    } finally { d.stop(); }
+  }, 30000);
+}
+
+test("gh#362 TUI: a conversation one agent does not list is not reported for the agent shown after its roster row goes", async () => {
+  let gone = false;
+  const d = await drawHeld({
+    "/api/agents": () => gone ? roster("other") : roster("shop", "other"),
+    "/api/agents/shop?c=99": notListed,
+    "/api/agents/shop": () => Response.json(titled("FIRST CHAT")),
+    "/api/agents/shop/stream": down503,
+    "/api/agents/other": () => Response.json(titled("OTHER AGENT", "other")),
+    "/api/agents/other/stream": down503,
+    ...lists,
+  }, 99);
+  try {
+    await d.until((frame) => frame.includes("Conversation 99 is not on this agent's list"));
+    gone = true;
+    d.time.poll();
+    await d.until((frame) => frame.includes("DONE EARLIER · 7"));
+    const frame = await d.until(() => true);
+    expect(frame).toContain("OTHER AGENT");
+    expect(frame).not.toContain("is not on this agent's list");
+    expect(d.unexpected).toEqual([]);
+  } finally { d.stop(); }
+}, 30000);

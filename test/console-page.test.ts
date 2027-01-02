@@ -158,7 +158,7 @@ const bootPage = (reply: (path?: unknown, init?: unknown) => Promise<unknown> = 
     location, history,
     (name: string, listener: (event: unknown) => void) => { events.set(name, listener); }, class { observe() {} disconnect() {} },
     (path: string, init: RequestInit) => { if (init?.method && init.method !== "GET") forwarded.push(forward(forwarded.at(-1), path, init)); return reply(path, init); }, () => ({ matches: false }), (tick: () => void) => polls.push(tick), () => discard, 800, 0, (_x: number, y: number) => { fakeDocument.scrollMoves.push(y); },
-  ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; streamUp: (up: boolean) => void; refresh: () => Promise<void>; selectAgent: (id: string) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean; error: string }; viaLabel: (via: string | undefined) => string; projection: ReturnType<typeof consoleProjection> }, { events, values, tick: () => polls[0]() });
+  ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; streamUp: (up: boolean) => void; refresh: () => Promise<void>; selectAgent: (id: string) => void; openConversation: (id: number) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean; error: string }; viaLabel: (via: string | undefined) => string; projection: ReturnType<typeof consoleProjection> }, { events, values, tick: () => polls[0]() });
 };
 
 async function withdrawDuringSend(reply: () => Promise<Response>) {
@@ -4051,6 +4051,70 @@ describe("console page with many conversations", () => {
     expect(lists).toEqual(["shop/conversations?section=done", "shop/conversations?section=active"]);
     expect(page.app.textContent).not.toContain("Could not load the list.");
     expect(unexpected).toEqual([]);
+  });
+
+  // A page that follows conversation 21 of shop, whose next view reads and streams the test holds. The stream is down at first.
+  async function followed(steps: (at: { page: ReturnType<typeof boot>; generations: Record<string, number>; row: { state: string }; refused: { list: boolean }; streams: (() => Response)[]; land: () => Promise<void>; holdRead: () => Promise<(reply: Response) => void>; tick: (ms: number) => Promise<unknown>; reads: string[] }) => Promise<void>) {
+    const generations = { shop: 1, other: 1 }, row = { state: "ready" }, refused = { list: false }, streams: (() => Response)[] = [], reads: string[] = [], unexpected: string[] = [];
+    let holding = false;
+    const held: ((reply: Response) => void)[] = [];
+    const fetch = async (path: unknown, options?: unknown) => {
+      const url = String(path), method = (options as { method?: string } | undefined)?.method ?? "GET", agent = /^\/api\/agents\/(shop|other)(\?c=(?:21|22)|\/stream(?:\?c=(?:21|22))?|\/conversations\?.*)?$/.exec(url);
+      if (method === "GET" && url === "/api/agents") return json({ env: "local", agents: Object.entries(generations).filter(([id]) => id !== "shop" || row.state !== "missing").map(([id, generation]) => ({ id, role: "worker", generation, ...(id === "shop" && row.state === "stopped" ? { state: "stopped", reason: "halted" } : { state: "ready" }) })) });
+      if (method === "GET" && agent?.[2]?.startsWith("/stream")) return streams.shift()?.() ?? new Response(null, { status: 503 });
+      if (method === "GET" && agent?.[2]?.startsWith("/conversations?")) return refused.list ? json({ error: "unauthorized" }, 401) : json(page50);
+      if (method === "GET" && agent) {
+        reads.push(url);
+        if (holding) return new Promise<Response>((resolve) => held.push(resolve));
+        return json({ ...titled(agent[2] === "?c=22" ? "SECOND CHAT" : agent[1] === "other" ? "OTHER AGENT" : "FIRST CHAT"), id: agent[1] });
+      }
+      unexpected.push(method + " " + url);
+      return json({ error: "unexpected request" }, 500);
+    };
+    // Every reply that can land has landed after a few turns of the event loop. No timer runs.
+    const land = async () => { for (let n = 0; n < 20; n++) await new Promise((done) => setImmediate(done)); };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const page = bootPage(fetch, "/agents/shop?c=21", { token: "a".repeat(64) });
+      await land();
+      expect(heading(page.app)).toBe("FIRST CHAT");
+      await steps({ page, generations, row, refused, streams, reads, land, tick: (ms) => vi.advanceTimersByTimeAsync(ms), holdRead: async () => { holding = true; await page.refresh(); await land(); holding = false; expect(held).toHaveLength(1); return held[0]; } });
+    } finally { vi.useRealTimers(); }
+    expect(unexpected).toEqual([]);
+  }
+  const titled = (title: string, over: Record<string, unknown> = {}) => listView({ ...crm, title }, { conversations: overview({ default: 21 }), ...over });
+  const LATE = { view: () => json(titled("STALE CHAT")), error: () => json({ error: "late boom" }, 500), "no conversation": () => new Response(JSON.stringify({ error: "gone" }), { status: 404, headers: { "x-console-refusal": "no_conversation" } }) };
+  const pushed = (title: string) => () => new Response(body(["event: view\ndata: " + JSON.stringify(titled(title)) + "\n\n"], true));
+
+  const ENDS: Record<string, { then: string; act: (at: Parameters<Parameters<typeof followed>[0]>[0]) => unknown }> = {
+    "another conversation": { then: "SECOND CHAT", act: ({ page }) => page.openConversation(22) },
+    "another agent": { then: "OTHER AGENT", act: ({ page }) => page.selectAgent("other") },
+    "a new generation": { then: "FIRST CHAT", act: ({ page, generations }) => { generations.shop = 2; return page.refresh(); } },
+    "a stopped agent": { then: "Agent stopped", act: ({ page, row }) => { row.state = "stopped"; return page.refresh(); } },
+    "a roster row that is gone": { then: "Agent unavailable", act: ({ page, row }) => { row.state = "missing"; return page.refresh(); } },
+    "a refused token": { then: "Console token", act: ({ page, refused }) => { refused.list = true; page.app.querySelectorAll("details.fold")[0].listeners.toggle[0]({ target: { open: true } }); } },
+  };
+  it.each(Object.keys(ENDS).flatMap((end) => (Object.keys(LATE) as (keyof typeof LATE)[]).map((late) => [end, late] as const)))("gh#362: after %s, a late %s of the conversation left changes nothing", async (end, late) => {
+    await followed(async (at) => {
+      const reply = await at.holdRead();
+      await ENDS[end].act(at); await at.land();
+      expect(at.page.app.textContent).toContain(ENDS[end].then);
+      reply(LATE[late]()); await at.land(); await at.page.tick(); await at.land();
+      expect(at.page.app.textContent).toContain(ENDS[end].then);
+      for (const wrong of ["STALE CHAT", "late boom", "not in this agent's list"]) expect(at.page.app.textContent).not.toContain(wrong);
+    });
+  });
+
+  it.each(Object.keys(LATE) as (keyof typeof LATE)[])("gh#362: once the stream is back, a late %s of an earlier poll changes nothing", async (late) => {
+    await followed(async (at) => {
+      const reply = await at.holdRead();
+      at.streams.push(pushed("LIVE CHAT"));
+      await at.tick(5000); await at.land();
+      expect(heading(at.page.app)).toBe("LIVE CHAT");
+      reply(LATE[late]()); await at.land(); await at.page.tick(); await at.land();
+      expect(heading(at.page.app)).toBe("LIVE CHAT");
+      expect(at.page.app.textContent).not.toContain("late boom");
+    });
   });
 
   // A host that answers only the list URLs it is given, whole. Any other URL is recorded as unexpected.
