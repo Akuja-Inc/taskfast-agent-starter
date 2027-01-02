@@ -9,7 +9,7 @@ import type { ListPage } from "../core/conversations.js";
 import { consoleDrafts, type DraftOutcome } from "../console-drafts.js";
 import { follow } from "../console-live.js";
 import { markdown, type Block, type List, type Run } from "../console-markdown.js";
-import { consoleProtocol, type ChatBody, type ConversationBody, type RefusalName, type StartupBody } from "../console-protocol.js";
+import { consoleProtocol, type RefusalName, type StartupBody } from "../console-protocol.js";
 import { consoleSession, type Listing } from "../console-session.js";
 import { answerPick, FIELDS, fieldValue, initialUi, press, selectedOrder, setField, specError, type Effect, type Field, type MessageMode, type OrderRow, type Ui } from "./keys.js";
 import { clean, COLUMN, environmentBanner, filterLine, heading, listing, projection, screen, startupScreen, type Pages, type Screen } from "./screen.js";
@@ -106,7 +106,7 @@ export function App(p: AppProps) {
   const setNotice = (text: string) => showNotice(clean(text));
   const [lost, setLost] = createSignal("");
   const [ui, setUi] = createSignal<Ui>(initialUi());
-  // The session keeps each agent's message attempt (retries keep identity and mode) and
+  // The session keeps each agent's message, answer and new-chat attempts (retries keep identity and mode) and
   // its steer and withdrawal tracking. The in-flight guard for other actions stays here.
   const pending = new Set<string>();
   // A started queue request clears the last notice, so an old success never shows beside it.
@@ -401,51 +401,29 @@ export function App(p: AppProps) {
     if (gone || closed || selectedId() !== id || pick !== picks) return;
     showResult(attempt.mode === "steer" ? `Steer queued for ${label}; read after the current tool round, or on resume.` : `Follow-up queued for ${label}; read on the next run, or on resume.`);
   }
-  // A new operator chat. The request ID stays with the text until the host answers, so a retry after a lost reply makes
-  // no second conversation; the text stays in the line until it is made.
-  const starting = new Set<string>();
-  const startIds = new Map<string, string>();
+  // A new operator chat. The text stays in the line until it is made.
   async function createChat(text: string) {
     const entry = agent(), id = entry?.id;
     if (!id || entry?.state !== "ready" || !view()) return setNotice("Not started: the agent is not ready. Your text is kept.");
-    const attempt = `${id}\u0000${text}`;
-    if (starting.has(attempt)) return;
-    starting.add(attempt);
-    const requestId = startIds.get(attempt) ?? crypto.randomUUID();
-    startIds.set(attempt, requestId);
-    try {
-      const made = await api("POST", `${agentPath(id)}/conversations`, { requestId, text } satisfies ChatBody) as { id?: unknown };
-      if (typeof made?.id !== "number") throw new Error("The host named no conversation.");
-      startIds.delete(attempt);
-      const saved = drafts.get(id);
-      if (saved?.newText.trim() === text) drafts.set(id, { ...saved, newText: "" });
-      if (closed || agentId() !== id) return;
-      if (ui().newText.trim() === text) setUi({ ...ui(), newText: "", editing: undefined });
-      setUi({ ...ui(), cursor: undefined, reply: 0, open: [], raw: [], queuedRequestId: undefined, panel: ui().panel === "queue" ? "timeline" : ui().panel });
-      void run({ kind: "conversation", id: made.id });
-    } catch (error) { if (!closed && agentId() === id) setNotice(`Not started: ${message(error)}. Your text is kept.`); }
-    finally { starting.delete(attempt); }
+    const made = await session.start(id, text);
+    if (made.status === "skipped") return;
+    if (made.status === "failed") { if (!closed && agentId() === id) setNotice(`Not started: ${message(made.error)}. Your text is kept.`); return; }
+    const saved = drafts.get(id);
+    if (saved?.newText.trim() === text) drafts.set(id, { ...saved, newText: "" });
+    if (closed || agentId() !== id) return;
+    if (ui().newText.trim() === text) setUi({ ...ui(), newText: "", editing: undefined });
+    setUi({ ...ui(), cursor: undefined, reply: 0, open: [], raw: [], queuedRequestId: undefined, panel: ui().panel === "queue" ? "timeline" : ui().panel });
+    void run({ kind: "conversation", id: made.value });
   }
-  // An answer to a question. The request ID stays with the text until the host answers, so a retry after a lost reply
-  // is admitted once. A refusal (a stale list revision, say) is a notice: nothing is sent again until the operator presses Enter.
-  const answering = new Set<string>();
-  const answerIds = new Map<string, string>();
+  // An answer to a question. A refusal (a stale list revision, say) is a notice: nothing is sent again until the operator presses Enter.
   async function answerQuestion(conversation: number, text: string, revision: number) {
     const entry = agent(), id = entry?.id;
     if (!id || entry?.state !== "ready") return setNotice("Not sent: the agent is not ready. Your answer is kept.");
-    const attempt = `${id}\u0000${conversation}\u0000${text}`;
-    if (answering.has(attempt)) return;
-    answering.add(attempt);
-    const requestId = answerIds.get(attempt) ?? crypto.randomUUID();
-    answerIds.set(attempt, requestId);
-    try {
-      await api("POST", `${agentPath(id)}/conversations/${conversation}`, { action: "answer", requestId, text, revision } satisfies ConversationBody);
-      answerIds.delete(attempt);
-      if (closed || agentId() !== id) return;
-      if (ui().answer?.id === conversation && ui().answer?.text.trim() === text) setUi({ ...ui(), editing: undefined, answer: undefined });
-      setNotice("Answered. The agent reads it on its next run.");
-    } catch (error) { if (!closed && agentId() === id) setNotice(error instanceof ApiError && error.status === 409 ? `Not sent: ${error.message}. Enter sends it again.` : `Not sent: ${message(error)}. Your answer is kept.`); }
-    finally { answering.delete(attempt); }
+    const sent = await session.answer(id, conversation, text, revision);
+    if (sent.status === "skipped" || closed || agentId() !== id) return;
+    if (sent.status === "failed") return setNotice(sent.error instanceof ApiError && sent.error.status === 409 ? `Not sent: ${sent.error.message}. Enter sends it again.` : `Not sent: ${message(sent.error)}. Your answer is kept.`);
+    if (ui().answer?.id === conversation && ui().answer?.text.trim() === text) setUi({ ...ui(), editing: undefined, answer: undefined });
+    setNotice("Answered. The agent reads it on its next run.");
   }
   // The list's pages, one request per section; a newer request for a section, or another agent, drops an older answer.
   const filtered = () => !!(ui().q.trim() || ui().state);
