@@ -1976,13 +1976,21 @@ test("a second live list keeps the conflict box for an edit whose row was remove
 
 test("a view older than the shown orders revision is ignored", async () => {
   const host = await ordersHost(["A"]);
-  const { setup, until } = await openOrders(host, "1. A");
+  let streamed = "";
+  host.requests.net.late = async (sent, reply) => {
+    if (!sent.url.includes("/stream")) return reply;
+    const [shown, seen] = reply.body!.tee(), decoder = new TextDecoder();
+    void seen.pipeTo(new WritableStream({ write(chunk) { streamed += decoder.decode(chunk, { stream: true }); } })).catch(() => {});
+    return new Response(shown, reply);
+  };
+  const drawn = await openOrders(host, "1. A"), { setup, until } = drawn;
   try {
     host.push(["A", "N"], 7);
     await until((frame) => frame.includes("2. N"));
     host.push(["A"], 6);
-    await Bun.sleep(400);
-    await until((frame) => frame.includes("2. N"));
+    await until(() => /"orderRevision":6\b.*\n\n/.test(streamed));
+    await settled(drawn);
+    expect(setup.captureCharFrame()).toContain("2. N");
   } finally { setup.renderer.destroy(); }
   await host.done();
 }, 30_000);
@@ -2804,8 +2812,10 @@ test("plan 7.12 TUI: a 409 on an answer shows the host's reason and is not sent 
   const spy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     if (init?.method === "POST" && body?.action === "answer") {
-      answers.push(body);
-      return new Response(JSON.stringify({ error: "conversations changed; refresh" }), { status: 409, headers: { "content-type": "application/json" } });
+      await fetchReal(`${own.link.origin}/api/agents/shop/conversations`, { method: "POST", headers: init.headers, body: JSON.stringify({ requestId: crypto.randomUUID(), text: "A newer chat" }) });
+      const reply = await fetchReal(input, init);
+      answers.push([reply.status, reply.headers.get("x-console-refusal")]);
+      return reply;
     }
     return fetchReal(input, init);
   }, { preconnect: fetchReal.preconnect }));
@@ -2820,7 +2830,7 @@ test("plan 7.12 TUI: a 409 on an answer shows the host's reason and is not sent 
     d.keys.pressEnter();
     await d.until((frame) => frame.includes("conversations changed"));
     await Bun.sleep(300);
-    expect(answers).toHaveLength(1);
+    expect(answers).toEqual([[409, "conversations_changed"]]);
   } finally { spy.mockRestore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
 }, 60_000);
 
@@ -2989,8 +2999,10 @@ test("plan 7.12 TUI: a 409 on an archive shows the host's reason and is not sent
   const spy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     if (init?.method === "POST" && body?.action === "archive") {
-      archives.push(body);
-      return new Response(JSON.stringify({ error: "conversations changed; refresh" }), { status: 409, headers: { "content-type": "application/json" } });
+      await fetchReal(`${own.link.origin}/api/agents/shop/conversations`, { method: "POST", headers: init.headers, body: JSON.stringify({ requestId: crypto.randomUUID(), text: "A newer chat" }) });
+      const reply = await fetchReal(input, init);
+      archives.push([reply.status, reply.headers.get("x-console-refusal")]);
+      return reply;
     }
     return fetchReal(input, init);
   }, { preconnect: fetchReal.preconnect }));
@@ -3003,7 +3015,7 @@ test("plan 7.12 TUI: a 409 on an archive shows the host's reason and is not sent
     d.keys.pressKey("y");
     await d.until((frame) => frame.includes("conversations changed"));
     await Bun.sleep(300);
-    expect(archives).toHaveLength(1);
+    expect(archives).toEqual([[409, "conversations_changed"]]);
   } finally { spy.mockRestore(); d.setup.renderer.destroy(); own.host.kill("SIGTERM"); }
 }, 60_000);
 

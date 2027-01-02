@@ -452,7 +452,7 @@ function revealRefusal(at) {
 }
 async function act(method, action, body) {
   const agent = ui.agent;
-  try { ui.error = ""; await api(method, "/api/agents/" + encodeURIComponent(agent) + "/" + action, body); await refresh(); return true; }
+  try { ui.error = ""; ui.refused = null; await api(method, "/api/agents/" + encodeURIComponent(agent) + "/" + action, body); await refresh(); return true; }
   // A 409 says the operator acted on stale state (the orders changed): show the reason over fresh data.
   catch (error) {
     const refused = error.refusal === "not_archivable" ? { agent, action, text: error.message } : null;
