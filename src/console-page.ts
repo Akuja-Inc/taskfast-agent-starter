@@ -328,7 +328,6 @@ const generationOf = (entry) => entry ? entry.generation : 0;
 const ready = () => stateOf(selected()) === "ready";
 // The list belongs to the agent; the view and its stream to one conversation of it.
 const listKey = () => token && ready() ? token + " " + ui.agent + " " + generationOf(selected()) : null;
-const selectionKey = () => { const key = listKey(); return key && ui.conversation !== null ? key + " c" + ui.conversation : key; };
 // The conversation the view shows; undefined before the view names one, which is the root's.
 const convId = () => view && view.selected ? view.selected.id : undefined;
 const shownId = () => ui.conversation ?? convId();
@@ -423,7 +422,7 @@ function jsonBlock(key, value) {
 }
 async function api(method, path, body, signal) {
   const res = await fetch(path, { method, signal, headers: { authorization: "Bearer " + token, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
-  if (res.status === 401) { capabilities.clear(); token = null; session.list.follow(); store.drop("token"); render(); throw new Error("The console token was refused. Paste the link bun run agents printed."); }
+  if (res.status === 401) { capabilities.clear(); token = null; session.list.follow(); session.view.show(); store.drop("token"); render(); throw new Error("The console token was refused. Paste the link bun run agents printed."); }
   if (!res.ok) {
     const refused = await protocol.read(res);
     const error = new Error(refused.message ?? res.statusText); error.status = res.status; error.refusal = refused.refusal;
@@ -517,7 +516,16 @@ ${FOLD_POLLS}
 const protocol = (${PROTOCOL})();
 const projection = (${PROJECTION})();
 const writes = (${DRAFTS})({ id: () => crypto.randomUUID() });
-const session = (${SESSION})({ request: (method, path, body) => api(method, path, body), id: () => crypto.randomUUID(), after: (ms, run) => { const timer = setTimeout(run, ms); return () => clearTimeout(timer); }, changed: (scope) => { if (scope === "queue") render(); else if (scope === "list") patchList(); else updateMessageStatus(); } });
+const session = (${SESSION})({ request: (method, path, body, signal) => api(method, path, body, signal), id: () => crypto.randomUUID(), after: (ms, run) => { const timer = setTimeout(run, ms); return () => clearTimeout(timer); }, changed: (scope) => { if (scope === "queue") render(); else if (scope === "list") patchList(); else updateMessageStatus(); }, followed: {
+  stream: (path, onView, poll) => follow(path, token, onView, poll), left: leaveView, shown: takeView,
+  // A conversation this agent cannot show: say so and offer the default. Never show another one.
+  missing() {
+    // A conversation that no view ever showed cannot own words. They stay in the composer and follow the operator.
+    if (!named.has(draftKey())) ui.draftFor = undefined;
+    ui.missing = true; render(true);
+  },
+  failed(error) { ui.error = error.message; render(); },
+} });
 const convList = session.state().list;
 const { mentionsMoney, ORDER_SAMPLES, money, usdc, replyKey } = projection;
 const capabilities = (${capabilitiesPage.toString()})({ el, api, readFolder: ${readCapabilityFolder.toString()}, rules: (${capabilityRules.toString()})(), navigate: (route) => {
@@ -618,27 +626,16 @@ function inlineMarkdown(text) {
 const plain = (node) => node.text !== undefined ? node.text
   : node.head ? [node.head, ...node.rows].flat().map((cell) => cell.map(plain).join("")).join(" ")
   : node.runs ? node.runs.map(plain).join("") + (node.list ? " " + plain(node.list) : "") : node.items.map(plain).join(" ");
-// The stream being followed: which agent with which token, whether it is delivering,
-// and how to stop it.
-let following = { key: null, up: false, stop: () => {} };
-let detailRequest = null, rosterRequest = null;
-// A list response older than the shown one (a poll that began before our write acked) is dropped.
+let rosterRequest = null;
 const lag = { orders: 0, notes: 0 }; // local bumps after our own writes; only a host list counts as newer
-function takeView(next) {
-  if (view && (next.operator.orderRevision < view.operator.orderRevision || next.notesRevision < view.notesRevision)) return false;
-  const opening = !view || !!view.switching, byDefault = ui.conversation === null;
+function takeView(next, opening, start) {
+  const byDefault = ui.conversation === null;
   view = next; lag.orders = lag.notes = 0;
   writes.viewed("orders", items("orders").length); writes.viewed("notes", items("notes").length);
   // A link without c opens the agent's default conversation: the newest that needs you, else the newest active one.
   // When the view without c already shows it, nothing changes. Otherwise only the address bar changes (replaced, so
   // Back does not loop) and the stream follows the default; nothing is written.
-  // Only the view a link opens: a later push never moves the operator to another conversation.
-  if (opening && ui.conversation === null && next.conversations && next.selected && next.conversations.default !== next.selected.id) {
-    ui.conversation = next.conversations.default;
-    writeDestination(true);
-    // After the caller has read this view: switching streams drops it.
-    queueMicrotask(() => { syncSelection(); render(); });
-  }
+  if (start !== undefined && start !== next.selected.id) { ui.conversation = start; writeDestination(true); queueMicrotask(render); }
   if (opening) {
     // A restart drops the view. Words typed before it stay with their conversation, whatever opens now.
     if (ui.draftFor !== undefined && ui.draftFor !== shownId()) swapDraft(ui.agent, shownId());
@@ -649,48 +646,23 @@ function takeView(next) {
   }
   if (view.conversations && listKey()) session.list.follow(selected(), view.conversations.revision);
   render();
-  return true;
+  return writes.carryable("orders", revisionOf("orders")) && writes.carryable("notes", revisionOf("notes"));
 }
 function syncSelection() {
-  const key = selectionKey();
   ui.reopening = !!ui.agent && !selected();
   if (ready()) session.list.follow(selected()); else session.list.suspend();
-  if (key === following.key) return;
+  session.view.show(listKey() ? selected() : undefined, ui.conversation ?? undefined);
+}
+// Another conversation of the same agent keeps the list and the agent panel, and holds the middle column (and every
+// send) until its own view arrives.
+function leaveView(kept) {
   ui.missing = false;
-  following.stop();
-  if (detailRequest) detailRequest.abort();
-  // Another conversation of the same agent: keep the list and the agent panel, and hold the middle column (and every
-  // send) until its own view arrives.
-  const sameAgent = !!(view && view.conversations && listKey() && (following.key === listKey() || String(following.key).startsWith(listKey() + " c")));
-  detailRequest = null; view = sameAgent ? { ...view, switching: true, selected: undefined, timeline: [], queuedMessages: [] } : null;
+  if (kept) kept.switching = true;
+  view = kept ?? null;
   // Explicit URL references survive startup and generation changes; opaque IDs prevent row drift.
   ui.folds.clear(); ui.checks.clear(); revealLinkedPanels = true;
   ui.windowN = 12; timelineLength = 0; toEnd = !ui.open.size && !ui.raw.size;
-  following = { key, up: false, stop: () => {} };
-  if (key) following.stop = follow("/api/agents/" + encodeURIComponent(ui.agent) + "/stream" + chosen(), token,
-    (next) => { if (selectionKey() !== key || following.key !== key) return; following.up = true; takeView(next); },
-    () => { if (selectionKey() !== key || following.key !== key) return; following.up = false; refreshDetail(); });
 }
-async function refreshDetail(again = true) {
-  const key = selectionKey();
-  if (!key || following.up || detailRequest || ui.missing) return;
-  const controller = new AbortController();
-  let dropped = false;
-  detailRequest = controller;
-  try {
-    const next = await api("GET", "/api/agents/" + encodeURIComponent(ui.agent) + chosen(), undefined, controller.signal);
-    if (!controller.signal.aborted && selectionKey() === key && following.key === key && !following.up) dropped = !takeView(next) || !writes.carryable("orders", revisionOf("orders")) || !writes.carryable("notes", revisionOf("notes"));
-  } catch (error) {
-    // A conversation this agent cannot show: say so, stop asking, and offer the default. Never show another one.
-    if (!controller.signal.aborted && selectionKey() === key && ui.conversation !== null && error.refusal === "no_conversation") {
-      // A conversation that no view ever showed cannot own words. They stay in the composer and follow the operator.
-      if (!named.has(draftKey())) ui.draftFor = undefined;
-      ui.missing = true; following.stop(); render(true);
-    }
-    else if (!controller.signal.aborted && selectionKey() === key) { ui.error = error.message; render(); }
-  } finally { if (detailRequest === controller) detailRequest = null; if (dropped && again) void refreshDetail(false); }
-}
-const chosen = () => ui.conversation === null ? "" : "?c=" + ui.conversation;
 // A draft belongs to the conversation it was typed in: ui.draftFor, which outlives a dropped view. The agent alone is the key
 // only until a view names the conversation. A list holds that conversation's drafts that are not in the composer, newest last.
 const draftKey = (agent = ui.agent, conversation = ui.draftFor) => agent + (conversation == null ? "" : " c" + conversation);
@@ -777,7 +749,7 @@ async function refresh() {
     if (!ui.invalidDestination) writeDestination(true);
     syncSelection();
     if (changed) render();
-    void refreshDetail();
+    session.view.poll();
   } catch (error) { if (token === auth) { ui.error = controller.signal.aborted ? "Cannot refresh agent status. Retrying…" : error.message; render(); } }
   finally { clearTimeout(timeout); if (rosterRequest === controller) rosterRequest = null; }
 }
