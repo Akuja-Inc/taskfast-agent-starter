@@ -419,3 +419,30 @@ it("run cap (AGENTS.md, operator work first): the opening words of a stalled ope
   await expect.poll(() => m.order.length, { timeout: 15000 }).toBe(5);
   expect(m.order).toEqual(["chat C", "operator words", "chat A", "event 1", "event 2"]);
 });
+
+it("run cap (AGENTS.md, operator work first): a stalled linked job's opening line is not operator words", async (test) => {
+  const task = "11111111-1111-4111-8111-111111111111";
+  const faux = fauxProvider({ models: [{ id: "test" }] });
+  const order: string[] = [];
+  const holds = [0, 1].map(() => { let end = () => {}; const done = new Promise<void>((r) => { end = r; opened.push(r); }); return { done, end: () => end() }; });
+  faux.setResponses(Array.from({ length: 20 }, (_, n) => async (ctx: { messages: unknown[] }) => {
+    order.push(/event_id\W+(evt-\d)/.exec(JSON.stringify(ctx.messages.at(-1)))?.[1] ?? "other");
+    if (n === 0) return fauxAssistantMessage([fauxToolCall("bid_create", { task_id: task, price: "40.00" })], { stopReason: "toolUse" });
+    await holds[n - 1]?.done;
+    return n === 2 ? fauxAssistantMessage("", { stopReason: "error", errorMessage: "model unavailable" }) : fauxAssistantMessage("ok");
+  }));
+  const { agent } = await openAgentKit(test, { faux, spec: { conversations: { running: 1 } }, replies: [[["bid", "create", "--price=40.00", "--", task], () => ({ outcome: "ok", data: {} })]], recoverEveryMs: 100 });
+  await agent.conversations.create({ requestId: "c", text: "chat C" });
+  await expect.poll(() => order.length).toBe(2);
+  await agent.deliver({ event_id: "evt-7", event: "message_received", task_id: task });
+  await expect.poll(async () => Object.values(await agent.operator.events()).some((e) => e.conversation !== undefined)).toBe(true);
+  holds[0]!.end();
+  await expect.poll(() => order.length).toBe(3);
+  await agent.operator.setPaused(true);
+  holds[1]!.end();
+  await expect.poll(async () => (await agent.conversations.list()).some((r) => r.state === "running"), { timeout: 5000 }).toBe(false);
+  await agent.deliver({ event_id: "evt-1", event: "task_assigned", task_id: taskId(1) });
+  await agent.operator.setPaused(false);
+  await expect.poll(() => order.length, { timeout: 15000 }).toBeGreaterThanOrEqual(5);
+  expect(order.slice(2, 5)).toEqual(["evt-7", "evt-1", "other"]);
+});
