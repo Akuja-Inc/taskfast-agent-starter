@@ -527,3 +527,257 @@ describe("README Console: one list rule for the page and the terminal UI", () =>
     expect(dropped).toBeGreaterThan(100);
   });
 });
+
+describe("gh#362 followed conversation: one rule for the page and the terminal UI", () => {
+  const SHOP = { id: "shop", generation: 1 };
+  const chat = (id: number, over: { orders?: number; notes?: number; default?: number } = {}) => ({ selected: { id }, timeline: ["turn"], queuedMessages: ["row"], operator: { orderRevision: over.orders ?? 1 }, notesRevision: over.notes ?? 1, conversations: { default: over.default ?? id } });
+  // A host whose every read waits for the test, and streams that the test pushes.
+  function follower(readFirst = false, client: { shown?: (next: { operator: { orderRevision: number }; notesRevision: number }) => boolean; failed?: () => boolean } = {}) {
+    const reads: { path: string; resolve: (view: unknown) => Promise<void>; reject: (error: unknown) => Promise<void>; aborted: () => boolean }[] = [];
+    const streams: { path: string; push: (view: unknown) => void; poll: () => void; closed: number }[] = [];
+    const log: unknown[] = [];
+    const land = async () => { for (let n = 0; n < 5; n++) await Promise.resolve(); };
+    const session = consoleSession({
+      request: (_method, path, _body, signal) => new Promise((resolve, reject) => { reads.push({ path, resolve: (view) => { resolve(view); return land(); }, reject: (error) => { reject(error); return land(); }, aborted: () => !!signal?.aborted }); }),
+      id: () => "id",
+      followed: {
+        readFirst,
+        askAgain: !readFirst,
+        stream: (path, push, poll) => { const stream = { path, push, poll, closed: 0 }; streams.push(stream); return () => { stream.closed++; }; },
+        left: (kept) => { log.push(["left", kept && { selected: kept.selected, timeline: kept.timeline, queued: kept.queuedMessages }]); },
+        shown: (next, first, start) => { log.push(["shown", next.selected?.id, first, start]); return client.shown?.(next) ?? true; },
+        missing: (conversation) => { log.push(["missing", conversation]); },
+        failed: (error) => { log.push(["failed", (error as Error).message]); return client.failed?.(); },
+      },
+    });
+    return { view: session.view, reads, streams, log, land };
+  }
+  const gone = () => new Refused(404, "gone", "no_conversation");
+
+  const ENDS: Record<string, (at: ReturnType<typeof follower>) => unknown> = {
+    "another conversation": ({ view }) => view.show(SHOP, 2),
+    "another agent": ({ view }) => view.show({ id: "other", generation: 1 }, 1),
+    "a new generation": ({ view }) => view.show({ id: "shop", generation: 2 }, 1),
+    "no ready agent": ({ view }) => view.show(),
+    "a switch away and back": ({ view }) => { view.show(SHOP, 2); view.show(SHOP, 1); },
+    "an unlisted conversation": ({ streams, reads }) => { streams[0].poll(); return reads[2].reject(gone()); },
+    "a pushed view": ({ streams }) => streams[0].push(chat(1)),
+    "a later read": ({ streams, reads }) => { streams[0].poll(); return reads[2].resolve(chat(1)); },
+  };
+  it.each(Object.keys(ENDS).flatMap((end) => (["view", "error", "no_conversation"] as const).map((late) => [end, late] as const)))("after %s, an earlier read's late %s counts for nothing", async (end, late) => {
+    // The terminal's follower: each poll of its stream asks, so two reads can be on their way.
+    const at = follower(true);
+    at.view.show(SHOP, 1);
+    await at.reads[0].resolve(chat(1));
+    at.streams[0].poll();
+    expect(at.reads.map((read) => read.path)).toEqual(["/api/agents/shop?c=1", "/api/agents/shop?c=1"]);
+    await ENDS[end](at);
+    const before = [...at.log], streams = at.streams.map((stream) => stream.closed), asked = at.reads.length;
+    await (late === "view" ? at.reads[1].resolve(chat(1)) : at.reads[1].reject(late === "error" ? new Error("boom") : gone()));
+    expect(at.log).toEqual(before);
+    expect(at.streams.map((stream) => stream.closed)).toEqual(streams);
+    expect(at.reads).toHaveLength(asked);
+  });
+
+  it("aborts the read, closes the stream once and drops what the old stream still pushes when the target changes", async () => {
+    const at = follower();
+    at.view.show(SHOP, 1);
+    at.view.poll();
+    at.view.show(SHOP, 2);
+    expect(at.reads[0].aborted()).toBe(true);
+    const before = at.log.length;
+    at.streams[0].push(chat(1));
+    at.streams[0].poll();
+    expect(at.log).toHaveLength(before);
+    expect(at.reads).toHaveLength(1);
+    expect(at.streams.map((stream) => [stream.path, stream.closed])).toEqual([["/api/agents/shop/stream?c=1", 1], ["/api/agents/shop/stream?c=2", 0]]);
+    at.view.show(SHOP, 2);
+    expect(at.streams).toHaveLength(2);
+  });
+
+  it("keeps the agent's view without a conversation on a switch, and nothing for another agent or generation", () => {
+    const at = follower();
+    at.view.show(SHOP, 1);
+    at.streams[0].push(chat(1));
+    at.view.show(SHOP, 2);
+    expect(at.log.at(-1)).toEqual(["left", { selected: undefined, timeline: [], queued: [] }]);
+    at.streams[1].push(chat(2));
+    at.view.show({ id: "shop", generation: 2 }, 2);
+    expect(at.log.at(-1)).toEqual(["left", undefined]);
+    at.streams[2].push(chat(2));
+    at.view.show({ id: "other", generation: 2 }, 2);
+    expect(at.log.at(-1)).toEqual(["left", undefined]);
+  });
+
+  it("lets only the first view move a target without a conversation to the default, and no later push", () => {
+    const at = follower();
+    at.view.show(SHOP);
+    at.streams[0].push(chat(1, { default: 7 }));
+    expect(at.log).toContainEqual(["shown", 1, true, 7]);
+    expect(at.streams.map((stream) => stream.path)).toEqual(["/api/agents/shop/stream", "/api/agents/shop/stream?c=7"]);
+    at.streams[1].push(chat(7, { default: 7 }));
+    at.streams[1].push(chat(7, { default: 9 }));
+    expect(at.log.slice(-2)).toEqual([["shown", 7, true, undefined], ["shown", 7, false, undefined]]);
+    const root = follower();
+    root.view.show(SHOP);
+    root.streams[0].push(chat(1));
+    root.streams[0].push(chat(1, { default: 9 }));
+    expect(root.log.slice(-2)).toEqual([["shown", 1, true, 1], ["shown", 1, false, undefined]]);
+    expect(root.streams).toHaveLength(1);
+    at.view.show();
+    at.view.show(SHOP, undefined, false);
+    at.streams[2].push(chat(1, { default: 7 }));
+    expect(at.log.at(-1)).toEqual(["shown", 1, true, undefined]);
+    expect(at.streams).toHaveLength(3);
+  });
+
+  it("stops asking for a conversation that is not listed until the target changes", async () => {
+    const at = follower();
+    at.view.show(SHOP, 99);
+    at.view.poll();
+    await at.reads[0].reject(gone());
+    expect(at.log.at(-1)).toEqual(["missing", 99]);
+    expect(at.streams[0].closed).toBe(1);
+    at.view.poll(); at.streams[0].poll(); at.view.show(SHOP, 99);
+    expect(at.reads).toHaveLength(1);
+    at.view.show({ id: "shop", generation: 2 }, 99);
+    at.view.poll();
+    expect(at.reads).toHaveLength(2);
+  });
+
+  it("drops a view with an older order or note revision and asks once more", async () => {
+    for (const older of [{ orders: 4 }, { notes: 4 }]) {
+      const at = follower();
+      at.view.show(SHOP, 1);
+      at.streams[0].push(chat(1, { orders: 5, notes: 5 }));
+      const before = at.log.length;
+      at.streams[0].poll();
+      await at.reads[0].resolve(chat(1, { orders: 5, notes: 5, ...older }));
+      await at.land();
+      expect(at.reads).toHaveLength(2);
+      await at.reads[1].resolve(chat(1, { orders: 5, notes: 5, ...older }));
+      await at.land();
+      expect(at.reads).toHaveLength(2);
+      expect(at.log).toHaveLength(before);
+    }
+  });
+
+  it("asks on the client's clock only while the stream is down and no read is on its way, and the stream's own poll asks past a hung poll", async () => {
+    const at = follower();
+    at.view.poll();
+    expect(at.reads).toHaveLength(0);
+    at.view.show(SHOP, 1);
+    at.view.poll(); at.view.poll(); at.streams[0].poll();
+    expect(at.reads).toHaveLength(1);
+    at.streams[0].push(chat(1));
+    await at.reads[0].resolve(chat(1));
+    at.view.poll();
+    expect(at.reads).toHaveLength(1);
+    const page = follower();
+    page.view.show(SHOP, 1);
+    page.streams[0].poll(); page.streams[0].poll();
+    expect(page.reads).toHaveLength(1);
+    const terminal = follower(true);
+    terminal.view.show(SHOP, 1);
+    await terminal.reads[0].resolve(chat(1));
+    terminal.streams[0].poll(); terminal.streams[0].poll();
+    expect(terminal.reads).toHaveLength(3);
+  });
+
+  // A follower of one of the two revisions that the guard reads, and the revisions that it draws.
+  function revised(readFirst: boolean, kind: "orders" | "notes") {
+    const drawn: number[] = [];
+    const at = follower(readFirst, { shown: (next) => { drawn.push(kind === "orders" ? next.operator.orderRevision : next.notesRevision); return true; } });
+    return { ...at, drawn, at: (revision: number) => chat(1, { [kind]: revision }) };
+  }
+
+  it.each(["orders", "notes"] as const)("after a pushed view with older %s is rejected, a read on its way still counts", async (kind) => {
+    const page = revised(false, kind);
+    page.view.show(SHOP, 1);
+    page.streams[0].push(page.at(5));
+    page.streams[0].poll();
+    page.streams[0].push(page.at(4));
+    await page.reads[0].resolve(page.at(6));
+    expect(page.drawn).toEqual([5, 6]);
+    expect(page.reads).toHaveLength(1);
+  });
+
+  it.each(["orders", "notes"] as const)("after a later read with older %s is rejected, an earlier read on its way still counts", async (kind) => {
+    const terminal = revised(true, kind);
+    terminal.view.show(SHOP, 1);
+    await terminal.reads[0].resolve(terminal.at(5));
+    terminal.streams[0].poll(); terminal.streams[0].poll();
+    await terminal.reads[2].resolve(terminal.at(4));
+    await terminal.reads[1].resolve(terminal.at(6));
+    expect(terminal.drawn).toEqual([5, 6]);
+  });
+
+  it("waits for the terminal's next poll after an older view, and asks nothing at once", async () => {
+    const terminal = revised(true, "orders");
+    terminal.view.show(SHOP, 1);
+    await terminal.reads[0].resolve(terminal.at(5));
+    terminal.streams[0].poll(); terminal.streams[0].poll();
+    await terminal.reads[1].resolve(terminal.at(6));
+    await terminal.reads[2].resolve(terminal.at(5));
+    expect(terminal.reads).toHaveLength(3);
+    expect(terminal.drawn).toEqual([5, 6]);
+    terminal.streams[0].poll();
+    expect(terminal.reads).toHaveLength(4);
+  });
+
+  it("counts a rejected push as the stream delivering, so the page's clock stops asking", async () => {
+    const page = revised(false, "orders");
+    page.view.show(SHOP, 1);
+    page.streams[0].push(page.at(5));
+    page.streams[0].poll();
+    await page.reads[0].resolve(page.at(5));
+    page.streams[0].push(page.at(4));
+    page.view.poll();
+    expect(page.reads).toHaveLength(1);
+  });
+
+  it("reads the followed target anew only when it is picked again, and holds the conversation meanwhile", () => {
+    const at = follower();
+    at.view.show(SHOP, 1);
+    at.streams[0].push(chat(1));
+    at.view.show(SHOP, 1);
+    expect(at.streams).toHaveLength(1);
+    at.view.show(SHOP, 1, true, true);
+    expect(at.streams.map((stream) => stream.closed)).toEqual([1, 0]);
+    expect(at.log.at(-1)).toEqual(["left", { selected: undefined, timeline: [], queued: [] }]);
+  });
+
+  it("reports a view that the client could not draw as a failed read", async () => {
+    const at = follower(false, { shown: () => { throw new Error("cannot draw"); } });
+    at.view.show(SHOP, 1);
+    at.view.poll();
+    await at.reads[0].resolve(chat(1));
+    expect(at.log.at(-1)).toEqual(["failed", "cannot draw"]);
+  });
+
+  it("after a failed read, takes an older revision only for a client that dropped its view", async () => {
+    for (const dropped of [true, false]) {
+      const at = follower(false, { failed: () => dropped });
+      at.view.show(SHOP, 1);
+      at.streams[0].push(chat(1, { orders: 5 }));
+      at.streams[0].poll();
+      await at.reads[0].reject(new Error("boom"));
+      const before = at.log.length;
+      at.streams[0].push(chat(1, { orders: 0 }));
+      expect(at.log.length - before).toBe(dropped ? 1 : 0);
+    }
+  });
+
+  it("opens the terminal's stream after its first view, and none after a failed one", async () => {
+    const at = follower(true);
+    at.view.show(SHOP, 1);
+    expect(at.streams).toHaveLength(0);
+    await at.reads[0].resolve(chat(1)); await at.land();
+    expect(at.streams).toHaveLength(1);
+    const down = follower(true);
+    down.view.show(SHOP, 1);
+    await down.reads[0].reject(new Error("boom")); await down.land();
+    expect(down.log.at(-1)).toEqual(["failed", "boom"]);
+    expect(down.streams).toHaveLength(0);
+  });
+});

@@ -151,14 +151,14 @@ const bootPage = (reply: (path?: unknown, init?: unknown) => Promise<unknown> = 
   const boot = new Function(
     "document", "Node", "sessionStorage", "localStorage", "location", "history",
     "addEventListener", "ResizeObserver", "fetch", "matchMedia", "setInterval", "confirm", "innerHeight", "scrollY", "scrollBy",
-    `${script}\nreturn { header, turnCard, replyBlock, lastSaid, timelineTab, showFrom, jumpTo, onScroll, render, refresh, selectAgent, selectTab, destination, navigate, openConversation, capabilities, location, history, setDiscard(value) { confirm = () => value; }, acceptView(next) { takeView(next); }, streamUp(up) { following.up = up; }, startupAction, ui, document, app, unlock, submitMessage, promoteMessage, withdrawMessage, viaLabel, projection, setRoster(entries) { token = 'test'; list = { env: 'local', agents: entries }; if (!ui.agent) ui.agent = entries[0]?.id; syncSelection(); render(); }, setView(next) { token = 'test'; ui.agent = 'shop'; list = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] }; view = next; following.key = 'test shop 0'; following.up = true; }, setEnv(env) { list = { ...list, env }; } };`,
+    `${script}\nlet live, muted = false; const real = follow; follow = (path, token, onView, poll) => { live = { onView, poll }; return muted ? () => {} : real(path, token, onView, poll); };\nreturn { header, turnCard, replyBlock, lastSaid, timelineTab, showFrom, jumpTo, onScroll, render, refresh, selectAgent, selectTab, destination, navigate, openConversation, capabilities, location, history, setDiscard(value) { confirm = () => value; }, acceptView(next) { live.onView(next); }, streamUp(up) { if (!up) live.poll(); }, startupAction, ui, document, app, unlock, submitMessage, promoteMessage, withdrawMessage, viaLabel, projection, setRoster(entries) { token = 'test'; list = { env: 'local', agents: entries }; if (!ui.agent) ui.agent = entries[0]?.id; syncSelection(); render(); }, setView(next) { token = 'test'; ui.agent = 'shop'; list = { env: 'local', agents: [{ id: 'shop', role: 'poster', state: 'ready', generation: 0 }] }; const draw = render, read = session.list.follow; render = session.list.follow = () => {}; muted = true; session.view.show(selected(), undefined, false); muted = false; live.onView(next); render = draw; session.list.follow = read; }, setEnv(env) { list = { ...list, env }; } };`,
   );
   return Object.assign(boot(
     fakeDocument, FakeNode, storage, storage,
     location, history,
     (name: string, listener: (event: unknown) => void) => { events.set(name, listener); }, class { observe() {} disconnect() {} },
     (path: string, init: RequestInit) => { if (init?.method && init.method !== "GET") forwarded.push(forward(forwarded.at(-1), path, init)); return reply(path, init); }, () => ({ matches: false }), (tick: () => void) => polls.push(tick), () => discard, 800, 0, (_x: number, y: number) => { fakeDocument.scrollMoves.push(y); },
-  ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; streamUp: (up: boolean) => void; refresh: () => Promise<void>; selectAgent: (id: string) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean; error: string }; viaLabel: (via: string | undefined) => string; projection: ReturnType<typeof consoleProjection> }, { events, values, tick: () => polls[0]() });
+  ) as { showFrom: (i: number) => void; jumpTo: (i: number) => void; onScroll: () => void; location: typeof location; history: typeof history; selectTab: (tab: string) => void; setDiscard: (value: boolean) => void; acceptView: (view: unknown) => void; streamUp: (up: boolean) => void; refresh: () => Promise<void>; selectAgent: (id: string) => void; openConversation: (id: number) => void; startupAction: (action: string) => Promise<void>; setRoster: (entries: unknown[]) => void; header: () => FakeNode[]; turnCard: (turn: unknown, index: number) => FakeNode; replyBlock: (reply: unknown, key: string, live: boolean) => FakeNode; lastSaid: (turn: unknown) => string; timelineTab: () => FakeNode; render: () => void; document: typeof fakeDocument; app: FakeNode; unlock: () => FakeNode; submitMessage: (mode: string) => Promise<void>; promoteMessage: (id: string, agent: string) => Promise<void>; withdrawMessage: (id: string, agent: string) => Promise<void>; setView: (view: unknown) => void; setEnv: (env: string) => void; ui: { raw: Set<string>; open: Set<string>; folds: Set<string>; checks: Set<string>; draft: string; tab: string; agent: string; capability: { screen: string; item: string; step: number }; specDraft: unknown; windowN: number; focusComposer: boolean; error: string }; viaLabel: (via: string | undefined) => string; projection: ReturnType<typeof consoleProjection> }, { events, values, tick: () => polls[0]() });
 };
 
 async function withdrawDuringSend(reply: () => Promise<Response>) {
@@ -3197,6 +3197,25 @@ it("a delete above an open edit conflicts it, and an older live view cannot brin
   expect(calls.filter(([method]) => method === 'PUT')).toEqual([]);
 });
 
+it("a note delete above an open edit conflicts it, and an older live view is rejected", async () => {
+  const { page, view, noteBlock, pencil, remove, type } = bothLists([], ['Remove me', 'X', 'X'], () => new Response(null, { status: 204 }));
+  pencil(noteBlock, 1).listeners.click[0]({});
+  type('#note-edit', 'Y');
+  page.document.activeElement = null;
+  remove(noteBlock, 0).listeners.click[0]({});
+  for (let turn = 0; turn < 20; turn++) await new Promise((done) => setImmediate(done));
+  page.document.activeElement = null;
+  // The delete bumped the notes revision, 4 to 5, on the view that the page draws. A view at 4 is older than that.
+  page.acceptView(view({ notes: ['Remove me', 'X', 'X', 'OLDER'] }));
+  page.render();
+  expect(noteBlock().textContent).not.toContain('OLDER');
+  expect(page.app.querySelector('#note-edit')).toBeNull();
+  expect(page.app.querySelector('.conflict')!.textContent).toContain('Y');
+  page.acceptView({ ...view({ notes: ['X', 'X', 'NEWER'] }), notesRevision: 5 });
+  page.render();
+  expect(noteBlock().textContent).toContain('NEWER');
+});
+
 it("refuses a Remove drawn for an older list after a redraw was suppressed", async () => {
   const answers = [() => conflictReply('orders changed; refresh'), () => new Response(null, { status: 204 })];
   const { page, calls, view, orderBlock, pencil, remove, type, submit, notice } = bothLists(['Edit', 'Before', 'X', 'Marker', 'X'], [], () => answers.shift()!());
@@ -4051,6 +4070,89 @@ describe("console page with many conversations", () => {
     expect(lists).toEqual(["shop/conversations?section=done", "shop/conversations?section=active"]);
     expect(page.app.textContent).not.toContain("Could not load the list.");
     expect(unexpected).toEqual([]);
+  });
+
+  // A page that follows conversation 21 of shop, whose next view reads and streams the test holds. The stream is down at first.
+  async function followed(steps: (at: { page: ReturnType<typeof boot>; generations: Record<string, number>; row: { state: string }; refused: { list: boolean }; streams: (() => Response)[]; land: () => Promise<void>; holdRead: () => Promise<(reply: Response) => void>; tick: (ms: number) => Promise<unknown>; reads: string[] }) => Promise<void>, orderRevision = 0) {
+    const generations = { shop: 1, other: 1 }, row = { state: "ready" }, refused = { list: false }, streams: (() => Response)[] = [], reads: string[] = [], unexpected: string[] = [];
+    let holding = false;
+    const held: ((reply: Response) => void)[] = [];
+    const token = "a".repeat(64);
+    // The whole request must match: GET, these paths and queries, the console token as its only header and no body.
+    const views: Record<string, string> = { "/api/agents/shop?c=21": "FIRST CHAT", "/api/agents/shop?c=22": "SECOND CHAT", "/api/agents/other": "OTHER AGENT" };
+    const streamPaths = ["/api/agents/shop/stream?c=21", "/api/agents/shop/stream?c=22", "/api/agents/other/stream"];
+    const listPaths = ["/api/agents/shop/conversations?section=active", "/api/agents/shop/conversations?section=done", "/api/agents/other/conversations?section=active"];
+    const fetch = async (path: unknown, options?: unknown) => {
+      const url = String(path), init = (options ?? {}) as { method?: string; headers?: Record<string, string>; body?: unknown };
+      const whole = (init.method ?? "GET") === "GET" && init.body === undefined && JSON.stringify(init.headers) === JSON.stringify({ authorization: "Bearer " + token });
+      if (whole && url === "/api/agents") return json({ env: "local", agents: Object.entries(generations).filter(([id]) => id !== "shop" || row.state !== "missing").map(([id, generation]) => ({ id, role: "worker", generation, ...(id === "shop" && row.state === "stopped" ? { state: "stopped", reason: "halted" } : { state: "ready" }) })) });
+      if (whole && streamPaths.includes(url)) return streams.shift()?.() ?? new Response(null, { status: 503 });
+      if (whole && listPaths.includes(url)) return refused.list ? json({ error: "unauthorized" }, 401) : json(page50);
+      if (whole && Object.hasOwn(views, url)) {
+        reads.push(url);
+        if (holding) return new Promise<Response>((resolve) => held.push(resolve));
+        return json({ ...titled(views[url], revised(orderRevision)), id: url.startsWith("/api/agents/other") ? "other" : "shop" });
+      }
+      unexpected.push(`${init.method ?? "GET"} ${url} ${JSON.stringify(init.headers)} ${String(init.body)}`);
+      return json({ error: "unexpected request" }, 500);
+    };
+    // Every reply that can land has landed after a few turns of the event loop. No timer runs.
+    const land = async () => { for (let n = 0; n < 20; n++) await new Promise((done) => setImmediate(done)); };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const page = bootPage(fetch, "/agents/shop?c=21", { token });
+      await land();
+      expect(heading(page.app)).toBe("FIRST CHAT");
+      await steps({ page, generations, row, refused, streams, reads, land, tick: (ms) => vi.advanceTimersByTimeAsync(ms), holdRead: async () => { holding = true; await page.refresh(); await land(); holding = false; expect(held).toHaveLength(1); return held[0]; } });
+    } finally { vi.useRealTimers(); }
+    expect(unexpected).toEqual([]);
+  }
+  const revised = (orderRevision: number) => ({ operator: { ...demoView().operator, paused: false, orderRevision } });
+  const titled = (title: string, over: Record<string, unknown> = {}) => listView({ ...crm, title }, { conversations: overview({ default: 21 }), ...over });
+  const LATE = { view: () => json(titled("STALE CHAT")), error: () => json({ error: "late boom" }, 500), "no conversation": () => new Response(JSON.stringify({ error: "gone" }), { status: 404, headers: { "x-console-refusal": "no_conversation" } }) };
+  const pushed = (title: string) => () => new Response(body(["event: view\ndata: " + JSON.stringify(titled(title)) + "\n\n"], true));
+
+  const ENDS: Record<string, { then: string; act: (at: Parameters<Parameters<typeof followed>[0]>[0]) => unknown }> = {
+    "another conversation": { then: "SECOND CHAT", act: ({ page }) => page.openConversation(22) },
+    "another agent": { then: "OTHER AGENT", act: ({ page }) => page.selectAgent("other") },
+    "a new generation": { then: "FIRST CHAT", act: ({ page, generations }) => { generations.shop = 2; return page.refresh(); } },
+    "a stopped agent": { then: "Agent stopped", act: ({ page, row }) => { row.state = "stopped"; return page.refresh(); } },
+    "a roster row that is gone": { then: "Agent unavailable", act: ({ page, row }) => { row.state = "missing"; return page.refresh(); } },
+    "a refused token": { then: "Console token", act: ({ page, refused }) => { refused.list = true; page.app.querySelectorAll("details.fold")[0].listeners.toggle[0]({ target: { open: true } }); } },
+  };
+  it.each(Object.keys(ENDS).flatMap((end) => (Object.keys(LATE) as (keyof typeof LATE)[]).map((late) => [end, late] as const)))("gh#362: after %s, a late %s of the conversation left changes nothing", async (end, late) => {
+    await followed(async (at) => {
+      const reply = await at.holdRead();
+      await ENDS[end].act(at); await at.land();
+      expect(at.page.app.textContent).toContain(ENDS[end].then);
+      reply(LATE[late]()); await at.land(); await at.page.tick(); await at.land();
+      expect(at.page.app.textContent).toContain(ENDS[end].then);
+      for (const wrong of ["STALE CHAT", "late boom", "not in this agent's list"]) expect(at.page.app.textContent).not.toContain(wrong);
+    });
+  });
+
+  it.each(Object.keys(LATE) as (keyof typeof LATE)[])("gh#362: once the stream is back, a late %s of an earlier poll changes nothing", async (late) => {
+    await followed(async (at) => {
+      const reply = await at.holdRead();
+      at.streams.push(pushed("LIVE CHAT"));
+      await at.tick(5000); await at.land();
+      expect(heading(at.page.app)).toBe("LIVE CHAT");
+      reply(LATE[late]()); await at.land(); await at.page.tick(); await at.land();
+      expect(heading(at.page.app)).toBe("LIVE CHAT");
+      expect(at.page.app.textContent).not.toContain("late boom");
+    });
+  });
+
+  it("gh#362: an older pushed view leaves the read that is on its way to bring the newer one", async () => {
+    await followed(async (at) => {
+      const reply = await at.holdRead();
+      at.streams.push(() => new Response(body(["event: view\ndata: " + JSON.stringify(titled("OLD CHAT", revised(4))) + "\n\n"], true)));
+      await at.tick(5000); await at.land();
+      expect(at.streams).toHaveLength(0);
+      expect(heading(at.page.app)).toBe("FIRST CHAT");
+      reply(json(titled("NEW CHAT", revised(6)))); await at.land();
+      expect(heading(at.page.app)).toBe("NEW CHAT");
+    }, 5);
   });
 
   // A host that answers only the list URLs it is given, whole. Any other URL is recorded as unexpected.

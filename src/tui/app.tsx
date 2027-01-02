@@ -109,10 +109,8 @@ export function App(p: AppProps) {
   // its steer and withdrawal tracking. The in-flight guard for other actions stays here.
   const pending = new Set<string>();
   // A started queue request clears the last notice, so an old success never shows beside it.
-  const session = consoleSession({ request: (method, path, body) => api(method, path, body), id: () => crypto.randomUUID(), after: (ms, run) => { const timer = setTimeout(run, ms); return () => clearTimeout(timer); }, changed: (scope, started) => { if (scope === "list") { setPages(session.state().list.pages); setListError(session.state().list.error); } else if (scope === "queue" && started) setNotice(""); } });
-  let stop = () => {};
-  // Retry and agent switches fire unawaited connects; each is numbered so a stale one
-  // can't assign its follow later or overwrite the newer agent's view.
+  const session = consoleSession({ request: (method, path, body) => api(method, path, body), id: () => crypto.randomUUID(), after: (ms, run) => { const timer = setTimeout(run, ms); return () => clearTimeout(timer); }, changed: (scope, started) => { if (scope === "list") { setPages(session.state().list.pages); setListError(session.state().list.error); } else if (scope === "queue" && started) setNotice(""); }, followed: { readFirst: true, stream: (path, onView, poll) => follow(p.origin + path, p.token, onView, poll), left, shown: takeView, missing: unlisted, failed: (error) => { setView(undefined); setDown(message(error)); return true; } } });
+  // Each connect is numbered, so a late reply to another agent's request changes nothing here.
   let gen = 0;
   let closed = false;
   let polling = false;
@@ -129,9 +127,9 @@ export function App(p: AppProps) {
   // The list pages, loaded apart from the view: a pushed view or a conversation switch keeps them.
   const [pages, setPages] = createSignal<Pages>({});
   const [listError, setListError] = createSignal("");
-  let flow = 0;
-  // A `c` the host does not list: the conversation number, while the TUI waits for the operator to pick another.
-  const [missing, setMissing] = createSignal<number>();
+  // A `c` its agent's host does not list, while the TUI waits for the operator to pick another.
+  const [unlistedPick, setMissing] = createSignal<{ agent: string; conversation: number }>();
+  const missing = () => unlistedPick()?.agent === agentId() ? unlistedPick()?.conversation : undefined;
   // Standing-order writes, shared with the page: one draft per open line, one write per agent at a time.
   const writes = consoleDrafts({ id: () => crypto.randomUUID(), confirmUnsure: true });
   const [tick, setTick] = createSignal(0);
@@ -143,7 +141,7 @@ export function App(p: AppProps) {
   const pickedRow = () => { const shown = view(); return shown && ui().panel === "orders" ? selectedOrder(ui(), shown)?.index : undefined; };
   const rowInput = () => <input focused value={untrack(() => editor()!.text)} onInput={(text: string) => { const held = editor(); if (held) writes.type(held.id, text); }} onSubmit={(text: unknown) => { const held = editor(); if (!held) return; writes.type(held.id, String(text)); void changeOrders("PUT", `orders/${held.target!.index}`, undefined, held.id); }} />;
   const kept = () => { tick(); const held = writes.get("edit"); return held?.state === "conflicted" && writes.changed(held) ? held : undefined; };
-  onCleanup(() => { closed = true; gen++; stop(); session.list.follow(); clearInterval(rosterTimer); });
+  onCleanup(() => { closed = true; gen++; session.view.show(); session.list.follow(); clearInterval(rosterTimer); });
 
   async function api(method: string, path: string, body?: unknown): Promise<unknown> {
     const res = await fetch(p.origin + path, { method, headers: { authorization: `Bearer ${p.token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -160,85 +158,56 @@ export function App(p: AppProps) {
   const current = (entry: Pick<NonNullable<ReturnType<typeof agent>>, "id" | "generation"> | undefined, epoch: number) => !closed && gen === epoch && session.sameAgent(entry, agent());
   const busy = () => startupBusy().has(`${agent()?.id}/${agent()?.generation}`);
   function connect() {
-    const g = ++gen;
-    stop();
+    gen++;
+    session.view.show();
     setView(undefined);
     setDown(undefined);
     if (writes.dirty()) setLost("Unsaved order changes were discarded.");
     writes.clear();
     touch();
     setUi({ ...ui(), confirm: undefined, editing: undefined });
+    open();
+  }
+  // Follows the picked conversation (`?c=`) of a ready agent. After an unlisted one nothing is picked for the operator.
+  function open(again = false) {
     const entry = agent();
     if (entry?.state !== "ready") return;
-    open(entry, g);
-  }
-  // Another conversation of the same agent: the list, the agent panel and unsaved order edits stay; the timeline and
-  // the queue wait for the new conversation's own view, and nothing is sent in the meantime.
-  function switchTo() {
-    const entry = agent();
-    if (entry?.state !== "ready") return;
-    stop();
-    const shown = view();
-    if (shown) setView({ ...shown, selected: undefined, timeline: [], queuedMessages: [] });
-    open(entry, gen);
-  }
-  // Reads the selected conversation (`?c=`) and follows its stream. An old reply, stream or poll of an earlier call is ignored.
-  function open(entry: NonNullable<ReturnType<typeof agent>>, g: number) {
-    const f = ++flow;
-    const live = () => current(entry, g) && flow === f;
     const picked = ui().conversation ?? start;
     start = undefined;
     if (picked !== undefined && ui().conversation === undefined) { setUi({ ...ui(), conversation: picked }); textFor = picked; }
     if (picked !== undefined) chosen.set(entry.id, picked);
-    const hold = missing();
-    const query = picked === undefined ? "" : `?c=${picked}`;
-    const revisions = (shown: ConsoleView) => ({ orders: shown.operator.orderRevision, notes: shown.notesRevision });
-    const accept = (next: unknown) => {
-      if (!live()) return;
-      const shown = view(), fresh = { ...(next as ConsoleView), generation: entry.generation };
-      if (shown && !writes.newer(revisions(shown), revisions(fresh))) return;
-      writes.viewed("orders", fresh.operator.orders.length);
-      touch();
-      setDown(undefined);
-      // The conversation asked for is not listed: keep the list and counts, show no other conversation, and say where the default is.
-      if (hold !== undefined) {
-        setView({ ...fresh, selected: undefined, timeline: [], queuedMessages: [] });
-        setNotice(`Conversation ${hold} is not on this agent's list. The default is conversation ${fresh.conversations.default}: pick it from the list (l, then Enter).`);
-        return;
-      }
-      setView(fresh);
-      // The first view of an agent with no pick names where to start: the conversation that needs you, else the newest active one.
-      // Only this view decides; a later push never moves the operator.
-      if (ui().conversation === undefined && fresh.selected && hold === undefined) {
-        const want = fresh.conversations.default;
-        setUi({ ...ui(), conversation: want ?? fresh.selected.id });
-        textFor = want ?? fresh.selected.id;
-        chosen.set(entry.id, want ?? fresh.selected.id);
-        if (want !== undefined && want !== fresh.selected.id) queueMicrotask(() => { if (live()) switchTo(); });
-      }
-    };
-    const fail = (error: unknown) => {
-      if (!live()) return;
-      // A conversation this agent cannot show (the list does not name it, or the host has its row but no transcript): drop the pick and keep the list.
-      if (error instanceof ApiError && error.refusal === "no_conversation" && picked !== undefined) {
-        chosen.delete(entry.id);
-        // The draft belongs to the conversation that is gone: keep it there, and leave the composer empty.
-        if (textFor !== undefined) texts.set(textKey(entry.id, textFor), ui().messageText);
-        textFor = undefined;
-        setUi({ ...ui(), conversation: undefined, messageText: "" });
-        setMissing(picked);
-        return open(entry, g);
-      }
-      setView(undefined);
-      setDown(message(error));
-    };
-    void api("GET", agentPath(entry.id) + query).then((next) => {
-      if (!live()) return;
-      accept(next);
-      stop = follow(p.origin + agentPath(entry.id) + "/stream" + query, p.token, accept, () => {
-        if (live()) void api("GET", agentPath(entry.id) + query).then(accept, fail);
-      });
-    }, fail);
+    session.view.show(entry, picked, missing() === undefined, again);
+  }
+  // Another conversation of the same agent: the list, the agent panel and unsaved order edits stay; the timeline and
+  // the queue wait for the new conversation's own view, and nothing is sent in the meantime.
+  // A conversation found unlisted stays on screen until the default's view arrives.
+  function left(kept?: ConsoleView) { const entry = agent(); if (kept && entry && view() && missing() === undefined) setView({ ...kept, generation: entry.generation }); }
+  function takeView(next: ConsoleView, _first: boolean, start?: number) {
+    const entry = agent()!, hold = missing(), fresh = { ...next, generation: entry.generation };
+    writes.viewed("orders", fresh.operator.orders.length);
+    touch();
+    setDown(undefined);
+    // The conversation asked for is not listed: keep the list and counts, show no other conversation, and say where the default is.
+    if (hold !== undefined) {
+      setView({ ...fresh, selected: undefined, timeline: [], queuedMessages: [] });
+      setNotice(`Conversation ${hold} is not on this agent's list. The default is conversation ${fresh.conversations.default}: pick it from the list (l, then Enter).`);
+      return true;
+    }
+    setView(fresh);
+    // The first view of an agent with no pick names where to start; a later push never moves the operator.
+    if (start !== undefined) { setUi({ ...ui(), conversation: start }); textFor = start; chosen.set(entry.id, start); }
+    return true;
+  }
+  // A conversation this agent cannot show (the list does not name it, or the host has its row but no transcript): drop the pick and keep the list.
+  function unlisted(conversation: number) {
+    const entry = agent()!;
+    chosen.delete(entry.id);
+    // The draft belongs to the conversation that is gone: keep it there, and leave the composer empty.
+    if (textFor !== undefined) texts.set(textKey(entry.id, textFor), ui().messageText);
+    textFor = undefined;
+    setUi({ ...ui(), conversation: undefined, messageText: "" });
+    setMissing({ agent: entry.id, conversation });
+    open();
   }
   // Roster polling never waits for a selected agent's view or stream to open.
   async function pollRoster() {
@@ -299,9 +268,10 @@ export function App(p: AppProps) {
       if (who) chosen.set(who, effect.id);
       setNotice("");
       setMissing(undefined);
-      return switchTo();
+      // A pick reads anew, also when it lands on the conversation already shown.
+      return open(true);
     }
-    if (effect.kind === "quit") { stop(); renderer.destroy(); return p.quit(); }
+    if (effect.kind === "quit") { session.view.show(); renderer.destroy(); return p.quit(); }
     if (effect.kind === "open") return p.open(effect.url);
     if (effect.kind === "retry") { connect(); return pollRoster(); }
     if (effect.kind === "agent") {
