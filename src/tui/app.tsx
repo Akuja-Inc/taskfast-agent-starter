@@ -5,7 +5,6 @@ import type { BoxRenderable, ScrollBoxRenderable, TextRenderable } from "@opentu
 import { useKeyboard, useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid";
 import { createEffect, createMemo, createSignal, For, Index, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
 import type { ConsoleView } from "../console.js";
-import type { ListPage } from "../core/conversations.js";
 import { consoleDrafts, type DraftOutcome } from "../console-drafts.js";
 import { follow } from "../console-live.js";
 import { markdown, type Block, type List, type Run } from "../console-markdown.js";
@@ -110,7 +109,7 @@ export function App(p: AppProps) {
   // its steer and withdrawal tracking. The in-flight guard for other actions stays here.
   const pending = new Set<string>();
   // A started queue request clears the last notice, so an old success never shows beside it.
-  const session = consoleSession({ request: (method, path, body) => api(method, path, body), id: () => crypto.randomUUID(), changed: (scope, started) => { if (scope === "queue" && started) setNotice(""); } });
+  const session = consoleSession({ request: (method, path, body) => api(method, path, body), id: () => crypto.randomUUID(), after: (ms, run) => { const timer = setTimeout(run, ms); return () => clearTimeout(timer); }, changed: (scope, started) => { if (scope === "list") { setPages(session.state().list.pages); setListError(session.state().list.error); } else if (scope === "queue" && started) setNotice(""); } });
   let stop = () => {};
   // Retry and agent switches fire unawaited connects; each is numbered so a stale one
   // can't assign its follow later or overwrite the newer agent's view.
@@ -130,7 +129,6 @@ export function App(p: AppProps) {
   // The list pages, loaded apart from the view: a pushed view or a conversation switch keeps them.
   const [pages, setPages] = createSignal<Pages>({});
   const [listError, setListError] = createSignal("");
-  const seq = { needs: 0, active: 0, done: 0 };
   let flow = 0;
   // A `c` the host does not list: the conversation number, while the TUI waits for the operator to pick another.
   const [missing, setMissing] = createSignal<number>();
@@ -145,7 +143,7 @@ export function App(p: AppProps) {
   const pickedRow = () => { const shown = view(); return shown && ui().panel === "orders" ? selectedOrder(ui(), shown)?.index : undefined; };
   const rowInput = () => <input focused value={untrack(() => editor()!.text)} onInput={(text: string) => { const held = editor(); if (held) writes.type(held.id, text); }} onSubmit={(text: unknown) => { const held = editor(); if (!held) return; writes.type(held.id, String(text)); void changeOrders("PUT", `orders/${held.target!.index}`, undefined, held.id); }} />;
   const kept = () => { tick(); const held = writes.get("edit"); return held?.state === "conflicted" && writes.changed(held) ? held : undefined; };
-  onCleanup(() => { closed = true; gen++; stop(); clearInterval(rosterTimer); });
+  onCleanup(() => { closed = true; gen++; stop(); session.list.follow(); clearInterval(rosterTimer); });
 
   async function api(method: string, path: string, body?: unknown): Promise<unknown> {
     const res = await fetch(p.origin + path, { method, headers: { authorization: `Bearer ${p.token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -265,6 +263,8 @@ export function App(p: AppProps) {
       const before = agent();
       const next = listing.agents.find((entry) => entry.id === selectedId()) ?? listing.agents[0];
       if (before && before.id !== next?.id) drafts.set(before.id, { messageText: ui().messageText, newText: ui().newText, draft: ui().draft, draftLimits: ui().draftLimits, conversation: textFor });
+      // The controls start over below, so the list's search, chip and folds do too.
+      if (before?.id !== next?.id) session.list.follow();
       setList(listing);
       if (next?.id !== selectedId()) { picks++; setNotice(""); }
       setSelectedId(next?.id);
@@ -288,8 +288,8 @@ export function App(p: AppProps) {
     if (effect.kind === "message") return sendMessage(effect.text, effect.mode);
     if (effect.kind === "create") return createChat(effect.text);
     if (effect.kind === "answer") return answerQuestion(effect.id, effect.text, effect.revision);
-    if (effect.kind === "list") return refresh(effect.reset);
-    if (effect.kind === "more") return loadList(effect.section, true);
+    if (effect.kind === "list") return effect.reset ? session.list.filter(ui().state, ui().q) : session.list.fold(ui().folds);
+    if (effect.kind === "more") return session.list.more(effect.section);
     if (effect.kind === "conversation") {
       // Each conversation keeps its own message draft: save the one in the composer, bring back the other's.
       const who = agentId();
@@ -306,6 +306,8 @@ export function App(p: AppProps) {
     if (effect.kind === "retry") { connect(); return pollRoster(); }
     if (effect.kind === "agent") {
       picks++;
+      // The key reset the controls, also when it lands on the same agent.
+      session.list.follow();
       setSelectedId(list()?.agents[effect.index]?.id);
       setMissing(undefined);
       textFor = chosen.get(agentId() ?? "");
@@ -425,54 +427,12 @@ export function App(p: AppProps) {
     if (ui().answer?.id === conversation && ui().answer?.text.trim() === text) setUi({ ...ui(), editing: undefined, answer: undefined });
     setNotice("Answered. The agent reads it on its next run.");
   }
-  // The list's pages, one request per section; a newer request for a section, or another agent, drops an older answer.
-  const filtered = () => !!(ui().q.trim() || ui().state);
-  async function loadList(section: "needs" | "active" | "done", more = false) {
-    const entry = agent();
-    if (!entry || entry.state !== "ready") return;
-    const n = ++seq[section], shown = more ? pages()[section] : undefined;
-    const query = new URLSearchParams({ section });
-    if (ui().q.trim()) query.set("q", ui().q.trim());
-    if (ui().state) query.set("state", ui().state);
-    if (shown?.next) query.set("cursor", shown.next);
-    try {
-      const body = await api("GET", `${agentPath(entry.id)}/conversations?${query}`) as ListPage;
-      if (!Array.isArray(body?.rows)) throw new Error("The host sent no list.");
-      if (n !== seq[section] || closed || agentId() !== entry.id) return;
-      setPages({ ...pages(), [section]: { ...body, rows: [...(shown?.rows ?? []), ...body.rows] } });
-      setListError("");
-    } catch (error) { if (n === seq[section] && !closed && agentId() === entry.id) setListError(`Could not load the list. ${message(error)}`); }
-  }
-  let searchTimer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => clearTimeout(searchTimer));
-  // A new filter or search drops every page; a fold only loads Done when it first opens.
-  function refresh(reset: boolean) {
-    clearTimeout(searchTimer);
-    const folded = ui().folds.today || ui().folds.earlier;
-    if (!reset) { if (folded && !pages().done) void loadList("done"); return; }
-    seq.needs++; seq.active++; seq.done++;
-    setPages({});
-    if (filtered()) void loadList("needs");
-    void loadList("active");
-    if (folded) void loadList("done");
-  }
-  const searching = (text: string) => { setUi({ ...ui(), q: text }); clearTimeout(searchTimer); searchTimer = setTimeout(() => refresh(true), 250); };
+  const searching = (text: string) => { setUi({ ...ui(), q: text }); session.list.search(text); };
   // The list starts over for another agent or generation, with or without a view on screen. It reloads when that
   // agent's pushed list revision moves; the view of the agent before it says nothing.
-  let listFor = "", listRevision = -1;
   createEffect(() => {
     const shown = view(), entry = agent();
-    if (!entry) return;
-    const key = `${entry.id}/${entry.generation}`;
-    if (key !== listFor) { listFor = key; listRevision = -1; clearTimeout(searchTimer); seq.needs++; seq.active++; seq.done++; setPages({}); setListError(""); }
-    const revision = session.sameAgent(shown, entry) ? shown?.conversations?.revision : undefined;
-    if (revision === undefined || revision === listRevision) return;
-    listRevision = revision;
-    untrack(() => {
-      if (filtered()) void loadList("needs");
-      void loadList("active");
-      if (ui().folds.today || ui().folds.earlier) void loadList("done");
-    });
+    if (entry) session.list.follow(entry, session.sameAgent(shown, entry) ? shown?.conversations?.revision : undefined);
   });
   async function changeOrders(method: string, action: string, body?: unknown, draftId?: string, confirmed = false) {
     const entry = agent(), epoch = gen, id = entry?.id;

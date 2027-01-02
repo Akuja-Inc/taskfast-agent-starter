@@ -231,3 +231,24 @@ test("gh#362 TUI: Enter pressed again after the last page loaded adds no row twi
     expect(d.unexpected).toEqual([]);
   } finally { d.stop(); }
 }, 30000);
+
+test("gh#362 TUI: with one agent, > clears the search box and the search on the list", async () => {
+  const d = await draw({
+    "/api/agents": () => roster("shop"),
+    "/api/agents/shop?c=1": () => Response.json(views.shop),
+    "/api/agents/shop/stream?c=1": down503,
+    [SHOP + "active"]: () => page(14),
+    [SHOP + "needs&q=zz"]: () => page(5),
+    [SHOP + "active&q=zz"]: () => page(5),
+  });
+  const lists = () => d.asked.filter((path) => path.startsWith(SHOP));
+  try {
+    await d.until((frame) => frame.includes("DONE EARLIER · 14"));
+    await d.search(() => lists().length === 3);
+    await d.until((frame) => frame.includes("ACTIVE · matching"));
+    d.keys.pressKey(">");
+    await d.until((frame) => frame.includes("DONE EARLIER · 14"));
+    expect(lists().slice(3)).toEqual([SHOP + "active"]);
+    expect(d.unexpected).toEqual([]);
+  } finally { d.stop(); }
+}, 30000);
