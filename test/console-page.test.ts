@@ -3926,17 +3926,17 @@ describe("console page with many conversations", () => {
 
   // Two agents, each with its own view and list. Generations can move.
   function twoAgents() {
-    const generations = { shop: 1, other: 1 }, lists: string[] = [], unexpected: string[] = [];
+    const generations = { shop: 1, other: 1 }, lists: string[] = [], unexpected: string[] = [], token = { refused: false };
     const fetch = async (path: unknown, options?: unknown) => {
       const url = String(path), method = (options as { method?: string } | undefined)?.method ?? "GET", agent = /^\/api\/agents\/(shop|other)(\?c=21|\/stream(\?c=21)?|\/conversations\?.*)?$/.exec(url);
       if (method === "GET" && url === "/api/agents") return json({ env: "local", agents: Object.entries(generations).map(([id, generation]) => ({ id, role: "worker", state: "ready", generation })) });
       if (method === "GET" && agent?.[2]?.startsWith("/stream")) return new Response(null, { status: 503 });
-      if (method === "GET" && agent?.[2]?.startsWith("/conversations?")) { lists.push(url.replace("/api/agents/", "")); return json(page50); }
+      if (method === "GET" && agent?.[2]?.startsWith("/conversations?")) { lists.push(url.replace("/api/agents/", "")); return token.refused ? json({ error: "unauthorized" }, 401) : json(page50); }
       if (method === "GET" && agent) return json({ ...listView(crm, { conversations: overview({ default: 21 }) }), id: agent[1] });
       unexpected.push(method + " " + url);
       return json({ error: "unexpected request" }, 500);
     };
-    return { page: bootPage(fetch, "/agents/shop?c=21", { token: "a".repeat(64) }), generations, lists, unexpected };
+    return { page: bootPage(fetch, "/agents/shop?c=21", { token: "a".repeat(64) }), generations, lists, unexpected, token };
   }
 
   it("gh#362: a search typed just before an agent switch does not filter the next agent's list", async () => {
@@ -3960,6 +3960,22 @@ describe("console page with many conversations", () => {
     await page.refresh(); await settle(); await settle();
     expect(page.app.querySelector('input[type="search"]')!.getAttribute("value")).toBe("crm");
     expect(lists).toEqual(["shop/conversations?section=needs&q=crm", "shop/conversations?section=active&q=crm"]);
+    expect(unexpected).toEqual([]);
+  });
+
+  it("gh#362: a token pasted after the host refused a list read asks for the list again", async () => {
+    const { page, lists, unexpected, token } = twoAgents();
+    await settle(); await settle();
+    lists.length = 0;
+    token.refused = true;
+    page.app.querySelectorAll("details.fold")[0].listeners.toggle[0]({ target: { open: true } });
+    await settle();
+    token.refused = false;
+    page.app.querySelector('input[type="password"]')!.listeners.input[0]({ target: { value: "b".repeat(64) } });
+    page.app.querySelector("form")!.listeners.submit[0]({ preventDefault() {} });
+    await settle(); await settle();
+    expect(lists).toEqual(["shop/conversations?section=done", "shop/conversations?section=active"]);
+    expect(page.app.textContent).not.toContain("Could not load the list.");
     expect(unexpected).toEqual([]);
   });
 
