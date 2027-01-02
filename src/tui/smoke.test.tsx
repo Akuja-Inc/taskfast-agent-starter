@@ -1976,13 +1976,21 @@ test("a second live list keeps the conflict box for an edit whose row was remove
 
 test("a view older than the shown orders revision is ignored", async () => {
   const host = await ordersHost(["A"]);
-  const { setup, until } = await openOrders(host, "1. A");
+  let streamed = "";
+  host.requests.net.late = async (sent, reply) => {
+    if (!sent.url.includes("/stream")) return reply;
+    const [shown, seen] = reply.body!.tee(), decoder = new TextDecoder();
+    void seen.pipeTo(new WritableStream({ write(chunk) { streamed += decoder.decode(chunk, { stream: true }); } })).catch(() => {});
+    return new Response(shown, reply);
+  };
+  const drawn = await openOrders(host, "1. A"), { setup, until } = drawn;
   try {
     host.push(["A", "N"], 7);
     await until((frame) => frame.includes("2. N"));
     host.push(["A"], 6);
-    await Bun.sleep(400);
-    await until((frame) => frame.includes("2. N"));
+    await until(() => /"orderRevision":6\b.*\n\n/.test(streamed));
+    await settled(drawn);
+    expect(setup.captureCharFrame()).toContain("2. N");
   } finally { setup.renderer.destroy(); }
   await host.done();
 }, 30_000);
