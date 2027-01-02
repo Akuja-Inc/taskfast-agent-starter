@@ -3,7 +3,7 @@ import { defineDoc, type Conversation, type ConversationId, type DocumentReader,
 import { replyCodes, runCli, stageArtifacts, type CliResult, type Command, type Outcome } from "./cli.js";
 import { agentDirectory } from "./folder.js";
 import { clearOwnUploads, resolveArtifacts, type ResolvedFile } from "./artifacts.js";
-import { moneyPreflight, withOptions, reserve, recheck, settle, today, type Action, type Ledger, type Sample } from "./money.js";
+import { moneyPreflight, withOptions, reserve, recheck, settle, release, fund, today, type Action, type Ledger, type Sample } from "./money.js";
 import { minedRevert, nextAttempt, noteFor, openText, revertedText, skippedNote, type Reverted } from "./refund.js";
 import { payoutPaymentCheck, payoutResult, payoutUncertain } from "./payout-approval.js";
 import { addNote, noteReads, removeNote } from "./notes.js";
@@ -271,15 +271,25 @@ export function marketplacePolicy(o: PolicyOptions) {
       const key = payoutTask ? `${baseKey}:${call.taskId}` : baseKey;
       const state = await snapshot();
       let prior = state.actions[key];
-      const protocol = spec.command === "escrow sign" ? escrowRepeat({
-        tool, input, key, conversation, now,
-        read: proofRead(walletRead),
-        actions: async () => (await snapshot()).actions,
-        change: (write) => commit(async (tx) => write(tx, await tx.doc(Policy))),
-      }) : undefined;
-      if (protocol) {
-        const ended = await protocol.before(prior);
-        if (ended !== undefined) return ended;
+      const copy = (action: Action | undefined): Action | undefined => action && JSON.parse(JSON.stringify(action)) as Action;
+      const protocol = spec.command === "escrow sign" ? escrowRepeat({ input: { ...input }, now, read: proofRead(walletRead) }) : undefined;
+      const check = await protocol?.before(copy(prior));
+      if (check) {
+        let applied = prior!;
+        if (check.proof || check.funding) applied = await commit(async (tx) => {
+          const ledger = await tx.doc(Policy);
+          if (check.proof === "funded") {
+            fund(ledger, key);
+            await releaseKeys(tx, ledger, [key]);
+          } else {
+            const action = ledger.actions[key]!;
+            if (check.funding) action.funding = check.funding;
+            if (check.proof === "unsent" && action.status === "uncertain") release(ledger, key);
+            if (check.held) await setNeeds(tx, ledger, conversation, { kind: "held", key, fact: { tool, ...check.held } }, now().toISOString());
+          }
+          return copy(ledger.actions[key])!;
+        });
+        if (check.reply) return check.reply(applied);
         prior = (await snapshot()).actions[key];
       }
       const refunded = spec.refunds ? (input.task_id as string).toLowerCase() : undefined;
@@ -360,7 +370,10 @@ export function marketplacePolicy(o: PolicyOptions) {
           if (!bidStop || bidStop.notify) await setNeeds(tx, state, conversation, { kind: "refused", text: stop }, at.toISOString());
           return { refused: stop };
         }
-        await protocol?.reserved(tx, state, prior);
+        if (protocol) {
+          state.actions[key]!.funding = protocol.reserved(copy(prior));
+          await releaseKeys(tx, state, [key]);
+        }
         if (refunded) state.actions[key]!.unresolved = { task: refunded, ...(spec.refunds === "request" ? { step: "request" as const } : {}) };
         // The route commits with the reservation, so a reservation never lacks its conversation.
         const route = await tx.doc(Route, `action:${key}`, conversation);
@@ -388,7 +401,10 @@ export function marketplacePolicy(o: PolicyOptions) {
         }
         if (sent.waited) action.reusable = true;
         if (sent.confirmed) await confirmRefunds(tx, settledRefunds(state.actions, refunded!));
-        const held = await protocol?.settled(tx, state, result);
+        const next = protocol?.settled(copy(action)!.funding, { ...result });
+        if (next?.funding) action.funding = next.funding;
+        else if (next) delete action.funding;
+        const held = next?.held;
         if (outcome === "uncertain" || held) {
           await setNeeds(tx, state, conversation, { kind: "held", key, fact: {
             tool,
@@ -455,7 +471,7 @@ export function marketplacePolicy(o: PolicyOptions) {
       }
       if (outcome !== "ok") {
         const failure = { [outcome]: result.error ?? "" };
-        const body = protocol ? await protocol.reply(result, failure) : failure;
+        const body = protocol ? protocol.reply({ ...result }, failure, copy((await snapshot()).actions[key])!) : failure;
         if (result.serverCode) replyCodes.set(body as object, result.serverCode);
         return body;
       }

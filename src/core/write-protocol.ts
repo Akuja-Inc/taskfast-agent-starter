@@ -1,28 +1,28 @@
-import type { ConversationId, Tx } from "@earendil-works/pi-durable";
 import { exactCommand, type CliResult } from "./cli.js";
 import type { HeldFact } from "./conversation-list.js";
-import type { Action, Ledger } from "./money.js";
-import type { NeedsLedger } from "./needs-you.js";
+import type { Action } from "./money.js";
 import type { Json } from "./types.js";
 
-export type LaneLedger = Ledger & NeedsLedger;
+export type Funding = NonNullable<Action["funding"]>;
 
 export type ProtocolCall = {
-  tool: string;
-  input: Record<string, unknown>;
-  key: string;
-  conversation: ConversationId;
+  input: Readonly<Record<string, unknown>>;
   now(): Date;
   read(args: string[]): Promise<CliResult>;
-  actions(): Promise<Readonly<Record<string, Action>>>;
-  change<T>(write: (tx: Tx, ledger: LaneLedger) => Promise<T>): Promise<T>;
+};
+
+export type Check = {
+  proof?: "funded" | "unsent";
+  funding?: Funding;
+  held?: HeldFact;
+  reply?(action: Action): Json;
 };
 
 export type WriteProtocol = {
-  before(prior: Action | undefined): Promise<Json | undefined>;
-  reserved(tx: Tx, ledger: LaneLedger, prior: Action | undefined): Promise<void>;
-  settled(tx: Tx, ledger: LaneLedger, result: CliResult): Promise<HeldFact | undefined>;
-  reply(result: CliResult, body: Json): Promise<Json>;
+  before(prior: Action | undefined): Promise<Check | undefined>;
+  reserved(prior: Action | undefined): Funding;
+  settled(funding: Funding | undefined, result: CliResult): { funding?: Funding; held?: HeldFact };
+  reply(result: CliResult, body: Json, action: Action): Json;
 };
 
 const PROOF_READS = new Set(["task bids", "task get"]);
