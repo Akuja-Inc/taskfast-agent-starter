@@ -105,7 +105,7 @@ beforeAll(async () => {
 const acceptedByConsole = async () => {
   const replies = await Promise.all(forwarded.splice(0));
   await real.expectRequests(...replies.map(({ method, url, status }) => ({ method, url, status })));
-  const refused = replies.filter(({ status }) => status >= 400 && status !== 409).map(({ method, url, status, reply }) => [method, url, status, reply].join(" "));
+  const refused = replies.filter(({ status }) => status >= 400).map(({ method, url, status, reply }) => [method, url, status, reply].join(" "));
   expect(refused, "the real console refuses " + refused.join("; ")).toEqual([]);
 };
 afterEach(acceptedByConsole);
@@ -1729,7 +1729,7 @@ it("shows the default or saved polling interval in Settings and saves it with th
       requests.push(JSON.parse(String((init as RequestInit).body)));
       return new Promise<never>(() => {});
     });
-    page.setView({ ...demoView(), spec: { ...demoView().spec, pollIntervalMinutes: interval } });
+    page.setView({ ...demoView(), spec: { ...demoView().spec, pollIntervalMinutes: interval, limits: { perJobUsd: 20, dailyUsd: 50 } } });
     page.ui.tab = 'settings'; page.render();
     const input = nodes(page.app).find((node) => node.getAttribute('id') === 'poll-interval')!;
     expect(input).toBeDefined();
@@ -4172,8 +4172,8 @@ describe("console page with many conversations", () => {
   it("README Settings: saves conversations.running and keepDays through PUT /spec and omits a blank field", async () => {
     const fake = host((req) => req.method === "PUT" && req.path === "/api/agents/shop/spec" ? new Response(null, { status: 204 }) : undefined);
     const page = bootPage(fake.fetch, "/agents/shop?tab=settings");
-    page.setView(listView(crm)); page.ui.tab = "settings"; page.render();
-    const save = () => buttonNamed(page.app, "Save & reopen")!.listeners.click[0]({});
+    page.setView(listView(crm, { spec: { ...demoView().spec, limits: { perJobUsd: 20, dailyUsd: 50 } } })); page.ui.tab = "settings"; page.render();
+    const save =() => buttonNamed(page.app, "Save & reopen")!.listeners.click[0]({});
     page.app.querySelector("#conversations-running")!.listeners.change[0]({ target: { value: "5" } });
     page.app.querySelector("#conversations-keep-days")!.listeners.change[0]({ target: { value: "" } });
     save(); await settle();
@@ -4284,9 +4284,18 @@ it("starter#359: a changing request with a wrong path or a wrong body fails a ca
 it("starter#359: a dismissed Archive refusal does not come back with a later error after Resume", async () => {
   const selected = { id: 20, kind: 'operator', title: 'Plan the launch', state: 'idle', archivable: true, createdAt: '2026-10-13T00:00:00Z', activityAt: '2026-10-13T00:00:00Z' };
   const shown = { ...demoView(), selected, conversations: { revision: 12, default: 20, counts: { needs: 0, active: 1, doneToday: 0, running: 0, waiting: 0 }, byState: {}, needs: [], slots: { limit: 3, running: [] }, line: { total: 0, rows: [] } } };
+  const archive = { method: 'POST', url: '/api/agents/shop/conversations/20', authorization: 'Bearer test', body: { action: 'archive', revision: 12 } };
+  const resume = { method: 'POST', url: '/api/agents/shop/paused', authorization: 'Bearer test', body: { value: false } };
+  const writes: unknown[] = [];
   let offline = false;
   const page = bootPage(async (path, init) => {
-    if ((init as RequestInit).method === 'POST') return path === '/api/agents/shop/paused' ? new Response(null, { status: 204 }) : refusedBy(409, 'not_archivable', 'Not sent yet.');
+    const request = init as RequestInit;
+    if (request.method && request.method !== 'GET') {
+      const sent = { method: request.method, url: String(path), authorization: (request.headers as Record<string, string>).authorization, body: request.body === undefined ? undefined : JSON.parse(String(request.body)) as unknown };
+      writes.push(sent);
+      if (isDeepStrictEqual(sent, archive)) return refusedBy(409, 'not_archivable', 'Not sent yet.');
+      return new Response(null, { status: isDeepStrictEqual(sent, resume) ? 204 : 500 });
+    }
     if (offline) throw new Error('roster offline');
     return new Response(JSON.stringify(path === '/api/agents' ? rosterOf({ id: 'shop', role: 'poster', state: 'ready', generation: 0 }) : shown));
   }, '/agents/shop?c=20');
@@ -4294,10 +4303,12 @@ it("starter#359: a dismissed Archive refusal does not come back with a later err
   const click = (name: string) => nodes(page.app).find((node) => node.tagName === 'BUTTON' && node.textContent === name)!.listeners.click[0]({});
   const refusal = () => page.app.querySelector('.convhead .refused')?.textContent;
   click('Archive'); await settle();
+  expect(writes).toEqual([archive]);
   expect(refusal()).toBe('Not sent yet.');
   click('Resume'); await settle();
   expect(refusal()).toBeUndefined();
   offline = true; await page.refresh(); await settle();
   expect(page.app.querySelector('.action-error')!.textContent).toContain('roster offline');
   expect(refusal()).toBeUndefined();
+  expect(writes).toEqual([archive, resume]);
 });
