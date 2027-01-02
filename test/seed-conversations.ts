@@ -46,6 +46,16 @@ const pastedTitles = ["Proofread a 12-page product manual", "Translate a 3-page 
 export type Seeded = Awaited<ReturnType<typeof seedConversations>>;
 
 export async function seedConversations(o: { dir: string; spec?: AgentSpec }) {
+  const cleanup = { close: async () => {}, unexpected: [] as unknown[] };
+  try { return await seed(o, cleanup); }
+  catch (error) {
+    // A failed setup returns no `close`, so close the agent and check the record here, with the setup error beside it.
+    await cleanThenCheck(async () => { await cleanup.close(); throw error; }, () => cleanup.unexpected);
+    throw error;
+  }
+}
+
+async function seed(o: { dir: string; spec?: AgentSpec }, cleanup: { close: () => Promise<void>; unexpected: unknown[] }) {
   const now = Date.now();
   const iso = (ms: number) => new Date(ms).toISOString();
   const ago = (minutes: number) => iso(now - minutes * MIN);
@@ -93,10 +103,12 @@ export async function seedConversations(o: { dir: string; spec?: AgentSpec }) {
     empty(["task", "submit", "--summary=Proofread report and change list: 143 corrections, 6 queries for the author.", "--", TASKS.grant]),
     empty(["task", "get", "--", TASKS.crm]), empty(["task", "get", "--", TASKS.donor]),
   ]);
+  cleanup.unexpected = fake.unexpected;
   const agent = await openMarketplaceAgent({
     storePath: join(o.dir, "state.sqlite"), spec, models, recoverEveryMs: 60_000,
     runtime, command: fake.command,
   });
+  cleanup.close = async () => { release(); await agent.close(); };
   const edit = (change: (open: Record<string, ConversationRow>) => void) => agent.conversation.commit(async (tx) => { const index = await tx.doc(Conversations); change(index.open); index.revision++; }, context);
   const until = async (what: string, test: () => Promise<boolean>) => {
     for (let n = 0; n < 400; n++) { if (await test()) return; await new Promise((resolve) => setTimeout(resolve, 25)); }
@@ -195,6 +207,6 @@ export async function seedConversations(o: { dir: string; spec?: AgentSpec }) {
       await until("four waiting", async () => (await agent.conversations.overview()).counts.waiting === 4);
       return pause;
     },
-    close: () => cleanThenCheck(async () => { release(); await agent.close(); }, () => fake.unexpected),
+    close: () => cleanThenCheck(cleanup.close, () => fake.unexpected),
   };
 }

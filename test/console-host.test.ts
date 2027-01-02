@@ -59,12 +59,14 @@ function moving(id: string) {
 const action = (status: Action["status"], amount: number): Action => ({ status, amount, at: "2026-10-15T08:00:00Z", day: "2026-10-15" });
 const admitted = (eventId: string, event: string): EventWork => ({ kind: "admitted", event: { event_id: eventId, event }, attempt: 0 });
 // AGENTS.md: a fake matches the whole request. The fake for the agent folder "me" fails its case for any request that the
-// case did not list, except the CLI's `me` command, also one sent while the host stops.
-function cli(dir: string, replies?: Reply[], runtime?: Partial<Runtime>): Command {
-  const fake = strictCli({ env: "local", configPath: join(dir, "me", ".taskfast", "config.json"), ...runtime }, replies);
+// case did not list, also one sent while the host stops. `cli` serves the host. `agentCli` serves an agent, so it also
+// answers the `me` that an agent sends when it opens.
+function cli(dir: string, replies?: Reply[], runtime?: Partial<Runtime>, answersMe = false): Command {
+  const fake = strictCli({ env: "local", configPath: join(dir, "me", ".taskfast", "config.json"), ...runtime }, replies, { answersMe });
   onTestFinished(() => cleanThenCheck(async () => {}, () => fake.unexpected));
   return fake.command;
 }
+const agentCli = (dir: string, replies?: Reply[]) => cli(dir, replies, {}, true);
 const walletArgs = ["wallet", "balance"];
 // A wallet read that answers, after `delayMs`, with how many reads have started, and
 // records the most ever running at once. `before` runs as each read starts.
@@ -574,7 +576,7 @@ it("streams a real store's commits, and closes its streams before the store at r
     openAgent: async ({ id, spec, runtime, storePath }) => {
       const agent = await openMarketplaceAgent({
         spec: { ...spec, model: "faux:test" }, runtime, storePath, models, recoverEveryMs: 60_000,
-        command: cli(dir),
+        command: agentCli(dir),
       });
       order.push(`open ${id}`);
       return {
@@ -785,7 +787,7 @@ it("applies an owner's note removal during a running turn, refuses the turn's fo
     listen: () => ({ close: async () => {} }),
     openAgent: async ({ spec, runtime, storePath }) => openMarketplaceAgent({
       spec: { ...spec, model: "faux:test" }, runtime, storePath, models, recoverEveryMs: 60_000,
-      command: cli(dir),
+      command: agentCli(dir),
     }),
   }, async (link) => {
     const revision = async () => ((await (await get(link!, "/api/agents/me")).json()) as { notesRevision: number }).notesRevision;
@@ -831,7 +833,7 @@ it.each(["DELETE", "PUT"] as const)("answers 409 to a note %s that carries a sta
     listen: () => ({ close: async () => {} }),
     openAgent: async ({ spec, runtime, storePath }) => openMarketplaceAgent({
       spec: { ...spec, model: "faux:test" }, runtime, storePath, models, recoverEveryMs: 60_000,
-      command: cli(dir),
+      command: agentCli(dir),
     }),
   }, async (link) => {
     const revision = async () => ((await (await get(link!, "/api/agents/me")).json()) as { notesRevision: number }).notesRevision;
@@ -868,7 +870,7 @@ it("reopens with limits saved from the Limits card in force and refuses a stale 
     fauxAssistantMessage("Could not post."),
   ]);
   const calls: string[][] = [];
-  const command = cli(dir, [[["platform", "config"], () => ({ outcome: "ok", data: { config: { submission_fee: "3.00" } } })]]);
+  const command = agentCli(dir, [[["platform", "config"], () => ({ outcome: "ok", data: { config: { submission_fee: "3.00" } } })]]);
   await host({
     agentsDir: dir, console: { port: 0 },
     listen: () => ({ close: async () => {} }),

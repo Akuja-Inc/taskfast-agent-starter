@@ -30,10 +30,11 @@ async function fixture(body: (kit: { url: URL; dir: string; agents: Map<string, 
     writeFileSync(join(dir, id, ".taskfast", "config.json"), JSON.stringify({ environment: "local" }));
   }
   let first = true;
-  // No case lists a host read, so the host's fake refuses each one. Each agent's fake expects that agent's own runtime.
+  // No case lists a host read, so the host's fake refuses each one, `me` too. Each agent's fake expects that agent's own
+  // runtime and answers the `me` that it sends when it opens.
   const unexpected: unknown[][] = [];
-  const cli = (id: string, replies?: Reply[]) => {
-    const fake = strictCli({ env: "local", configPath: join(dir, id, ".taskfast", "config.json") }, replies);
+  const cli = (id: string, replies?: Reply[], answersMe = true) => {
+    const fake = strictCli({ env: "local", configPath: join(dir, id, ".taskfast", "config.json") }, replies, { answersMe });
     unexpected.push(fake.unexpected);
     return fake.command;
   };
@@ -42,7 +43,7 @@ async function fixture(body: (kit: { url: URL; dir: string; agents: Map<string, 
     agentsDir: dir, env: "local", signal: stop.signal, console: { port: 0 }, pingEveryMs: 60_000,
     log: (line) => { if (line.startsWith("console: ")) printed = line.slice(9); },
     listen: ({ runtime }) => ({ close: async () => { closedListeners.push(runtime.configPath.includes(join(dir, "a")) ? "a" : "b"); } }),
-    command: cli("a"),
+    command: cli("a", [], false),
     openAgent: async (options) => {
       if (options.id === "a" && options.startHeld && openingGate) await openingGate.promise;
       if (rejectNew && options.id === "a" && existsSync(join(dir, "a", ".agents/skills/research"))) throw new Error("synthetic reopen failed");
