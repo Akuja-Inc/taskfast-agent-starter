@@ -6,7 +6,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { createRegistry, Harness, type TaskId } from "@earendil-works/pi-durable";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { cliEnv, cliOutcome, refusedBeforeRun, type CliResult, type Command } from "./cli.js";
 import { view } from "../console.js";
 import { cleanThenCheck, strictCli, type Reply } from "../../test/agent-kit.js";
@@ -88,6 +88,15 @@ const bondReads = (amount: number): Reply[] => [
 ];
 const fileFor = (name: string, bytes: Buffer) => ({ path: `.pi-state/artifacts/${task}/${mediaDigest(bytes)}/${name}`, bytes });
 const listUploadsArgs = ["artifact", "list", "--limit=100", "--", task];
+function heldReply() {
+  const { gate, release } = hold();
+  onTestFinished(release);
+  let started = () => {};
+  const dispatched = new Promise<void>((resolve) => { started = resolve; });
+  const answer = async (): Promise<CliResult> => { started(); await gate; return { outcome: "ok" }; };
+  const sent = (operation: Promise<unknown>) => Promise.race([dispatched, operation.then(() => { throw new Error("the operation ended before it sent the held request"); })]);
+  return { release, answer, sent };
+}
 const statuses = async (kit: Awaited<ReturnType<typeof open>>) => Object.values((await kit.policy.snapshot()).actions).map((action) => action.status);
 
 const BID_ID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
@@ -457,17 +466,14 @@ it("AGENTS.md, Only a refusal is retried: a sample bid with an unreadable reply 
 });
 
 it("turns a reserved action into uncertain on reopen, keeps its spend and never repeats it", async () => {
-  let release = () => {};
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  let started = () => {};
-  const dispatched = new Promise<void>((resolve) => { started = resolve; });
-  const first = await open({ replies: posts(["Interrupted"], async () => { started(); await held; return { outcome: "ok" }; }) });
+  const held = heldReply();
+  const first = await open({ replies: posts(["Interrupted"], held.answer) });
   await first.policy.initialize();
   const interrupted = first.run("post_task", post("Interrupted")).catch(() => {});
-  await dispatched;
+  await held.sent(interrupted);
   expect(await statuses(first)).toEqual(["reserved"]);
   await first.harness.close(context);
-  release();
+  held.release();
   await interrupted;
   const reopened = await open({ dir: first.dir });
   await reopened.policy.initialize();
@@ -888,18 +894,15 @@ it("write lane (AGENTS.md, Code sets every amount): a daily budget race between 
 });
 
 it("write lane (AGENTS.md, Reserve before dispatch): a peer's interrupted reservation is uncertain after reopening and blocks every conversation", async () => {
-  let release = () => {};
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  let started = () => {};
-  const dispatched = new Promise<void>((resolve) => { started = resolve; });
-  const first = await open({ limits: { dailyUsd: 5, perJobUsd: 4 }, replies: posts(["Interrupted"], async () => { started(); await held; return { outcome: "ok" }; }) });
+  const held = heldReply();
+  const first = await open({ limits: { dailyUsd: 5, perJobUsd: 4 }, replies: posts(["Interrupted"], held.answer) });
   await first.policy.initialize();
   const peer = await first.peer();
   const interrupted = peer.run("post_task", post("Interrupted")).catch(() => {});
-  await dispatched;
+  await held.sent(interrupted);
   expect(await statuses(first)).toEqual(["reserved"]);
   await first.harness.close(context);
-  release();
+  held.release();
   await interrupted;
   const reopened = await open({ dir: first.dir, limits: { dailyUsd: 5, perJobUsd: 4 }, replies: [feeReply] });
   await reopened.policy.initialize();
@@ -1279,11 +1282,8 @@ it("needs (plan 7.12: uncertain): an action settled uncertain after dispatch sho
 });
 
 it("needs (plan 7.12: uncertain): a reserved action turned uncertain on reopen shows on the conversation its action route names, and an action with no route sets nothing and creates no route", async () => {
-  let release = () => {};
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  let started = () => {};
-  const dispatched = new Promise<void>((resolve) => { started = resolve; });
-  const first = await open({ replies: posts(["Interrupted"], async () => { started(); await held; return { outcome: "ok" }; }) });
+  const held = heldReply();
+  const first = await open({ replies: posts(["Interrupted"], held.answer) });
   await first.policy.initialize();
   await first.commit(async (tx) => {
     (await tx.doc(Conversations)).open[String(first.conversation.id)] = { ...chatRow };
@@ -1291,9 +1291,9 @@ it("needs (plan 7.12: uncertain): a reserved action turned uncertain on reopen s
     (await tx.doc(Policy)).actions["orphan"] = { status: "reserved", at: DAY1, amount: 1, day: "2026-06-20" };
   });
   const interrupted = first.run("post_task", post("Interrupted")).catch(() => {});
-  await dispatched;
+  await held.sent(interrupted);
   await first.harness.close(context);
-  release();
+  held.release();
   await interrupted;
   const reopened = await open({ dir: first.dir });
   await reopened.policy.initialize();
@@ -1603,16 +1603,13 @@ describe("AGENTS.md, Only a refusal is retried: a refund transaction with no kno
   });
 
   it("blocks a new attempt after a refund interrupted before its result was saved", async () => {
-    let release = () => {};
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    let started = () => {};
-    const dispatched = new Promise<void>((resolve) => { started = resolve; });
-    const first = await open({ replies: [[refund, async () => { started(); await held; return { outcome: "ok" }; }]] });
+    const held = heldReply();
+    const first = await open({ replies: [[refund, held.answer]] });
     await first.policy.initialize();
     const interrupted = first.run("escrow_refund", { task_id: task, attempt: 1 }).catch(() => {});
-    await dispatched;
+    await held.sent(interrupted);
     await first.harness.close(context);
-    release();
+    held.release();
     await interrupted;
     const kit = await open({ dir: first.dir });
     await kit.policy.initialize();
@@ -1902,6 +1899,7 @@ it("escrow_sign (AGENTS.md, Only a refusal is retried): over generated failures,
       [taskGetArgs, () => walletOk({ task: { id: task, status: "payment_pending", escrow_id: deposits ? HASH : null, settlement: deposits ? paid : null } })],
     ];
     const dir = mkdtempSync(join(tmpdir(), "escrow-property-"));
+    const opened = fakes.length;
     let kit = await open({ dir, env: "local", clock, replies });
     await kit.policy.initialize();
     for (const step of steps) {
@@ -1914,6 +1912,8 @@ it("escrow_sign (AGENTS.md, Only a refusal is retried): over generated failures,
       if (deposits > 1) broken = "a second deposit";
       if (spent !== 0 && spent !== 2) broken = `spend ${spent}`;
       if ((await kit.policy.snapshot()).actions[escrowKey]?.status === "done" && (!deposits || spent !== 2)) broken = "done without one counted deposit";
+      const [miss] = fakes.slice(opened).flatMap((fake) => fake.unexpected);
+      if (miss) broken = `unexpected request ${JSON.stringify(miss)}`;
       if (broken) break;
     }
     await kit.harness.close(context);
